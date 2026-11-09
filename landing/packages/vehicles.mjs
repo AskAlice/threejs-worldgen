@@ -17,9 +17,9 @@ export default {
   thumb: 'vehicles/thumb.jpg',
   thumbAlt: 'Cars driving a street grid between rows of block buildings',
   demos: [
-    { label: 'three.js demo', href: 'vehicles.html?scene' },
-    { label: 'Vehicle gallery', href: 'vehicles.html' },
-    { label: 'React Three Fiber demo', href: 'vehicles-r3f.html' }
+    { label: 'three.js demo', href: 'vehicles/vanilla/vehicles.html?scene' },
+    { label: 'Vehicle gallery', href: 'vehicles/vanilla/vehicles.html' },
+    { label: 'React Three Fiber demo', href: 'vehicles/react/vehicles-r3f.html' }
   ],
   stats: [
     ['11', 'vehicle types'],

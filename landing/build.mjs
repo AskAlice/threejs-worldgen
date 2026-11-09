@@ -6,12 +6,14 @@
 // copies media/ and landing/media/ into <out>/media/. TypeDoc (<out>/docs) and the demos (<out>/demo) come from the
 // other steps of `npm run build:site`.
 //
-// Packages that are still being built ("status: 'dev'") refresh themselves: once example/<demo>.html exists their demo
-// links appear, and once landing/media/<short>/hero.jpg exists it replaces the illustration. Re-run this script.
+// Packages that are still being built ("status: 'dev'") refresh themselves: once example/<package>/<variant>/<demo>.html
+// exists their demo links appear, and once landing/media/<short>/hero.jpg exists it replaces the illustration. Re-run
+// this script.
 //
 // SEO: every page gets a search title and description, canonical, Open Graph/Twitter card (landing/media/og/, rendered
-// by landing/og.mjs) and JSON-LD. The built demo pages (<out>/demo/*.html) get the same tags injected, and the script
-// writes sitemap.xml, robots.txt, site.webmanifest and the icons. Check the result with `node landing/check.mjs`.
+// by landing/og.mjs) and JSON-LD. The built demo pages (<out>/demo/**, matching the example/ tree) get the same tags
+// injected, and the script writes sitemap.xml, robots.txt, site.webmanifest and the icons. Check the result with
+// `node landing/check.mjs`.
 import { readFileSync, writeFileSync, mkdirSync, cpSync, existsSync, readdirSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
@@ -557,8 +559,8 @@ function home() {
         <div class="viewport">
           <div class="bar">
             <span class="lights" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span class="live">screenshot · terrain.html</span>
-            <a href="demo/terrain.html">open ↗</a>
+            <span class="live">screenshot · biomes/vanilla/terrain.html</span>
+            <a href="demo/biomes/vanilla/terrain.html">open ↗</a>
           </div>
           <div class="stage" id="stage">
             <img src="media/${heroImg}"${dims(heroImg)} fetchpriority="high" alt="${hasMedia(hero) ? 'A whole procedural planet seen from orbit, from the threejs-biomes demo' : 'A dense meadow on rolling hills'}" />
@@ -662,12 +664,17 @@ writeFileSync(
 )
 
 // Demo pages (built by Vite into <out>/demo): inject the same head tags between <!-- seo --> markers (idempotent).
+// Demos are grouped <package>/<vanilla|react>/<page>.html, so this walks the tree and keeps posix relative paths.
 const demoDir = join(out, 'demo')
-const demos = existsSync(demoDir)
-  ? readdirSync(demoDir)
-      .filter((f) => f.endsWith('.html'))
-      .sort()
-  : []
+const demoFiles = (dir, prefix = '') =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory()
+      ? demoFiles(join(dir, e.name), `${prefix}${e.name}/`)
+      : e.name.endsWith('.html')
+        ? [`${prefix}${e.name}`]
+        : []
+  )
+const demos = existsSync(demoDir) ? demoFiles(demoDir).sort() : []
 for (const f of demos) {
   let html = readFileSync(join(demoDir, f), 'utf8').replace(/\n\s*<!-- seo -->[\s\S]*?<!-- \/seo -->/, '')
   const current = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? f
@@ -686,13 +693,15 @@ for (const f of demos) {
     imageAlt: `${p?.name ?? 'threejs-worldgen'} live demo`,
     themeColor: p?.accent ?? HOME.accent
   })
+  // The icon links climb from the page's own depth to the site root (demo/a/b/x.html -> ../../).
+  const up = '../'.repeat(f.split('/').length)
   html = html.replace(/<html(?![^>]*\blang=)/, '<html lang="en"').replace(
     /<title>[^<]*<\/title>/,
     `<title>${esc(title)}</title>
     <!-- seo -->
     ${tags.replace(/\n {2}/g, '\n    ')}
-    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
-    <link rel="apple-touch-icon" href="../apple-touch-icon.png" />
+    <link rel="icon" href="${up}favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="${up}apple-touch-icon.png" />
     <!-- /seo -->`
   )
   writeFileSync(join(demoDir, f), html)

@@ -19,8 +19,8 @@ export default {
   },
   thumb: 'trees/thumb.jpg',
   demos: [
-    { label: 'Forest demo', href: 'scatter.html' },
-    { label: 'Species lineup', href: 'scatter.html?lineup' }
+    { label: 'Forest demo', href: 'scatter/vanilla/scatter.html' },
+    { label: 'Species lineup', href: 'scatter/vanilla/scatter.html?lineup' }
   ],
   stats: [
     ['29', 'species presets'],

@@ -2,6 +2,20 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
 import { readdirSync } from 'node:fs'
+import { join } from 'node:path'
+
+/** Every source .html under `dir`, recursively, as absolute paths (Rollup accepts a list of HTML entries). */
+const SKIP_DIRS = new Set(['dist', 'public', 'node_modules', '.git'])
+const htmlPages = (dir: string): string[] =>
+  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory()
+      ? SKIP_DIRS.has(e.name)
+        ? []
+        : htmlPages(join(dir, e.name))
+      : e.name.endsWith('.html')
+        ? [join(dir, e.name)]
+        : []
+  )
 
 const src = (p: string) => fileURLToPath(new URL(`../packages/${p}`, import.meta.url))
 const packages = [
@@ -42,7 +56,8 @@ export default defineConfig({
   build: {
     target: 'esnext',
     rollupOptions: {
-      input: readdirSync(fileURLToPath(new URL('.', import.meta.url))).filter((f) => f.endsWith('.html'))
+      // Every page under example/, recursively: demos are grouped <package>/<vanilla|react>/<page>.html.
+      input: htmlPages(fileURLToPath(new URL('.', import.meta.url)))
     }
   }
 })
