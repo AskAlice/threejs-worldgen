@@ -508,15 +508,13 @@ export class Scatter {
   private ensurePool(li: number, level: number, count: number): Pool | null {
     const layer = this.settings.layers[li]
     const pools = this.pools[li]
-    if (!layer || !pools) return null
     let pool = pools[level] ?? null
     if (!count && !pool) return null
     if (pool && pool.capacity >= count) return pool
     if (pool) this.retire(pool)
     const capacity = Math.max(MIN_CAPACITY, Math.ceil(count * 2)) // generous: every resize is a new GPU buffer
     const impostor = level >= layer.lods.length
-    const lod = impostor ? layer.impostor : layer.lods[level]
-    if (!lod) return null
+    const lod = impostor ? layer.impostor! : layer.lods[level]
     const params = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
     const meshes: Pool['meshes'] = []
     if (impostor) {
