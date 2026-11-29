@@ -193,7 +193,7 @@ const loop = (t: number) => {
   minimap.update(camera.position)
   frames++
   if (t - last > 500) {
-    hud.innerHTML = `${backend} · ${Math.round((frames * 1000) / (t - last))} fps · ${grass.stats.tiles} tiles · ${grass.stats.instances.toLocaleString()} blades · <a href="./r3f.html">R3F demo →</a>`
+    hud.innerHTML = `${backend} · ${Math.round((frames * 1000) / (t - last))} fps · ${grass.stats.tiles} tiles · ${grass.stats.instances.toLocaleString()} blades · <a href="../react/r3f.html">R3F demo →</a>`
     frames = 0
     last = t
   }

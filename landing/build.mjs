@@ -675,10 +675,13 @@ const demoFiles = (dir, prefix = '') =>
         : []
   )
 const demos = existsSync(demoDir) ? demoFiles(demoDir).sort() : []
+// The redirects example/vite.config.ts emits at the old flat URLs: generic tags, no warning, not in the sitemap.
+const redirects = new Set()
 for (const f of demos) {
   let html = readFileSync(join(demoDir, f), 'utf8').replace(/\n\s*<!-- seo -->[\s\S]*?<!-- \/seo -->/, '')
   const current = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? f
-  if (!DEMOS[f]) warnings.push(`demo/${f}: no entry in DEMOS, using a generic title and description`)
+  if (!DEMOS[f] && html.includes('http-equiv="refresh"')) redirects.add(f)
+  else if (!DEMOS[f]) warnings.push(`demo/${f}: no entry in DEMOS, using a generic title and description`)
   const [short, title, description] = DEMOS[f] ?? [
     null,
     `${current} · threejs-worldgen live demo`,
@@ -716,7 +719,13 @@ const docsModules = existsSync(join(out, 'docs/modules'))
   : []
 const docsIndex = existsSync(join(out, 'docs/index.html')) ? ['docs/'] : []
 const today = new Date().toISOString().slice(0, 10)
-const urls = ['', ...pkgs.map((p) => `${p.short}/`), ...demos.map((f) => `demo/${f}`), ...docsIndex, ...docsModules]
+const urls = [
+  '',
+  ...pkgs.map((p) => `${p.short}/`),
+  ...demos.filter((f) => !redirects.has(f)).map((f) => `demo/${f}`),
+  ...docsIndex,
+  ...docsModules
+]
 writeFileSync(
   join(out, 'sitemap.xml'),
   `<?xml version="1.0" encoding="UTF-8"?>

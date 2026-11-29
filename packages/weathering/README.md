@@ -10,7 +10,7 @@ sleet, snow, wind and gusts, fog, thunderstorms and lightning. Precipitation is 
 with fuel, moisture, wind and slope, and the land regrows over years. The package also handles storm and impact
 damage, and provides the shared material-state layer (wetness, snow, burn, damage) every other package plugs into.
 
-**[Live sandbox](https://askalice.github.io/threejs-worldgen/demo/weathering.html)** ·
+**[Live sandbox](https://askalice.github.io/threejs-worldgen/demo/weathering/vanilla/weathering.html)** ·
 **[API docs](https://askalice.github.io/threejs-worldgen/docs/modules/threejs-weathering.html)**
 
 ```bash

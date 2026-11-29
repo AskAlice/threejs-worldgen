@@ -149,7 +149,7 @@ function Scene() {
     const tick = () => {
       minimap.update((window as any).__camera?.position)
       if (grass)
-        hud.innerHTML = `${grass.stats.tiles} tiles · ${grass.stats.instances.toLocaleString()} blades · <a href="./">three.js demo →</a>`
+        hud.innerHTML = `${grass.stats.tiles} tiles · ${grass.stats.instances.toLocaleString()} blades · <a href="../vanilla/index.html">three.js demo →</a>`
       raf = requestAnimationFrame(tick)
     }
     tick()

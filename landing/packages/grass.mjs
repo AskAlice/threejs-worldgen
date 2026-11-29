@@ -17,7 +17,7 @@ export default {
   hero: {
     img: 'hero.jpg',
     alt: 'A dense meadow on rolling hills',
-    embed: { src: '?embed', title: 'Live grass demo', ns: 'threejs-grass' }
+    embed: { src: 'grass/vanilla/index.html?embed', title: 'Live grass demo', ns: 'threejs-grass' }
   },
   thumb: 'hero.jpg',
   demos: [

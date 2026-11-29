@@ -8,7 +8,7 @@ Size, colour and opacity follow lifetime curves. Built-in shading covers lit vol
 tongues, spark streaks and heat haze, all with soft depth fade. An optional coarse grid handles particle-to-grid and
 grid-to-particle passes. Wildfires in `threejs-weathering` are built on it.
 
-**[Live sandbox](https://askalice.github.io/threejs-worldgen/demo/particles.html)** ·
+**[Live sandbox](https://askalice.github.io/threejs-worldgen/demo/particles/vanilla/particles.html)** ·
 **[API docs](https://askalice.github.io/threejs-worldgen/docs/modules/threejs-particles.html)**
 
 ```bash

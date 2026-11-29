@@ -1,8 +1,8 @@
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath } from 'node:url'
-import { readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
+import { basename, join, relative, sep } from 'node:path'
 
 /** Every source .html under `dir`, recursively, as absolute paths (Rollup accepts a list of HTML entries). */
 const SKIP_DIRS = new Set(['dist', 'public', 'node_modules', '.git'])
@@ -16,6 +16,41 @@ const htmlPages = (dir: string): string[] =>
         ? [join(dir, e.name)]
         : []
   )
+
+const root = fileURLToPath(new URL('.', import.meta.url))
+
+/**
+ * Demos used to sit flat in example/ and READMEs already on npm link them there, so each grouped page also gets a
+ * redirect at its old flat URL (`demo/r3f.html` to `demo/grass/react/r3f.html`). A real page of that name wins.
+ */
+const flatRedirects = (): Plugin => ({
+  name: 'flat-redirects',
+  apply: 'build',
+  generateBundle() {
+    for (const page of htmlPages(root)) {
+      const to = relative(root, page).split(sep).join('/')
+      const fileName = basename(page)
+      if (!to.includes('/') || existsSync(join(root, fileName))) continue
+      this.emitFile({
+        type: 'asset',
+        fileName,
+        source: `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="refresh" content="0; url=${to}" />
+    <title>Moved to ${to}</title>
+  </head>
+  <body>
+    <p>This demo now lives at <a href="${to}">${to}</a>.</p>
+  </body>
+</html>
+`
+      })
+    }
+  }
+})
 
 const src = (p: string) => fileURLToPath(new URL(`../packages/${p}`, import.meta.url))
 const packages = [
@@ -37,7 +72,7 @@ const packages = [
 const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threejs-${dir}`)
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), flatRedirects()],
   // Demos run straight from each package's src/, so edits show up without a build.
   resolve: {
     alias: [
@@ -57,7 +92,7 @@ export default defineConfig({
     target: 'esnext',
     rollupOptions: {
       // Every page under example/, recursively: demos are grouped <package>/<vanilla|react>/<page>.html.
-      input: htmlPages(fileURLToPath(new URL('.', import.meta.url)))
+      input: htmlPages(root)
     }
   }
 })

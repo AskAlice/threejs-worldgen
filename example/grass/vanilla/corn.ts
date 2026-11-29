@@ -142,7 +142,7 @@ renderer.setAnimationLoop((now: number) => {
   if (++total === 30) (window as any).demo.ready = true
   if (now - last > 500) {
     const plants = corns.reduce((n, c) => n + c.stats.plants, 0)
-    hud.innerHTML = `${backend} · ${Math.round((frames * 1000) / (now - last))} fps · ${plants.toLocaleString()} corn plants · ${grass.stats.instances.toLocaleString()} grass blades · <a href="./corn-r3f.html">R3F demo →</a>`
+    hud.innerHTML = `${backend} · ${Math.round((frames * 1000) / (now - last))} fps · ${plants.toLocaleString()} corn plants · ${grass.stats.instances.toLocaleString()} grass blades · <a href="../react/corn-r3f.html">R3F demo →</a>`
     frames = 0
     last = now
   }
