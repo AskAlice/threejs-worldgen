@@ -20,8 +20,8 @@ export default {
   thumb: 'biomes/thumb.jpg',
   thumbAlt: 'A braided river winding across a broad valley below a snow-streaked mountain',
   demos: [
-    { label: 'Planet demo', href: 'terrain.html' },
-    { label: 'Flat world demo', href: 'terrain.html?surface=plane' }
+    { label: 'Planet demo', href: 'biomes/vanilla/terrain.html' },
+    { label: 'Flat world demo', href: 'biomes/vanilla/terrain.html?surface=plane' }
   ],
   stats: [
     ['20', 'blended biomes'],

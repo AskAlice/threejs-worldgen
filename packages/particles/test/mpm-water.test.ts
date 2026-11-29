@@ -11,6 +11,7 @@ import {
 } from '../src/mpm-reference.ts'
 import { det3 } from '../src/mpm-materials.ts'
 import { PuddleField, SplashEmitter, WATER, WATER_MIN_J, WATER_PRESETS, waterPressure } from '../src/mpm-water.ts'
+import { MPMSolver } from '../src/mpm.ts'
 
 const zero = new Array(9).fill(0)
 const cpu = (J: number, C = zero, params = WATER.defaults) => {
@@ -307,6 +308,36 @@ test('puddles: rain gathers in low spots, conserves water, and drains and dries 
   )
   slope.update(20, rain)
   assert.ok(slope.volume() < (rain / 3.6e6) * slope.time * 1.6 * 0.4 * 0.5)
+})
+
+test('WebGL2 fallback: solver and splash emitter skip compute passes without throwing', () => {
+  let computeCalls = 0
+  const webglRenderer = {
+    backend: { isWebGPUBackend: false },
+    compute: () => {
+      computeCalls++
+      throw new Error('compute must not run on non-WebGPU backend')
+    }
+  } as any
+  const solver = new MPMSolver(webglRenderer, {
+    capacity: 64,
+    resolution: [8, 8, 8],
+    cellSize: 0.1,
+    materials: { water: {} }
+  })
+  assert.equal(solver.supported, false)
+  solver.emit({ center: [0.4, 0.4, 0.4], size: [0.1, 0.1, 0.1] })
+  assert.ok(solver.count > 0)
+  assert.deepEqual(solver.prepare(1 / 60), [])
+  assert.equal(solver.object.visible, false)
+  const splash = new SplashEmitter(solver, { rain: 10, splashes: 3, radius: 0.5 })
+  assert.deepEqual(splash.prepare(), [])
+  solver.clear()
+  assert.equal(solver.count, 0)
+  assert.equal(computeCalls, 0)
+  assert.ok((solver.buffers.velocity.value.array as Float32Array).every((v) => v === 0))
+  splash.dispose()
+  solver.dispose()
 })
 
 // The GPU check: example/mpm-water.html?check runs the same tiny water scene on the GPU and on the CPU reference and

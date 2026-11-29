@@ -502,7 +502,7 @@ const TAU = Math.PI * 2
 /** Metres a screen-space reflection ray travels before it falls back to the environment. */
 const REFLECTION_REACH = 250
 /** March steps for one reflection ray; the depth crossing is then bisected a few times. */
-const REFLECTION_STEPS = 24
+const REFLECTION_STEPS = 32
 /** Seconds foam lingers behind a breaking crest, and the fraction of the crest's coverage it keeps. */
 const FOAM_LIFETIME = 0.35
 const FOAM_DECAY = 0.5
@@ -794,10 +794,6 @@ export function createWaterMaterial(
           positionView.add(mirrored.mul(cameraNear.negate().sub(positionView.z).div(max(mirrored.z, 1e-6))))
         )
       })
-      const rayEndUv = getScreenPosition(rayEnd, cameraProjectionMatrix).toVar()
-      // View-space z at ray parameter s ∈ [0, 1]; in perspective it is linear in 1/z.
-      const invStartZ = float(1).div(positionView.z)
-      const invEndZ = float(1).div(rayEnd.z)
       const hit = bool(false).toVar()
       const hitUv = vec2(0).toVar()
       const from = float(0).toVar(),
@@ -805,13 +801,12 @@ export function createWaterMaterial(
       Loop({ start: int(1), end: int(REFLECTION_STEPS + 1), type: 'int', condition: '<' }, ({ i }: any) => {
         // Denser steps near the surface: near objects are what a reflection shows first.
         const s = pow(float(i).div(REFLECTION_STEPS), 2).toVar()
-        const uv = mix(screenUV, rayEndUv, s).toVar()
+        // Step in view space and project each sample: rayPos.z is exact for that screen position.
+        const rayPos = mix(positionView, rayEnd, s).toVar()
+        const uv = getScreenPosition(rayPos, cameraProjectionMatrix).toVar()
         If(uv.x.lessThan(0).or(uv.x.greaterThan(1)).or(uv.y.lessThan(0)).or(uv.y.greaterThan(1)), () => Break())
-        const rayZ = float(1)
-          .div(invStartZ.add(s.mul(invEndZ.sub(invStartZ))))
-          .toVar()
         // Depth is negative in front of the camera: the ray is behind the scene once it is more negative.
-        If(rayZ.lessThanEqual(prepass.viewZ(uv)), () => {
+        If(rayPos.z.lessThanEqual(prepass.viewZ(uv)), () => {
           from.assign(pow(float(i).sub(1).div(REFLECTION_STEPS), 2))
           to.assign(s)
           hit.assign(true)
@@ -823,11 +818,9 @@ export function createWaterMaterial(
       If(hit, () => {
         Loop({ start: int(0), end: int(4), type: 'int', condition: '<' }, () => {
           const s = from.add(to).mul(0.5).toVar()
-          const midUv = mix(screenUV, rayEndUv, s).toVar()
-          const rayZ = float(1)
-            .div(invStartZ.add(s.mul(invEndZ.sub(invStartZ))))
-            .toVar()
-          const crossed = rayZ.lessThanEqual(prepass.viewZ(midUv))
+          const rayPos = mix(positionView, rayEnd, s).toVar()
+          const midUv = getScreenPosition(rayPos, cameraProjectionMatrix).toVar()
+          const crossed = rayPos.z.lessThanEqual(prepass.viewZ(midUv))
           to.assign(select(crossed, s, to))
           hitUv.assign(select(crossed, midUv, hitUv))
           from.assign(select(crossed, from, s))

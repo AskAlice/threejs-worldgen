@@ -336,6 +336,11 @@ export class FluidSurface {
 
   /** Draws the offscreen passes for `camera` (call each frame before rendering the scene that holds `object`). */
   render(renderer: Renderer, camera: Camera): this {
+    const backend = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend
+    if (!backend?.isWebGPUBackend) {
+      this.object.visible = false
+      return this
+    }
     const o = this.options,
       u = this.uniforms
     renderer.getDrawingBufferSize(this.size)

@@ -27,7 +27,7 @@ If the user names a flow instead ("prove the water demo"), prove that flow and s
 
 | Changed path | Shared? | Reaches | Flows |
 |---|---|---|---|
-| `packages/weathering/src/**` | no | library, web | every export the file feeds; every page that imports it (`weathering.html`) |
+| `packages/weathering/src/**` | no | library, web | every export the file feeds; every page that imports it (`weathering/vanilla/weathering.html`) |
 | `packages/weathering/test/**` | no | none | skipped: tests are not a surface |
 | `packages/weathering/README.md` | no | none | skipped |
 | root `package.json`, `tsconfig.json`, `example/vite.config.ts` | yes: build/ports | every surface | smoke test each surface once |
@@ -42,7 +42,7 @@ Prove checks what the change touches. Answer these for each flow Scope reached, 
 2. **New, and does it copy something that exists?** Yes: answer key is parity with that thing. No: answer key is the spec (see Find the spec).
 3. **New, and did this change also edit the thing it copies?** Then use the spec AND parity.
 4. **Existing, and did the change touch its code**, directly or through shared code? Answer key is the app before the change.
-5. **Existing, and untouched?** Skip it. If the whole change is new files, also run the smoke test once: load `weathering.html` and see the weathering scene render.
+5. **Existing, and untouched?** Skip it. If the whole change is new files, also run the smoke test once: load `weathering/vanilla/weathering.html` and see the weathering scene render.
 
 Never check the whole app. A rule that says "always run X" applies only when the change reaches X's surface.
 
@@ -108,7 +108,7 @@ Never drive an instance you did not start: check `.prove-it/server.pid`.
 
 ### Web demo
 
-**Drive**: follow `../_prove-it/references/browser.md` for: `weathering.html`.
+**Drive**: follow `../_prove-it/references/browser.md` for: `weathering/vanilla/weathering.html`.
 
 **Copies**: nothing.
 
@@ -208,6 +208,6 @@ Send the findings back to the agent that made the change: the failing steps, the
 ## Gotchas
 
 - The repo has no Playwright dependency; the browser half is driven through the agent's MCP browser tools.
-- Demo pages: `weathering.html`.
+- Demo pages: `weathering/vanilla/weathering.html`.
 - Runtime export counts drift as the package grows; regenerate the snapshot only with the user's approval.
 - Demos need a GPU-capable browser; the WebGL2 fallback is `?webgl`.
