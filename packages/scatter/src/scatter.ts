@@ -455,7 +455,10 @@ export class Scatter {
           const c = counts[li]
           instances += lod.length
           for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) {
-            const d = Math.hypot(data[o + 12] - cam.x, data[o + 13] - cam.y, data[o + 14] - cam.z)
+            const dx = data[o + 12] - cam.x
+            const dy = data[o + 13] - cam.y
+            const dz = data[o + 14] - cam.z
+            const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
             const level = selectLod(d, dists, lod[n], s.lodHysteresis)
             lod[n] = level
             if (level >= 0) c[level]++
@@ -505,13 +508,15 @@ export class Scatter {
   private ensurePool(li: number, level: number, count: number): Pool | null {
     const layer = this.settings.layers[li]
     const pools = this.pools[li]
+    if (!layer || !pools) return null
     let pool = pools[level] ?? null
     if (!count && !pool) return null
     if (pool && pool.capacity >= count) return pool
     if (pool) this.retire(pool)
     const capacity = Math.max(MIN_CAPACITY, Math.ceil(count * 2)) // generous: every resize is a new GPU buffer
     const impostor = level >= layer.lods.length
-    const lod = impostor ? layer.impostor! : layer.lods[level]
+    const lod = impostor ? layer.impostor : layer.lods[level]
+    if (!lod) return null
     const params = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
     const meshes: Pool['meshes'] = []
     if (impostor) {
