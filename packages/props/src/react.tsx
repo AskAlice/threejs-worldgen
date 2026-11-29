@@ -5,7 +5,7 @@
  *
  * @module threejs-props/react
  */
-import { useEffect, useImperativeHandle, useMemo, useRef, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useMemo, type Ref } from 'react'
 import { useFrame } from '@react-three/fiber'
 import type { Node } from 'three/webgpu'
 import type { StateLook } from 'threejs-weathering'
@@ -42,13 +42,11 @@ export interface PropsProps extends PropsInput {
 export function Props({ ref, nightNode, time, look, ...options }: PropsProps): React.JSX.Element {
   const props = useMemo(() => new PropsImpl({ nightNode, time, look }), [nightNode, time, look])
   useEffect(() => () => props.dispose(), [props])
-  const last = useRef('')
   // Settings are JSON: only re-apply when they changed (placements can be large).
   const key = JSON.stringify(options)
-  if (key !== last.current) {
-    last.current = key
+  useEffect(() => {
     props.reset(options)
-  }
+  }, [props, key])
   useImperativeHandle(ref, () => props, [props])
   useFrame(() => props.update())
   return <primitive object={props.object} />
@@ -87,12 +85,10 @@ export function RoadPath({
     [height, states, part, halfWidth, surfaceIndex, coords, look, time]
   )
   useEffect(() => () => path.dispose(), [path])
-  const last = useRef('')
   const key = JSON.stringify(options)
-  if (key !== last.current) {
-    last.current = key
+  useEffect(() => {
     path.set(options)
-  }
+  }, [path, key])
   useImperativeHandle(ref, () => path, [path])
   return <primitive object={path.object} />
 }
