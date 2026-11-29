@@ -4,7 +4,7 @@
 import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { createRoot } from 'react-dom/client'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Canvas, extend, useFrame, useThree, type CameraProps, type ThreeToJSXElements } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import { folder, levaStore, useControls } from 'leva'
@@ -22,6 +22,7 @@ export type V3 = [number, number, number]
 
 /**
  * Renders `scene` into `#root` on a WebGPURenderer (`?webgl` forces the WebGL backend), as the grass R3F demo does.
+ * `?strict` wraps it in React StrictMode, to check that a component survives its effects running twice.
  * `renderer` settings (e.g. the three.js sandbox's tone mapping) are applied once it is created.
  */
 export function mount(
@@ -30,7 +31,7 @@ export function mount(
   renderer: Partial<Pick<THREE.WebGPURenderer, 'toneMapping' | 'toneMappingExposure'>> = {}
 ) {
   Object.assign(window, { levaStore }) // for the console: levaStore.setValueAtPath('City.facade.facade/night', 1, true)
-  createRoot(document.getElementById('root')!).render(
+  const canvas = (
     <Canvas
       dpr={[1, 1.5]}
       shadows="percentage"
@@ -48,6 +49,9 @@ export function mount(
     >
       {scene}
     </Canvas>
+  )
+  createRoot(document.getElementById('root')!).render(
+    location.search.includes('strict') ? <StrictMode>{canvas}</StrictMode> : canvas
   )
 }
 
