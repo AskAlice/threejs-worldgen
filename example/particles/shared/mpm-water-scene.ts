@@ -202,9 +202,6 @@ export function waterGround(puddles: PuddleField, view: WaterView) {
   const puddleData = new Uint16Array(N * 4)
   const puddleTex = new THREE.DataTexture(puddleData, RES[0], RES[2], THREE.RGBAFormat, THREE.HalfFloatType)
   puddleTex.magFilter = puddleTex.minFilter = THREE.LinearFilter
-  // Nearest wet cell within 4 cells, found in two linear sweeps (exact Euclidean distance, zero per-frame allocs).
-  const nearX = new Int16Array(N),
-    nearZ = new Int16Array(N)
   const uploadPuddles = () => {
     const h = THREE.DataUtils.toHalfFloat
     // R: water level (world metres; the shore is where it meets the terrain, per pixel), carried four cells into dry
@@ -213,68 +210,33 @@ export function waterGround(puddles: PuddleField, view: WaterView) {
     const { depth: dep, ground: gr } = puddles,
       nx = RES[0],
       nz = RES[2]
-    for (let k = 0; k < nz; k++) {
-      const row = k * nx
+    for (let k = 0; k < nz; k++)
       for (let i = 0; i < nx; i++) {
-        const c = row + i
-        if (dep[c] >= 0.0005) {
-          nearX[c] = i
-          nearZ[c] = k
-        } else {
-          nearX[c] = -1000
-          nearZ[c] = -1000
+        const c = k * nx + i
+        let level = gr[c] + dep[c],
+          near = dep[c]
+        if (dep[c] < 0.0005) {
+          // The level of the nearest wet cell (not the highest: a neighbouring puddle may stand higher).
+          let best = Infinity
+          for (let dk = -4; dk <= 4; dk++)
+            for (let di = -4; di <= 4; di++) {
+              const ii = i + di,
+                kk = k + dk,
+                d2 = di * di + dk * dk
+              if (ii < 0 || kk < 0 || ii >= nx || kk >= nz || d2 >= best) continue
+              const n = kk * nx + ii
+              if (dep[n] >= 0.0005) {
+                best = d2
+                level = gr[n] + dep[n]
+                near = dep[n]
+              }
+            }
         }
+        puddleData[c * 4] = h(level)
+        puddleData[c * 4 + 1] = h(Math.max(puddles.wetness[c], stream[c] * view.streamWet))
+        puddleData[c * 4 + 2] = h(soil[c])
+        puddleData[c * 4 + 3] = h(near)
       }
-    }
-    const relax = (c: number, i: number, k: number, nb: number) => {
-      const sx = nearX[nb]
-      if (sx < 0) return
-      const sz = nearZ[nb]
-      const dx = sx - i,
-        dz = sz - k
-      if (dx < -4 || dx > 4 || dz < -4 || dz > 4) return
-      const cx = nearX[c]
-      if (cx < 0 || dx * dx + dz * dz < (cx - i) * (cx - i) + (nearZ[c] - k) * (nearZ[c] - k)) {
-        nearX[c] = sx
-        nearZ[c] = sz
-      }
-    }
-    for (let k = 0; k < nz; k++) {
-      const row = k * nx
-      for (let i = 0; i < nx; i++) {
-        const c = row + i
-        if (dep[c] >= 0.0005) continue
-        if (i > 0) relax(c, i, k, c - 1)
-        if (k > 0) {
-          relax(c, i, k, c - nx)
-          if (i > 0) relax(c, i, k, c - nx - 1)
-          if (i + 1 < nx) relax(c, i, k, c - nx + 1)
-        }
-      }
-    }
-    for (let k = nz - 1; k >= 0; k--) {
-      const row = k * nx
-      for (let i = nx - 1; i >= 0; i--) {
-        const c = row + i
-        if (dep[c] >= 0.0005) continue
-        if (i + 1 < nx) relax(c, i, k, c + 1)
-        if (k + 1 < nz) {
-          relax(c, i, k, c + nx)
-          if (i + 1 < nx) relax(c, i, k, c + nx + 1)
-          if (i > 0) relax(c, i, k, c + nx - 1)
-        }
-      }
-    }
-    for (let c = 0; c < N; c++) {
-      const sx = nearX[c]
-      const src = sx >= 0 ? nearZ[c] * nx + sx : c
-      const level = gr[src] + dep[src],
-        near = dep[src]
-      puddleData[c * 4] = h(level)
-      puddleData[c * 4 + 1] = h(Math.max(puddles.wetness[c], stream[c] * view.streamWet))
-      puddleData[c * 4 + 2] = h(soil[c])
-      puddleData[c * 4 + 3] = h(near)
-    }
     puddleTex.needsUpdate = true
   }
 
@@ -413,7 +375,7 @@ export function waterLoop(
       center: [Math.max(-lim, Math.min(lim, target.x)), Math.max(-lim, Math.min(lim, target.z))]
     })
     if (mpm.supported && mpm.time < pauseAt) splashes += splash.update(step)
-    else puddles.update(step, rate)
+    else if (!mpm.supported) puddles.update(step, rate)
     if (view.puddleSpeed > 1) puddles.update(step * (view.puddleSpeed - 1), rate)
     if (mpm.supported && mpm.time < pauseAt) {
       feed(step)
