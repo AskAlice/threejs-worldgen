@@ -180,14 +180,22 @@ export function levaTarget(spec, defaults, { levaSchema, specSchema, schemaValue
 
 if (import.meta.main) {
   const { readdirSync, readFileSync } = await import('node:fs')
-  const { relative, dirname } = await import('node:path')
+  // Pages and panels are '/'-separated paths under example/ on every platform.
+  const { relative, dirname } = await import('node:path/posix')
   const { pathToFileURL } = await import('node:url')
   const dir = new URL('../example/', import.meta.url)
   const leva = await import(new URL('shared/leva-options.ts', dir).href)
   // Panels live next to their demos: example/<package>/<shared|vanilla|react>/*.panel.ts.
+  const skipDirs = new Set(['dist', 'public', 'node_modules'])
   const walk = (d, keep, prefix = '') =>
     readdirSync(new URL(d, dir), { withFileTypes: true }).flatMap((e) =>
-      e.isDirectory() ? walk(`${d}${e.name}/`, keep, `${prefix}${e.name}/`) : keep(e.name) ? [`${prefix}${e.name}`] : []
+      e.isDirectory()
+        ? skipDirs.has(e.name)
+          ? []
+          : walk(`${d}${e.name}/`, keep, `${prefix}${e.name}/`)
+        : keep(e.name)
+          ? [`${prefix}${e.name}`]
+          : []
     )
   const files = walk('', (f) => f.endsWith('.panel.ts'))
   const pages = walk('', (f) => f.endsWith('.tsx') || f.endsWith('.ts'))
@@ -233,7 +241,8 @@ if (import.meta.main) {
         const label = `${page} (via ${file}) ${name}`
         const problems = []
         // The panel sits in <package>/shared/, its page in <package>/react/: import the relative path.
-        const importPath = relative(dirname(page), file).replace(/\.ts$/, '')
+        const rel = relative(dirname(page), file).replace(/\.ts$/, '')
+        const importPath = rel.startsWith('.') ? rel : `./${rel}`
         if (!src) problems.push(`page ${page} not found`)
         else if (!src.includes(`'${importPath}'`)) problems.push(`page does not import ${importPath}`)
         else if (!src.includes(`useSpec('${name}'`)) problems.push(`page does not call useSpec('${name}', …)`)
