@@ -164,7 +164,7 @@ async function sandbox() {
     controls.update()
     if (view.follow) mpm.center(controls.target.x, controls.target.y, controls.target.z)
     const step = 1 / 60 // fixed step: deterministic, and slow motion rather than instability when frames drop
-    if (view.vent && mpm.count + 200 < mpm.capacity) {
+    if (mpm.supported && view.vent && mpm.count + 200 < mpm.capacity) {
       layerClock += step * view.ventSpeed
       while (layerClock >= DX / 2) {
         emitLayer(lava, world, v, view.ventRadius, view.ventSpeed)
@@ -180,11 +180,12 @@ async function sandbox() {
     lava.setEnvironment(scene.environment)
     lighting.fromScene(scene)
     lava.uniforms.environmentIntensity.value = scene.environmentIntensity
-    renderer.compute([
+    const passes = [
       ...lava.prepare(step),
       ...haze.prepare(renderer, step, camera),
       ...sparks.prepare(renderer, step, camera)
-    ])
+    ]
+    if (passes.length) renderer.compute(passes)
     lava.render(renderer, camera)
     pipeline.render()
     if (!reading && mpm.time > 0.5 && now - lastRead > 1500) {

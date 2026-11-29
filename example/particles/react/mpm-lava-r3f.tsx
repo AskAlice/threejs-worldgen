@@ -54,7 +54,7 @@ function Vent({ mpm, lava, demo }: { mpm: MPMSolverImpl; lava: Ref<MPMLavaImpl>;
     const t = (controls as unknown as { target?: THREE.Vector3 } | null)?.target
     if (demo.follow && t) mpm.center(t.x, t.y, t.z)
     const step = 1 / 60
-    if (lava.current && demo.vent && mpm.count + 200 < mpm.capacity) {
+    if (mpm.supported && lava.current && demo.vent && mpm.count + 200 < mpm.capacity) {
       layerClock.current += step * demo.ventSpeed
       while (layerClock.current >= DX / 2) {
         emitLayer(lava.current, world, v, demo.ventRadius, demo.ventSpeed)

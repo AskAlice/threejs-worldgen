@@ -786,6 +786,10 @@ export class MPMLava {
 
   /** The solver's passes for `dt` and then the thermal step, for one `renderer.compute(...)`. */
   prepare(dt: number): ComputeNode[] {
+    if (!this.solver.supported) {
+      this.object.visible = false
+      return this.solver.prepare(dt)
+    }
     this.closeGate()
     const gate = this.uniforms.gateCount.value > 0 ? [this.gateNode] : []
     this.gated = gate.length > 0 // uniforms are read when the passes run: clear the range on the next emit or prepare
@@ -814,6 +818,10 @@ export class MPMLava {
 
   /** Draws the offscreen surface passes for `camera` (each frame, before rendering the scene that holds `object`). */
   render(renderer: Renderer, camera: Camera): this {
+    if (!this.solver.supported) {
+      this.object.visible = false
+      return this
+    }
     const o = this.options.render,
       u = this.uniforms
     renderer.getDrawingBufferSize(this.size)

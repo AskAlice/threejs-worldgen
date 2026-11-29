@@ -314,18 +314,42 @@ export class PuddleField {
       k = Math.floor(gz),
       fx = gx - i,
       fz = gz - k
-    for (const [di, dk, w] of [
-      [0, 0, (1 - fx) * (1 - fz)],
-      [1, 0, fx * (1 - fz)],
-      [0, 1, (1 - fx) * fz],
-      [1, 1, fx * fz]
-    ] as const) {
-      const ii = i + di,
-        kk = k + dk
-      if (ii < 0 || kk < 0 || ii >= this.nx || kk >= this.nz) continue
-      out.depth += this.depth[kk * this.nx + ii] * w
-      out.wetness += this.wetness[kk * this.nx + ii] * w
+    const nx = this.nx,
+      nz = this.nz
+    const i0 = i >= 0 && i < nx,
+      i1 = i + 1 >= 0 && i + 1 < nx
+    const k0 = k >= 0 && k < nz,
+      k1 = k + 1 >= 0 && k + 1 < nz
+    let depth = 0,
+      wetness = 0
+    if (k0) {
+      const r0 = k * nx
+      if (i0) {
+        const w = (1 - fx) * (1 - fz)
+        depth += this.depth[r0 + i] * w
+        wetness += this.wetness[r0 + i] * w
+      }
+      if (i1) {
+        const w = fx * (1 - fz)
+        depth += this.depth[r0 + i + 1] * w
+        wetness += this.wetness[r0 + i + 1] * w
+      }
     }
+    if (k1) {
+      const r1 = (k + 1) * nx
+      if (i0) {
+        const w = (1 - fx) * fz
+        depth += this.depth[r1 + i] * w
+        wetness += this.wetness[r1 + i] * w
+      }
+      if (i1) {
+        const w = fx * fz
+        depth += this.depth[r1 + i + 1] * w
+        wetness += this.wetness[r1 + i + 1] * w
+      }
+    }
+    out.depth = depth
+    out.wetness = wetness
     return out
   }
 
@@ -560,7 +584,7 @@ export class SplashEmitter {
    */
   prepare(): ComputeNode[] {
     const solver = this.target as MPMSolver
-    if (!solver.buffers?.heights) return []
+    if (!solver.buffers?.heights || !solver.supported) return []
     this.retireOutside.value = this.options.retireOutside ? 1 : 0
     this.soak.value = this.options.soak
     return [(this.retireNode ??= this.buildRetire(solver))]

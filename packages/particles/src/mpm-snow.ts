@@ -719,6 +719,10 @@ export class MPMSnowSurface {
 
   /** The surface's compute passes for this frame (splat, resolve, smooth), to batch in one `renderer.compute([...])`. */
   prepare(): ComputeNode[] {
+    if (!this.solver.supported) {
+      this.object.visible = false
+      return []
+    }
     this.object.position.fromArray(this.solver.options.origin)
     return this.passes
   }

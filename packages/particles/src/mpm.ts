@@ -340,10 +340,14 @@ export class MPMSolver {
     return this
   }
 
+  /** Whether the solver's renderer uses the WebGPU backend (compute passes and MPM simulation need WebGPU). */
+  get supported(): boolean {
+    return Boolean((this.renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend?.isWebGPUBackend)
+  }
+
   /** {@link MPMSolver.step}'s compute passes for `dt`, to batch with other work in one `renderer.compute([...])`. */
   prepare(dt: number): ComputeNode[] {
-    const backend = (this.renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend
-    if (!backend?.isWebGPUBackend) {
+    if (!this.supported) {
       this.object.visible = false
       if (!this.warned) console.warn('threejs-particles: MPM needs the WebGPU backend; particles are hidden.')
       this.warned = true
@@ -402,11 +406,16 @@ export class MPMSolver {
 
   /** Removes every particle. */
   clear(): this {
-    const kill = Fn(() => {
-      this.buffers.velocity.element(instanceIndex).assign(vec4(0))
-    })().compute(this.capacity, [64])
-    this.renderer.compute(kill)
-    kill.dispose()
+    if (this.supported) {
+      const kill = Fn(() => {
+        this.buffers.velocity.element(instanceIndex).assign(vec4(0))
+      })().compute(this.capacity, [64])
+      this.renderer.compute(kill)
+      kill.dispose()
+    } else {
+      ;(this.buffers.velocity.value.array as Float32Array).fill(0)
+      this.buffers.velocity.value.needsUpdate = true
+    }
     this.count = this.head = 0
     return this
   }
