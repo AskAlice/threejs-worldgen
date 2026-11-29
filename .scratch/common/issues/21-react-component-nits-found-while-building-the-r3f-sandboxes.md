@@ -27,3 +27,5 @@
 - **2026-11-29** — Fixed in `packages/city/src/react.tsx` and `packages/props/src/react.tsx`:
   - `usePopulation` now tracks the key it was constructed/last applied with (skipping the redundant initial mount `reset`) and debounces `population.reset(input)` (default `150` ms, configurable via optional 3rd argument `debounce`; `0` for immediate).
   - `<Props>` and `<RoadPath>` now call `props.reset(options)` and `path.set(options)` inside `useEffect(..., [instance, key])` instead of during render, which also ensures options are re-applied when the underlying instance is recreated.
+- **2026-11-29** — Review of PR #93 (ticket 24): `usePopulation`'s `debounce` now defaults to `0`, so existing callers
+  keep the immediate reset; pass `150` for slider-driven settings.
