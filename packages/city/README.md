@@ -65,7 +65,7 @@ const population = usePopulation(world, { totalPopulation: 900_000 })
 
 Props are the options (`reset(props)` on every render, `update()` in `useFrame`). `ref` gives the `CityImpl` /
 `SettlementsImpl` / `PopulationOverlayImpl` instance. `usePopulation` returns a `Population` that follows its options
-by value. `react` and `@react-three/fiber` are optional peer dependencies; the core never imports them.
+by value; a third argument debounces that (`usePopulation(world, input, 150)`) for settings driven by a slider. `react` and `@react-three/fiber` are optional peer dependencies; the core never imports them.
 
 ## How it works
 

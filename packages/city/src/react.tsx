@@ -107,27 +107,27 @@ export function Settlements({ world, frame, camera, ref, ...options }: Settlemen
 /**
  * A {@link Population} on `world` that follows `input` declaratively: created once per world, then
  * `reset(input)` whenever the settings change (compared by value, so inline objects are fine).
- * Changes are debounced by `debounce` ms (default `150`, `0` for immediate) so dragging a slider
- * does not recompute the whole population model on every frame.
+ * Changes apply at once by default. Pass `debounce` ms (e.g. `150`) to wait for the settings to settle, so dragging
+ * a slider does not recompute the whole population model on every frame; until then the population holds the
+ * previous settings, so read it from `population.onChange` rather than from an effect keyed on `input`.
  */
-export function usePopulation(world: World, input: PopulationInput = {}, debounce = 150): Population {
+export function usePopulation(world: World, input: PopulationInput = {}, debounce = 0): Population {
   const population = useMemo(() => new Population(world, input), [world])
   const key = JSON.stringify(input)
+  // The settings the population holds: its constructor's at first, then the last reset's.
   const applied = useRef<{ population: Population; key: string } | null>(null)
-  if (applied.current?.population !== population) applied.current = { population, key }
-  const latest = useRef(input)
-  latest.current = input
 
   useEffect(() => {
-    if (applied.current?.population === population && applied.current.key === key) return
-    const apply = () => {
-      applied.current = { population, key }
-      population.reset(latest.current)
-    }
-    if (debounce <= 0) {
-      apply()
+    if (applied.current?.population !== population) {
+      applied.current = { population, key } // just constructed with this input
       return
     }
+    if (applied.current.key === key) return
+    const apply = () => {
+      applied.current = { population, key }
+      population.reset(input)
+    }
+    if (debounce <= 0) return apply()
     const id = setTimeout(apply, debounce)
     return () => clearTimeout(id)
   }, [population, key, debounce])
