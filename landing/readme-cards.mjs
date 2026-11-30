@@ -195,9 +195,10 @@ export const demoPages = (root) => {
           ? [relative(join(root, 'example'), join(dir, e.name)).split(sep).join('/')]
           : []
     )
-  // The example root's index.html is a redirect stub to the grass demo, not a demo page of its own.
+  // Redirect stubs (root index.html → grass, retired population*.html → city) are not demo pages of their own.
+  const REDIRECT_STUBS = new Set(['index.html', 'population.html', 'population-r3f.html'])
   return walk(join(root, 'example'))
-    .filter((f) => f !== 'index.html')
+    .filter((f) => !REDIRECT_STUBS.has(f))
     .sort()
 }
 
