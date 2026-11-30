@@ -188,20 +188,23 @@ const script = (embed, prefix) => `
     // Live WebGPU demo in the hero viewport. The still image stays when WebGPU is unavailable or motion is reduced.
     const stage = document.getElementById('stage')
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches
-    if ('gpu' in navigator && !reduceMotion && innerWidth > 700) {
-      const frame = document.createElement('iframe')
-      frame.src = ${JSON.stringify(prefix + 'demo/' + embed.src)}
-      frame.title = ${JSON.stringify(embed.title)}
-      frame.tabIndex = -1
-      frame.setAttribute('aria-hidden', 'true')
-      stage.appendChild(frame)
-      addEventListener('message', (e) => {
-        if (e.source === frame.contentWindow && e.data === ${JSON.stringify(embed.ns + ':ready')}) frame.classList.add('ready')
-      })
-      // Pause rendering while the viewport is off-screen.
-      new IntersectionObserver(([e]) => {
-        frame.contentWindow?.postMessage(e.isIntersecting ? ${JSON.stringify(embed.ns + ':play')} : ${JSON.stringify(embed.ns + ':pause')}, '*')
-      }).observe(stage)
+    if (navigator.gpu && !reduceMotion && innerWidth > 700) {
+      navigator.gpu.requestAdapter().then((adapter) => {
+        if (!adapter) return
+        const frame = document.createElement('iframe')
+        frame.src = ${JSON.stringify(prefix + 'demo/' + embed.src)}
+        frame.title = ${JSON.stringify(embed.title)}
+        frame.tabIndex = -1
+        frame.setAttribute('aria-hidden', 'true')
+        stage.appendChild(frame)
+        addEventListener('message', (e) => {
+          if (e.source === frame.contentWindow && e.data === ${JSON.stringify(embed.ns + ':ready')}) frame.classList.add('ready')
+        })
+        // Pause rendering while the viewport is off-screen.
+        new IntersectionObserver(([e]) => {
+          frame.contentWindow?.postMessage(e.isIntersecting ? ${JSON.stringify(embed.ns + ':play')} : ${JSON.stringify(embed.ns + ':pause')}, '*')
+        }).observe(stage)
+      }).catch(() => {})
     }`
         : ''
     }
@@ -559,7 +562,7 @@ function home() {
         <div class="viewport">
           <div class="bar">
             <span class="lights" aria-hidden="true"><span></span><span></span><span></span></span>
-            <span class="live">screenshot · biomes/vanilla/terrain.html</span>
+            <span class="live">live · rendered in your browser</span>
             <a href="demo/biomes/vanilla/terrain.html">open ↗</a>
           </div>
           <div class="stage" id="stage">
@@ -622,7 +625,7 @@ ${footer('threejs-worldgen · Apache-2.0', [
   ['threejs-grass', 'grass/'],
   ['GitHub', GITHUB]
 ])}
-${script(null, '')}`
+${script({ src: 'biomes/vanilla/terrain.html?embed', title: 'Live procedural planet demo', ns: 'threejs-biomes' }, '')}`
 }
 
 // ---------- write ----------

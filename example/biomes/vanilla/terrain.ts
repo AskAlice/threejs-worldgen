@@ -15,7 +15,9 @@ import { patch } from '../../shared/options-gui'
 import { classOf, createPanel } from '../../shared/panel'
 
 // threejs-biomes sandbox: every World and terrain option live, flat world or planet, ant to orbit.
+// `?embed`: chrome-less live hero mode for the landing page (no UI, slow deterministic orbit, play/pause via postMessage).
 const params = new URLSearchParams(location.search)
+const embed = params.has('embed')
 const planet = params.get('surface') !== 'plane'
 
 const renderer = new THREE.WebGPURenderer({
@@ -28,7 +30,7 @@ renderer.toneMappingExposure = 0.9
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 // Size after init, so the first presented frame is already at the final resolution.
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
 renderer.setSize(innerWidth, innerHeight)
 
 const scene = new THREE.Scene()
@@ -237,7 +239,37 @@ let frames = 0,
   lastFps = performance.now()
 let lastMapFocus = [Infinity, Infinity, Infinity]
 
-renderer.setAnimationLoop(() => {
+const helpEl = document.getElementById('help')
+const isWebGPU = Boolean((renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend)
+if (embed) {
+  gui.hide()
+  hud.style.display = 'none'
+  mapCanvas.style.display = 'none'
+  if (helpEl) helpEl.style.display = 'none'
+  controls.dispose()
+}
+
+let embedTime = 0
+let lastTick = performance.now()
+let readySent = false
+let playing = true
+
+const loop = () => {
+  const now = performance.now()
+  const dt = Math.min(0.1, Math.max(0, (now - lastTick) / 1000))
+  lastTick = now
+  if (embed) {
+    embedTime += dt
+    if (planet) {
+      const lon = embedTime * 0.8
+      const lat = Math.sin(embedTime * 0.08) * 18
+      controls.lookAt(world.frameAt(lat, lon).origin, 9000)
+    } else {
+      const r = 1200
+      const a = embedTime * 0.06
+      controls.lookAt([Math.cos(a) * r, 0, Math.sin(a) * r], 2500)
+    }
+  }
   controls.update()
   terrain.setOrigin(controls.origin)
   ocean.setOrigin(controls.origin)
@@ -245,7 +277,7 @@ renderer.setAnimationLoop(() => {
   lakes?.setOrigin(controls.origin)
   // Keep the lake patch around the focus: re-run the drainage when the focus leaves its inner half,
   // or when the world changes. Only while close enough to see a lake (it is a ~0.5 s solve).
-  if (controls.distance < LAKE_REGION * 1.5 && !lakePatch.pending) {
+  if (!embed && controls.distance < LAKE_REGION * 1.5 && !lakePatch.pending) {
     const [fx, fy, fz] = controls.focus
     if (
       lakePatch.version !== world.version ||
@@ -266,9 +298,16 @@ renderer.setAnimationLoop(() => {
   prepass.update(renderer, scene)
   renderer.render(scene, camera)
 
+  if (embed) {
+    if (!readySent && terrain.stats.visible > 0) {
+      readySent = true
+      parent.postMessage('threejs-biomes:ready', '*')
+    }
+    return
+  }
+
   // HUD.
   frames++
-  const now = performance.now()
   if (now - lastFps > 500) {
     fps = (frames * 1000) / (now - lastFps)
     frames = 0
@@ -307,4 +346,34 @@ rivers ${rivers.stats.meshes}/${rivers.stats.tiles} tiles · ${lakes ? `${lakes.
       mapCtx.drawImage(bmp, 0, 0, 256, 256)
     })
   }
-})
+}
+
+const syncRunning = () => {
+  if (embed && !isWebGPU) {
+    renderer.setAnimationLoop(null)
+    return
+  }
+  if (playing && (!embed || !document.hidden)) {
+    lastTick = performance.now()
+    renderer.setAnimationLoop(loop)
+  } else {
+    renderer.setAnimationLoop(null)
+  }
+}
+
+syncRunning()
+
+// The landing page pauses the embedded demo while it is scrolled out of view or the tab is hidden.
+if (embed) {
+  addEventListener('message', (e) => {
+    if (e.data === 'threejs-biomes:pause') {
+      playing = false
+      syncRunning()
+    }
+    if (e.data === 'threejs-biomes:play') {
+      playing = true
+      syncRunning()
+    }
+  })
+  document.addEventListener('visibilitychange', syncRunning)
+}
