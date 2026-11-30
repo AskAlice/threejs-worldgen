@@ -4,7 +4,7 @@
  *
  * @module threejs-trees/react
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useFrame, useThree, type ThreeElements } from '@react-three/fiber'
 import type { DirectionalLight, Renderer } from 'three/webgpu'
 import { disposeLayers, type ScatterLayer } from 'threejs-scatter'
@@ -58,29 +58,36 @@ export function Tree({
   receiveShadow = true,
   weather,
   ...group
-}: TreeProps): React.JSX.Element {
+}: TreeProps): React.JSX.Element | null {
   const key = JSON.stringify([species, params, seed, detail])
-  const built = useMemo(() => {
-    const p = { ...presets[species], ...params }
-    const o = { weather }
+  const latest = useRef({ species, params, seed, detail, weather })
+  latest.current = { species, params, seed, detail, weather }
+  const [built, setBuilt] = useState<{
+    parts: { geometry: ReturnType<typeof generateTree>['trunk']; material: ReturnType<typeof createBarkMaterial> }[]
+    materials: ReturnType<typeof createBarkMaterial>[]
+  } | null>(null)
+  useEffect(() => {
+    const { species: sp, params: pa, seed: sd, detail: dt, weather: w } = latest.current
+    const p = { ...presets[sp], ...pa }
+    const o = { weather: w }
     // One single-material mesh per part (bark / leaves / fruit). Not one mesh with a material array: three.js shadow
     // passes key render objects by object, so the parts would share one and rebuild its GPU bindings every frame.
-    const tree = generateTree(p, seed, { detail })
+    const tree = generateTree(p, sd, { detail: dt })
     const materials = [createBarkMaterial(p, o), createLeafMaterial(p, o), createFruitMaterial(p, o)]
-    return {
+    const made = {
       parts: [tree.trunk, tree.leaves, tree.fruit].flatMap((geometry, i) =>
         geometry ? [{ geometry, material: materials[i] }] : []
       ),
       materials
     }
+    setBuilt(made)
+    return () => {
+      for (const part of made.parts) part.geometry.dispose()
+      for (const m of made.materials) m.dispose()
+      setBuilt(null)
+    }
   }, [key])
-  useEffect(
-    () => () => {
-      for (const part of built.parts) part.geometry.dispose()
-      for (const m of built.materials) m.dispose()
-    },
-    [built]
-  )
+  if (!built) return null
   return (
     <group {...group}>
       {built.parts.map((part, i) => (

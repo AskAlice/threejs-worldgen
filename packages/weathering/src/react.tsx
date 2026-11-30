@@ -111,18 +111,27 @@ export function Weather({
   ref,
   children,
   ...options
-}: WeatherProps): React.JSX.Element {
+}: WeatherProps): React.JSX.Element | null {
   const { camera } = useThree()
   const weather = useMemo(() => new WeatherImpl(options, world), [world])
   useEffect(() => void weather.reset(options))
   const clock = useRef<WeatherClock>({ time: time ?? startTime }).current
 
   const ownField = !!field && !(field instanceof StateField)
-  const stateField = useMemo(
-    () => (field instanceof StateField ? field : field ? new StateField(field) : null),
-    [field instanceof StateField ? field : ownField]
-  )
-  useEffect(() => (ownField && stateField ? () => stateField.dispose() : undefined), [stateField, ownField])
+  const [ownedField, setOwnedField] = useState<StateField | null>(null)
+  const fieldInput = useRef(field)
+  fieldInput.current = field
+  useEffect(() => {
+    if (!ownField) return
+    const input = fieldInput.current
+    const f = new StateField(input && !(input instanceof StateField) ? input : undefined)
+    setOwnedField(f)
+    return () => {
+      f.dispose()
+      setOwnedField(null)
+    }
+  }, [ownField])
+  const stateField = field instanceof StateField ? field : ownedField
   useEffect(() => {
     if (stateField && field && !(field instanceof StateField)) stateField.set(field)
   })
@@ -144,6 +153,7 @@ export function Weather({
 
   useImperativeHandle(ref, () => weather, [weather])
   const value = useMemo(() => ({ weather, clock, field: stateField, origin }), [weather, clock, stateField, origin])
+  if (ownField && !ownedField) return null
   return <WeatherContext.Provider value={value}>{children}</WeatherContext.Provider>
 }
 
@@ -182,26 +192,32 @@ export interface PrecipitationProps extends PrecipitationInput {
 }
 
 /** Rain, sleet and snow around the camera, driven by the nearest `<Weather>`. */
-export function Precipitation({ ground, ref, ...options }: PrecipitationProps): React.JSX.Element {
+export function Precipitation({ ground, ref, ...options }: PrecipitationProps): React.JSX.Element | null {
   const { weather, clock, origin } = useWeather()
   const { camera } = useThree()
   const groundRef = useRef(ground)
   groundRef.current = ground
-  const impl = useMemo(
-    () =>
-      new PrecipitationImpl({
-        weather,
-        camera,
-        ground: ground === undefined ? undefined : (x, z) => groundRef.current?.(x, z) ?? 0,
-        ...options
-      }),
-    [weather, camera, ground === undefined]
-  )
-  useEffect(() => () => impl.dispose(), [impl])
-  useEffect(() => void impl.reset(options))
-  useFrame(() => impl.setOrigin(origin).update(clock.time))
-  useImperativeHandle(ref, () => impl, [impl])
-  return <primitive object={impl.object} />
+  const latest = useRef(options)
+  latest.current = options
+  const [impl, setImpl] = useState<PrecipitationImpl | null>(null)
+  const hasGround = ground !== undefined
+  useEffect(() => {
+    const p = new PrecipitationImpl({
+      weather,
+      camera,
+      ground: hasGround ? (x, z) => groundRef.current?.(x, z) ?? 0 : undefined,
+      ...latest.current
+    })
+    setImpl(p)
+    return () => {
+      p.dispose()
+      setImpl(null)
+    }
+  }, [weather, camera, hasGround])
+  useEffect(() => void impl?.reset(options))
+  useFrame(() => impl?.setOrigin(origin).update(clock.time))
+  useImperativeHandle(ref, () => impl!, [impl])
+  return impl ? <primitive object={impl.object} /> : null
 }
 
 /** Props of `<Lightning>`: every {@link LightningInput} setting plus the ones below. */
@@ -215,18 +231,27 @@ export interface LightningProps extends LightningInput {
 }
 
 /** Lightning bolts and flashes from the nearest `<Weather>`'s thunderstorms. */
-export function Lightning({ onStrike, ground, ref, ...options }: LightningProps): React.JSX.Element {
+export function Lightning({ onStrike, ground, ref, ...options }: LightningProps): React.JSX.Element | null {
   const { weather, clock, origin } = useWeather()
   const { camera } = useThree()
-  const impl = useMemo(() => new LightningImpl({ weather, camera, ground, ...options }), [weather, camera, ground])
-  useEffect(() => () => impl.dispose(), [impl])
-  useEffect(() => void impl.reset(options))
+  const latest = useRef(options)
+  latest.current = options
+  const [impl, setImpl] = useState<LightningImpl | null>(null)
+  useEffect(() => {
+    const l = new LightningImpl({ weather, camera, ground, ...latest.current })
+    setImpl(l)
+    return () => {
+      l.dispose()
+      setImpl(null)
+    }
+  }, [weather, camera, ground])
+  useEffect(() => void impl?.reset(options))
   const strike = useRef(onStrike)
   strike.current = onStrike
-  useEffect(() => impl.onStrike((s) => strike.current?.(s)), [impl])
-  useFrame(() => impl.setOrigin(origin).update(clock.time))
-  useImperativeHandle(ref, () => impl, [impl])
-  return <primitive object={impl.object} />
+  useEffect(() => impl?.onStrike((s) => strike.current?.(s)), [impl])
+  useFrame(() => impl?.setOrigin(origin).update(clock.time))
+  useImperativeHandle(ref, () => impl!, [impl])
+  return impl ? <primitive object={impl.object} /> : null
 }
 
 /** Props of `<Wildfire>`: every {@link WildfireInput} setting plus the ones below. */
@@ -244,24 +269,35 @@ export interface WildfireProps extends WildfireInput {
  * the weather's state field; flames, smoke and embers are GPU particles (WebGPU). Props are the full truth (`reset` on every render); scheduled ignitions
  * added with `ignite()` are kept unless you pass `ignitions`.
  */
-export function Wildfire({ world, landscape, ref, ...options }: WildfireProps): React.JSX.Element {
+export function Wildfire({ world, landscape, ref, ...options }: WildfireProps): React.JSX.Element | null {
   const { weather, clock, field, origin } = useWeather()
   const { gl, camera } = useThree()
-  const impl = useMemo(
-    () =>
-      new WildfireImpl({ world: world === undefined ? weather.world : world, weather, landscape, field, ...options }),
-    [weather, world, landscape, field]
-  )
-  useEffect(() => () => impl.dispose(), [impl])
-  useEffect(() => void impl.reset(options))
+  const latest = useRef(options)
+  latest.current = options
+  const [impl, setImpl] = useState<WildfireImpl | null>(null)
+  useEffect(() => {
+    const w = new WildfireImpl({
+      world: world === undefined ? weather.world : world,
+      weather,
+      landscape,
+      field,
+      ...latest.current
+    })
+    setImpl(w)
+    return () => {
+      w.dispose()
+      setImpl(null)
+    }
+  }, [weather, world, landscape, field])
+  useEffect(() => void impl?.reset(options))
   useFrame((_, delta) =>
     impl
-      .setOrigin(origin)
+      ?.setOrigin(origin)
       .attach(gl as unknown as Renderer, camera)
       .update(clock.time, 8, delta)
   )
-  useImperativeHandle(ref, () => impl, [impl])
-  return <primitive object={impl.object} />
+  useImperativeHandle(ref, () => impl!, [impl])
+  return impl ? <primitive object={impl.object} /> : null
 }
 
 const ZERO: readonly number[] = [0, 0, 0]
