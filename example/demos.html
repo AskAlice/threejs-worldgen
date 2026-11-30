@@ -32,7 +32,8 @@
     </main>
     <script type="module">
       // One entry per demo: the three.js page (the card and its thumbnail), the React Three Fiber page when one exists,
-      // a description and a thumbnail under site/media/. Thumbnails fall back to a plain tile under the dev server.
+      // a description and a thumbnail under site/media/ (served at /media/ by the dev server too). A thumbnail that fails
+      // to load falls back to a plain tile.
       const demos = [
         { name: 'threejs-grass', page: 'grass/vanilla/index.html', react: 'grass/react/r3f.html', thumb: 'hero.jpg',
           text: 'Infinite WebGPU grass: presets, LODs, wind, painter (three.js + lil-gui)' },
