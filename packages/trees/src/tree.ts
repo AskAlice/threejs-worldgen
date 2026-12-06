@@ -141,7 +141,8 @@ export function generateTreeLevels(
     if (fruitGeometry) bounds.union(fruitGeometry.boundingBox!)
     const built: TreeGeometry = { trunk: trunkGeometry, leaves: leafGeometry, fruit: fruitGeometry, bounds }
     let factor = 1
-    if (options.height !== undefined && options.height > 0 && bounds.max.y > 1e-4) factor *= options.height / bounds.max.y
+    if (options.height !== undefined && options.height > 0 && bounds.max.y > 1e-4)
+      factor *= options.height / bounds.max.y
     if (options.scale !== undefined && options.scale > 0) factor *= options.scale
     return factor === 1 ? built : scaleTreeGeometry(built, factor)
   })

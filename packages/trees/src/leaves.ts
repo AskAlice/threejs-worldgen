@@ -124,7 +124,11 @@ export function addLeafCards(
           Math.min(-0.25, along[1] * 0.85 - 0.25) + r3[1] * 0.2,
           along[2] * 0.75 + Math.sin(fanAngle) * 0.32 + r3[2] * 0.2
         ])
-        const r = normalize([outward[0] * 0.5 + rand() * 2 - 1, rand() * 2 - 1 + 0.35, outward[2] * 0.5 + rand() * 2 - 1])
+        const r = normalize([
+          outward[0] * 0.5 + rand() * 2 - 1,
+          rand() * 2 - 1 + 0.35,
+          outward[2] * 0.5 + rand() * 2 - 1
+        ])
         normal = normalize(sub(r, scale(axis, dot(r, axis))))
       } else {
         // Broadleaf twig bouquet: fanned tightly in 3D around the twig tip with outward/upward bias.

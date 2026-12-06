@@ -11,12 +11,7 @@ import {
   SRGBColorSpace,
   Vector2
 } from 'three/webgpu'
-import {
-  drawBarkPBRTextures,
-  resolveBarkStyle,
-  type BarkImage,
-  type BarkPBRTextures
-} from './bark-texture.ts'
+import { drawBarkPBRTextures, resolveBarkStyle, type BarkImage, type BarkPBRTextures } from './bark-texture.ts'
 import { drawLeafPBRTextures, type LeafImage, type LeafPBRTextures } from './leaf-texture.ts'
 import { DEFAULT_TREE_PARAMS, type LeafShape, type TreeParams } from './species.ts'
 import { linearColor } from './tube-mesh.ts'

@@ -207,7 +207,12 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
   // Front mudguards anchored by support stays to the steering knuckles.
   for (const s of [-1, 1]) {
     mudguard(m, (s * S.track) / 2, zf, rF, rF + 0.1, S.frontWidth + 0.08, 0.35, 1.9, BODY)
-    m.beam([s * (S.track / 2 - 0.28), rF + 0.04, zf], [s * (S.track / 2 - 0.08), rF + rF * 0.85, zf + 0.05], 0.045, DARK)
+    m.beam(
+      [s * (S.track / 2 - 0.28), rF + 0.04, zf],
+      [s * (S.track / 2 - 0.08), rF + rF * 0.85, zf + 0.05],
+      0.045,
+      DARK
+    )
   }
   // Rear mudguards: big smooth arcs over the rear wheels, joined to the cab platform + inner liners.
   for (const s of [-1, 1]) {
@@ -239,7 +244,11 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
     m.box([0, deck + 0.21, c0], [1.4, 0.42, 0.04], DARK)
     // Clear glazing panels (`FINISH.glass`) all around the cab so the operator station is clearly visible.
     for (const x of [-0.705, 0.705])
-      m.box([x, (deck + 0.08 + roof - 0.08) / 2, (c0 + c1) / 2], [0.012, roof - deck - 0.18, c1 - c0 - 0.08], CLEAR_GLASS)
+      m.box(
+        [x, (deck + 0.08 + roof - 0.08) / 2, (c0 + c1) / 2],
+        [0.012, roof - deck - 0.18, c1 - c0 - 0.08],
+        CLEAR_GLASS
+      )
     m.box([0, (deck + 0.26 + roof - 0.08) / 2, c1], [1.36, roof - deck - 0.36, 0.012], CLEAR_GLASS)
     m.box([0, (deck + 0.44 + roof - 0.08) / 2, c0], [1.36, roof - deck - 0.54, 0.012], CLEAR_GLASS)
     // Front windscreen wiper on the cab glass.
@@ -430,8 +439,7 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
     const lx = side * 0.82
     m.beam([lx, 0.56, zr + 0.88], [lx - 0.1, deck, zr + 0.88], 0.032, DARK)
     m.beam([lx, 0.56, zr + 1.14], [lx - 0.1, deck, zr + 1.14], 0.032, DARK)
-    for (let i = 0; i < 3; i++)
-      m.box([lx - i * 0.03, 0.62 + i * 0.28, zr + 1.01], [0.22, 0.035, 0.28], TRIM)
+    for (let i = 0; i < 3; i++) m.box([lx - i * 0.03, 0.62 + i * 0.28, zr + 1.01], [0.22, 0.035, 0.28], TRIM)
     if (!rops) m.beam([side * 0.74, deck + 0.2, zr + 1.18], [side * 0.74, deck + 0.95, zr + 1.18], 0.026, DARK)
   }
   // Detailed rear 3-point hydraulic linkage: rockshaft arms, vertical lift rods, lower draft links, top link, PTO & drawbar.
@@ -683,8 +691,7 @@ function farmTrailer(p: VehicleParams, rand: Rand): VehicleModel {
     // Classic flatbed hay wagon: front & rear tubular bale-retaining ladders, side rub rails, stacked round bales.
     for (const s of [-1, 1]) m.box([s * (W / 2 + 0.02), 1.32, 0], [0.04, 0.08, L + 0.04], tub)
     for (const end of [-L / 2 + 0.04, L / 2 - 0.04]) {
-      for (const x of [-W / 2 + 0.12, -0.42, 0.42, W / 2 - 0.12])
-        m.beam([x, 1.3, end], [x, 2.55, end], 0.055, tub)
+      for (const x of [-W / 2 + 0.12, -0.42, 0.42, W / 2 - 0.12]) m.beam([x, 1.3, end], [x, 2.55, end], 0.055, tub)
       for (const y of [1.65, 2.05, 2.45]) m.beam([-W / 2 + 0.1, y, end], [W / 2 - 0.1, y, end], 0.048, tub)
     }
     // Five large round hay bales (3 bottom + 2 top saddle) with natural straw tones and dark sisal twine bands.

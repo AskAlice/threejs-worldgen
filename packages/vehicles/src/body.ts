@@ -337,7 +337,14 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
         }
         // Center console.
         const frontU = Math.max(u0 + 0.08, span[1] - (span[1] - span[0]) * 0.28)
-        m.rounded([0, dashY + 0.01, (dashZ + zOf(frontU)) / 2], [0.22, 0.14, Math.abs(dashZ - zOf(frontU)) + 0.2], INTERIOR, 4, 10, 4)
+        m.rounded(
+          [0, dashY + 0.01, (dashZ + zOf(frontU)) / 2],
+          [0.22, 0.14, Math.abs(dashZ - zOf(frontU)) + 0.2],
+          INTERIOR,
+          4,
+          10,
+          4
+        )
         // Front bucket seats (cushion + reclined backrest + headrest).
         const seatU = Math.min(dashU - 0.09, frontU)
         const seatZ = zOf(seatU)
@@ -517,15 +524,7 @@ export function mirrors(m: MeshBuilder, b: Body, z: number, y: number, s: Paint,
  * Recessed multi-part headlight pair on the front face: dark bezel housing, bright chrome reflector
  * dish, dark inner projector ring, and clear glass lens (`FINISH.glass`, non-glowing in daytime).
  */
-export function headlampPair(
-  m: MeshBuilder,
-  b: Body,
-  x: number,
-  y: number,
-  size: Vec3,
-  sink = 0.68,
-  e = 4.5
-): void {
+export function headlampPair(m: MeshBuilder, b: Body, x: number, y: number, size: Vec3, sink = 0.68, e = 4.5): void {
   for (const side of [-1, 1]) {
     let yy = y
     let at = b.end(side * x, yy, 1)

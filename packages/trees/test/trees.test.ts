@@ -410,7 +410,10 @@ test('species bark PBR textures: seamless tiling, birch lenticels, normal relief
       assert.ok(darkPixels > size * size * 0.02, 'birch has dark horizontal lenticels')
     }
   }
-  assert.deepEqual(drawBarkPBRTextures(species.birch, 64).albedo.data, drawBarkPBRTextures(species.birch, 64).albedo.data)
+  assert.deepEqual(
+    drawBarkPBRTextures(species.birch, 64).albedo.data,
+    drawBarkPBRTextures(species.birch, 64).albedo.data
+  )
 })
 
 test('fuller birch & apple crowns, clear apple lower trunk, smooth trunk flares', () => {
@@ -565,7 +568,10 @@ test('irregular lobed crowns: seed-perturbed asymmetry, measurable sky gaps, and
   }
 
   // Backward compatibility: disabling irregularity/scaffolds still works deterministically.
-  const smooth = generateTree({ ...species.maple, crownIrregularity: 0, crownLobes: 0, crownGaps: 0, scaffoldBranches: 0 }, 3)
+  const smooth = generateTree(
+    { ...species.maple, crownIrregularity: 0, crownLobes: 0, crownGaps: 0, scaffoldBranches: 0 },
+    3
+  )
   assert.ok(smooth.leaves && positions(smooth.leaves).length > 0)
 })
 
@@ -573,7 +579,10 @@ test('streetTrees clear trunk heights (2.5-3 m) and species-distinct silhouettes
   const seeds = { maple: 11, oak: 4, beech: 9, birch: 2, apple: 5, cypress: 3 } as const
   const aspect: Record<string, number> = {}
 
-  for (const [name, params] of Object.entries(streetTrees) as [keyof typeof streetTrees, (typeof streetTrees)['oak']][]) {
+  for (const [name, params] of Object.entries(streetTrees) as [
+    keyof typeof streetTrees,
+    (typeof streetTrees)['oak']
+  ][]) {
     assert.ok(
       params.trunkHeight >= 2.5 && params.trunkHeight <= 3.1,
       `streetTrees.${name} trunkHeight ${params.trunkHeight} in 2.5..3.1 m`

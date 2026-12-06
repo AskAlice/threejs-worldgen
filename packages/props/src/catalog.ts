@@ -625,7 +625,7 @@ function addSignText(
     const strokes = GLYPHS[ch]
     if (strokes) {
       for (const [x0, y0, x1, y1] of strokes) {
-        const lx = cursor + ((x0 + x1) * 0.5) * w
+        const lx = cursor + (x0 + x1) * 0.5 * w
         const ly = ((y0 + y1) * 0.5 - 0.5) * charH
         const sw = Math.max(0.004, (x1 - x0) * w)
         const sh = Math.max(0.004, (y1 - y0) * charH)
@@ -719,30 +719,12 @@ function buildStreetNameSign(k: Kit, r: () => number, cross: boolean) {
       // Left & right end border bars.
       for (const sx of [-1, 1]) {
         const ex = sx * (len * 0.5 - 0.022)
-        k.centred(
-          'box',
-          'paint',
-          SIGN_WHITE,
-          [ex * c + bz * s, y, -ex * s + bz * c],
-          [0.012, bh * 0.86, 0.002],
-          0,
-          yaw
-        )
+        k.centred('box', 'paint', SIGN_WHITE, [ex * c + bz * s, y, -ex * s + bz * c], [0.012, bh * 0.86, 0.002], 0, yaw)
       }
       // Raised white lettering on both sides of the blade.
       const faceYaw = side > 0 ? yaw : yaw + Math.PI
       const zOff = side * 0.0135
-      addSignText(
-        k,
-        label,
-        [zOff * s, y, zOff * c],
-        0.105,
-        0.066,
-        0.018,
-        0.0025,
-        SIGN_WHITE,
-        faceYaw
-      )
+      addSignText(k, label, [zOff * s, y, zOff * c], 0.105, 0.066, 0.018, 0.0025, SIGN_WHITE, faceYaw)
     }
   }
 
@@ -764,7 +746,8 @@ function buildCurbsideBin(k: Kit, r: () => number, palette: readonly string[], l
   // Upper reinforcement lip collar around the top rim.
   k.add('bevel-box', 'plastic', shade(body, 0.88), [0, 0.93, 0.02], [0.62, 0.055, 0.7])
   // Vertical molded stiffening ribs along front and sides.
-  for (const x of [-0.18, 0, 0.18]) k.add('bevel-box', 'plastic', shade(body, 0.94), [x, 0.16, 0.345], [0.038, 0.72, 0.025])
+  for (const x of [-0.18, 0, 0.18])
+    k.add('bevel-box', 'plastic', shade(body, 0.94), [x, 0.16, 0.345], [0.038, 0.72, 0.025])
   for (const sx of [-1, 1])
     for (const z of [-0.12, 0.14])
       k.add('bevel-box', 'plastic', shade(body, 0.94), [sx * 0.295, 0.18, z], [0.022, 0.68, 0.045])
@@ -1427,7 +1410,15 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     k.add('cylinder', 'paint', shade(c, 0.92), [0, 0.24, 0], [0.262, 0.032, 0.262])
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + Math.PI / 6
-      k.add('bevel-box', 'paint', shade(c, 0.94), [Math.cos(a) * 0.118, 0.1, Math.sin(a) * 0.118], [0.022, 0.14, 0.024], 0, -a)
+      k.add(
+        'bevel-box',
+        'paint',
+        shade(c, 0.94),
+        [Math.cos(a) * 0.118, 0.1, Math.sin(a) * 0.118],
+        [0.022, 0.14, 0.024],
+        0,
+        -a
+      )
     }
 
     // Bolted bonnet flange + 8 hex bonnet bolts.
@@ -1446,7 +1437,16 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     for (const sx of [-1, 1]) {
       k.lying('paint', shade(c, 0.95), [sx * 0.145, 0.41, 0], 0.08, 0.095)
       k.lying('paint', shade(capCol, 0.9), [sx * 0.185, 0.41, 0], 0.042, 0.115, 'cylinder8')
-      k.centred('cylinder5', 'steel', darkMetal, [sx * 0.214, 0.41, 0], [0.042, 0.032, 0.042], 0, 0, -sx * (Math.PI / 2))
+      k.centred(
+        'cylinder5',
+        'steel',
+        darkMetal,
+        [sx * 0.214, 0.41, 0],
+        [0.042, 0.032, 0.042],
+        0,
+        0,
+        -sx * (Math.PI / 2)
+      )
       // Hanging steel retaining chain (4 sagged segments from under bonnet lug to nozzle cap swivel ring).
       const chainPts: V3[] = [
         [sx * 0.132, 0.525, 0.035],
@@ -1546,7 +1546,16 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       k.centred('bevel-box', 'steel', '#464b50', [-0.18, armBaseY, 0], [0.06, 0.34, 0.28])
       for (const dy of [-0.11, 0.11])
         for (const dz of [-0.09, 0.09])
-          k.centred('cylinder6', 'steel', '#9ba1a7', [-0.215, armBaseY + dy, dz], [0.028, 0.022, 0.028], 0, 0, Math.PI / 2)
+          k.centred(
+            'cylinder6',
+            'steel',
+            '#9ba1a7',
+            [-0.215, armBaseY + dy, dz],
+            [0.028, 0.022, 0.028],
+            0,
+            0,
+            Math.PI / 2
+          )
       k.beam('taper', 'steel', pole, [-0.18, armBaseY, 0], [-reach, armTipY, 0], 0.21)
       k.centred('dome', 'steel', '#464b50', [-reach - 0.02, armTipY, 0], [0.145, 0.05, 0.145], 0, 0, Math.PI / 2)
 
@@ -1660,10 +1669,8 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       k.add('bevel-box', 'steel', frameCol, [x, 0.045, -0.38], [0.055, 0.41, 0.34])
       k.beam('box', 'steel', frameCol, [x, 0.45, -0.54], [x, 0.78, -0.58], 0.035)
     }
-    for (const z of [-0.48, -0.38, -0.28])
-      k.centred('bevel-box', 'wood', slatWood, [0, 0.47, z], [2.15, 0.035, 0.082])
-    for (const y of [0.62, 0.74])
-      k.centred('bevel-box', 'wood', slatWood, [0, y, -0.56], [2.15, 0.082, 0.028], -0.12)
+    for (const z of [-0.48, -0.38, -0.28]) k.centred('bevel-box', 'wood', slatWood, [0, 0.47, z], [2.15, 0.035, 0.082])
+    for (const y of [0.62, 0.74]) k.centred('bevel-box', 'wood', slatWood, [0, y, -0.56], [2.15, 0.082, 0.028], -0.12)
   },
 
   'hay-bale'(k, r, v) {
@@ -1674,7 +1681,15 @@ const BUILDERS: Record<PropKind, BuildFn> = {
         d = jit(r, 0.5, 0.06)
       k.add('bevel-box', 'hay', hay, [0, 0, 0], [w, h, d])
       if (r() < 0.4)
-        k.add('bevel-box', 'hay', shade(hay, 0.96), [jit(r, 0.05, 1), h, jit(r, 0.03, 1)], [w, h, d], 0, (r() - 0.5) * 0.4)
+        k.add(
+          'bevel-box',
+          'hay',
+          shade(hay, 0.96),
+          [jit(r, 0.05, 1), h, jit(r, 0.03, 1)],
+          [w, h, d],
+          0,
+          (r() - 0.5) * 0.4
+        )
       return
     }
     const d = jit(r, 1.5, 0.08),
@@ -1708,7 +1723,8 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       [0.015, 0.36, 0.015]
     )
     if (!adobe)
-      for (const s of [-1, 1]) k.centred('bevel-box', 'wood', wood, [0, 2.12, s * 0.32], [d + 0.4, 0.04, 0.82], s * 0.68)
+      for (const s of [-1, 1])
+        k.centred('bevel-box', 'wood', wood, [0, 2.12, s * 0.32], [d + 0.4, 0.04, 0.82], s * 0.68)
   },
 
   // ---- Ticket 02: New street-clutter prop kinds (R65) ---------------------------------------------------------------
@@ -1731,7 +1747,13 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       k.add('bevel-box', 'steel', shade(iron, 1.04), [0, 0.022, 0], [s - 0.1, 0.018, 0.04])
       for (const sx of [-1, 1])
         for (const sz of [-1, 1])
-          k.add('cylinder6', 'steel', '#5b6066', [sx * (s / 2 - 0.03), 0.034, sz * (s / 2 - 0.03)], [0.022, 0.008, 0.022])
+          k.add(
+            'cylinder6',
+            'steel',
+            '#5b6066',
+            [sx * (s / 2 - 0.03), 0.034, sz * (s / 2 - 0.03)],
+            [0.022, 0.008, 0.022]
+          )
       return
     }
     // Curb-throat combined gutter grate inlet (local +z faces roadway, -z backs into the sidewalk curb).
@@ -1753,7 +1775,8 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     // Raised concrete curb-throat hood behind the grate (-z side, 0.16 m curb height) with recessed open intake slot.
     k.add('bevel-box', 'concrete', conc, [0, 0, -0.34], [w + 0.24, 0.165, 0.24])
     // Side cheek walls flanking the dark curb throat opening + cast-iron lintel hood lip.
-    for (const sx of [-1, 1]) k.add('bevel-box', 'concrete', shade(conc, 0.94), [sx * (w * 0.48), 0.02, -0.24], [0.14, 0.145, 0.12])
+    for (const sx of [-1, 1])
+      k.add('bevel-box', 'concrete', shade(conc, 0.94), [sx * (w * 0.48), 0.02, -0.24], [0.14, 0.145, 0.12])
     k.add('bevel-box', 'steel', iron, [0, 0.132, -0.22], [w + 0.04, 0.035, 0.12])
     k.add('box', 'paint', '#0f1113', [0, 0.02, -0.23], [w - 0.14, 0.115, 0.06])
     // Curbside cast-iron inspection cover plate atop the curb hood.
@@ -1779,7 +1802,13 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       }
       for (const sx of [-1, 1])
         for (const sz of [-1, 1])
-          k.add('cylinder6', 'steel', '#696e74', [sx * (w / 2 - 0.035), 0.036, sz * (d / 2 - 0.035)], [0.022, 0.008, 0.022])
+          k.add(
+            'cylinder6',
+            'steel',
+            '#696e74',
+            [sx * (w / 2 - 0.035), 0.036, sz * (d / 2 - 0.035)],
+            [0.022, 0.008, 0.022]
+          )
       return
     }
     // Classic round cast-iron municipal sewer/storm manhole cover with concentric rings, radial lugs, and pick holes.
@@ -1797,7 +1826,15 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     // 8 radial cast tread ribs.
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2
-      k.centred('box', 'steel', shade(iron, 1.1), [Math.cos(a) * D * 0.34, 0.031, Math.sin(a) * D * 0.34], [D * 0.16, 0.006, 0.022], 0, -a)
+      k.centred(
+        'box',
+        'steel',
+        shade(iron, 1.1),
+        [Math.cos(a) * D * 0.34, 0.031, Math.sin(a) * D * 0.34],
+        [D * 0.16, 0.006, 0.022],
+        0,
+        -a
+      )
     }
     // 2 recessed dark keyhole pick slots at opposite rim edges.
     for (const sx of [-1, 1]) k.add('box', 'paint', '#121416', [sx * D * 0.36, 0.027, 0], [0.045, 0.007, 0.022])
@@ -1845,11 +1882,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
           const cw = jit(r, natural ? 0.64 : 0.56, 0.16)
           const ch = jit(r, natural ? 0.54 : 0.46, 0.15)
           const cd = jit(r, natural ? 0.56 : 0.46, 0.14)
-          const col = shade(
-            pick(r, FOLIAGE_GREENS),
-            0.84 + (iy / rows) * 0.22 + r() * 0.12,
-            (r() - 0.5) * 0.025
-          )
+          const col = shade(pick(r, FOLIAGE_GREENS), 0.84 + (iy / rows) * 0.22 + r() * 0.12, (r() - 0.5) * 0.025)
           k.add(
             'foliage',
             'foliage',
@@ -1868,7 +1901,11 @@ const BUILDERS: Record<PropKind, BuildFn> = {
         'foliage',
         'foliage',
         topCol,
-        [fx + (r() - 0.5) * 0.08, h - (natural ? 0.34 : 0.28) + (r() - 0.5) * (natural ? 0.09 : 0.025), (r() - 0.5) * 0.1],
+        [
+          fx + (r() - 0.5) * 0.08,
+          h - (natural ? 0.34 : 0.28) + (r() - 0.5) * (natural ? 0.09 : 0.025),
+          (r() - 0.5) * 0.1
+        ],
         [jit(r, natural ? 0.66 : 0.58, 0.14), jit(r, natural ? 0.44 : 0.34, 0.14), jit(r, d * 0.9, 0.1)],
         (r() - 0.5) * 0.25,
         r() * Math.PI * 2,
@@ -1913,11 +1950,19 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       // Corner galvanized landscape spikes.
       for (const sx of [-1, 1])
         for (const sz of [-1, 1])
-          k.add('cylinder', 'steel', '#737980', [sx * (L / 2 - 0.055), wallH, sz * (D / 2 - 0.055)], [0.022, 0.012, 0.022])
+          k.add(
+            'cylinder',
+            'steel',
+            '#737980',
+            [sx * (L / 2 - 0.055), wallH, sz * (D / 2 - 0.055)],
+            [0.022, 0.012, 0.022]
+          )
     } else {
       const isBrick = v === 'brick'
       const mat: PropMaterialId = isBrick ? 'adobe' : 'stone'
-      const palette = isBrick ? ['#7d3d2d', '#6e3426', '#8a4533', '#75392a'] : ['#87837b', '#79756e', '#948f87', '#6f6c66']
+      const palette = isBrick
+        ? ['#7d3d2d', '#6e3426', '#8a4533', '#75392a']
+        : ['#87837b', '#79756e', '#948f87', '#6f6c66']
       const courseH = wallH / 2
       const unitL = isBrick ? 0.22 : 0.34
       for (let tier = 0; tier < 2; tier++) {
@@ -1927,7 +1972,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
         const bw = L / nx
         for (const sz of [-1, 1]) {
           for (let i = 0; i < nx; i++) {
-            const bx = -L / 2 + (i + 0.5) * bw + (i > 0 && i < nx - 1 ? (stagger % (bw * 0.35)) : 0)
+            const bx = -L / 2 + (i + 0.5) * bw + (i > 0 && i < nx - 1 ? stagger % (bw * 0.35) : 0)
             k.add(
               'bevel-box',
               mat,

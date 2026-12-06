@@ -426,11 +426,17 @@ export function drawBarkPBRTextures(
       const im = (i - 1 + size) % size
       const ip = (i + 1) % size
       const dx =
-        (height[jm + ip] + 2 * height[j0 + ip] + height[jp + ip] - (height[jm + im] + 2 * height[j0 + im] + height[jp + im])) *
+        (height[jm + ip] +
+          2 * height[j0 + ip] +
+          height[jp + ip] -
+          (height[jm + im] + 2 * height[j0 + im] + height[jp + im])) *
         0.25 *
         strength
       const dy =
-        (height[jp + im] + 2 * height[jp + i] + height[jp + ip] - (height[jm + im] + 2 * height[jm + i] + height[jm + ip])) *
+        (height[jp + im] +
+          2 * height[jp + i] +
+          height[jp + ip] -
+          (height[jm + im] + 2 * height[jm + i] + height[jm + ip])) *
         0.25 *
         strength
       const nx = -dx

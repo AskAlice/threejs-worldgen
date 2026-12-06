@@ -152,7 +152,8 @@ function createCrownField(params: TreeParams, rand: () => number, cx: number, cz
       const apexCount = lobeCount >= 5 ? (lobeCount >= 7 ? 2 : 1) : 0
       const lateralCount = Math.max(3, lobeCount - apexCount)
       const baseAz = rand() * Math.PI * 2
-      const wideSpreading = scaffoldAngle < 0.55 || params.crownShape === 'hemisphere' || params.crownShape === 'umbrella'
+      const wideSpreading =
+        scaffoldAngle < 0.55 || params.crownShape === 'hemisphere' || params.crownShape === 'umbrella'
       const step = (Math.PI * 2) / lateralCount
       const lateralAngles: number[] = []
 

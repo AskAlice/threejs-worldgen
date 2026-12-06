@@ -262,9 +262,7 @@ const STANDARD_BUILDERS: Record<
     const rimStyle = pick(rand, ['spokes', 'split', 'mesh'] as const)
     const rimHex = pick(rand, ['#c2c6cc', '#9da3aa', '#383b40'])
     return {
-      parts: [
-        wheels(r, 0.225, { rim: rimStyle, spokes: 5, ratio: 0.7, color: paint(rimHex) }, W / 2 - 0.14, ax)
-      ],
+      parts: [wheels(r, 0.225, { rim: rimStyle, spokes: 5, ratio: 0.7, color: paint(rimHex) }, W / 2 - 0.14, ax)],
       vents: ex.map((x) => tailpipe(x, 0.24, -L / 2 - 0.01)),
       wheelBase: ax[0] - ax[1]
     }
@@ -719,8 +717,7 @@ const BUILDERS: Record<Exclude<LookalikeStyle, 'vintage'>, Builder> = {
     // Mirrors anchored at A-pillar corner, wide 3-door shut seams, handles, wipers, exhaust.
     mirrors(m, b, b.z(0.69), 0.99, trimBlack ? PLASTIC : BODY, [0.18, 0.12, 0.1])
     doorSeams(m, b, [b.z(0.71), b.z(0.39)])
-    for (const side of [-1, 1])
-      onSide(m, b, b.z(0.45), 0.85, side, [0.028, 0.026, 0.15], trimBlack ? PLASTIC : BODY)
+    for (const side of [-1, 1]) onSide(m, b, b.z(0.45), 0.85, side, [0.028, 0.026, 0.15], trimBlack ? PLASTIC : BODY)
     wipers(m, b, 0.76, W * 0.62)
     exhaustTips(m, [0.38], 0.23, -L / 2 + 0.08, 0.03)
     const rim = pick(rand, ['#2e3034', '#b4b8bd', '#1c1d20'])
