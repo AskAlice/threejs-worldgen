@@ -1,0 +1,21 @@
+# 05: Add alpine PBR rock/soil textures, boot/tire walker meshes, snow-cavity AO, bloom & spindrift to MPM Snow
+
+**What to build:** Replace bare walker boxes/cylinders and flat untextured rock/grass in `example/particles/shared/mpm-snow-scene.ts` with sculpted winter boots/treaded tires and triplanar alpine rock/scree PBR materials, raise sky-blue shadow bounce (`environmentIntensity`), add curvature cavity AO (`packages/particles/src/mpm-snow.ts`), subtle ice-glint HDR bloom, and an avalanche spindrift plume.
+
+**Priority:** P1
+**Photorealism Audit:** `threejs-particles` (`mpm-snow.ts`: 7.0/10)
+**Blocked by:** None (can start immediately).
+**Status:** ready-for-agent
+
+- [ ] `Walker` (`mpm-snow-scene.ts:500-518`) renders recognizable sculpted winter boots (lugged sole, cuff, snow dusting) and treaded tires with rims instead of bare brown `RoundedBox` / `Cylinder` blocks
+- [ ] Exposed alpine rock walls, gully scree, and grassy beds use procedural triplanar normal + roughness PBR textures (`terrain`/`bed`), with raised `scene.environmentIntensity` (`~0.38`) producing realistic cool blue shadow fill against bright sunlit snow
+- [ ] `snowMaterial` (`packages/particles/src/mpm-snow.ts`) evaluates snow heightfield curvature cavity AO inside compressed footprint walls and avalanche trenches alongside subtle HDR bloom for crisp ice-grain sparkle
+- [ ] `?scene=avalanche` spawns an airborne billowing spindrift powder plume (`ParticleSystem`, `shading: 'smoke'`) from fast-moving avalanche particles; `packages/particles` tests & `?check` pass
+
+## Visual Defects / Root Cause
+- `example/particles/shared/mpm-snow-scene.ts:219,236,500-518` pairs strong subsurface snow shading with flat-colored `#4f4a45`/`#6a5b41` slopes, dim `0.18` IBL fill against `sun = 7`, and floating geometric `RoundedBox`/`Cylinder` walker primitives; `mpm-snow.ts` lacks footprint cavity AO, sparkle bloom, or airborne avalanche powder.
+
+## Implementation
+- `example/particles/shared/mpm-snow-scene.ts`: Model sculpted boot & treaded tire walker meshes, upgrade alpine rock/grass/bed to triplanar PBR materials, and tune alpine `environmentIntensity`.
+- `packages/particles/src/mpm-snow.ts`: Add heightfield curvature cavity AO (`m.aoNode`).
+- `example/particles/vanilla/mpm-snow.ts` & `mpm-snow-r3f.tsx`: Add subtle HDR bloom pass and velocity-triggered avalanche spindrift `ParticleSystem`.

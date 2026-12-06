@@ -1,0 +1,21 @@
+# 03: Advect 3D lava crust/rope coordinates, smooth glow lights & add rocky fissure + volcanic fume
+
+**What to build:** Prevent Voronoi lava cracks and pāhoehoe rope folds from swimming or stretching vertically on steep toes in `packages/particles/src/mpm-lava.ts`, fix the `|N.x| -> 1` tangent singularity, add distance aerial haze + glassy basalt sheen, smooth per-frame glow `PointLight` updates, scope saturation to HDR emissives, and add a rocky vent fissure + rising fume plume.
+
+**Priority:** P1
+**Photorealism Audit:** `threejs-particles` (`mpm-lava.ts`: 7.5/10 — highest current MPM demo)
+**Blocked by:** None (can start immediately).
+**Status:** ready-for-agent
+
+- [ ] Flowing lava crust (`packages/particles/src/mpm-lava.ts`) advects 3D material/rest coordinates (or flow-integrated UVW) so Voronoi plates and rope folds move cohesively with flow and wrap steep cliff toes cleanly without XZ stretching or `|N.x| -> 1` tangent singularities (`L1369`)
+- [ ] Cooling pāhoehoe crust exhibits fine vesicular/glassy basalt micro-normals and aerial haze blends cleanly over distant flows (`L1282`)
+- [ ] `example/particles/vanilla/mpm-lava.ts`, `mpm-lava-r3f.tsx`, & `mpm-lava-scene.ts` smoothly interpolate the 4 glow `PointLight`s every frame (eliminating 1.5 s light jumps), scope color saturation boost away from neutral sky/rock, add rocky basalt breakout geometry around `vent.at`, and emit wispy backlit volcanic fume
+- [ ] `packages/particles` tests and `?check` parity check pass
+
+## Visual Defects / Root Cause
+- `packages/particles/src/mpm-lava.ts:1369-1395,1282` samples crust Voronoi/ropes at static world `wp.xz` (causing surface swimming and extreme vertical streaking down steep toes), computes tangent from `tX = normalize(cross(N, vec3(1,0,0)))` (singularity at `|N.x| -> 1`), and sets `m.fog = false`.
+- `example/particles/vanilla/mpm-lava.ts:55,92,127-140,191-195` jumps `glows` lights coarsely at 1.5 s intervals, applies global `saturation(1.35)` across sky and rock, and spawns lava mid-air at `vent.at` without rocky breakout geometry or volcanic smoke/fume.
+
+## Implementation
+- `packages/particles/src/mpm-lava.ts`: Advect material coordinates on lava particles/splatted G-buffer for flow-locked 3D Voronoi/pāhoehoe shading, replace `(1,0,0)` cross axis cleanly when `abs(N.x) > 0.9`, add vesicular basalt bump + bluish clearcoat, and apply aerial distance haze.
+- `example/particles/vanilla/mpm-lava.ts`, `mpm-lava-r3f.tsx`, `mpm-lava-scene.ts`: Smooth light readback interpolation + subtle flicker, scope post saturation to HDR glow, sculpt rocky basalt vent fissure, and attach a `shading: 'smoke'` volcanic gas plume.
