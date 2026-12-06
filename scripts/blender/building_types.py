@@ -22,6 +22,7 @@ import math
 
 import bmesh
 import bpy
+from mathutils import Matrix
 from toon_kit import FACE, REVEAL, Part, awning, band, door, interior_palette, mat, rescaled, shape, slab, window
 
 
@@ -157,18 +158,99 @@ def pilaster(p, x, m, w=0.05, out=0.035, z0=0.0, z1=1.0, cap=None):
         p.box((x - w - 0.015, FACE - out - 0.02, z1 - 0.05), (x + w + 0.015, FACE + 0.02, z1), cap)
 
 
-def column(p, m, r=0.06, cap=None, quoins=None):
+def _lowpoly_text(p, s, c, size, depth, m, facing="-Y", res=3):
+    """Extruded signage text with lower curve resolution so repeated shop signs stay low-poly."""
+    cu = bpy.data.curves.new("txt", "FONT")
+    cu.body, cu.size, cu.extrude = s, size, depth / 2
+    cu.resolution_u = res
+    cu.align_x, cu.align_y = "CENTER", "CENTER"
+    ob = bpy.data.objects.new("txt", cu)
+    bpy.context.scene.collection.objects.link(ob)
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    bpy.data.objects.remove(ob)
+    bpy.data.curves.remove(cu)
+    before = set(p.bm.verts)
+    p.bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    verts = [v for v in p.bm.verts if v not in before]
+    rot = {"-Y": Matrix.Rotation(math.pi / 2, 4, "X"),
+           "+Y": Matrix.Rotation(math.pi, 4, "Z") @ Matrix.Rotation(math.pi / 2, 4, "X"),
+           "-X": Matrix.Rotation(-math.pi / 2, 4, "Z") @ Matrix.Rotation(math.pi / 2, 4, "X"),
+           "+X": Matrix.Rotation(math.pi / 2, 4, "Z") @ Matrix.Rotation(math.pi / 2, 4, "X")}[facing]
+    bmesh.ops.transform(p.bm, matrix=Matrix.Translation(c) @ rot, verts=verts)
+    p._finish(verts, m, False)
+
+
+def window_backing(p, cx, z0, w, h, kind="rect", style="blinds", blind_idx=0, curtain_idx=0):
+    """Low-poly GLB-safe interior blinds/drapery + shaded room backing placed directly behind transmissive glass.
+
+    Prevents shaded or deep-reveal openings (especially arched civic windows and rooms that roll sparse
+    procedural treatments) from reading as black holes while preserving dark interior contrast so exterior
+    Fresnel sky reflections on `Window Glass` remain crisp.
+    """
+    IP = interior_palette()
+    blind_m = IP["blinds"][blind_idx % len(IP["blinds"])]
+    curtain_m = IP["curtains"][curtain_idx % len(IP["curtains"])]
+    # Cool shaded indoor room backdrop (Ticket 31 palette) keeps glossy sky reflections legible over the lower pane.
+    back_m = IP["walls"][1]
+    rod_m = IP["frame_dark"]
+
+    # Recessed interior back wall matching the opening contour so arch heads & deep reveals show calibrated depth.
+    y_back = FACE + REVEAL + 0.140
+    p.sheet(shape(kind, cx, z0 + 0.004, w * 0.96, h * 0.96, n=10), y_back, back_m)
+
+    # Keep blinds/curtains strictly inside the reveal & below any arch springline.
+    tx0, tx1 = cx - w * 0.47, cx + w * 0.47
+    tz0 = z0 + 0.006
+    tz1 = z0 + (max(h - w * 0.5, h * 0.55) if kind == "arch" else h) - 0.006
+    if tx1 - tx0 < 0.05 or tz1 - tz0 < 0.06:
+        return
+    y_t = FACE + REVEAL + 0.015
+
+    if style in ("blinds", "blinds_half", "blinds_curtains"):
+        frac = 0.46 if style == "blinds" else 0.36
+        zb = tz1 - (tz1 - tz0) * frac
+        span = tz1 - zb
+        hr = min(0.014, span * 0.18)
+        p.quad([(tx0, y_t, tz1 - hr), (tx1, y_t, tz1 - hr),
+                (tx1, y_t, tz1), (tx0, y_t, tz1)], blind_m)
+        n_slats = 4 if style == "blinds" else 3
+        step = (span - hr) / n_slats
+        sh = step * 0.56
+        sd = min(0.018, step * 0.56)
+        for i in range(n_slats):
+            zm = zb + (i + 0.5) * step
+            p.quad([(tx0, y_t, zm - sh * 0.5), (tx1, y_t, zm - sh * 0.5),
+                    (tx1, y_t + sd, zm + sh * 0.5), (tx0, y_t + sd, zm + sh * 0.5)], blind_m)
+
+    if style in ("curtains", "blinds_curtains"):
+        cw = (tx1 - tx0) * (0.24 if style == "curtains" else 0.18)
+        y_c = y_t + (0.018 if style == "blinds_curtains" else 0.0)
+        rh = min(0.011, (tz1 - tz0) * 0.05)
+        if style == "curtains":
+            p.quad([(tx0, y_c, tz1 - rh), (tx1, y_c, tz1 - rh),
+                    (tx1, y_c, tz1), (tx0, y_c, tz1)], rod_m)
+        z_top = tz1 - rh * 0.5
+        xm, xi = tx0 + cw * 0.52, tx0 + cw
+        p.quad([(tx0, y_c + 0.012, tz0), (xm, y_c, tz0), (xm, y_c, z_top), (tx0, y_c + 0.012, z_top)], curtain_m)
+        p.quad([(xm, y_c, tz0), (xi, y_c + 0.018, tz0), (xi, y_c + 0.018, z_top), (xm, y_c, z_top)], curtain_m)
+        rxm, rxi = tx1 - cw * 0.52, tx1 - cw
+        p.quad([(rxi, y_c + 0.018, tz0), (rxm, y_c, tz0), (rxm, y_c, z_top), (rxi, y_c + 0.018, z_top)], curtain_m)
+        p.quad([(rxm, y_c, tz0), (tx1, y_c + 0.012, tz0), (tx1, y_c + 0.012, z_top), (rxm, y_c, z_top)], curtain_m)
+
+
+def column(p, m, r=0.06, cap=None, quoins=None, bevel=True):
     """Corner column centred on the cell corner."""
     c = (-0.5, -0.5)
     if quoins:
         for i in range(8):
             s = r + (0.022 if i % 2 else 0.0)
-            p.box((c[0] - s, c[1] - s, i / 8 + 0.004), (c[0] + s, c[1] + s, (i + 1) / 8 - 0.004), quoins)
+            p.box((c[0] - s, c[1] - s, i / 8 + 0.004), (c[0] + s, c[1] + s, (i + 1) / 8 - 0.004), quoins, bevel=bevel)
         p.box((c[0] - r * 0.9, c[1] - r * 0.9, 0), (c[0] + r * 0.9, c[1] + r * 0.9, 1), m, bevel=False)
     else:
-        p.box((c[0] - r, c[1] - r, 0), (c[0] + r, c[1] + r, 1), m)
+        p.box((c[0] - r, c[1] - r, 0), (c[0] + r, c[1] + r, 1), m, bevel=bevel)
     if cap:
-        p.box((c[0] - r - 0.02, c[1] - r - 0.02, 0.94), (c[0] + r + 0.02, c[1] + r + 0.02, 1.0), cap)
+        p.box((c[0] - r - 0.02, c[1] - r - 0.02, 0.94), (c[0] + r + 0.02, c[1] + r + 0.02, 1.0), cap, bevel=bevel)
 
 
 def fluted_column(p, base_m, shaft_m, cap_m, x, y, z0, h, r=0.058):
@@ -464,14 +546,16 @@ def bay_window(p, P, wall_m, trim, glass=None, w=0.72, depth=0.26, z0=0.0, z1=1.
 
 
 def railing(p, m, x0, x1, y, z, h=0.26, n=8, post=0.006):
-    """Architectural guard rail with bottom shoe bar, slender pickets, heavier end newels, and top handrail."""
+    """Architectural guard rail with bottom shoe bar, slender square wrought-iron pickets, heavier end newels, and top handrail."""
     # Bottom rail slightly above slab
     p.box((x0, y - 0.007, z + 0.022), (x1, y + 0.007, z + 0.036), m, bevel=False)
     for i in range(n + 1):
         px = x0 + (x1 - x0) * i / n
-        r_p = post * (1.45 if i in (0, n) else 0.85)
-        p.cyl((px, y, z), r_p, h, m, seg=6, bevel=False)
-    p.box((x0 - 0.009, y - 0.012, z + h - 0.012), (x1 + 0.009, y + 0.012, z + h + 0.012), m)
+        is_end = i in (0, n)
+        r_p = post * (1.35 if is_end else 0.80)
+        z_lo = z if is_end else z + 0.030
+        p.box((px - r_p, y - r_p, z_lo), (px + r_p, y + r_p, z + h - 0.008), m, bevel=False)
+    p.box((x0 - 0.009, y - 0.012, z + h - 0.012), (x1 + 0.009, y + 0.012, z + h + 0.012), m, bevel=False)
 
 
 def balcony(p, slab_m, rail_m, x0, x1, depth=0.22, z=0.03, h=0.35, n=8):
@@ -479,17 +563,17 @@ def balcony(p, slab_m, rail_m, x0, x1, depth=0.22, z=0.03, h=0.35, n=8):
     p.box((x0, FACE - depth, z), (x1, FACE + 0.01, z + 0.038), slab_m)
     # Underside stone/steel corbel brackets
     for bx in (x0 + 0.04, x1 - 0.04):
-        p.box((bx - 0.018, FACE - depth * 0.68, z - 0.038), (bx + 0.018, FACE + 0.01, z), slab_m)
+        p.box((bx - 0.018, FACE - depth * 0.68, z - 0.038), (bx + 0.018, FACE + 0.01, z), slab_m, bevel=False)
     rz = z + 0.038
     fy = FACE - depth + 0.014
     railing(p, rail_m, x0 + 0.012, x1 - 0.012, fy, rz, h=h, n=n)
     # Open side returns (top rail + bottom rail + 2 intermediate vertical pickets, NEVER solid walls)
     for sx in (x0 + 0.012, x1 - 0.012):
-        p.box((sx - 0.009, fy, rz + h - 0.012), (sx + 0.009, FACE + 0.005, rz + h + 0.012), rail_m)
+        p.box((sx - 0.009, fy, rz + h - 0.012), (sx + 0.009, FACE + 0.005, rz + h + 0.012), rail_m, bevel=False)
         p.box((sx - 0.006, fy, rz + 0.022), (sx + 0.006, FACE + 0.005, rz + 0.036), rail_m, bevel=False)
         for k in (1, 2):
             sy = fy + (FACE - fy) * k / 3.0
-            p.cyl((sx, sy, rz), 0.005, h, rail_m, seg=6, bevel=False)
+            p.box((sx - 0.0045, sy - 0.0045, rz + 0.030), (sx + 0.0045, sy + 0.0045, rz + h - 0.008), rail_m, bevel=False)
 
 
 def statue(p, P, cx, z, m):
@@ -534,11 +618,11 @@ def fire_escape(p, iron, h_rail=0.35):
     p.box((x0, FACE - frame_t, z_plat), (x1, FACE + 0.01, z_plat + 0.022), iron, bevel=False)
     for sx in (x0, x1 - frame_t):
         p.box((sx, y_out, z_plat), (sx + frame_t, FACE + 0.01, z_plat + 0.022), iron, bevel=False)
-    # 9 slatted steel grate bars running front-to-back with open daylight gaps
-    for i in range(9):
-        gx = x0 + 0.06 + (x1 - x0 - 0.12) * i / 8.0
-        p.box((gx - 0.006, y_out + frame_t, z_plat + 0.006),
-              (gx + 0.006, FACE - frame_t, z_plat + 0.018), iron, bevel=False)
+    # 7 slatted steel grate bars running front-to-back with open daylight gaps
+    for i in range(7):
+        gx = x0 + 0.07 + (x1 - x0 - 0.14) * i / 6.0
+        p.box((gx - 0.007, y_out + frame_t, z_plat + 0.006),
+              (gx + 0.007, FACE - frame_t, z_plat + 0.018), iron, bevel=False)
     # 3 steel wall-cantilever angle brackets under the landing
     for bx in (-0.36, 0.0, 0.36):
         p.box((bx - 0.008, y_out + 0.02, z_plat - 0.016), (bx + 0.008, FACE + 0.01, z_plat), iron, bevel=False)
@@ -556,18 +640,18 @@ def fire_escape(p, iron, h_rail=0.35):
 
     # Open guard railings at real height (h_rail = 0.35 -> 1.05 m on 3.0 m floor)
     rz = z_plat + 0.022
-    railing(p, iron, x0 + 0.01, x1 - 0.01, y_out + 0.01, rz, h=h_rail, n=12, post=0.0045)
+    railing(p, iron, x0 + 0.01, x1 - 0.01, y_out + 0.01, rz, h=h_rail, n=9, post=0.0045)
     # Mid-rail across front for authentic fire-escape lattice
     p.box((x0 + 0.01, y_out + 0.005, rz + h_rail * 0.50), (x1 - 0.01, y_out + 0.015, rz + h_rail * 0.50 + 0.009), iron, bevel=False)
     # Open picketed side returns (NEVER solid walls)
     for sx in (x0 + 0.01, x1 - 0.01):
-        p.box((sx - 0.007, y_out + 0.01, rz + h_rail - 0.010), (sx + 0.007, FACE + 0.008, rz + h_rail + 0.010), iron)
+        p.box((sx - 0.007, y_out + 0.01, rz + h_rail - 0.010), (sx + 0.007, FACE + 0.008, rz + h_rail + 0.010), iron, bevel=False)
         p.box((sx - 0.005, y_out + 0.01, rz + h_rail * 0.50), (sx + 0.005, FACE + 0.008, rz + h_rail * 0.50 + 0.009), iron, bevel=False)
-        for k in (1, 2, 3):
-            sy = y_out + 0.01 + (FACE - y_out - 0.01) * k / 4.0
-            p.cyl((sx, sy, rz), 0.004, h_rail, iron, seg=6, bevel=False)
+        for k in (1, 2):
+            sy = y_out + 0.01 + (FACE - y_out - 0.01) * k / 3.0
+            p.box((sx - 0.004, sy - 0.004, rz), (sx + 0.004, sy + 0.004, rz + h_rail), iron, bevel=False)
 
-    # Open stair flight: TWO slender parallel tilted side stringers + 8 open horizontal treads + sloped handrail
+    # Open stair flight: TWO slender parallel tilted side stringers + 7 open horizontal treads + sloped handrail
     sx0, sz0 = -0.32, rz
     sx1, sz1 = 0.28, 1.025
     sw = 0.026  # narrow stringer width in XZ
@@ -575,29 +659,29 @@ def fire_escape(p, iron, h_rail=0.35):
     y_st_out, y_st_in = FACE - 0.26, FACE - 0.13
     p.prism(str_pts, y_st_out - 0.006, y_st_out + 0.006, iron, bevel=False)
     p.prism(str_pts, y_st_in - 0.006, y_st_in + 0.006, iron, bevel=False)
-    # 8 thin open treads spanning between the two stringers
-    n_treads = 8
+    # 7 thin open treads spanning between the two stringers
+    n_treads = 7
     for i in range(n_treads):
         f = (i + 0.6) / (n_treads + 0.3)
         tx = sx0 + (sx1 - sx0) * f
         tz = sz0 + (sz1 - sz0) * f
         p.box((tx - 0.032, y_st_out + 0.005, tz - 0.005), (tx + 0.032, y_st_in - 0.005, tz + 0.005), iron, bevel=False)
-    # Sloped stair handrail + mid-rail + vertical stanchions along outer stringer
+    # Sloped stair handrail + vertical stanchions along outer stringer
     hr_pts = [(sx0, sz0 + 0.28), (sx0 + 0.016, sz0 + 0.28), (sx1 + 0.016, sz1 + 0.26), (sx1, sz1 + 0.26)]
     p.prism(hr_pts, y_st_out - 0.007, y_st_out + 0.007, iron, bevel=False)
-    for f in (0.12, 0.38, 0.64, 0.90):
+    for f in (0.15, 0.50, 0.85):
         px = sx0 + (sx1 - sx0) * f
         pz = sz0 + (sz1 - sz0) * f
-        p.cyl((px, y_st_out, pz), 0.004, 0.27, iron, seg=6, bevel=False)
+        p.box((px - 0.004, y_st_out - 0.004, pz), (px + 0.004, y_st_out + 0.004, pz + 0.27), iron, bevel=False)
 
-    # Retractable vertical drop-ladder rail assembly on the right side (x = 0.32..0.40)
+    # Retractable vertical drop-ladder rail assembly on the right side (x = 0.31..0.39)
     lx0, lx1 = 0.31, 0.39
     ly = y_out + 0.025
     for lx in (lx0, lx1):
-        p.cyl((lx, ly, z_plat - 0.06), 0.0045, 0.98, iron, seg=6, bevel=False)
-    for k in range(9):
-        lz = z_plat + 0.04 + k * 0.105
-        p.cyl((lx0, ly, lz), 0.0035, lx1 - lx0, iron, seg=6, axis="X", bevel=False)
+        p.box((lx - 0.0045, ly - 0.0045, z_plat - 0.06), (lx + 0.0045, ly + 0.0045, z_plat + 0.92), iron, bevel=False)
+    for k in range(7):
+        lz = z_plat + 0.05 + k * 0.135
+        p.box((lx0, ly - 0.0035, lz - 0.0035), (lx1, ly + 0.0035, lz + 0.0035), iron, bevel=False)
     # Guide sleeve brackets locking the drop ladder to the railing
     for gz in (rz + 0.08, rz + h_rail - 0.02):
         p.box((lx0 - 0.012, y_out + 0.008, gz - 0.008), (lx1 + 0.012, ly + 0.012, gz + 0.008), iron, bevel=False)
@@ -627,6 +711,7 @@ def brownstone(P):
     def ground(p):
         slab(p, brick)
         window(p, P, 0, 0.28, 0.36, 0.54, kind="arch", lintel=None, keystone=stone, sill=stone, muntins=(1, 2))
+        window_backing(p, 0, 0.28, 0.36, 0.54, kind="arch", style="curtains", curtain_idx=0)
         dress_band(p, stone, 0.0, 0.12, out=0.022)
 
     def entrance(p):
@@ -912,9 +997,13 @@ def bakery(P):
         _t_box(-hw - 0.018, hw + 0.018, -0.008, 0.024, gz1, gz1 + 0.032, trim, bev=True)   # lintel
         _t_box(-hw - 0.015, -hw + 0.005, -0.008, 0.018, gz0, gz1, forest)                   # left jamb
         _t_box(hw - 0.005, hw + 0.015, -0.008, 0.018, gz0, gz1, forest)                     # right jamb
-        _t_box(-hw, hw, 0.004, 0.012, gz0, gz1, interior_palette()["slab_dark"])            # dark interior backing
+        _t_box(-hw, -hw + 0.008, 0.010, 0.018, gz0, gz1, P["white"])                        # white inner sash
+        _t_box(hw - 0.008, hw, 0.010, 0.018, gz0, gz1, P["white"])
+        _t_box(-hw, hw, 0.004, 0.010, gz0, gz1, interior_palette()["ceiling"])              # shaded interior backing
+        _t_box(-hw + 0.008, hw - 0.008, 0.009, 0.012, gz0 + 0.22, gz1 - 0.01, interior_palette()["blinds"][0])  # upper blind
         _t_box(-hw, hw, 0.012, 0.016, gz0, gz1, P["glass"])                                 # glazing
-        _t_box(-hw, hw, 0.014, 0.020, 0.51, 0.525, forest)                                  # meeting rail
+        _t_box(-hw, hw, 0.014, 0.020, 0.51, 0.525, P["white"])                              # meeting rail
+        _t_box(-0.005, 0.005, 0.014, 0.019, gz0, gz1, P["white"])                           # center muntin
 
     def turret_cap(p):
         cx, cy = -0.5, -0.5
@@ -1138,21 +1227,28 @@ def library(P):
             tx, ty = -sa, ca
             wx, wy = 0.520 * ca, 0.520 * sa
             hw = 0.055
-            # Recessed dark glass window panel on drum face
+            # Recessed glazed window panel on drum face with shaded interior, blind & white sash muntin
             pts = [
                 (wx - tx * hw - ca * 0.005, wy - ty * hw - sa * 0.005),
                 (wx + tx * hw - ca * 0.005, wy + ty * hw - sa * 0.005),
-                (wx + tx * hw + ca * 0.012, wy + ty * hw + sa * 0.012),
-                (wx - tx * hw + ca * 0.012, wy - ty * hw + sa * 0.012),
+                (wx + tx * hw + ca * 0.011, wy + ty * hw + sa * 0.011),
+                (wx - tx * hw + ca * 0.011, wy - ty * hw + sa * 0.011),
             ]
-            p.prism(pts, 1.09, 1.26, interior_palette()["slab_dark"], bevel=False, plane="XY")
+            p.prism(pts, 1.09, 1.26, interior_palette()["ceiling"], bevel=False, plane="XY")
             gpts = [
-                (wx - tx * (hw * 0.85) + ca * 0.010, wy - ty * (hw * 0.85) + sa * 0.010),
-                (wx + tx * (hw * 0.85) + ca * 0.010, wy + ty * (hw * 0.85) + sa * 0.010),
+                (wx - tx * (hw * 0.85) + ca * 0.011, wy - ty * (hw * 0.85) + sa * 0.011),
+                (wx + tx * (hw * 0.85) + ca * 0.011, wy + ty * (hw * 0.85) + sa * 0.011),
                 (wx + tx * (hw * 0.85) + ca * 0.015, wy + ty * (hw * 0.85) + sa * 0.015),
                 (wx - tx * (hw * 0.85) + ca * 0.015, wy - ty * (hw * 0.85) + sa * 0.015),
             ]
             p.prism(gpts, 1.10, 1.25, P["glass"], bevel=False, plane="XY")
+            mpts = [
+                (wx - tx * 0.006 + ca * 0.013, wy - ty * 0.006 + sa * 0.013),
+                (wx + tx * 0.006 + ca * 0.013, wy + ty * 0.006 + sa * 0.013),
+                (wx + tx * 0.006 + ca * 0.018, wy + ty * 0.006 + sa * 0.018),
+                (wx - tx * 0.006 + ca * 0.018, wy - ty * 0.006 + sa * 0.018),
+            ]
+            p.prism(mpts, 1.095, 1.255, P["white"], bevel=False, plane="XY")
         # Stepped drum cornice
         p.cyl((0, 0, 1.32), 0.56, 0.045, trim, seg=32)
         # Oxidized copper dome shell + 16 raised 3D radial standing-seam copper ribs
@@ -1348,81 +1444,83 @@ def apartments(P):
         slab(p, brick)
         window(p, P, -0.08, 0.06, 0.28, 0.72, sill=False, muntins=(1, 2), frame=P["white"])
         window(p, P, 0.30, 0.38, 0.16, 0.30, sill=terra, lintel=terra, muntins=(0, 1))
-        dress_band(p, terra, 0.0, 0.035, out=0.020)
+        dress_band(p, terra, 0.0, 0.035, out=0.020, bevel=False)
         # OPEN balcony (R18): slab + slender front handrail ONLY at y = FACE - 0.22 + open side returns!
         # Railing height 0.35 * 3.0 m = 1.05 m (R11)! NO solid overhead tabletop!
-        balcony(p, terra, iron, -0.33, 0.17, depth=0.22, z=0.025, h=0.35, n=8)
+        balcony(p, terra, iron, -0.33, 0.17, depth=0.22, z=0.025, h=0.35, n=6)
 
     def shop(p, has_door):
         slab(p, brick)
         if has_door:
             # 2.16 m tall entrance door (0.72 * 3.0 m >= 2.1 m) + lantern + cut base plinth
             door(p, P, 0, 0.0, 0.32, 0.72, door_m)
-            dress_band(p, terra, 0.0, 0.08, out=0.020)
+            dress_band(p, terra, 0.0, 0.08, out=0.020, bevel=False)
             p.box((-0.26, FACE - 0.22, 0.76), (0.26, FACE + 0.01, 0.805), terra)
-            p.box((-0.07, FACE - 0.032, 0.83), (0.07, FACE + 0.01, 0.91), iron)
-            p.text("12", (0, FACE - 0.038, 0.87), 0.058, 0.008, P["white"])
+            p.box((-0.07, FACE - 0.032, 0.83), (0.07, FACE + 0.01, 0.91), iron, bevel=False)
+            _lowpoly_text(p, "12", (0, FACE - 0.038, 0.87), 0.058, 0.008, P["white"], res=3)
             wall_lantern(p, P, 0.25, FACE, 0.62, iron)
         else:
             # Recessed clear storefront window (T31 builds shop interior counter & shelves)
             window(p, P, 0, 0.14, 0.76, 0.54, glass=P["glass"], muntins=(1, 0), sill=terra, frame=iron)
-            dress_band(p, terra, 0.0, 0.08, out=0.020)
+            dress_band(p, terra, 0.0, 0.08, out=0.020, bevel=False)
             framed_awning(p, awning_g, awning_c, iron, -0.46, 0.46, 0.74, drop=0.13, out=0.24, stripes=6)
             # Legible dark-backed storefront signboard above awning
-            p.box((-0.44, FACE - 0.032, 0.79), (0.44, FACE + 0.01, 0.92), iron)
-            p.box((-0.45, FACE - 0.04, 0.91), (0.45, FACE + 0.01, 0.935), terra)
-            p.text("CORNER SHOP", (0, FACE - 0.038, 0.855), 0.058, 0.008, P["white"])
+            p.box((-0.44, FACE - 0.032, 0.79), (0.44, FACE + 0.01, 0.92), iron, bevel=False)
+            p.box((-0.45, FACE - 0.04, 0.91), (0.45, FACE + 0.01, 0.935), terra, bevel=False)
+            _lowpoly_text(p, "CORNER SHOP", (0, FACE - 0.038, 0.855), 0.058, 0.008, P["white"], res=3)
 
     def cornice(p):
         parapet(p, brick, terra, h=0.11, out=0.045)
         p.box((-0.52, FACE + 0.03, 1.135), (0.52, FACE + 0.085, 1.155), zinc, bevel=False)
-        for i in range(10):
-            x = -0.5 + (i + 0.5) / 10
-            p.box((x - 0.028, FACE - 0.032, 0.90), (x + 0.028, FACE + 0.01, 0.945), terra)
+        for i in range(8):
+            x = -0.5 + (i + 0.5) / 8
+            p.box((x - 0.032, FACE - 0.032, 0.90), (x + 0.032, FACE + 0.01, 0.945), terra, bevel=False)
 
     def landmark(p):  # classic NYC rooftop cedar water tower on structural steel dunnage frame
         # Flat steel dunnage beams & 4 braced legs seated firmly on flat roof (z = 1.0)
         for x in (-0.24, 0.24):
-            p.box((x - 0.022, -0.28, 1.0), (x + 0.022, 0.28, 1.045), iron)
+            p.box((x - 0.022, -0.28, 1.0), (x + 0.022, 0.28, 1.045), iron, bevel=False)
         for y in (-0.24, 0.24):
-            p.box((-0.28, y - 0.022, 1.0), (0.28, y + 0.022, 1.045), iron)
+            p.box((-0.28, y - 0.022, 1.0), (0.28, y + 0.022, 1.045), iron, bevel=False)
         legs = [(-0.20, -0.20), (0.20, -0.20), (0.20, 0.20), (-0.20, 0.20)]
         for lx, ly in legs:
-            p.cyl((lx, ly, 1.04), 0.016, 0.40, iron, seg=8)
+            p.cyl((lx, ly, 1.04), 0.016, 0.40, iron, seg=8, bevel=False)
         # Diagonal X-bracing struts between legs on front & back
         for sy in (-0.20, 0.20):
             p.prism([(-0.19, 1.07), (-0.17, 1.07), (0.19, 1.40), (0.17, 1.40)], sy - 0.007, sy + 0.007, iron, bevel=False)
             p.prism([(0.17, 1.07), (0.19, 1.07), (-0.17, 1.40), (-0.19, 1.40)], sy - 0.007, sy + 0.007, iron, bevel=False)
         # Timber chime platform & vertical cedar-stave barrel tank
-        p.box((-0.30, -0.30, 1.42), (0.30, 0.30, 1.465), cedar)
-        p.cyl((0, 0, 1.465), 0.28, 0.54, cedar, seg=24)
+        p.box((-0.30, -0.30, 1.42), (0.30, 0.30, 1.465), cedar, bevel=False)
+        p.cyl((0, 0, 1.465), 0.28, 0.54, cedar, seg=16)
         # 5 rusty steel tension hoops (closer spaced near bottom) with tension turnbuckle lugs
         for hz in (1.50, 1.58, 1.68, 1.80, 1.94):
-            p.cyl((0, 0, hz), 0.289, 0.016, hoops, seg=24)
+            p.cyl((0, 0, hz), 0.289, 0.016, hoops, seg=16, bevel=False)
             p.box((-0.022, -0.308, hz - 0.006), (0.022, -0.282, hz + 0.022), hoops, bevel=False)
         # Central insulated wooden frost-box riser pipe from roof to tank bottom
-        p.cyl((0, 0, 1.0), 0.068, 0.44, cedar, seg=12)
+        p.cyl((0, 0, 1.0), 0.068, 0.44, cedar, seg=8, bevel=False)
         for rz in (1.12, 1.28):
-            p.cyl((0, 0, rz), 0.074, 0.016, hoops, seg=12)
+            p.cyl((0, 0, rz), 0.074, 0.016, hoops, seg=8, bevel=False)
         # Vertical steel access ladder on -X side from roof to tank rim
         for ly in (-0.045, 0.045):
-            p.cyl((-0.32, ly, 1.0), 0.006, 1.02, iron, seg=6, bevel=False)
-        for k in range(9):
-            p.cyl((-0.32, -0.045, 1.08 + k * 0.105), 0.004, 0.09, iron, seg=6, axis="Y", bevel=False)
+            p.box((-0.326, ly - 0.005, 1.0), (-0.314, ly + 0.005, 2.02), iron, bevel=False)
+        for k in range(7):
+            lz = 1.08 + k * 0.138
+            p.box((-0.324, -0.045, lz - 0.004), (-0.316, 0.045, lz + 0.004), iron, bevel=False)
         # Conical dark zinc/slate tank roof with finial
-        p.cyl((0, 0, 2.005), 0.33, 0.24, zinc, seg=24, r2=0.0)
-        p.cyl((0, 0, 2.24), 0.008, 0.08, iron, seg=6, r2=0.002)
+        p.cyl((0, 0, 2.005), 0.33, 0.24, zinc, seg=16, r2=0.0, bevel=False)
+        p.cyl((0, 0, 2.24), 0.008, 0.08, iron, seg=6, r2=0.002, bevel=False)
 
     def bay(p):
         slab(p, brick)
         bay_window(p, P, brick, terra, w=0.78, depth=0.28, sash_m=P["white"])
-        dress_band(p, terra, 0.0, 0.035, out=0.020)
+        dress_band(p, terra, 0.0, 0.035, out=0.020, bevel=False)
 
     def escape(p):
         slab(p, brick)
         window(p, P, -0.16, 0.10, 0.24, 0.64, sill=terra, lintel=terra, muntins=(1, 2))
+        window_backing(p, -0.16, 0.10, 0.24, 0.64, kind="rect", style="blinds", blind_idx=0)
         window(p, P, 0.24, 0.34, 0.16, 0.32, sill=terra, lintel=terra, muntins=(0, 1))
-        dress_band(p, terra, 0.0, 0.035, out=0.020)
+        dress_band(p, terra, 0.0, 0.035, out=0.020, bevel=False)
         # Rebuilt open lattice fire escape with 1.05 m (0.35) railings, open treads & drop ladder
         fire_escape(p, iron, h_rail=0.35)
 
@@ -1430,11 +1528,11 @@ def apartments(P):
         slab(p, brick)
         for x in (-0.22, 0.22):
             window(p, P, x, 0.28, 0.19, 0.38, kind="arch", sill=terra, keystone=terra, muntins=(0, 1))
-        dress_band(p, terra, 0.0, 0.035, out=0.020)
+        dress_band(p, terra, 0.0, 0.035, out=0.020, bevel=False)
 
     return dict(walls=brick, roof_mat=terra, wall_alt=bay, feature=escape, attic=attic, wall=wall,
                 ground=lambda p: shop(p, False), entrance=lambda p: shop(p, True), cornice=cornice,
-                landmark=landmark, corner=lambda p: column(p, brick, r=0.06, quoins=terra),
+                landmark=landmark, corner=lambda p: column(p, brick, r=0.06, quoins=terra, bevel=False),
                 roof=lambda p: flat_roof(p, P["tar"]))
 
 
@@ -1455,12 +1553,30 @@ def town_hall(P):
 
     def wall(p):
         slab(p, marble)
-        window(p, P, 0, 0.18, 0.30, 0.56, pediment=trim, sill=trim, muntins=(1, 2), frame=bronze)
+        # Crisp painted classical ivory sash & muntins + visible half-drawn blinds & reflective depth
+        window(p, P, 0, 0.18, 0.30, 0.56, pediment=trim, sill=trim, muntins=(1, 2), frame=P["white"])
+        window_backing(p, 0, 0.18, 0.30, 0.56, kind="rect", style="blinds_half", blind_idx=0)
         dress_band(p, trim, 0.0, 0.032, out=0.020)
 
     def ground(p):
         slab(p, marble)
-        window(p, P, 0, 0.24, 0.32, 0.52, kind="arch", keystone=trim, sill=trim, frame=bronze)
+        window(p, P, 0, 0.24, 0.32, 0.52, kind="arch", keystone=trim, sill=trim, muntins=(1, 2), frame=P["white"])
+        # Classical arch springline transom bar & radial fanlight muntins so arched glazing reads crisply
+        z_sp = 0.24 + 0.52 - 0.16
+        p.box((-0.16, FACE + REVEAL - 0.018, z_sp - 0.008), (0.16, FACE + REVEAL + 0.008, z_sp + 0.008),
+              P["white"], bevel=False)
+        for ang in (math.pi / 3, 2 * math.pi / 3):
+            ca, sa = math.cos(ang), math.sin(ang)
+            r_in, r_out = 0.02, 0.155
+            tx, tz = -sa * 0.006, ca * 0.006
+            pts = [
+                (ca * r_in - tx, z_sp + sa * r_in - tz),
+                (ca * r_out - tx, z_sp + sa * r_out - tz),
+                (ca * r_out + tx, z_sp + sa * r_out + tz),
+                (ca * r_in + tx, z_sp + sa * r_in + tz),
+            ]
+            p.prism(pts, FACE + REVEAL - 0.014, FACE + REVEAL + 0.006, P["white"], bevel=False)
+        window_backing(p, 0, 0.24, 0.32, 0.52, kind="arch", style="blinds_half", blind_idx=0)
         _rusticate(p)
 
     def entrance(p):
@@ -1483,10 +1599,10 @@ def town_hall(P):
     def cornice(p):
         p.box((-0.52, FACE - 0.04, 0.88), (0.52, FACE + 0.02, 0.98), trim)
         p.box((-0.53, FACE - 0.08, 0.98), (0.53, FACE + 0.06, 1.02), trim)
-        p.box((-0.52, FACE - 0.04, 1.02), (0.52, FACE + 0.02, 1.045), marble)
+        p.box((-0.52, FACE - 0.04, 1.02), (0.52, FACE + 0.02, 1.045), marble, bevel=False)
         for i in range(8):
             x = -0.5 + (i + 0.5) / 8
-            p.cyl((x, FACE - 0.01, 1.045), 0.018, 0.11, trim, seg=8, r2=0.012)
+            p.cyl((x, FACE - 0.01, 1.045), 0.018, 0.11, trim, seg=8, r2=0.012, bevel=False)
         p.box((-0.53, FACE - 0.04, 1.155), (0.53, FACE + 0.02, 1.185), trim)
 
     def landmark(p):  # detailed civic clock tower with hour markers, crystal glass, louvered belfry & ribbed spire
@@ -1537,9 +1653,14 @@ def town_hall(P):
     def balconette(p):
         slab(p, marble)
         door(p, P, 0, 0.06, 0.32, 0.64, P["glass"], double=True)
+        # Horizontal French-door sash muntins + visible cream curtains behind glass
+        for mz in (0.31, 0.51):
+            p.box((-0.16, FACE + REVEAL - 0.016, mz - 0.007), (0.16, FACE + REVEAL + 0.008, mz + 0.007),
+                  P["white"], bevel=False)
+        window_backing(p, 0, 0.15, 0.30, 0.54, kind="rect", style="curtains", curtain_idx=0)
         dress_band(p, trim, 0.0, 0.032, out=0.020)
         # 1.05 m railing (0.25 * 4.2 m)
-        balcony(p, trim, bronze, -0.32, 0.32, depth=0.15, z=0.025, h=0.25, n=8)
+        balcony(p, trim, bronze, -0.32, 0.32, depth=0.15, z=0.025, h=0.25, n=6)
         pilaster(p, -0.39, trim, w=0.03, cap=trim)
         pilaster(p, 0.39, trim, w=0.03, cap=trim)
 
@@ -1606,6 +1727,7 @@ def cinema(P):
             p.box((x - 0.032, FACE - 0.032, 0.0), (x + 0.032, FACE + 0.02, 1.0), terra_dark)
             p.box((x - 0.010, FACE - 0.040, 0.0), (x + 0.010, FACE - 0.026, 1.0), bronze, bevel=False)
         window(p, P, 0, 0.24, 0.30, 0.48, frame=bronze, muntins=(1, 2), sill=bronze, lintel=bronze)
+        window_backing(p, 0, 0.24, 0.30, 0.48, kind="rect", style="blinds", blind_idx=0)
         # Subtle patinated bronze Art Deco chevron relief above window
         for i in range(2):
             z = 0.80 + i * 0.055
@@ -1649,11 +1771,31 @@ def cinema(P):
         _marquee(p, show_text=has_door)
 
     def cornice(p):
-        p.box((-0.52, FACE - 0.035, 0.92), (0.52, FACE + 0.04, 1.02), bronze)
-        # Stepped Art Deco terracotta parapet
-        for i, (x0, x1, h) in enumerate(((-0.46, 0.46, 0.08), (-0.30, 0.30, 0.16), (-0.13, 0.13, 0.24))):
-            p.box((x0, FACE, 1.02), (x1, FACE + 0.08, 1.02 + h), terra_buff if i % 2 == 0 else terra_dark)
-            p.box((x0 - 0.01, FACE - 0.01, 1.02 + h), (x1 + 0.01, FACE + 0.09, 1.04 + h), bronze)
+        # Continuous Art Deco fluted & stepped-in-profile terracotta parapet with bronze coping
+        # (full [-0.52, 0.52] bay width so adjacent bays form a sleek continuous roofline — no castle merlons!)
+        # Lower dark terracotta frieze band with glazed-teal Art Deco speed-line inlay
+        p.box((-0.52, FACE - 0.025, 0.91), (0.52, FACE + 0.04, 0.965), terra_dark, bevel=False)
+        p.box((-0.52, FACE - 0.032, 0.930), (0.52, FACE - 0.022, 0.946), teal_glaze, bevel=False)
+        # Projecting stepped bronze cornice ledge (stays clear behind blade sign y_root = FACE - 0.07)
+        p.box((-0.53, FACE - 0.055, 0.965), (0.53, FACE + 0.055, 1.005), bronze)
+        # Continuous buff terracotta parapet wall with stepped-back plinth & vertical Art Deco fluting
+        p.box((-0.52, FACE - 0.028, 1.005), (0.52, FACE + 0.075, 1.032), terra_buff, bevel=False)
+        p.box((-0.52, FACE - 0.008, 1.032), (0.52, FACE + 0.075, 1.168), terra_buff, bevel=False)
+        # Continuous recessed dark terracotta shadow channel overlaid with crisp vertical Art Deco flutes
+        p.box((-0.52, FACE - 0.014, 1.046), (0.52, FACE - 0.004, 1.152), terra_dark, bevel=False)
+        for i in range(9):
+            fx = -0.44 + i * 0.11
+            is_pil = abs(abs(fx) - 0.33) < 0.02
+            fw = 0.026 if is_pil else 0.015
+            fy = FACE - (0.026 if is_pil else 0.020)
+            p.box((fx - fw, fy, 1.036), (fx + fw, FACE - 0.004, 1.164),
+                  bronze if is_pil else terra_buff, bevel=False)
+            if is_pil:
+                p.box((fx - 0.010, fy - 0.006, 1.055), (fx + 0.010, fy + 0.002, 1.145), teal_glaze, bevel=False)
+        # Continuous overhanging stepped Art Deco bronze coping cap + recessed crown & roof flashing
+        p.box((-0.53, FACE - 0.036, 1.168), (0.53, FACE + 0.090, 1.202), bronze)
+        p.box((-0.52, FACE - 0.014, 1.202), (0.52, FACE + 0.082, 1.224), terra_buff, bevel=False)
+        p.box((-0.52, FACE + 0.072, 1.00), (0.52, FACE + 0.086, 1.168), terra_dark, bevel=False)
 
     def landmark(p):
         # Realistic flat-roof auditorium HVAC / projection-booth penthouse (NO isolated roof blade sign, NO cartoon star!)
@@ -1673,6 +1815,7 @@ def cinema(P):
             p.box((-0.065, FACE - 0.072, z), (0.065, FACE - 0.048, z + 0.05), teal_glaze)
         for x in (-0.30, 0.30):
             window(p, P, x, 0.20, 0.14, 0.58, frame=bronze, muntins=(0, 3), sill=bronze, glass=P["glass"])
+            window_backing(p, x, 0.20, 0.14, 0.58, kind="rect", style="blinds_half", blind_idx=0)
         dress_band(p, terra_dark, 0.0, 0.05, out=0.018)
 
     def front_blade_feature(p):
@@ -1799,9 +1942,14 @@ def school(P):
         # Limestone quoined belt courses on stair tower projection
         p.box((-0.355, FACE - 0.135, 0.0), (0.355, FACE + 0.01, 0.042), limestone)
         p.box((-0.21, FACE - 0.142, 0.045), (0.21, FACE - 0.10, 0.072), limestone)
-        # Dark recessed interior stairwell backdrop + transmissive glazing + crisp mullions
-        p.box((-0.19, FACE - 0.095, 0.07), (0.19, FACE + 0.005, 0.95), interior_palette()["slab_dark"], bevel=False)
-        p.box((-0.19, FACE - 0.112, 0.07), (0.19, FACE - 0.100, 0.95), P["glass"], bevel=False)
+        # Shaded stairwell interior wall + diagonal stair flight & landing behind transmissive glazing
+        IP = interior_palette()
+        p.box((-0.19, FACE - 0.075, 0.07), (0.19, FACE + 0.005, 0.95), IP["walls"][1], bevel=False)
+        p.box((-0.18, FACE - 0.098, 0.48), (0.18, FACE - 0.075, 0.53), IP["shelf_wood"], bevel=False)
+        p.prism([(-0.18, 0.10), (-0.12, 0.10), (0.18, 0.48), (0.18, 0.53)],
+                FACE - 0.098, FACE - 0.078, IP["blinds"][0], bevel=False)
+        p.quad([(-0.19, FACE - 0.110, 0.07), (0.19, FACE - 0.110, 0.07),
+                (0.19, FACE - 0.110, 0.95), (-0.19, FACE - 0.110, 0.95)], P["glass"])
         for z in (0.07, 0.36, 0.66, 0.95):
             p.box((-0.20, FACE - 0.132, z - 0.012), (0.20, FACE - 0.095, z + 0.012), P["white"])
         for x in (-0.195, 0.0, 0.195):
@@ -1835,7 +1983,7 @@ TYPES = [
          footprints=("rect", "L", "T"), roofs=("flat",), wing=(2, 5)),
     dict(name="Apartments", role="Housing for renters", motif="open balconies, fire escape, corner shop, water tower",
          build=apartments, cell=(3.2, 3.0), nx=(4, 6), ny=(4, 6), nz=(5, 8), setback=0.15, noise=0.25, weight=3,
-         footprints=("L", "U", "courtyard"), roofs=("flat",), wing=(0, 2)),
+         footprints=("L", "U", "courtyard"), roofs=("flat",), wing=(0, 2), bevel_segments=1),
     dict(name="Town Hall", role="Local government", motif="symmetry, balustrade, flanking flags, clock tower",
          build=town_hall, cell=(3.6, 4.2), nx=(5, 7), ny=(4, 4), nz=(3, 4), setback=0.35, noise=0.0, weight=1,
          footprints=("U", "T"), roofs=("hip",), pitch=0.35, rise=0.9, wing=(1, 1)),
@@ -1860,11 +2008,12 @@ def build_modules(P, coll, types=None):
         fns = t["build"](P)
         mods = {}
         uv_sc = (t["cell"][0], t["cell"][0], t["cell"][1])
+        bevel_segs = t.get("bevel_segments", 3)
         for slot in SLOTS:
             if slot in fns:
                 p = Part(uv_scale=uv_sc)
                 fns[slot](p)
-                mods[slot] = p.obj(f"{t['name']} {slot.replace('_', ' ').title()}", coll)
+                mods[slot] = p.obj(f"{t['name']} {slot.replace('_', ' ').title()}", coll, segments=bevel_segs)
             elif slot in FALLBACK:
                 mods[slot] = mods[FALLBACK[slot]]
             else:  # nothing to place (e.g. no roof-corner ornament)
