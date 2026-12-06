@@ -28,6 +28,8 @@ export interface GrassStyle {
   patchiness: number
   /** 0..1 how much sunlight shines through blades when back-lit. */
   translucency: number
+  /** Base surface roughness (0..1; modulated across veins and dry blades). Defaults to 0.5. */
+  roughness?: number
 }
 
 const preset = (s: GrassStyle) => s
@@ -38,7 +40,7 @@ const preset = (s: GrassStyle) => s
  */
 export const presets = {
   // Real species (unmown, natural-looking)
-  /** Kentucky Bluegrass: dense, fine, blue-green meadow grass. The default. */
+  /** Kentucky Bluegrass: dense, fine, rich meadow green grass. The default. */
   kentuckyBluegrass: preset({
     density: 80,
     bladeHeight: 0.5,
@@ -49,13 +51,14 @@ export const presets = {
     stiffness: 1,
     clumping: 0.35,
     clumpSize: 0.5,
-    baseColor: '#123c1e',
-    tipColor: '#4f9d63',
-    colorVariation: 0.14,
+    baseColor: '#1c3b13',
+    tipColor: '#5c8f3b',
+    colorVariation: 0.16,
     patchiness: 0.45,
-    translucency: 0.7
+    translucency: 0.7,
+    roughness: 0.48
   }),
-  /** Perennial Ryegrass: glossy, dark green, slightly taller tufts. */
+  /** Perennial Ryegrass: glossy, deep green, slightly taller tufts. */
   perennialRyegrass: preset({
     density: 46,
     bladeHeight: 0.55,
@@ -66,11 +69,12 @@ export const presets = {
     stiffness: 0.9,
     clumping: 0.55,
     clumpSize: 0.5,
-    baseColor: '#143b0b',
-    tipColor: '#58a32b',
-    colorVariation: 0.12,
+    baseColor: '#1a380f',
+    tipColor: '#5d9132',
+    colorVariation: 0.13,
     patchiness: 0.35,
-    translucency: 0.6
+    translucency: 0.6,
+    roughness: 0.44
   }),
   /** Tall Fescue: coarse, wide blades in strong clumps, up to knee height. */
   tallFescue: preset({
@@ -83,11 +87,12 @@ export const presets = {
     stiffness: 1.1,
     clumping: 0.7,
     clumpSize: 0.6,
-    baseColor: '#1f3d10',
-    tipColor: '#8aa748',
+    baseColor: '#243c14',
+    tipColor: '#849e46',
     colorVariation: 0.16,
     patchiness: 0.5,
-    translucency: 0.6
+    translucency: 0.6,
+    roughness: 0.52
   }),
   /** Bermuda Grass: very dense, short, fine-bladed turf. */
   bermudaGrass: preset({
@@ -100,11 +105,12 @@ export const presets = {
     stiffness: 1.4,
     clumping: 0.2,
     clumpSize: 0.3,
-    baseColor: '#2f5d1a',
-    tipColor: '#93c454',
-    colorVariation: 0.1,
+    baseColor: '#284c17',
+    tipColor: '#7ca845',
+    colorVariation: 0.11,
     patchiness: 0.4,
-    translucency: 0.5
+    translucency: 0.5,
+    roughness: 0.5
   }),
   /** Zoysia Grass: short, stiff, carpet-like lawn grass. */
   zoysiaGrass: preset({
@@ -117,30 +123,32 @@ export const presets = {
     stiffness: 1.8,
     clumping: 0.15,
     clumpSize: 0.25,
-    baseColor: '#2c5a22',
-    tipColor: '#82b957',
-    colorVariation: 0.08,
+    baseColor: '#2a4d1b',
+    tipColor: '#75a346',
+    colorVariation: 0.09,
     patchiness: 0.3,
-    translucency: 0.4
+    translucency: 0.4,
+    roughness: 0.54
   }),
-  /** St. Augustine Grass: broad, flat, deep green blades. */
+  /** St. Augustine Grass: broad, arching, deep subtropical green blades. */
   stAugustineGrass: preset({
     density: 34,
     bladeHeight: 0.32,
     heightVariation: 0.3,
-    bladeWidth: 0.1,
+    bladeWidth: 0.064,
     widthVariation: 0.25,
-    curvature: 0.3,
+    curvature: 0.38,
     stiffness: 1.4,
     clumping: 0.35,
     clumpSize: 0.4,
-    baseColor: '#16400e',
-    tipColor: '#4f9a2c',
-    colorVariation: 0.1,
+    baseColor: '#1d4013',
+    tipColor: '#568c32',
+    colorVariation: 0.11,
     patchiness: 0.35,
-    translucency: 0.55
+    translucency: 0.5,
+    roughness: 0.6
   }),
-  /** Buffalo Grass: short, curly, grey-green prairie grass. */
+  /** Buffalo Grass: short, curly, sage-green prairie grass. */
   buffaloGrass: preset({
     density: 60,
     bladeHeight: 0.28,
@@ -151,13 +159,14 @@ export const presets = {
     stiffness: 1.1,
     clumping: 0.5,
     clumpSize: 0.35,
-    baseColor: '#56664a',
-    tipColor: '#c2cc9a',
+    baseColor: '#475237',
+    tipColor: '#a2aa76',
     colorVariation: 0.15,
     patchiness: 0.5,
-    translucency: 0.4
+    translucency: 0.4,
+    roughness: 0.58
   }),
-  /** Fine Fescue: very thin, floppy, blue-green blades. */
+  /** Fine Fescue: very thin, floppy, muted sage-green blades. */
   fineFescue: preset({
     density: 72,
     bladeHeight: 0.6,
@@ -168,11 +177,12 @@ export const presets = {
     stiffness: 0.7,
     clumping: 0.65,
     clumpSize: 0.4,
-    baseColor: '#22432a',
-    tipColor: '#7fa98a',
-    colorVariation: 0.14,
+    baseColor: '#283d1c',
+    tipColor: '#738e53',
+    colorVariation: 0.15,
     patchiness: 0.4,
-    translucency: 0.5
+    translucency: 0.5,
+    roughness: 0.54
   }),
   // Stylized
   /** Toon Meadow (stylized): wide, saturated, bright green blades. */
@@ -190,7 +200,8 @@ export const presets = {
     tipColor: '#a6f25c',
     colorVariation: 0.12,
     patchiness: 0.2,
-    translucency: 0.9
+    translucency: 0.9,
+    roughness: 0.52
   }),
   /** Golden Savanna (stylized): tall, dry, golden grass. */
   goldenSavanna: preset({
@@ -207,7 +218,8 @@ export const presets = {
     tipColor: '#f0d27a',
     colorVariation: 0.18,
     patchiness: 0.35,
-    translucency: 0.9
+    translucency: 0.9,
+    roughness: 0.58
   }),
   /** Autumn Haze (stylized): olive-to-ochre autumn field. */
   autumnHaze: preset({
@@ -224,7 +236,8 @@ export const presets = {
     tipColor: '#b39143',
     colorVariation: 0.22,
     patchiness: 0.5,
-    translucency: 0.7
+    translucency: 0.7,
+    roughness: 0.56
   }),
   /** Frostbite (stylized): pale, frosted silver-white grass. */
   frostbite: preset({
@@ -241,7 +254,8 @@ export const presets = {
     tipColor: '#e4eef0',
     colorVariation: 0.1,
     patchiness: 0.25,
-    translucency: 0.5
+    translucency: 0.5,
+    roughness: 0.46
   })
 }
 
