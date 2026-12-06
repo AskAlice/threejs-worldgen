@@ -3,6 +3,8 @@ import {
   BufferAttribute,
   Color,
   CustomBlending,
+  type DepthTexture,
+  type DirectionalLight,
   FloatType,
   HalfFloatType,
   InstancedBufferGeometry,
@@ -10,7 +12,9 @@ import {
   Mesh,
   MeshBasicNodeMaterial,
   NearestFilter,
+  type Object3D,
   OneFactor,
+  PCFShadowMap,
   PlaneGeometry,
   QuadMesh,
   RedFormat,
@@ -25,10 +29,12 @@ import {
   type Texture
 } from 'three/webgpu'
 import {
+  BasicShadowFilter,
   Discard,
   Fn,
   If,
   Loop,
+  PCFShadowFilter,
   abs,
   cameraFar,
   cameraNear,
@@ -39,16 +45,19 @@ import {
   dot,
   exp,
   floor,
-  ivec3,
-  modelWorldMatrix,
-  mx_noise_float,
   float,
   fwidth,
   instanceIndex,
+  ivec3,
   length,
+  lightShadowMatrix,
+  logarithmicDepthToViewZ,
   max,
   min,
   mix,
+  modelWorldMatrix,
+  mx_noise_float,
+  mx_worley_noise_vec2,
   normalize,
   perspectiveDepthToViewZ,
   pmremTexture,
@@ -189,12 +198,85 @@ export interface FluidSource {
   }
 }
 
+/** Bilateral depth filter range in particle radii (narrowed to limit thin-sheet beading). */
+export const FLUID_BILATERAL_RANGE_RADII = 1.75
+
+/** Distance (metres) over which mist spray fades in front of opaque scene geometry. */
+export const FLUID_MIST_DEPTH_FADE = 0.05
+
+/** Distance (metres) behind the water surface over which refraction ramps in so foreground edges never bleed. */
+export const FLUID_REFRACT_DEPTH_RAMP = 0.02
+
+const hermite = (x: number): number => {
+  const t = Math.min(1, Math.max(0, x))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Validates a refracted screen UV against the opaque scene depth at that target pixel: if the refracted sample lands
+ * on foreground geometry (`refractedSceneZ <= surfaceZ`), falls back to the unrefracted pixel UV so foreground rock
+ * rims and waterfall lips do not bleed into the water. Over `[0, ramp]` m behind the surface, refraction fades in smoothly.
+ */
+export function fluidRefractUV(
+  uv: readonly [number, number],
+  offset: readonly [number, number],
+  surfaceZ: number,
+  refractedSceneZ: number,
+  ramp = FLUID_REFRACT_DEPTH_RAMP
+): [number, number] {
+  const cu = Math.min(0.999, Math.max(0.001, uv[0]))
+  const cv = Math.min(0.999, Math.max(0.001, uv[1]))
+  const tu = Math.min(0.999, Math.max(0.001, uv[0] + offset[0]))
+  const tv = Math.min(0.999, Math.max(0.001, uv[1] + offset[1]))
+  const ok = hermite((refractedSceneZ - surfaceZ) / Math.max(ramp, 1e-6))
+  if (ok <= 0) return [cu, cv]
+  if (ok >= 1) return [tu, tv]
+  return [cu + (tu - cu) * ok, cv + (tv - cv) * ok]
+}
+
+/**
+ * Attenuation factor (0…1) for underwater caustics on a pool bed: zero at/above the waterline, rising in shallow
+ * clear water, decaying with depth, turbidity, foam, and sun shadow.
+ */
+export function fluidCausticAttenuation(depth: number, turbidity: number, sunShadow = 1, foam = 0): number {
+  if (!(depth > 0)) return 0
+  const turb = Math.max(0, turbidity)
+  const scatter = 1 - Math.exp(-turb * depth)
+  return (
+    hermite((depth - 0.008) / (0.06 - 0.008)) *
+    Math.exp(-depth * 1.4) *
+    Math.exp(-turb * depth * 0.45) *
+    (1 - scatter) *
+    Math.min(1, Math.max(0, sunShadow)) *
+    (1 - Math.min(1, Math.max(0, foam)))
+  )
+}
+
+/**
+ * Depth occlusion multiplier (0…1) for spray mist: fades tightly to zero where opaque scene geometry (`sceneZ`) sits
+ * in front of `mistDepth`, and attenuates mist hidden behind an opaque/thick water surface (`surfaceDepth`, `coverage`).
+ */
+export function fluidMistOcclusion(
+  sceneZ: number,
+  mistDepth: number,
+  surfaceDepth = Infinity,
+  coverage = 0,
+  fadeRange = FLUID_MIST_DEPTH_FADE
+): number {
+  const sceneOcc = hermite((sceneZ - mistDepth) / Math.max(fadeRange, 1e-6))
+  const waterOcc = 1 - hermite((mistDepth - surfaceDepth + 0.02) / 0.07)
+  const cov = Math.min(1, Math.max(0, coverage))
+  return sceneOcc * (1 + (waterOcc - 1) * cov)
+}
+
 /** Construction options: settings plus object inputs. */
 export interface FluidSurfaceConfig extends FluidSurfaceInput {
   /** Sun and sky light (default: a new one; call `fluid.lighting.fromScene(scene)`). */
   lighting?: ParticleLighting
   /** Environment for reflections, e.g. `scene.environment` (PMREM, equirectangular or cube; default: the `sky` gradient). */
   envMap?: Texture | null
+  /** Shadow-casting directional sun light (optional: auto-discovered from the parent scene during `render`). */
+  sun?: DirectionalLight | null
 }
 
 /**
@@ -272,11 +354,17 @@ export class FluidSurface {
   private readonly blurInput: any
   private readonly blur: QuadMesh
   private env: Texture | null
+  private explicitSun: DirectionalLight | null
+  private sun: DirectionalLight | null = null
+  private shadowDepth: DepthTexture | null = null
+  private readonly shadowBias = uniform(0)
+  private readonly shadowNormalBias = uniform(0)
+  private readonly shadowIntensity = uniform(1)
   private readonly size = new Vector2()
   private readonly clear = new Color()
 
   /** A surface for `source`'s particles. */
-  constructor(source: FluidSource, { lighting, envMap = null, ...input }: FluidSurfaceConfig = {}) {
+  constructor(source: FluidSource, { lighting, envMap = null, sun = null, ...input }: FluidSurfaceConfig = {}) {
     this.source = source
     this.options = resolveFluidSurfaceOptions(input)
     this.lighting = lighting ?? new ParticleLighting()
@@ -312,6 +400,8 @@ export class FluidSurface {
     this.blurInput = texture(this.depthRT.texture)
     this.blur = new QuadMesh(this.blurMaterial())
     this.env = envMap
+    this.explicitSun = sun
+    this.sun = sun
     this.object = new Mesh(new PlaneGeometry(2, 2), this.compositeMaterial())
     this.object.frustumCulled = false
     this.object.renderOrder = 1000
@@ -341,6 +431,7 @@ export class FluidSurface {
       this.object.visible = false
       return this
     }
+    this.syncShadow(renderer)
     const o = this.options,
       u = this.uniforms
     renderer.getDrawingBufferSize(this.size)
@@ -579,7 +670,8 @@ export class FluidSurface {
     const q = varying(corner),
       a = varying(amount),
       fl = varying(film)
-    const profile: any = exp(dot(q, q).mul(-4))
+    const r2 = dot(q, q)
+    const profile: any = exp(r2.mul(-5)).mul(smoothstep(1, 0.45, r2))
     const alpha = profile.mul(a).mul(u.mist)
     // B: where slow sparse water lies as a film (the composite draws it as a faint wet sheen, not as a surface of beads).
     m.colorNode = vec4(alpha, alpha.mul(positionView.z.negate()), profile.mul(fl), 1)
@@ -587,6 +679,36 @@ export class FluidSurface {
     mesh.frustumCulled = false
     mesh.matrixAutoUpdate = false
     return mesh
+  }
+
+  // Tracks the scene's shadow-casting directional light and rebuilds the composite pass when its depth map appears/changes.
+  private syncShadow(renderer: Renderer): void {
+    const r = renderer as unknown as { shadowMap?: { enabled?: boolean } }
+    let sun = this.explicitSun ?? this.sun
+    if (sun && !this.explicitSun && !sun.parent) sun = null
+    if (!sun && this.object.parent) {
+      let root: Object3D = this.object
+      while (root.parent) root = root.parent
+      root.traverse((o) => {
+        const d = o as DirectionalLight
+        if (d.isDirectionalLight && (!sun || (d.castShadow && !sun.castShadow))) sun = d
+      })
+    }
+    if (sun) {
+      this.shadowBias.value = sun.shadow.bias
+      this.shadowNormalBias.value = sun.shadow.normalBias
+      this.shadowIntensity.value = sun.shadow.intensity
+    }
+    const nextShadow =
+      r.shadowMap?.enabled && sun?.castShadow && sun.shadow?.map?.depthTexture
+        ? (sun.shadow.map.depthTexture as DepthTexture)
+        : null
+    if (sun !== this.sun || nextShadow !== this.shadowDepth) {
+      this.sun = sun
+      this.shadowDepth = nextShadow
+      ;(this.object.material as MeshBasicNodeMaterial).dispose()
+      this.object.material = this.compositeMaterial()
+    }
   }
 
   // Separable bilateral blur of the linear depth: Gaussian in screen space with a radius of `smoothing` metres at that
@@ -599,32 +721,28 @@ export class FluidSurface {
       const c = screenUV
       const d0 = this.blurInput.sample(c).x.toVar()
       const out = d0.toVar()
-      If(d0.greaterThan(0), () => {
+      If(u.direction.x.add(u.direction.y).greaterThan(0).and(d0.greaterThan(0)), () => {
         // Filter radius in texels: smoothing (m) projected at depth d0, capped.
-        const px = min(u.smoothing.mul(u.projection.x).div(d0).mul(0.5).div(u.texel.x), 18)
-        const sigma = max(px.mul(0.5), 0.5)
-        const range = u.radius.mul(4)
+        const px = min(u.smoothing.mul(u.projection.x).div(d0).mul(0.5).div(u.texel.x), 14)
+        const sigma = max(px.mul(0.45), 0.5)
+        const range = u.radius.mul(FLUID_BILATERAL_RANGE_RADII)
         const sum = float(0).toVar(),
           wsum = float(0).toVar()
         // Filter the residual from the local depth slope, not the depth itself: a slanted surface (a pool seen at a grazing
-        // angle) keeps its plane instead of being cut into terraces by the range weights. The slope is taken over half the
-        // kernel, wide enough not to see single particles (a noisy slope would streak across the blur direction).
+        // angle) keeps its plane instead of being cut into terraces by the range weights. Require both neighbours on the
+        // surface so thin-sheet edges do not curl into beads.
         const step = u.direction.mul(u.texel)
-        const b = clamp(px.mul(0.5).floor(), 2, 9)
+        const b = clamp(px.mul(0.5).floor(), 2, 7)
         const dp = this.blurInput.sample(c.add(step.mul(b))).x,
           dm = this.blurInput.sample(c.sub(step.mul(b))).x
-        const slope = select(
-          dp.greaterThan(0).and(dm.greaterThan(0)),
-          dp.sub(dm).div(b.mul(2)),
-          select(dp.greaterThan(0), dp.sub(d0).div(b), select(dm.greaterThan(0), d0.sub(dm).div(b), float(0)))
-        ).toVar()
+        const slope = select(dp.greaterThan(0).and(dm.greaterThan(0)), dp.sub(dm).div(b.mul(2)), float(0)).toVar()
         // A neighbour far off the plane (a drop in front of the pool) is another surface: excluded.
-        If(abs(slope.mul(b)).greaterThan(range.mul(2)), () => {
+        If(abs(slope.mul(b)).greaterThan(range.mul(1.5)), () => {
           slope.assign(0)
         })
         // Every texel out to the cap (skipping texels, or fractional offsets on this nearest-sampled float buffer, aliases
         // into stripes across the blur direction).
-        Loop({ start: -18, end: 19, type: 'int', condition: '<' }, ({ i }: { i: any }) => {
+        Loop({ start: -14, end: 15, type: 'int', condition: '<' }, ({ i }: { i: any }) => {
           const t = float(i)
           const d = this.blurInput.sample(c.add(step.mul(t))).x
           const r = d.sub(slope.mul(t))
@@ -643,7 +761,8 @@ export class FluidSurface {
   }
 
   // The water surface over the scene: normals from the smoothed depth, Fresnel sky reflection and sun highlight,
-  // refracted scene colour through absorbing, scattering water, whitewater by speed, soft thin edges.
+  // depth-validated refraction of the scene behind with shallow caustics, Beer–Lambert absorption and scattering,
+  // shadowed whitewater by speed, soft thin edges, and depth-occluded spray mist.
   private compositeMaterial(): MeshBasicNodeMaterial {
     const u: any = this.uniforms,
       L: any = this.lighting.uniforms
@@ -659,6 +778,13 @@ export class FluidSurface {
         float(1).sub(c.y.mul(2)).mul(d).div(u.projection.y),
         d.negate()
       )
+    const sceneZAt = (uvCoord: any) =>
+      Fn((builder: any) => {
+        const d = viewportDepthTexture(uvCoord).x
+        return builder.renderer.logarithmicDepthBuffer
+          ? logarithmicDepthToViewZ(d, cameraNear, cameraFar).negate()
+          : perspectiveDepthToViewZ(d, cameraNear, cameraFar).negate()
+      })()
     const sky = (dir: any): any => {
       if (this.env) return pmremTexture(this.env, dir, u.roughness).rgb
       const grad: any = select(
@@ -670,28 +796,74 @@ export class FluidSurface {
     }
     const mixv = mix as any
     const mistTex = texture(this.mistRT.texture)
+    const boundSun = this.sun
+    const boundShadowDepth = this.shadowDepth
     const color = Fn(() => {
       const c = screenUV
-      const sceneZ = perspectiveDepthToViewZ(viewportDepthTexture().x, cameraNear, cameraFar).negate().toVar()
-      const light: any = L.ambient.add(L.sunColor.mul(clamp(L.sunDirection.y, 0, 1).mul(0.5))).toVar()
-      // Mist (spray): opacity from the accumulated splats, faded where the scene is in front of it.
+      const sceneZ = sceneZAt(c).toVar()
+      const dSmooth = depthTex.sample(c).x.toVar()
+      const T = thickTex.sample(c).toVar()
+      const drop = clamp(T.z.div(max(T.x, 1e-6)), 0, 1).toVar()
+      const depthAt = (cc: any): any => mix(depthTex.sample(cc).x, rawTex.sample(cc).x, drop)
+      const d = depthAt(c).toVar()
+      const hasWater = dSmooth.greaterThan(0)
+      const P: any = view(c, select(hasWater, d, sceneZ)).toVar()
+      const Pw: any = cameraWorldMatrix.mul(vec4(P, 1)).xyz.toVar()
+      // Sample the scene sun shadow map in uniform control flow before entering per-pixel branches.
+      const sunVis = float(1).toVar()
+      if (boundSun && boundShadowDepth) {
+        const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => any
+        const basicFilter = BasicShadowFilter as unknown as (inputs: Record<string, unknown>) => any
+        sunVis.assign(
+          Fn((builder: any) => {
+            if (
+              builder.renderer.shadowMap?.enabled === false ||
+              !boundSun.castShadow ||
+              !boundShadowDepth.compareFunction
+            )
+              return float(1)
+            const sp = lightShadowMatrix(boundSun).mul(vec4(Pw.add(L.sunDirection.mul(this.shadowNormalBias)), 1))
+            const invW = float(1).div(select(abs(sp.w).greaterThan(1e-5), sp.w, float(1)))
+            const coord = sp.xyz.mul(invW)
+            const sc = vec3(
+              coord.x,
+              coord.y.oneMinus(),
+              builder.renderer.reversedDepthBuffer ? coord.z.sub(this.shadowBias) : coord.z.add(this.shadowBias)
+            ).toVar()
+            const inBox = sc.x
+              .greaterThanEqual(0)
+              .and(sc.x.lessThanEqual(1))
+              .and(sc.y.greaterThanEqual(0))
+              .and(sc.y.lessThanEqual(1))
+              .and(sc.z.lessThanEqual(1))
+            const clamped = vec3(clamp(sc.xy, 0, 1), clamp(sc.z, 0, 1))
+            const filtered = (
+              builder.renderer.shadowMap.type === PCFShadowMap
+                ? pcfFilter({
+                    depthTexture: boundShadowDepth,
+                    shadowCoord: clamped,
+                    shadow: boundSun.shadow,
+                    depthLayer: 0
+                  })
+                : basicFilter({ depthTexture: boundShadowDepth, shadowCoord: clamped, depthLayer: 0 })
+            ).toVar()
+            return select(inBox, mix(float(1), filtered, this.shadowIntensity), float(1))
+          })()
+        )
+      }
+
+      const scatterLight: any = L.ambient
+        .add(L.sunColor.mul(clamp(L.sunDirection.y, 0, 1).mul(0.5)).mul(mix(float(0.45), float(1), sunVis)))
+        .toVar()
+      const mistLight: any = L.ambient
+        .add(L.sunColor.mul(clamp(L.sunDirection.y, 0, 1).mul(0.5)).mul(mix(float(0.35), float(1), sunVis)))
+        .toVar()
       const M = mistTex.sample(c).toVar()
       const mistDepth = M.y.div(max(M.x, 1e-6))
-      const mistAlpha = float(1)
-        .sub(exp(M.x.negate()))
-        .mul(smoothstep(0, 0.15, sceneZ.sub(mistDepth)))
-        .toVar()
-      const mistColor = u.foamColor.mul(light).mul(0.9)
+      const mistColor = u.foamColor.mul(mistLight).mul(0.9)
       const surface = vec3(0).toVar(),
         coverage = float(0).toVar()
-      const d = depthTex.sample(c).x.toVar()
-      If(d.greaterThan(0), () => {
-        // Small tagged drops keep their own round (unsmoothed) depth: smoothing would flatten them into coins.
-        const T = thickTex.sample(c).toVar()
-        const drop = clamp(T.z.div(max(T.x, 1e-6)), 0, 1).toVar()
-        const depthAt = (cc: any): any => mix(depthTex.sample(cc).x, rawTex.sample(cc).x, drop)
-        d.assign(depthAt(c))
-        const P: any = view(c, d).toVar()
+      If(hasWater, () => {
         // Normal: of the two one-sided differences per axis, the smaller (no smearing across silhouettes).
         const tx = u.texel.x,
           ty = u.texel.y
@@ -719,33 +891,27 @@ export class FluidSurface {
             .mul(pow(float(1).sub(NdV), 5))
         )
         const R = reflect(Vw.negate(), N)
-        // GGX sun highlight (capped: a sharp highlight on per-pixel normals would otherwise sparkle).
+        // GGX sun highlight (capped: a sharp highlight on per-pixel normals would otherwise sparkle, masked by sun shadow).
         const Ls = L.sunDirection
         const H = normalize(Ls.add(Vw))
         const a2 = u.roughness.mul(u.roughness).mul(u.roughness).mul(u.roughness)
         const NdH = clamp(dot(N, H), 0, 1),
           NdL = clamp(dot(N, Ls), 0, 1)
         const D = a2.div(NdH.mul(NdH).mul(a2.sub(1)).add(1).pow(2).mul(Math.PI))
-        const spec = L.sunColor.mul(
-          min(
-            D.mul(F)
-              .mul(NdL)
-              .div(max(NdV.mul(4), 0.1)),
-            4
+        const spec = L.sunColor
+          .mul(
+            min(
+              D.mul(F)
+                .mul(NdL)
+                .div(max(NdV.mul(4), 0.1)),
+              4
+            )
           )
-        )
+          .mul(sunVis)
         const reflection = sky(R).mul(F).add(spec)
-        // Through the water: the scene behind, shifted by the normal, absorbed and scattered by the thickness. The ground
-        // seen through it is soaked, so darker (less light escapes its grains).
-        const thick = T.x
-        const behind = viewportSharedTexture(c.add(nv.xy.mul(u.refraction).mul(min(thick, 0.5)))).rgb
-        const absorbed: any = exp(u.absorption.mul(thick).negate())
-        const scatter = float(1).sub(exp(u.turbidity.mul(thick).negate()))
-        const soaked = mix(float(1), float(0.6), smoothstep(0, 0.01, thick))
-        const body = mixv(behind.mul(absorbed).mul(soaked), u.scatterColor.mul(light).mul(0.6), scatter)
         // Whitewater: aerated where fast, translucent where thin, and in falling water streaked along the fall (bands of
         // aerated and glassy water a few cm across, moving down with it; faded out by fwidth before they could alias).
-        const Pw = cameraWorldMatrix.mul(vec4(P, 1)).xyz
+        const thick = T.x
         const across = dot(Pw, u.right).mul(60)
         const fall = clamp(T.w.div(max(thick, 1e-5)), 0, 1)
         const n = mx_noise_float(vec3(across, Pw.y.mul(2.5).add(u.time.mul(8)), 0.5))
@@ -758,7 +924,56 @@ export class FluidSurface {
           .mul(u.foam)
           .mul(streak)
           .mul(float(1).sub(exp(thick.mul(u.foamDensity).negate())))
-        const foamLit = u.foamColor.mul(L.ambient.add(L.sunColor.mul(NdL.mul(0.6).add(0.25))))
+        // Through the water: validate refracted UV against sceneZ so foreground rocks/lips never bleed halos.
+        const rawOffset = (nv.xy as any).mul(u.refraction).mul(min(thick, 0.5))
+        const testUv = clamp((c as any).add(rawOffset), vec2(0.001), vec2(0.999)).toVar()
+        const testZ = sceneZAt(testUv).toVar()
+        const refractOk = smoothstep(0, FLUID_REFRACT_DEPTH_RAMP, testZ.sub(min(d, sceneZ)))
+        const refractUv = mix(c, testUv, refractOk).toVar()
+        const refractZ = mix(sceneZ, testZ, refractOk).toVar()
+        const behind = viewportSharedTexture(refractUv).rgb
+        // Shallow pool caustics on the refracted bed: world-locked dual Worley filaments, attenuated by depth, turbidity,
+        // whitewater and sun shadow.
+        const bedDepth = max(refractZ.sub(d), 0)
+        const bedWorld: any = cameraWorldMatrix.mul(vec4(view(refractUv, refractZ), 1)).xyz
+        const causticXZ: any = bedWorld.xz.add((Ls.xz as any).div(max(Ls.y, 0.25)).mul(bedDepth).mul(0.35))
+        const warp = mx_noise_float(vec3(causticXZ.mul(2.4), u.time.mul(0.25))).mul(0.35)
+        const w1 = mx_worley_noise_vec2(
+          causticXZ
+            .mul(4.5)
+            .add(vec2(u.time.mul(0.32), u.time.mul(-0.21)))
+            .add(warp)
+        )
+        const w2 = mx_worley_noise_vec2(
+          causticXZ
+            .mul(6.2)
+            .add(vec2(u.time.mul(-0.27), u.time.mul(0.38)))
+            .sub(warp.mul(0.7))
+        )
+        const r1 = pow(max(clamp(float(1).sub(w1.y.sub(w1.x)), 0, 1), 1e-4), 3.5)
+        const r2 = pow(max(clamp(float(1).sub(w2.y.sub(w2.x)), 0, 1), 1e-4), 3.5)
+        const causticPattern = pow(max(r1.mul(0.55).add(r2.mul(0.55)), 1e-4), 2.0)
+        const scatter = float(1).sub(exp(u.turbidity.mul(thick).negate()))
+        const causticAA = smoothstep(0.06, 0.015, length(fwidth(bedWorld.xz)))
+        const causticAtten = smoothstep(0.008, 0.06, bedDepth)
+          .mul(exp(bedDepth.mul(-1.4)))
+          .mul(exp(u.turbidity.mul(max(thick, bedDepth)).mul(-0.45)))
+          .mul(float(1).sub(scatter))
+          .mul(clamp(Ls.y, 0, 1))
+          .mul(sunVis)
+          .mul(float(1).sub(whitewater))
+          .mul(causticAA)
+        const litBehind = behind.add(
+          max(behind, vec3(0.04))
+            .mul(L.sunColor.mul(vec3(0.85, 0.96, 1.0)))
+            .mul(causticPattern)
+            .mul(causticAtten)
+            .mul(0.55)
+        )
+        const absorbed: any = exp(u.absorption.mul(thick).negate())
+        const soaked = mix(float(1), float(0.6), smoothstep(0, 0.01, thick))
+        const body = mixv(litBehind.mul(absorbed).mul(soaked), u.scatterColor.mul(scatterLight).mul(0.6), scatter)
+        const foamLit = u.foamColor.mul(L.ambient.add(L.sunColor.mul(NdL.mul(0.6).add(0.25)).mul(sunVis)))
         surface.assign(mixv(body.mul(float(1).sub(F)).add(reflection), foamLit, whitewater))
         // Soft edges (thickness with a one-pixel fwidth ramp), and a soft fade behind the opaque scene: tested with the raw
         // sphere depth (smoothing sinks a film into the ground it lies on), with a particle radius of slack for spheres
@@ -772,6 +987,10 @@ export class FluidSurface {
             .mul(mix(float(1), float(0.3), film))
         )
       })
+      const mistOcc = smoothstep(0, FLUID_MIST_DEPTH_FADE, sceneZ.sub(mistDepth)).mul(
+        mix(float(1), smoothstep(0.05, -0.02, mistDepth.sub(d)), coverage)
+      )
+      const mistAlpha = float(1).sub(exp(M.x.negate())).mul(mistOcc).toVar()
       const alpha = coverage.mul(float(1).sub(mistAlpha)).add(mistAlpha)
       If(alpha.lessThan(0.002), () => {
         Discard()

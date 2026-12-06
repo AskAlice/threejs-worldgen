@@ -11,7 +11,17 @@ import {
 } from '../src/mpm-reference.ts'
 import { det3 } from '../src/mpm-materials.ts'
 import { PuddleField, SplashEmitter, WATER, WATER_MIN_J, WATER_PRESETS, waterPressure } from '../src/mpm-water.ts'
+import {
+  DEFAULT_FLUID_SURFACE,
+  FLUID_BILATERAL_RANGE_RADII,
+  FLUID_MIST_DEPTH_FADE,
+  FluidSurface,
+  fluidCausticAttenuation,
+  fluidMistOcclusion,
+  fluidRefractUV
+} from '../src/fluid-surface.ts'
 import { MPMSolver } from '../src/mpm.ts'
+import { DirectionalLight, PerspectiveCamera, Scene } from 'three/webgpu'
 
 const zero = new Array(9).fill(0)
 const cpu = (J: number, C = zero, params = WATER.defaults) => {
@@ -364,4 +374,64 @@ test('CPU reference matches a recorded GPU water step', {
     check('affine', r.data.affine, run.affine, one ? 1e-3 : 1e-2)
     check('deformation', r.data.deformation, run.deformation, one ? 1e-6 : 1e-4)
   }
+})
+
+test('FluidSurface: depth-validated refraction, caustics, tightened bilateral range & mist fade, WebGL2 fallback', () => {
+  // Narrowed bilateral depth range (< 2 radii instead of 4) and tightened mist depth fade (< 0.1 m instead of 0.15).
+  assert.ok(FLUID_BILATERAL_RANGE_RADII > 1 && FLUID_BILATERAL_RANGE_RADII <= 2)
+  assert.ok(FLUID_MIST_DEPTH_FADE > 0 && FLUID_MIST_DEPTH_FADE <= 0.06)
+
+  // Foreground occluder rejection eliminates lip/rock refraction bleed halos.
+  assert.deepEqual(fluidRefractUV([0.5, 0.5], [0.04, -0.03], 2.0, 1.85), [0.5, 0.5])
+  assert.deepEqual(fluidRefractUV([0.5, 0.5], [0.04, -0.03], 2.0, 2.0), [0.5, 0.5])
+  // Valid bed sample behind water refracts smoothly and clamps within screen bounds.
+  const full = fluidRefractUV([0.5, 0.5], [0.04, -0.03], 2.0, 2.15)
+  assert.ok(Math.abs(full[0] - 0.54) < 1e-12 && Math.abs(full[1] - 0.47) < 1e-12)
+  const mid = fluidRefractUV([0.5, 0.5], [0.04, -0.03], 2.0, 2.01)
+  assert.ok(mid[0] > 0.5 && mid[0] < 0.54 && mid[1] < 0.5 && mid[1] > 0.47)
+  const clamped = fluidRefractUV([0.99, 0.01], [0.05, -0.05], 2.0, 2.5)
+  assert.deepEqual(clamped, [0.999, 0.001])
+
+  // Underwater caustics: visible in shallow sunlit clear water, attenuated in depth, mud, shadow, or foam.
+  assert.equal(fluidCausticAttenuation(0, 0.4, 1, 0), 0)
+  assert.equal(fluidCausticAttenuation(-0.1, 0.4, 1, 0), 0)
+  assert.equal(fluidCausticAttenuation(0.06, 0.4, 0, 0), 0)
+  assert.equal(fluidCausticAttenuation(0.06, 0.4, 1, 1), 0)
+  const clearShallow = fluidCausticAttenuation(0.06, WATER_PRESETS.clear.surface.turbidity ?? 0.4, 1, 0)
+  const clearDeep = fluidCausticAttenuation(1.2, WATER_PRESETS.clear.surface.turbidity ?? 0.4, 1, 0)
+  const muddyShallow = fluidCausticAttenuation(0.06, WATER_PRESETS.muddy.surface.turbidity ?? 45, 1, 0)
+  assert.ok(clearShallow > 0.5, `clear shallow caustics ${clearShallow}`)
+  assert.ok(clearDeep < clearShallow * 0.25, `deep attenuation ${clearDeep} vs ${clearShallow}`)
+  assert.ok(muddyShallow < clearShallow * 0.05, `muddy attenuation ${muddyShallow} vs ${clearShallow}`)
+
+  // Mist depth occlusion: zero behind opaque geometry, tight ramp in front, attenuated behind covered water.
+  assert.equal(fluidMistOcclusion(2.0, 2.05), 0)
+  assert.equal(fluidMistOcclusion(2.0, 2.0), 0)
+  assert.equal(fluidMistOcclusion(2.0, 2.0 - FLUID_MIST_DEPTH_FADE), 1)
+  assert.ok(fluidMistOcclusion(2.0, 1.5, 1.4, 1.0) < 0.01, 'mist behind water surface is occluded')
+  assert.ok(fluidMistOcclusion(2.0, 1.3, 1.4, 1.0) > 0.99, 'mist in front of water surface stays visible')
+  assert.equal(fluidMistOcclusion(2.0, 1.5, 1.4, 0.0), 1)
+
+  // FluidSurface construction, live options, sun discovery/explicit sun, and WebGL2 fallback.
+  const webglRenderer = { backend: { isWebGPUBackend: false } } as any
+  const solver = new MPMSolver(webglRenderer, {
+    capacity: 64,
+    resolution: [8, 8, 8],
+    cellSize: 0.1,
+    materials: { water: {} }
+  })
+  const sun = new DirectionalLight('#ffffff', 1)
+  sun.castShadow = true
+  const scene = new Scene()
+  const fluid = new FluidSurface(solver, { ...WATER_PRESETS.clear.surface, sun })
+  scene.add(sun, fluid.object)
+  assert.equal(fluid.options.ior, DEFAULT_FLUID_SURFACE.ior)
+  fluid.set({ turbidity: 2.5, roughness: 0.2 })
+  assert.equal(fluid.uniforms.turbidity.value, 2.5)
+  assert.equal(fluid.uniforms.roughness.value, 0.2)
+  fluid.setEnvironment(null)
+  fluid.render(webglRenderer, new PerspectiveCamera(50, 1, 0.03, 100))
+  assert.equal(fluid.object.visible, false)
+  fluid.dispose()
+  solver.dispose()
 })

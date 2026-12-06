@@ -1,28 +1,40 @@
 import * as THREE from 'three/webgpu'
 import {
   Fn,
+  abs,
+  clamp,
   cos,
+  dFdx,
+  dFdy,
   dot,
   exp,
   float,
   floor,
   fract,
   fwidth,
+  length,
   max,
   mix,
+  mx_fractal_noise_float,
+  mx_noise_float,
+  mx_worley_noise_vec2,
   normalGeometry,
   normalMap,
+  normalView,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionView,
   positionWorld,
+  pow,
+  select,
   sin,
   smoothstep,
   texture,
   transformNormalToView,
   uniform,
   vec2,
-  vec3,
-  normalize,
-  length,
-  positionLocal
+  vec3
 } from 'three/tsl'
 import {
   MPMReference,
@@ -129,16 +141,30 @@ export const splashOptions = (view: WaterView) => ({
 })
 
 /**
- * Overcast sky: a gradient dome (background) prefiltered into the environment everything reflects, fog, and the sun
- * behind thin overcast. Added to `scene`; `skyAvg` is the sky's mean colour (the fluid surface's ambient light).
+ * Overcast sky with layered cloud strata and a distant forest treeline silhouette: a dome (background) prefiltered into
+ * the environment everything reflects, fog, and a soft shadow-casting sun behind thin overcast. Added to `scene`;
+ * `skyAvg` is the sky's mean colour (the fluid surface's ambient light).
  */
 export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene) {
   const skyUniforms = {
-    zenith: uniform(new THREE.Color('#8e9aa7')),
-    horizon: uniform(new THREE.Color('#d3d8dc')),
-    below: uniform(new THREE.Color('#6d6f6c')),
-    intensity: uniform(1.35)
+    zenith: uniform(new THREE.Color('#8391a0')),
+    horizon: uniform(new THREE.Color('#cfd5da')),
+    below: uniform(new THREE.Color('#535a54')),
+    intensity: uniform(1.32)
   }
+  const sun = new THREE.DirectionalLight('#f4f1ea', 1.25) // the sun behind thin overcast: soft, casting bank & lip shadows
+  sun.position.set(-3.2, 7.2, -3.2)
+  sun.target.position.set(0.15, 0.1, -0.25)
+  sun.castShadow = true
+  sun.shadow.mapSize.set(2048, 2048)
+  sun.shadow.radius = 3
+  sun.shadow.bias = -0.0005
+  sun.shadow.normalBias = 0.015
+  Object.assign(sun.shadow.camera, { left: -4.2, right: 4.2, top: 4.2, bottom: -4.2, near: 1, far: 24 })
+  sun.shadow.camera.updateProjectionMatrix()
+  const sunDirVec = sun.position.clone().sub(sun.target.position).normalize()
+  const sunDir = uniform(sunDirVec)
+
   const dome = new THREE.Mesh(
     new THREE.SphereGeometry(500, 48, 24),
     new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false })
@@ -146,29 +172,85 @@ export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene) {
   {
     const m = dome.material as THREE.MeshBasicNodeMaterial
     const dir = normalize(positionLocal)
-    m.colorNode = mix(
+    const skyGrad = mix(
       mix(skyUniforms.horizon, skyUniforms.below, smoothstep(0, -0.25, dir.y)),
       skyUniforms.zenith,
-      smoothstep(0.02, 0.9, dir.y).pow(0.8)
-    ).mul(skyUniforms.intensity)
+      pow(max(smoothstep(0.02, 0.9, dir.y), 1e-4), 0.8)
+    )
+    // Perspective-projected overcast stratus deck with darker rain-cloud bellies and sunward silver scatter.
+    const cloudP = dir.xz.div(max(dir.y, 0.08))
+    const cBase = mx_fractal_noise_float(vec3(cloudP.x.mul(0.42), cloudP.y.mul(0.75), 0.3), 4, 2.0, 0.54)
+      .mul(0.5)
+      .add(0.5)
+    const cDetail = mx_noise_float(vec3(cloudP.x.mul(1.35).add(11.7), cloudP.y.mul(2.1).sub(4.3), 2.1))
+      .mul(0.5)
+      .add(0.5)
+    const cloudDensity = clamp(cBase.mul(0.72).add(cDetail.mul(0.28)), 0, 1)
+    const mu = max(dot(dir, sunDir), 0)
+    const sunGlow = pow(max(mu, 1e-4), 3)
+      .mul(0.16)
+      .add(pow(max(mu, 1e-4), 12).mul(0.12))
+    const cloudCol = mix(vec3(0.44, 0.49, 0.54), vec3(0.86, 0.89, 0.91), smoothstep(0.26, 0.78, cloudDensity)).add(
+      vec3(0.98, 0.95, 0.88).mul(sunGlow)
+    )
+    const withClouds = mix(skyGrad, cloudCol, smoothstep(0.015, 0.22, dir.y).mul(0.88))
+
+    // Seamless 360° distant forested ridge + conifer treeline silhouette around the horizon (sampled on unit circle).
+    const hXZ = dir.xz.div(max(length(dir.xz), 1e-4))
+    const farRidgeH = float(0.055).add(mx_fractal_noise_float(vec3(hXZ.mul(2.8), 1.4), 3, 2.0, 0.5).mul(0.032))
+    const farTrees = pow(max(abs(mx_noise_float(vec3(hXZ.mul(36), 5.2))), 1e-4), 0.7).mul(0.016)
+    const farLine = farRidgeH.add(farTrees)
+    const farCov = float(1).sub(smoothstep(farLine.sub(0.012), farLine.add(0.008), dir.y))
+    const farCol = mix(vec3(0.42, 0.48, 0.47), skyUniforms.horizon.mul(0.92), 0.45)
+
+    const nearRidgeH = float(0.028).add(mx_noise_float(vec3(hXZ.mul(4.2), 7.8)).mul(0.022))
+    const spireA = pow(
+      max(
+        mx_noise_float(vec3(hXZ.mul(38), 11.3))
+          .mul(0.5)
+          .add(0.5),
+        1e-4
+      ),
+      1.5
+    )
+    const spireB = pow(
+      max(
+        mx_noise_float(vec3(hXZ.mul(86), 19.1))
+          .mul(0.5)
+          .add(0.5),
+        1e-4
+      ),
+      1.8
+    )
+    const nearLine = nearRidgeH.add(spireA.mul(0.038)).add(spireB.mul(0.022))
+    const aa = max(fwidth(dir.y), 0.0025)
+    const nearCov = float(1).sub(smoothstep(nearLine.sub(aa), nearLine.add(aa), dir.y))
+    const canopyShade = mix(vec3(0.09, 0.13, 0.09), vec3(0.18, 0.23, 0.18), smoothstep(0.0, 0.09, dir.y))
+    const nearCol = mix(canopyShade, skyUniforms.horizon.mul(0.78), 0.32)
+
+    const withFar = mix(withClouds, farCol, farCov.mul(0.85))
+    const withTrees = mix(withFar, nearCol, nearCov)
+    const groundFade = smoothstep(0.01, -0.08, dir.y)
+    m.colorNode = mix(withTrees, skyUniforms.below, groundFade).mul(skyUniforms.intensity)
     m.fog = false
   }
   const skyScene = new THREE.Scene()
   skyScene.add(dome)
   const pmrem = new THREE.PMREMGenerator(renderer)
   const env = pmrem.fromScene(skyScene, 0, 0.1, 1000)
+  pmrem.dispose()
   skyScene.remove(dome)
-  scene.add(dome)
+  scene.add(dome, sun, sun.target)
   scene.environment = env.texture
   scene.fog = new THREE.Fog('#c9cfd3', 18, 120)
-  const sun = new THREE.DirectionalLight('#f1efe9', 0.9) // the sun behind thin overcast: soft, mostly from above
-  sun.position.set(-3, 9, 4)
-  scene.add(sun)
 
-  const skyAvg = new THREE.Color('#b9c2ca').multiplyScalar(skyUniforms.intensity.value)
+  const skyAvg = new THREE.Color('#aeb8c0').multiplyScalar(skyUniforms.intensity.value)
   const remove = () => {
-    scene.remove(dome, sun)
+    scene.remove(dome, sun, sun.target)
     scene.environment = scene.fog = null
+    dome.geometry.dispose()
+    ;(dome.material as THREE.Material).dispose()
+    sun.shadow.map?.dispose()
     env.dispose()
   }
   return { sun, skyAvg, remove }
@@ -244,7 +326,13 @@ export function waterGround(puddles: PuddleField, view: WaterView) {
     rainAmount = uniform(1),
     outsideWet = uniform(0)
   const ground = groundMaterial(puddleTex, origin, span, time, rainAmount, outsideWet)
-  const meshes = [terrainMesh(-6, 6, 0.05, ground, 0), terrainMesh(-90, 90, 1, ground, -0.03)]
+  const nearTerrain = terrainMesh(-6, 6, 0.05, ground, 0)
+  nearTerrain.castShadow = true
+  nearTerrain.receiveShadow = true
+  const farTerrain = terrainMesh(-90, 90, 1, ground, -0.03)
+  farTerrain.receiveShadow = true
+  const props = bankProps(puddleTex, origin, span, rainAmount, outsideWet)
+  const meshes: THREE.Object3D[] = [nearTerrain, farTerrain, ...props]
   let frames = 0
   const update = (dt: number, rate: number) => {
     time.value += dt
@@ -566,6 +654,323 @@ function terrainMesh(lo: number, hi: number, step: number, material: THREE.Mater
   geo.setIndex(new THREE.BufferAttribute(index, 1))
   geo.computeBoundingSphere()
   return new THREE.Mesh(geo, material)
+}
+
+function mulberry32(seed: number) {
+  let s = seed >>> 0
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0
+    let t = Math.imul(s ^ (s >>> 15), s | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function groundNormal(x: number, z: number, out = new THREE.Vector3()): THREE.Vector3 {
+  const e = 0.04
+  const hx = (height(x + e, z) - height(x - e, z)) / (2 * e)
+  const hz = (height(x, z + e) - height(x, z - e)) / (2 * e)
+  return out.set(-hx, 1, -hz).normalize()
+}
+
+function bumpNormal(h: THREE.Node<'float'>, strength: number | THREE.Node<'float'>): THREE.Node<'vec3'> {
+  const sx = dFdx(positionView)
+  const sy = dFdy(positionView)
+  const n = normalView
+  const r1 = sy.cross(n)
+  const r2 = n.cross(sx)
+  const det = sx.dot(r1)
+  const dh = vec2(dFdx(h), dFdy(h)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const perturbed = det.abs().mul(n).sub(grad)
+  return normalize(select(dot(perturbed, perturbed).greaterThan(1e-20), perturbed, n))
+}
+
+function rockGeometry(seed: number, detail: number, flatBottom: boolean) {
+  const geo = new THREE.IcosahedronGeometry(1, detail)
+  const pos = geo.attributes.position
+  const p = [seed * 1.13 + 0.7, seed * 2.41 + 1.9, seed * 3.17 + 0.4, seed * 0.79 + 4.3, seed * 1.93 + 2.7]
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i),
+      vy = pos.getY(i),
+      vz = pos.getZ(i)
+    const len = Math.hypot(vx, vy, vz) || 1
+    const nx = vx / len,
+      ny = vy / len,
+      nz = vz / len
+    const n1 = Math.sin(nx * 2.7 + p[0]) * Math.cos(ny * 2.3 + p[1]) * Math.sin(nz * 2.9 + p[2])
+    const n2 = Math.cos(nx * 5.4 - nz * 4.8 + p[3]) * Math.sin(ny * 5.1 + p[4])
+    const disp = 1 + n1 * 0.24 + n2 * 0.09
+    let y = ny * disp * (flatBottom ? 0.7 : 0.48)
+    if (flatBottom && y < -0.22) y = -0.22 + (y + 0.22) * 0.35
+    pos.setXYZ(i, nx * disp, y, nz * disp)
+  }
+  geo.computeVertexNormals()
+  geo.computeBoundingSphere()
+  return geo
+}
+
+function twigGeometry() {
+  const segs = 7,
+    radSegs = 6
+  const pos: number[] = [],
+    idx: number[] = []
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs
+    const x = t - 0.5
+    const bendY = Math.sin(t * Math.PI) * 0.032 + (t - 0.5) * 0.015
+    const bendZ = Math.sin(t * 4.2 + 0.5) * 0.045
+    const r = 0.032 * (1 - t * 0.38)
+    for (let j = 0; j <= radSegs; j++) {
+      const a = (j / radSegs) * Math.PI * 2
+      pos.push(x, bendY + Math.cos(a) * r, bendZ + Math.sin(a) * r)
+    }
+  }
+  const row = radSegs + 1
+  for (let i = 0; i < segs; i++)
+    for (let j = 0; j < radSegs; j++) {
+      const a = i * row + j
+      idx.push(a, a + row, a + 1, a + 1, a + row, a + row + 1)
+    }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setIndex(idx)
+  geo.computeVertexNormals()
+  geo.computeBoundingSphere()
+  return geo
+}
+
+function bankProps(
+  puddleTex: THREE.Texture,
+  origin: number[],
+  span: number,
+  rainAmount: any,
+  outsideWet: any
+): THREE.InstancedMesh[] {
+  const poolZ = lip(0.6) + 0.28
+  const streamX = (z: number) => (z < lip(0.6) + 0.05 ? 0.6 : 0.6 + 0.22 * Math.sin(1.4 * z + 0.9))
+  const inDamBox = (x: number, z: number) => Math.hypot(x + 1.3, z - 0.25) < 0.44
+  const inPool = (x: number, z: number, margin: number) => Math.hypot(x - 0.6, z - poolZ) < margin
+  const inStream = (x: number, z: number, margin: number) => z >= -2.3 && z <= 2.35 && Math.abs(x - streamX(z)) < margin
+
+  const rand = mulberry32(4173)
+  const rockMat = (mossScale: number) => {
+    const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 })
+    const tuv = positionWorld.xz.sub(vec2(origin[0], origin[2])).div(span)
+    const inside = smoothstep(0, 0.01, tuv.x)
+      .mul(smoothstep(1, 0.99, tuv.x))
+      .mul(smoothstep(0, 0.01, tuv.y))
+      .mul(smoothstep(1, 0.99, tuv.y))
+    const pd = texture(puddleTex, tuv)
+    const wetField = mix(outsideWet, pd.y, inside)
+    const waterline = smoothstep(0.055, -0.015, positionWorld.y.sub(pd.x))
+      .mul(smoothstep(0.0002, 0.0008, pd.w))
+      .mul(inside)
+    const wet = clamp(max(wetField, max(waterline, rainAmount.mul(0.55))), 0, 1)
+
+    const p = positionWorld
+    const n1 = mx_noise_float(p.mul(6.5)).mul(0.5).add(0.5)
+    const n2 = mx_noise_float(p.mul(22)).mul(0.5).add(0.5)
+    const cell = mx_worley_noise_vec2(p.mul(9.5))
+    const stone = mix(
+      vec3(0.24, 0.23, 0.21),
+      vec3(0.42, 0.4, 0.36),
+      clamp(n1.mul(0.45).add(n2.mul(0.3)).add(cell.x.mul(0.35)), 0, 1)
+    )
+    const mossNoise = mx_fractal_noise_float(p.mul(5.2), 3, 2.0, 0.5)
+    const moss = smoothstep(0.36, 0.74, normalWorld.y.add(mossNoise.mul(0.38)))
+      .mul(float(1).sub(waterline.mul(0.85)))
+      .mul(mossScale)
+    const mossCol = mix(vec3(0.055, 0.095, 0.028), vec3(0.135, 0.195, 0.052), n2)
+    const base = mix(stone, mossCol, moss)
+    m.colorNode = base.mul(mix(float(1), float(0.46), wet))
+    m.roughnessNode = mix(mix(float(0.86), float(0.92), moss), mix(float(0.14), float(0.44), moss), wet)
+    m.normalNode = bumpNormal(n2.mul(0.5).add(cell.x.mul(0.5)), 0.14)
+    return m
+  }
+  const twigMat = (() => {
+    const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 })
+    const tuv = positionWorld.xz.sub(vec2(origin[0], origin[2])).div(span)
+    const inside = smoothstep(0, 0.01, tuv.x)
+      .mul(smoothstep(1, 0.99, tuv.x))
+      .mul(smoothstep(0, 0.01, tuv.y))
+      .mul(smoothstep(1, 0.99, tuv.y))
+    const pd = texture(puddleTex, tuv)
+    const wet = clamp(max(mix(outsideWet, pd.y, inside), rainAmount.mul(0.55)), 0, 1)
+    const grain = mx_noise_float(vec3(positionLocal.x.mul(5), positionLocal.y.mul(30), positionLocal.z.mul(30)))
+      .mul(0.5)
+      .add(0.5)
+    m.colorNode = mix(vec3(0.16, 0.11, 0.07), vec3(0.28, 0.2, 0.13), grain).mul(mix(float(1), float(0.52), wet))
+    m.roughnessNode = mix(float(0.88), float(0.38), wet)
+    return m
+  })()
+
+  type Placement = { x: number; z: number; sx: number; sy: number; sz: number; sink: number; color: THREE.Color }
+  const bouldersA: Placement[] = [],
+    bouldersB: Placement[] = [],
+    pebbles: Placement[] = []
+  const stonePalette = ['#8f8a82', '#7a7770', '#9b9183', '#6e736c', '#827768']
+  const pickTint = () => new THREE.Color(stonePalette[Math.floor(rand() * stonePalette.length)])
+  const pushRock = (x: number, z: number, r: number, flatRatio = 0.78) => {
+    const target = rand() < 0.5 ? bouldersA : bouldersB
+    target.push({
+      x,
+      z,
+      sx: r * (0.85 + rand() * 0.4),
+      sy: r * flatRatio * (0.8 + rand() * 0.35),
+      sz: r * (0.85 + rand() * 0.4),
+      sink: r * 0.28,
+      color: pickTint()
+    })
+  }
+
+  // Framing boulders flanking the waterfall notch and breaking up the sinusoidal lip line.
+  for (const [x, dz, r] of [
+    [0.37, -0.04, 0.13],
+    [0.83, -0.03, 0.14],
+    [0.2, -0.08, 0.1],
+    [1.01, -0.06, 0.11],
+    [-0.18, -0.03, 0.13],
+    [-0.55, 0.01, 0.15],
+    [-0.95, -0.04, 0.12],
+    [-1.42, 0.0, 0.14],
+    [-1.82, -0.05, 0.11],
+    [1.36, -0.02, 0.13],
+    [1.76, 0.01, 0.12]
+  ] as const) {
+    pushRock(x, lip(x) + dz, r)
+  }
+  // Upper channel shoulder rocks.
+  for (const [x, z, r] of [
+    [0.39, -1.55, 0.09],
+    [0.82, -1.78, 0.1],
+    [0.36, -1.96, 0.085],
+    [0.85, -1.32, 0.095]
+  ] as const) {
+    pushRock(x, z, r)
+  }
+  // Plunge pool perimeter & meandering outflow bank rocks.
+  for (let k = 0; k < 14; k++) {
+    const a = (k / 14) * Math.PI * 2 + (rand() - 0.5) * 0.22
+    const rad = 0.38 + rand() * 0.24
+    const x = 0.6 + Math.cos(a) * rad,
+      z = poolZ + Math.sin(a) * rad
+    if (z < lip(x) + 0.06 || inStream(x, z, 0.17)) continue
+    pushRock(x, z, 0.06 + rand() * 0.075, 0.72)
+  }
+  for (let k = 0; k < 14; k++) {
+    const z = -0.35 + (k / 13) * 2.4 + (rand() - 0.5) * 0.12
+    const side = k % 2 === 0 ? 1 : -1
+    const x = streamX(z) + side * (0.2 + rand() * 0.24)
+    if (inPool(x, z, 0.34) || inDamBox(x, z)) continue
+    pushRock(x, z, 0.055 + rand() * 0.075, 0.72)
+  }
+  // A few scattered hollow-rim rocks.
+  for (const [hx, hz] of [
+    [-0.45, 1.05],
+    [1.15, 1.35],
+    [-1.5, 1.7],
+    [0.25, 1.85]
+  ] as const) {
+    for (let j = 0; j < 3; j++) {
+      const a = rand() * Math.PI * 2,
+        d = 0.28 + rand() * 0.24
+      const x = hx + Math.cos(a) * d,
+        z = hz + Math.sin(a) * d
+      if (!inDamBox(x, z) && !inStream(x, z, 0.18)) pushRock(x, z, 0.05 + rand() * 0.06, 0.68)
+    }
+  }
+
+  // Smooth wet river pebbles along banks, pool margin, and hollow rims.
+  for (let k = 0; k < 170; k++) {
+    let x: number, z: number
+    if (k < 65) {
+      const z0 = -2.1 + rand() * 4.3
+      const side = rand() < 0.5 ? 1 : -1
+      x = streamX(z0) + side * (0.14 + rand() * 0.34)
+      z = z0
+    } else if (k < 110) {
+      const a = rand() * Math.PI * 2,
+        d = 0.29 + rand() * 0.42
+      x = 0.6 + Math.cos(a) * d
+      z = poolZ + Math.sin(a) * d
+    } else {
+      x = -2.0 + rand() * 4.0
+      z = -2.0 + rand() * 4.0
+    }
+    if (inDamBox(x, z) || inStream(x, z, 0.13) || inPool(x, z, 0.26)) continue
+    const r = 0.018 + rand() * 0.032
+    pebbles.push({
+      x,
+      z,
+      sx: r * (0.9 + rand() * 0.5),
+      sy: r * (0.45 + rand() * 0.25),
+      sz: r * (0.85 + rand() * 0.4),
+      sink: r * 0.18,
+      color: pickTint()
+    })
+  }
+
+  const up = new THREE.Vector3(0, 1, 0),
+    nrm = new THREE.Vector3(),
+    quat = new THREE.Quaternion(),
+    yawQ = new THREE.Quaternion(),
+    pos = new THREE.Vector3(),
+    scl = new THREE.Vector3(),
+    mat = new THREE.Matrix4()
+
+  const buildMesh = (geo: THREE.BufferGeometry, material: THREE.Material, items: Placement[], tilt: number) => {
+    const mesh = new THREE.InstancedMesh(geo, material, items.length)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    mesh.frustumCulled = false
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i]
+      groundNormal(it.x, it.z, nrm)
+      nrm.lerp(up, 1 - tilt).normalize()
+      quat.setFromUnitVectors(up, nrm)
+      yawQ.setFromAxisAngle(up, rand() * Math.PI * 2)
+      quat.multiply(yawQ)
+      pos.set(it.x, height(it.x, it.z) - it.sink, it.z)
+      scl.set(it.sx, it.sy, it.sz)
+      mat.compose(pos, quat, scl)
+      mesh.setMatrixAt(i, mat)
+      mesh.setColorAt(i, it.color)
+    }
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
+    mesh.computeBoundingSphere()
+    return mesh
+  }
+
+  const twigs: Placement[] = []
+  const twigPalette = ['#8f7b66', '#766350', '#9e8b74', '#695848']
+  for (let k = 0; k < 56; k++) {
+    const x = -2.0 + rand() * 4.0,
+      z = -2.1 + rand() * 4.2
+    if (inDamBox(x, z) || inStream(x, z, 0.24) || inPool(x, z, 0.4)) continue
+    if (Math.abs(z - lip(x)) < 0.14) continue
+    const len = 0.11 + rand() * 0.17,
+      thick = 0.75 + rand() * 0.6
+    twigs.push({
+      x,
+      z,
+      sx: len,
+      sy: thick * 0.12,
+      sz: thick * 0.12,
+      sink: -0.004,
+      color: new THREE.Color(twigPalette[Math.floor(rand() * twigPalette.length)])
+    })
+  }
+
+  const mRock = rockMat(1.0),
+    mPebble = rockMat(0.25)
+  return [
+    buildMesh(rockGeometry(1, 2, true), mRock, bouldersA, 0.45),
+    buildMesh(rockGeometry(7, 2, true), mRock, bouldersB, 0.45),
+    buildMesh(rockGeometry(13, 1, false), mPebble, pebbles, 0.8),
+    buildMesh(twigGeometry(), twigMat, twigs, 0.95)
+  ]
 }
 
 // GPU vs CPU: a 0.75 m block of water thrown onto a slope with per-particle velocities, one substep and 24 substeps on
