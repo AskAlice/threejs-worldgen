@@ -1,0 +1,26 @@
+# 39: Export every asset as its own GLB for the TS library (Gemini)
+
+**What to build:** Gemini exports every Blender asset individually as a GLB for the TypeScript library: each building type at representative seeds, each module, each prop, RV, animal, crop and road piece. Each file carries metric scale, +Y up, the origin on the ground and a manifest entry (name, category, bounds, triangle count, material list, source script and seed). It follows the repo's asset conventions and stays within size budgets (LODs where useful).
+
+**GLB constraint:** only changes that survive a glTF/GLB export of the asset: mesh geometry, normals, UVs, vertex colours and glTF PBR materials (base colour, metallic-roughness, normal, occlusion and emissive image textures; KHR transmission, IOR, clearcoat, sheen, specular, emissive_strength). Procedural shader nodes must be baked to image textures. No render, lighting, world, layout or camera changes. The source review is ticket 28 (common).
+
+**Files:** `scripts/blender/export_glb.py`, the asset output directories
+
+**Blocked by:** 30–38, 40 (TS bridge integration), and the package tickets (vehicles 01, props 01, props 02, trees 01)
+
+**Status:** ready-for-agent
+
+## Acceptance
+
+- [ ] Export script (`scripts/blender/export_glb.py`) that is re-runnable and seeded
+- [ ] One GLB per asset plus a JSON manifest
+- [ ] Round-trip check: each GLB loads in three.js (GLTFLoader) in a headless test and matches its manifest bounds
+- [ ] Assets placed where the TS packages expect them (follow `cc0-assets.json` / package conventions)
+- [ ] Texture budget: shared texture sets are referenced, not duplicated per asset; textures downscaled per asset size (e.g. at most 1K for props, 2K for buildings) and KTX2/WebP-compressed where the loader supports it; a building GLB under about 4 MB (the ticket 30 brownstone round trip was 16 MB)
+- [ ] Re-rendered with `scripts/blender/render_assets.py --only <asset>`, and the before/after images are linked in Comments
+- [ ] A GLB export round trip (export, re-import into an empty scene) shows the same look
+
+## Comments
+
+- 2026-12-06: Split from ticket 28 (common) on request: one ticket per area, GLB-retainable changes only.
+- 2026-12-06: Added a texture-budget criterion after ticket 30. Its baked cache is 143 MB, and one brownstone GLB with embedded textures was 16 MB.
