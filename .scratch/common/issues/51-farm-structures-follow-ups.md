@@ -25,3 +25,6 @@ agent edits or imports it mid-run (ticket 45).
 ## Comments
 
 - 2026-12-06: Filed from the coordinator's review of ticket 35 (sheets in `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/35/sheets/`).
+- 2026-12-06: Added from ticket 36: `Farmer.field` still reports corn and wheat plant counts from the old spacing
+  (0.76×0.60 and 0.50×0.50), while `crop_group()` now plants at 0.27 m and 0.34 m (about 2.2× denser). Pass the
+  real spacing and drop the multiplier inside `crop_group()`, so `world.py --check` counts are true.

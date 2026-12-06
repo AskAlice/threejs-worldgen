@@ -30,3 +30,6 @@ Tickets 48 item 4–5, 49 item 4 and 51 items 3–4 are done here.
 ## Comments
 
 - 2026-12-06: Collected by the coordinator from the follow-up notes of tickets 34, 35, 45 and 49.
+- 2026-12-06: Added from ticket 36: in `toon_kit.mat()`, when `sheen > 0`, export `Sheen Weight = 1.0` with
+  `Sheen Tint = (s, s, s, 1)`. Today Weight = s with a white tint exports `sheenColorFactor = [1, 1, 1]` and
+  re-imports as full sheen, a chalky veil on dark materials. `rural._baked_organic_mat` already does this.

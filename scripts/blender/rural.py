@@ -25,142 +25,2109 @@ FARM_WIDTH = 150.0
 ROAD_CLEAR = 9.0
 
 
+# ---- organic baked PBR & sculpting helpers (ticket 36) ---------------------------------------------------------------
+
+def _write_png_rgba(path, arr_u8):
+    """Write an (H, W, 4) uint8 RGBA array to an exact PNG file (no Blender color-space conversion)."""
+    import os
+    import struct
+    import zlib
+
+    h, w, c = arr_u8.shape
+    assert c == 4
+    raw = b"".join(b"\x00" + arr_u8[y].tobytes() for y in range(h))
+
+    def chunk(tag, data):
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, level=6)) + chunk(b"IEND", b"")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        f.write(png)
+    os.replace(tmp, path)
+
+
+def _baked_organic_mat(
+    name,
+    base_lin,
+    ao,
+    rough_map,
+    metal_map,
+    normal_xyz,
+    *,
+    tile=(1.0, 1.0),
+    coat=0.0,
+    coat_rough=0.06,
+    sheen=0.0,
+    sheen_rough=0.55,
+    spec_level=0.5,
+    normal_strength=0.85,
+    alpha_map=None,
+    alpha_cutoff=0.45,
+    double_sided=False,
+    transmission=0.0,
+    ior=1.45,
+    tag="rural36v2",
+):
+    """Build a 1:1 glTF-exportable Principled BSDF material with optional RGBA alpha MASK, sheen, and transmission."""
+    import hashlib
+    import os
+    import numpy as np
+    import bake as BAKE
+    import toon_kit as K
+
+    if name in K._mats:
+        cached = K._mats[name]
+        try:
+            if cached.name in bpy.data.materials:
+                return cached
+        except ReferenceError:
+            pass
+        K._mats.pop(name, None)
+
+    h, w = base_lin.shape[:2]
+    has_alpha = alpha_map is not None
+    key = hashlib.sha256(
+        f"{tag}:{name}:{w}x{h}:{tile}:{coat:.2f}:{sheen:.2f}:{transmission:.2f}:{has_alpha}:{alpha_cutoff:.2f}".encode("utf-8")
+    ).hexdigest()[:12]
+    stem = f"{BAKE._slug(name)}_{key}"
+    p_base = os.path.join(BAKE.BAKED_DIR, f"{stem}_basecolor.png")
+    p_orm = os.path.join(BAKE.BAKED_DIR, f"{stem}_orm.png")
+    p_norm = os.path.join(BAKE.BAKED_DIR, f"{stem}_normal.png")
+
+    if not (os.path.exists(p_base) and os.path.exists(p_orm) and os.path.exists(p_norm)):
+        base_srgb = BAKE._linear_to_srgb(np.clip(base_lin, 0.015, 0.90))
+        if has_alpha:
+            rgba = np.concatenate([base_srgb, np.clip(alpha_map, 0.0, 1.0)[:, :, None]], axis=-1)
+            _write_png_rgba(p_base, np.round(rgba * 255.0).astype(np.uint8))
+        else:
+            BAKE._write_png_rgb(p_base, np.round(base_srgb * 255.0).astype(np.uint8))
+        orm = np.stack([
+            np.clip(ao, 0.0, 1.0),
+            np.clip(rough_map, 0.02, 0.98),
+            np.clip(metal_map, 0.0, 1.0),
+        ], axis=-1)
+        BAKE._write_png_rgb(p_orm, np.round(orm * 255.0).astype(np.uint8))
+        n_enc = np.clip(normal_xyz * 0.5 + 0.5, 0.0, 1.0)
+        BAKE._write_png_rgb(p_norm, np.round(n_enc * 255.0).astype(np.uint8))
+
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    use_map = abs(tile[0] - 1.0) > 1e-4 or abs(tile[1] - 1.0) > 1e-4
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    uv_out = tc.outputs["UV"]
+    if use_map:
+        mp = nt.nodes.new("ShaderNodeMapping")
+        mp.inputs["Scale"].default_value = (1.0 / max(tile[0], 1e-3), 1.0 / max(tile[1], 1e-3), 1.0)
+        nt.links.new(uv_out, mp.inputs["Vector"])
+        uv_out = mp.outputs["Vector"]
+
+    tex_col = nt.nodes.new("ShaderNodeTexImage")
+    tex_col.name = "BaseColorTex"
+    tex_col.image = K._load_baked_image(p_base, "sRGB")
+    nt.links.new(uv_out, tex_col.inputs["Vector"])
+    nt.links.new(tex_col.outputs["Color"], bsdf.inputs["Base Color"])
+
+    if has_alpha:
+        clip = nt.nodes.new("ShaderNodeMath")
+        clip.operation = "GREATER_THAN"
+        clip.inputs[1].default_value = float(alpha_cutoff)
+        nt.links.new(tex_col.outputs["Alpha"], clip.inputs[0])
+        nt.links.new(clip.outputs[0], bsdf.inputs["Alpha"])
+        if hasattr(m, "surface_render_method"):
+            m.surface_render_method = "DITHERED"
+        if hasattr(m, "use_transparent_shadow"):
+            m.use_transparent_shadow = True
+        m.use_backface_culling = False
+    else:
+        m.use_backface_culling = not double_sided
+
+    tex_orm = nt.nodes.new("ShaderNodeTexImage")
+    tex_orm.name = "ORMTex"
+    tex_orm.image = K._load_baked_image(p_orm, "Non-Color")
+    nt.links.new(uv_out, tex_orm.inputs["Vector"])
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    sep.mode = "RGB"
+    nt.links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    gltf_out = nt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = K._get_gltf_output_group()
+    nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    tex_nor = nt.nodes.new("ShaderNodeTexImage")
+    tex_nor.name = "NormalTex"
+    tex_nor.image = K._load_baked_image(p_norm, "Non-Color")
+    nt.links.new(uv_out, tex_nor.inputs["Vector"])
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.space = "TANGENT"
+    nmap.inputs["Strength"].default_value = normal_strength
+    nt.links.new(tex_nor.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    bsdf.inputs["IOR"].default_value = float(ior)
+    if "Specular IOR Level" in bsdf.inputs:
+        bsdf.inputs["Specular IOR Level"].default_value = float(spec_level)
+    if coat > 0.0:
+        bsdf.inputs["Coat Weight"].default_value = float(coat)
+        bsdf.inputs["Coat Roughness"].default_value = float(coat_rough)
+    if sheen > 0.0 and "Sheen Weight" in bsdf.inputs:
+        # Canonical glTF KHR_materials_sheen representation: Weight=1.0 with Sheen Tint=(s, s, s, 1.0)
+        # so Blender's glTF exporter/importer round-trips sheen with 100% identical appearance.
+        if "Sheen Tint" in bsdf.inputs:
+            bsdf.inputs["Sheen Weight"].default_value = 1.0
+            bsdf.inputs["Sheen Tint"].default_value = (float(sheen), float(sheen), float(sheen), 1.0)
+        else:
+            bsdf.inputs["Sheen Weight"].default_value = float(sheen)
+        if "Sheen Roughness" in bsdf.inputs:
+            bsdf.inputs["Sheen Roughness"].default_value = float(sheen_rough)
+    if transmission > 0.0:
+        bsdf.inputs["Transmission Weight"].default_value = float(transmission)
+        if hasattr(m, "use_raytrace_refraction"):
+            m.use_raytrace_refraction = True
+    bsdf.inputs["Emission Strength"].default_value = 0.0
+    K._mats[name] = m
+    return m
+
+
+def _cached_mat(name):
+    import toon_kit as K
+    if name in K._mats:
+        try:
+            if K._mats[name].name in bpy.data.materials:
+                return K._mats[name]
+        except ReferenceError:
+            pass
+    return None
+
+
+def _catmull_clark_bm(bm, uv_layer, levels=1):
+    """Pure-bmesh Catmull-Clark subdivision preserving material slots, smooth flags, and UV islands."""
+    import bmesh
+    from mathutils import Vector
+
+    for _ in range(levels):
+        bm.verts.ensure_lookup_table()
+        bm.edges.ensure_lookup_table()
+        bm.faces.ensure_lookup_table()
+
+        face_pts = {}
+        for f in bm.faces:
+            c = Vector((0.0, 0.0, 0.0))
+            for v in f.verts:
+                c += v.co
+            face_pts[f] = c / len(f.verts)
+
+        edge_pts = {}
+        edge_mids = {}
+        for e in bm.edges:
+            mid = (e.verts[0].co + e.verts[1].co) * 0.5
+            edge_mids[e] = mid
+            if len(e.link_faces) == 2:
+                edge_pts[e] = (e.verts[0].co + e.verts[1].co + face_pts[e.link_faces[0]] + face_pts[e.link_faces[1]]) * 0.25
+            else:
+                edge_pts[e] = mid.copy()
+
+        vert_pts = {}
+        for v in bm.verts:
+            if v.is_boundary or len(v.link_faces) < 2:
+                b_edges = [e for e in v.link_edges if len(e.link_faces) < 2]
+                if len(b_edges) == 2:
+                    o0 = b_edges[0].other_vert(v).co
+                    o1 = b_edges[1].other_vert(v).co
+                    vert_pts[v] = (v.co * 6.0 + o0 + o1) * 0.125
+                else:
+                    vert_pts[v] = v.co.copy()
+            else:
+                n = len(v.link_edges)
+                avg_f = Vector((0.0, 0.0, 0.0))
+                for f in v.link_faces:
+                    avg_f += face_pts[f]
+                avg_f /= len(v.link_faces)
+                avg_m = Vector((0.0, 0.0, 0.0))
+                for e in v.link_edges:
+                    avg_m += edge_mids[e]
+                avg_m /= n
+                vert_pts[v] = (avg_f + avg_m * 2.0 + v.co * (n - 3.0)) / n
+
+        nbm = bmesh.new()
+        nuv = nbm.loops.layers.uv.new("UVMap")
+        v_map = {v: nbm.verts.new(vert_pts[v]) for v in bm.verts}
+        e_map = {e: nbm.verts.new(edge_pts[e]) for e in bm.edges}
+        f_map = {f: nbm.verts.new(face_pts[f]) for f in bm.faces}
+
+        for f in bm.faces:
+            loops = list(f.loops)
+            k = len(loops)
+            uvs = [Vector((lp[uv_layer].uv[0], lp[uv_layer].uv[1])) for lp in loops]
+            f_uv = Vector((0.0, 0.0))
+            for u in uvs:
+                f_uv += u
+            f_uv /= k
+            fv = f_map[f]
+            mi = f.material_index
+            sm = f.smooth
+            for i in range(k):
+                lp_cur = loops[i]
+                lp_prev = loops[(i - 1) % k]
+                e_next = lp_cur.edge
+                e_prev = lp_prev.edge
+                v_cur = v_map[lp_cur.vert]
+                v_en = e_map[e_next]
+                v_ep = e_map[e_prev]
+                uv_cur = uvs[i]
+                uv_en = (uvs[i] + uvs[(i + 1) % k]) * 0.5
+                uv_ep = (uvs[i] + uvs[(i - 1) % k]) * 0.5
+                try:
+                    nf = nbm.faces.new((v_cur, v_en, fv, v_ep))
+                except ValueError:
+                    continue
+                nf.material_index = mi
+                nf.smooth = sm
+                for nlp, uv in zip(nf.loops, (uv_cur, uv_en, f_uv, uv_ep)):
+                    nlp[nuv].uv = (uv.x, uv.y)
+
+        bm.free()
+        bm = nbm
+        uv_layer = nuv
+
+    return bm, uv_layer
+
+
+def _add_organic_loft(
+    bm,
+    uv_layer,
+    mi,
+    rings_spec,
+    seg=16,
+    cap_start=True,
+    cap_end=True,
+    uv_u_range=(0.0, 1.0),
+    uv_v_range=(0.0, 1.0),
+    profile_fn=None,
+    smooth=True,
+    end_bulge=(0.03, 0.03),
+):
+    """Loft a smooth anatomical surface through cross-sections `(cx, cy, cz, ry, rz_top, rz_bot, pitch, shape)`.
+
+    Cross-section angle `a = 0` is dorsal spine (+Z), `a = pi/2` is +Y (left flank), `a = pi` is ventral belly (-Z),
+    `a = 3pi/2` is -Y (right flank). UVs map u along longitudinal arc length and v around circumference (0=spine, 0.5=belly).
+    """
+    import bmesh
+    from mathutils import Vector
+
+    n_r = len(rings_spec)
+    centers = [Vector((r[0], r[1], r[2])) for r in rings_spec]
+    arc = [0.0]
+    for i in range(1, n_r):
+        arc.append(arc[-1] + (centers[i] - centers[i - 1]).length)
+    tot_arc = max(arc[-1], 1e-5)
+
+    rings = []
+    for idx, spec in enumerate(rings_spec):
+        cx, cy, cz, ry, rz_top, rz_bot, pitch = spec[:7]
+        shape = spec[7] if len(spec) > 7 else (0.0, 0.0, 0.0)
+        back_ridge, belly_flat, pinch_low = shape
+        cp, sp = math.cos(pitch), math.sin(pitch)
+        t_long = arc[idx] / tot_arc
+        ring = []
+        for s in range(seg):
+            a = s * math.tau / seg  # 0 = top (+Z), pi/2 = +Y, pi = bottom (-Z), 3pi/2 = -Y
+            ca = math.cos(a)  # +1 dorsal, -1 ventral
+            sa = math.sin(a)  # +1 left (+Y), -1 right (-Y)
+            w_mod = 1.0 - pinch_low * (max(0.0, -ca) ** 1.5) - back_ridge * 0.18 * (max(0.0, ca) ** 2.0)
+            y_loc = ry * sa * max(0.2, w_mod)
+            if ca >= 0.0:
+                z_loc = rz_top * ca * (1.0 + back_ridge * 0.14 * (ca ** 3.0))
+            else:
+                z_loc = rz_bot * ca * (1.0 - belly_flat * 0.16 * ((-ca) ** 2.0))
+            x_extra = 0.0
+            if profile_fn is not None:
+                x_extra, y_loc, z_loc = profile_fn(idx, t_long, a, x_extra, y_loc, z_loc)
+            dx = x_extra + z_loc * sp
+            dz = z_loc * cp
+            ring.append(bm.verts.new((cx + dx, cy + y_loc, cz + dz)))
+        rings.append(ring)
+
+    faces = []
+    u0_r, u1_r = uv_u_range
+    v0_r, v1_r = uv_v_range
+    for i in range(n_r - 1):
+        r0, r1 = rings[i], rings[i + 1]
+        u0 = u0_r + (u1_r - u0_r) * (arc[i] / tot_arc)
+        u1 = u0_r + (u1_r - u0_r) * (arc[i + 1] / tot_arc)
+        for s in range(seg):
+            sn = (s + 1) % seg
+            v0 = v0_r + (v1_r - v0_r) * (s / seg)
+            v1 = v0_r + (v1_r - v0_r) * ((s + 1) / seg)
+            f = bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+            f.material_index = mi
+            f.smooth = smooth
+            faces.append(f)
+            for lp, uv in zip(f.loops, ((u0, v0), (u0, v1), (u1, v1), (u1, v0))):
+                lp[uv_layer].uv = uv
+
+    if cap_start:
+        t_dir = (centers[0] - centers[1]).normalized() if n_r > 1 else Vector((-1.0, 0.0, 0.0))
+        c_v = bm.verts.new(centers[0] + t_dir * end_bulge[0])
+        r0 = rings[0]
+        for s in range(seg):
+            sn = (s + 1) % seg
+            v0 = v0_r + (v1_r - v0_r) * (s / seg)
+            v1 = v0_r + (v1_r - v0_r) * ((s + 1) / seg)
+            f = bm.faces.new((c_v, r0[sn], r0[s]))
+            f.material_index = mi
+            f.smooth = smooth
+            faces.append(f)
+            for lp, uv in zip(f.loops, ((u0_r, (v0 + v1) * 0.5), (u0_r, v1), (u0_r, v0))):
+                lp[uv_layer].uv = uv
+
+    if cap_end:
+        t_dir = (centers[-1] - centers[-2]).normalized() if n_r > 1 else Vector((1.0, 0.0, 0.0))
+        c_v = bm.verts.new(centers[-1] + t_dir * end_bulge[1])
+        rl = rings[-1]
+        for s in range(seg):
+            sn = (s + 1) % seg
+            v0 = v0_r + (v1_r - v0_r) * (s / seg)
+            v1 = v0_r + (v1_r - v0_r) * ((s + 1) / seg)
+            f = bm.faces.new((c_v, rl[s], rl[sn]))
+            f.material_index = mi
+            f.smooth = smooth
+            faces.append(f)
+            for lp, uv in zip(f.loops, ((u1_r, (v0 + v1) * 0.5), (u1_r, v0), (u1_r, v1))):
+                lp[uv_layer].uv = uv
+
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+    return rings
+
+
+def _add_tapered_limb(
+    bm,
+    uv_layer,
+    mi,
+    joints,
+    seg=10,
+    cap_start=True,
+    cap_end=True,
+    uv_u_range=(0.0, 1.0),
+    uv_v_range=(0.0, 1.0),
+    smooth=True,
+):
+    """Sweep a smooth elliptical tapered limb/tail/horn along `joints = [(pos, rx_fore, ry_lat), ...]`."""
+    import bmesh
+    from mathutils import Vector
+
+    n_pts = len(joints)
+    if n_pts < 2:
+        return
+    pts = [Vector(j[0]) for j in joints]
+    cum = [0.0]
+    for i in range(1, n_pts):
+        cum.append(cum[-1] + (pts[i] - pts[i - 1]).length)
+    tot = max(cum[-1], 1e-5)
+
+    rings = []
+    prev_lat = Vector((0.0, 1.0, 0.0))
+    for i, (pos, rx, ry) in enumerate(joints):
+        p = pts[i]
+        if i == 0:
+            t = (pts[1] - p).normalized()
+        elif i == n_pts - 1:
+            t = (p - pts[i - 1]).normalized()
+        else:
+            t = (pts[i + 1] - pts[i - 1]).normalized()
+        if t.length < 1e-6:
+            t = Vector((0.0, 0.0, -1.0))
+        lat = prev_lat - t * prev_lat.dot(t)
+        if lat.length < 1e-4:
+            ref = Vector((0.0, 1.0, 0.0)) if abs(t.y) < 0.85 else Vector((1.0, 0.0, 0.0))
+            lat = ref - t * ref.dot(t)
+        lat.normalize()
+        fore = lat.cross(t).normalized()
+        prev_lat = lat
+        ring = []
+        for s in range(seg):
+            a = s * math.tau / seg
+            v_pos = p + fore * (rx * math.cos(a)) + lat * (ry * math.sin(a))
+            ring.append(bm.verts.new(v_pos))
+        rings.append(ring)
+
+    faces = []
+    u0_r, u1_r = uv_u_range
+    v0_r, v1_r = uv_v_range
+    for i in range(n_pts - 1):
+        r0, r1 = rings[i], rings[i + 1]
+        u0 = u0_r + (u1_r - u0_r) * (cum[i] / tot)
+        u1 = u0_r + (u1_r - u0_r) * (cum[i + 1] / tot)
+        for s in range(seg):
+            sn = (s + 1) % seg
+            v0 = v0_r + (v1_r - v0_r) * (s / seg)
+            v1 = v0_r + (v1_r - v0_r) * ((s + 1) / seg)
+            f = bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+            f.material_index = mi
+            f.smooth = smooth
+            faces.append(f)
+            for lp, uv in zip(f.loops, ((u0, v0), (u0, v1), (u1, v1), (u1, v0))):
+                lp[uv_layer].uv = uv
+
+    if cap_start:
+        f = bm.faces.new(rings[0][::-1])
+        f.material_index = mi
+        f.smooth = False
+        faces.append(f)
+        for lp in f.loops:
+            lp[uv_layer].uv = (u0_r, 0.5)
+    if cap_end:
+        f = bm.faces.new(rings[-1])
+        f.material_index = mi
+        f.smooth = False
+        faces.append(f)
+        for lp in f.loops:
+            lp[uv_layer].uv = (u1_r, 0.5)
+
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+
+
+def _add_sculpted_ear(bm, uv_layer, mi_out, mi_in, base, length, width, thickness, yaw, pitch, roll, cup=0.35, droop=0.12):
+    """Add a smooth, cupped, leaf-shaped mammalian ear anchored at `base`."""
+    import bmesh
+    from mathutils import Euler, Vector
+
+    rot = Euler((roll, pitch, yaw), "XYZ").to_matrix()
+    b_v = Vector(base)
+    n_l = 5
+    n_w = 4
+    grid_out = []
+    grid_in = []
+    for i in range(n_l + 1):
+        u = i / n_l
+        # Broad leaf silhouette tapering cleanly to base & rounded tip
+        hw = width * 0.5 * math.sin(math.pi * (0.14 + 0.84 * u)) ** 0.72
+        if u > 0.98:
+            hw = 0.002
+        row_o, row_i = [], []
+        for j in range(n_w + 1):
+            v = -1.0 + 2.0 * (j / n_w)  # -1..+1 across ear width
+            lx = u * length
+            ly = v * hw
+            # Cupping along cross-section + slight longitudinal droop
+            cup_z = cup * hw * (v * v - 0.5) - droop * length * (u * u)
+            th = thickness * (1.0 - 0.65 * u) * max(0.25, 1.0 - 0.75 * v * v)
+            p_o = b_v + rot @ Vector((lx, ly, cup_z - th * 0.5))
+            p_i = b_v + rot @ Vector((lx, ly, cup_z + th * 0.5))
+            row_o.append(bm.verts.new(p_o))
+            row_i.append(bm.verts.new(p_i))
+        grid_out.append(row_o)
+        grid_in.append(row_i)
+
+    faces = []
+    for i in range(n_l):
+        u0, u1 = i / n_l, (i + 1) / n_l
+        for j in range(n_w):
+            v0, v1 = j / n_w, (j + 1) / n_w
+            fo = bm.faces.new((grid_out[i][j], grid_out[i + 1][j], grid_out[i + 1][j + 1], grid_out[i][j + 1]))
+            fo.material_index = mi_out
+            fo.smooth = True
+            faces.append(fo)
+            for lp, uv in zip(fo.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                lp[uv_layer].uv = uv
+            fi = bm.faces.new((grid_in[i][j], grid_in[i][j + 1], grid_in[i + 1][j + 1], grid_in[i + 1][j]))
+            fi.material_index = mi_in
+            fi.smooth = True
+            faces.append(fi)
+            for lp, uv in zip(fi.loops, ((u0, v0), (u0, v1), (u1, v1), (u1, v0))):
+                lp[uv_layer].uv = uv
+    # Stitch rim edges cleanly
+    for i in range(n_l):
+        for edge_j, flip in ((0, False), (n_w, True)):
+            quad = (
+                (grid_out[i][edge_j], grid_in[i][edge_j], grid_in[i + 1][edge_j], grid_out[i + 1][edge_j])
+                if not flip else
+                (grid_out[i][edge_j], grid_out[i + 1][edge_j], grid_in[i + 1][edge_j], grid_in[i][edge_j])
+            )
+            fr = bm.faces.new(quad)
+            fr.material_index = mi_out
+            fr.smooth = True
+            faces.append(fr)
+            for lp in fr.loops:
+                lp[uv_layer].uv = (i / n_l, 0.5)
+    for j in range(n_w):
+        for edge_i, flip in ((0, True), (n_l, False)):
+            quad = (
+                (grid_out[edge_i][j], grid_in[edge_i][j], grid_in[edge_i][j + 1], grid_out[edge_i][j + 1])
+                if not flip else
+                (grid_out[edge_i][j], grid_out[edge_i][j + 1], grid_in[edge_i][j + 1], grid_in[edge_i][j])
+            )
+            fr = bm.faces.new(quad)
+            fr.material_index = mi_out
+            fr.smooth = True
+            faces.append(fr)
+            for lp in fr.loops:
+                lp[uv_layer].uv = (0.5, j / n_w)
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+
+
+def _add_cloven_hoof(bm, uv_layer, mi, cx, cy, z_top, rx, ry, yaw=0.0):
+    """Build a realistic two-toed cloven hoof resting flat on z = 0.0."""
+    import bmesh
+
+    ca, sa = math.cos(yaw), math.sin(yaw)
+    seg = 8
+    for side in (-1.0, 1.0):
+        # Each digit is offset laterally by +/- 0.48*ry with an inner flat interdigital face
+        rings = []
+        levels = [(0.0, 1.06, 0.52), (z_top * 0.45, 0.96, 0.48), (z_top, 0.80, 0.45)]
+        for z, sx, sy in levels:
+            ring = []
+            for s in range(seg):
+                a = s * math.tau / seg
+                # Flatten the inner cleft side slightly
+                ly_raw = math.sin(a)
+                if side * ly_raw < 0.0:
+                    ly_raw *= 0.62
+                lx = rx * sx * (math.cos(a) + 0.14 * (1.0 - z / max(z_top, 1e-4)))
+                ly = side * ry * 0.47 + ry * sy * ly_raw
+                wx = cx + lx * ca - ly * sa
+                wy = cy + lx * sa + ly * ca
+                ring.append(bm.verts.new((wx, wy, z)))
+            rings.append(ring)
+        faces = []
+        for k in range(len(rings) - 1):
+            r0, r1 = rings[k], rings[k + 1]
+            for s in range(seg):
+                sn = (s + 1) % seg
+                f = bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+                f.material_index = mi
+                f.smooth = True
+                faces.append(f)
+                for lp, uv in zip(f.loops, ((s / seg, k * 0.5), ((s + 1) / seg, k * 0.5), ((s + 1) / seg, (k + 1) * 0.5), (s / seg, (k + 1) * 0.5))):
+                    lp[uv_layer].uv = uv
+        for ring, flip in ((rings[0], True), (rings[-1], False)):
+            f = bm.faces.new(ring[::-1] if flip else ring)
+            f.material_index = mi
+            f.smooth = False
+            faces.append(f)
+            for lp in f.loops:
+                lp[uv_layer].uv = (0.5, 0.5)
+        bmesh.ops.recalc_face_normals(bm, faces=faces)
+
+
+def _add_uv_ellipsoid(bm, uv_layer, mi, center, radii, rot_euler=(0.0, 0.0, 0.0), seg_u=12, seg_v=8, smooth=True):
+    """Add a smooth UV-mapped ellipsoid (for glossy eyes, nostrils, udder lobes, switch tufts)."""
+    import bmesh
+    from mathutils import Euler, Vector
+
+    c = Vector(center)
+    rx, ry, rz = radii
+    rot = Euler(rot_euler, "XYZ").to_matrix()
+    rings = []
+    for iv in range(1, seg_v):
+        phi = -math.pi * 0.5 + math.pi * (iv / seg_v)
+        cp, sp = math.cos(phi), math.sin(phi)
+        ring = []
+        for iu in range(seg_u):
+            th = iu * math.tau / seg_u
+            p = c + rot @ Vector((rx * cp * math.cos(th), ry * cp * math.sin(th), rz * sp))
+            ring.append(bm.verts.new(p))
+        rings.append(ring)
+    v_bot = bm.verts.new(c + rot @ Vector((0.0, 0.0, -rz)))
+    v_top = bm.verts.new(c + rot @ Vector((0.0, 0.0, rz)))
+    faces = []
+    for iu in range(seg_u):
+        iun = (iu + 1) % seg_u
+        u0, u1 = iu / seg_u, (iu + 1) / seg_u
+        fb = bm.faces.new((v_bot, rings[0][iun], rings[0][iu]))
+        fb.material_index = mi
+        fb.smooth = smooth
+        faces.append(fb)
+        for lp, uv in zip(fb.loops, (((u0 + u1) * 0.5, 0.0), (u1, 1.0 / seg_v), (u0, 1.0 / seg_v))):
+            lp[uv_layer].uv = uv
+        ft = bm.faces.new((v_top, rings[-1][iu], rings[-1][iun]))
+        ft.material_index = mi
+        ft.smooth = smooth
+        faces.append(ft)
+        for lp, uv in zip(ft.loops, (((u0 + u1) * 0.5, 1.0), (u0, 1.0 - 1.0 / seg_v), (u1, 1.0 - 1.0 / seg_v))):
+            lp[uv_layer].uv = uv
+    for iv in range(len(rings) - 1):
+        r0, r1 = rings[iv], rings[iv + 1]
+        v0, v1 = (iv + 1) / seg_v, (iv + 2) / seg_v
+        for iu in range(seg_u):
+            iun = (iu + 1) % seg_u
+            u0, u1 = iu / seg_u, (iu + 1) / seg_u
+            fq = bm.faces.new((r0[iu], r0[iun], r1[iun], r1[iu]))
+            fq.material_index = mi
+            fq.smooth = smooth
+            faces.append(fq)
+            for lp, uv in zip(fq.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                lp[uv_layer].uv = uv
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+
+
+def _finalize_organic_bm(bm, mats, name, coll):
+    bm.normal_update()
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    for m in mats:
+        me.materials.append(m)
+    ob = bpy.data.objects.new(name, me)
+    coll.objects.link(ob)
+    return ob
+
+
+# ---- baked livestock & crop materials (ticket 36) --------------------------------------------------------------------
+
+def _animal_common_mats():
+    """Shared small anatomical PBR materials (eyes, hooves, horns, skin details)."""
+    import numpy as np
+    import bake as BAKE
+
+    out = {}
+
+    # Glossy dark-brown animal eye
+    m = _cached_mat("Animal Eye")
+    if m is None:
+        sz = 64
+        col = np.full((sz, sz, 3), (0.022, 0.016, 0.012), dtype=np.float32)
+        ao = np.ones((sz, sz), dtype=np.float32)
+        rough = np.full((sz, sz), 0.05, dtype=np.float32)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = np.zeros((sz, sz, 3), dtype=np.float32)
+        nrm[:, :, 2] = 1.0
+        m = _baked_organic_mat("Animal Eye", col, ao, rough, metal, nrm, coat=0.95, coat_rough=0.02, spec_level=0.85, normal_strength=0.1)
+    out["eye"] = m
+
+    # Dark keratin hoof / trotter
+    m = _cached_mat("Animal Hoof")
+    if m is None:
+        sz = 128
+        fib = BAKE._tileable_fbm(sz, base_freq=10, octaves=3, seed=401, stretch=(3.5, 0.4))
+        col = np.array([0.055, 0.048, 0.042], dtype=np.float32).reshape(1, 1, 3) * (0.78 + 0.42 * fib[:, :, None])
+        ao = np.clip(0.70 + 0.30 * fib, 0.45, 1.0)
+        rough = np.clip(0.50 + (1.0 - fib) * 0.16, 0.38, 0.72)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(fib * 0.0025, 0.25, 0.25, strength=0.8)
+        m = _baked_organic_mat("Animal Hoof", col, ao, rough, metal, nrm, normal_strength=0.65)
+    out["hoof"] = m
+
+    # Bone / keratin horn
+    m = _cached_mat("Animal Horn")
+    if m is None:
+        sz = 128
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+        rings = 0.5 + 0.5 * np.sin(U * 38.0 * math.pi + BAKE._tileable_fbm(sz, 6, 2, 409) * 3.0)
+        tip = np.clip((U - 0.55) / 0.45, 0.0, 1.0)[:, :, None]
+        bone = np.array([0.52, 0.45, 0.33], dtype=np.float32).reshape(1, 1, 3)
+        dark = np.array([0.16, 0.13, 0.09], dtype=np.float32).reshape(1, 1, 3)
+        col = (bone * (1.0 - tip * 0.65) + dark * (tip * 0.65)) * (0.90 + 0.18 * rings[:, :, None])
+        ao = np.clip(0.75 + 0.25 * rings, 0.55, 1.0)
+        rough = np.clip(0.46 + (1.0 - rings) * 0.14, 0.35, 0.68)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(rings * 0.002, 0.2, 0.2, strength=0.9)
+        m = _baked_organic_mat("Animal Horn", col, ao, rough, metal, nrm, normal_strength=0.65)
+    out["horn"] = m
+
+    return out
+
+
+def _cow_hide_mat(holstein, variant_seed):
+    """Baked 512x512 GLB-safe bovine hide texture: Holstein black-and-white patches or Hereford chestnut brown."""
+    import numpy as np
+    import bake as BAKE
+
+    v_id = int(variant_seed) % 3
+    name = f"Cow Holstein Hide v{v_id}" if holstein else f"Cow Brown Hide v{v_id}"
+    cached = _cached_mat(name)
+    if cached is not None:
+        return cached
+
+    sz = 512
+    u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+    v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+    U, V = np.meshgrid(u, v)
+
+    # Short directional cow pelage hair streaks along body axis (U)
+    hair_fine = BAKE._tileable_fbm(sz, base_freq=22, octaves=3, seed=503 + v_id * 17, stretch=(0.20, 4.8))
+    hair_med = BAKE._tileable_fbm(sz, base_freq=8, octaves=2, seed=521 + v_id * 17, stretch=(0.35, 2.4))
+    hair_h = 0.62 * hair_fine + 0.38 * hair_med
+
+    # Subtle lower-belly/flank pasture dust (belly is near v = 0.5)
+    belly_w = np.exp(-((V - 0.5) / 0.16) ** 2)
+    dust_n = BAKE._tileable_fbm(sz, base_freq=6, octaves=3, seed=541 + v_id * 7)
+    dust = np.clip((dust_n - 0.42) * 1.6, 0.0, 1.0) * belly_w * 0.32
+    dust_col = np.array([0.24, 0.19, 0.13], dtype=np.float32).reshape(1, 1, 3)
+
+    if holstein:
+        # Large, crisp-yet-hair-feathered organic Holstein piebald patches via domain-warped periodic field
+        wx = BAKE._tileable_fbm(sz, base_freq=2, octaves=2, seed=601 + v_id * 29) - 0.5
+        wy = BAKE._tileable_fbm(sz, base_freq=2, octaves=2, seed=613 + v_id * 29) - 0.5
+        base_field = BAKE._tileable_fbm(sz, base_freq=2, octaves=2, seed=631 + v_id * 37)
+        # Advect base_field smoothly with periodic wrap
+        iu = (np.round((U + wx * 0.24) * sz).astype(np.int32)) % sz
+        iv = (np.round((V + wy * 0.24) * sz).astype(np.int32)) % sz
+        warped = base_field[iv, iu]
+        # Feather boundary with directional hair fibers so spots look like real hair, not crisp paint stickers
+        edge_val = warped + (hair_fine - 0.5) * 0.065
+        patch_mask = np.clip((edge_val - 0.48) / 0.055, 0.0, 1.0)
+        # Keep broad white belly/legs accent while letting large black saddle/flank/shoulder patches wrap organically
+        white_coat = np.array([0.65, 0.62, 0.57], dtype=np.float32).reshape(1, 1, 3)
+        black_coat = np.array([0.032, 0.031, 0.034], dtype=np.float32).reshape(1, 1, 3)
+        coat = white_coat * (1.0 - patch_mask[:, :, None]) + black_coat * patch_mask[:, :, None]
+        coat = coat * (0.88 + 0.22 * hair_h[:, :, None])
+        coat = coat * (1.0 - dust[:, :, None]) + dust_col * dust[:, :, None]
+        rough = np.clip(0.76 - patch_mask * 0.08 + (1.0 - hair_h) * 0.10 + dust * 0.14, 0.58, 0.92)
+    else:
+        # Hereford / Red Angus rich chestnut-brown coat with darker dorsal back & warm buff lower flanks
+        dorsal = np.exp(-((np.minimum(V, 1.0 - V)) / 0.22) ** 2)[:, :, None]
+        macro = BAKE._tileable_fbm(sz, base_freq=3, octaves=2, seed=661 + v_id * 19)[:, :, None]
+        bay = np.array([0.27, 0.125, 0.055], dtype=np.float32).reshape(1, 1, 3)
+        dark_bay = np.array([0.17, 0.072, 0.034], dtype=np.float32).reshape(1, 1, 3)
+        warm_tan = np.array([0.36, 0.195, 0.095], dtype=np.float32).reshape(1, 1, 3)
+        coat = bay * (1.0 - dorsal * 0.42) + dark_bay * (dorsal * 0.42)
+        coat = coat * (1.0 - belly_w[:, :, None] * 0.35) + warm_tan * (belly_w[:, :, None] * 0.35)
+        coat = coat * (0.86 + 0.20 * hair_h[:, :, None] + (macro - 0.5) * 0.16)
+        coat = coat * (1.0 - dust[:, :, None]) + dust_col * dust[:, :, None]
+        rough = np.clip(0.74 + (1.0 - hair_h) * 0.10 + dust * 0.14, 0.58, 0.92)
+
+    ao = np.clip(0.78 + 0.22 * hair_h - dust * 0.15, 0.50, 1.0)
+    metal = np.zeros((sz, sz), dtype=np.float32)
+    nrm = BAKE._height_to_normal(hair_h * 0.0022, 0.65, 0.65, strength=0.95)
+    return _baked_organic_mat(
+        name, coat, ao, rough, metal, nrm,
+        tile=(1.0, 1.0), sheen=0.26, sheen_rough=0.58, spec_level=0.45, normal_strength=0.52,
+    )
+
+
+def _cow_accent_mats(holstein):
+    """Muzzle, white Hereford face, udder, and inner ear materials for cows."""
+    import numpy as np
+    import bake as BAKE
+
+    out = {}
+    # Moist pebbled bovine nose pad (dark slate for Holstein, warm pinkish-buff for Hereford)
+    m_name = "Cow Muzzle Dark" if holstein else "Cow Muzzle Pink"
+    m = _cached_mat(m_name)
+    if m is None:
+        sz = 256
+        peb = BAKE._tileable_fbm(sz, base_freq=26, octaves=3, seed=701 if holstein else 709)
+        base = np.array([0.085, 0.078, 0.080] if holstein else [0.54, 0.36, 0.33], dtype=np.float32).reshape(1, 1, 3)
+        col = base * (0.84 + 0.30 * peb[:, :, None])
+        ao = np.clip(0.68 + 0.32 * peb, 0.45, 1.0)
+        rough = np.clip(0.30 + (1.0 - peb) * 0.14, 0.22, 0.52)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(peb * 0.0022, 0.18, 0.18, strength=1.1)
+        m = _baked_organic_mat(m_name, col, ao, rough, metal, nrm, coat=0.38, coat_rough=0.14, normal_strength=0.80)
+    out["muzzle"] = m
+
+    # Hereford cream-white face hair (also used for Holstein lower-leg socks / inner ear highlight)
+    f_name = "Cow Cream Coat"
+    m = _cached_mat(f_name)
+    if m is None:
+        sz = 256
+        hair = BAKE._tileable_fbm(sz, base_freq=18, octaves=3, seed=719, stretch=(0.25, 4.0))
+        col = np.array([0.66, 0.63, 0.57], dtype=np.float32).reshape(1, 1, 3) * (0.90 + 0.18 * hair[:, :, None])
+        ao = np.clip(0.80 + 0.20 * hair, 0.60, 1.0)
+        rough = np.clip(0.76 + (1.0 - hair) * 0.10, 0.64, 0.88)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(hair * 0.0018, 0.45, 0.45, strength=0.85)
+        m = _baked_organic_mat(f_name, col, ao, rough, metal, nrm, sheen=0.24, normal_strength=0.45)
+    out["cream"] = m
+
+    # Soft udder / inner ear pink-cream skin
+    u_name = "Cow Soft Skin"
+    m = _cached_mat(u_name)
+    if m is None:
+        sz = 128
+        pore = BAKE._tileable_fbm(sz, base_freq=14, octaves=2, seed=727)
+        col = np.array([0.56, 0.40, 0.37], dtype=np.float32).reshape(1, 1, 3) * (0.90 + 0.18 * pore[:, :, None])
+        ao = np.clip(0.82 + 0.18 * pore, 0.65, 1.0)
+        rough = np.clip(0.64 + (1.0 - pore) * 0.12, 0.52, 0.78)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(pore * 0.0012, 0.25, 0.25, strength=0.6)
+        m = _baked_organic_mat(u_name, col, ao, rough, metal, nrm, sheen=0.22, normal_strength=0.4)
+    out["skin"] = m
+    return out
+
+
+def _sheep_mats(variant_seed):
+    """Baked 512x512 curly wool fleece material (with KHR sheen) + velvety dark sheep face/leg material."""
+    import numpy as np
+    import bake as BAKE
+
+    v_id = int(variant_seed) % 2
+    wool_name = f"Sheep Fleece v{v_id}"
+    face_name = "Sheep Face Hide"
+    w_m, f_m = _cached_mat(wool_name), _cached_mat(face_name)
+
+    if w_m is None:
+        sz = 512
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+
+        # Jittered domain-warped periodic cellular grid for organic curly wool staples (zero grid alignment!)
+        g = 13
+        rng = np.random.default_rng(809 + v_id * 31)
+        ox = rng.uniform(0.12, 0.88, (g, g)).astype(np.float32)
+        oy = rng.uniform(0.12, 0.88, (g, g)).astype(np.float32)
+        lock_tone = rng.uniform(0.86, 1.10, (g, g)).astype(np.float32)
+
+        w_u = (BAKE._tileable_fbm(sz, base_freq=3, octaves=2, seed=811 + v_id * 13) - 0.5) * 0.16
+        w_v = (BAKE._tileable_fbm(sz, base_freq=3, octaves=2, seed=817 + v_id * 13) - 0.5) * 0.16
+        gu = ((U + w_u) % 1.0) * g
+        gv = ((V + w_v) % 1.0) * g
+        iu = np.floor(gu).astype(np.int32)
+        iv = np.floor(gv).astype(np.int32)
+        min_d2 = np.full((sz, sz), 10.0, dtype=np.float32)
+        sec_d2 = np.full((sz, sz), 10.0, dtype=np.float32)
+        cell_t = np.ones((sz, sz), dtype=np.float32)
+
+        for du in (-1, 0, 1):
+            for dv in (-1, 0, 1):
+                cu = (iu + du) % g
+                cv = (iv + dv) % g
+                px = (iu + du) + ox[cv, cu]
+                py = (iv + dv) + oy[cv, cu]
+                d2 = (gu - px) ** 2 + (gv - py) ** 2
+                closer = d2 < min_d2
+                sec_d2 = np.where(closer, min_d2, np.minimum(sec_d2, d2))
+                min_d2 = np.where(closer, d2, min_d2)
+                cell_t = np.where(closer, lock_tone[cv, cu], cell_t)
+
+        d1 = np.sqrt(min_d2)
+        d2 = np.sqrt(sec_d2)
+        # Smooth puffy dome per wool lock + crisp crevice between neighboring locks
+        crevice = np.clip((d2 - d1) / 0.24, 0.0, 1.0)
+        dome = np.clip(1.0 - (d1 / 0.72) ** 1.6, 0.0, 1.0) * (0.45 + 0.55 * crevice)
+        crimp = BAKE._tileable_fbm(sz, base_freq=28, octaves=3, seed=821 + v_id * 17)
+        swirl = BAKE._tileable_fbm(sz, base_freq=7, octaves=3, seed=829 + v_id * 17)
+        wool_h = np.clip(0.58 * dome + 0.26 * crimp + 0.16 * swirl, 0.0, 1.0)
+
+        # Warm lanolin-cream wool tips, dusty warm taupe in crevices + slight belly pasture tint
+        belly = np.exp(-((V - 0.5) / 0.19) ** 2)[:, :, None]
+        cream = np.array([0.62, 0.58, 0.50], dtype=np.float32).reshape(1, 1, 3)
+        crev_c = np.array([0.28, 0.25, 0.20], dtype=np.float32).reshape(1, 1, 3)
+        dirty = np.array([0.36, 0.31, 0.23], dtype=np.float32).reshape(1, 1, 3)
+        col = cream * cell_t[:, :, None] * (0.85 + 0.24 * swirl[:, :, None])
+        col = col * (1.0 - belly * 0.32) + dirty * (belly * 0.32)
+        c_mix = np.clip((0.55 - wool_h) * 1.9, 0.0, 0.78)[:, :, None]
+        col = col * (1.0 - c_mix) + crev_c * c_mix
+        ao = np.clip(0.38 + 0.62 * wool_h, 0.32, 1.0)
+        rough = np.clip(0.95 - wool_h * 0.06, 0.86, 0.98)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(wool_h * 0.016, 0.75, 0.75, strength=1.25)
+        w_m = _baked_organic_mat(
+            wool_name, col, ao, rough, metal, nrm,
+            tile=(1.0, 1.0), sheen=0.78, sheen_rough=0.52, spec_level=0.22, normal_strength=1.0,
+        )
+
+    if f_m is None:
+        sz = 256
+        hair = BAKE._tileable_fbm(sz, base_freq=20, octaves=3, seed=853, stretch=(0.25, 4.0))
+        col = np.array([0.052, 0.047, 0.044], dtype=np.float32).reshape(1, 1, 3) * (0.82 + 0.36 * hair[:, :, None])
+        ao = np.clip(0.75 + 0.25 * hair, 0.55, 1.0)
+        rough = np.clip(0.72 + (1.0 - hair) * 0.12, 0.58, 0.86)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(hair * 0.0018, 0.35, 0.35, strength=0.9)
+        f_m = _baked_organic_mat(
+            face_name, col, ao, rough, metal, nrm,
+            sheen=0.28, sheen_rough=0.55, spec_level=0.38, normal_strength=0.55,
+        )
+
+    return w_m, f_m
+
+
+def _pig_mats():
+    """Baked 512x512 farm hog skin texture (pores, fine bristles, dried belly/flank mud) + moist snout."""
+    import numpy as np
+    import bake as BAKE
+
+    s_name, sn_name = "Pig Skin", "Pig Snout"
+    s_m, sn_m = _cached_mat(s_name), _cached_mat(sn_name)
+
+    if s_m is None:
+        sz = 512
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+
+        pores = BAKE._tileable_fbm(sz, base_freq=30, octaves=3, seed=907)
+        bristle = BAKE._tileable_fbm(sz, base_freq=18, octaves=2, seed=911, stretch=(0.22, 4.2))
+        mottle = BAKE._tileable_fbm(sz, base_freq=5, octaves=3, seed=919)
+        # Subtle vertical skin creases near shoulder/neck
+        crease = 0.5 + 0.5 * np.sin(U * 24.0 * math.pi + mottle * 3.5)
+
+        skin_base = np.array([0.52, 0.34, 0.29], dtype=np.float32).reshape(1, 1, 3)
+        skin_warm = np.array([0.46, 0.29, 0.24], dtype=np.float32).reshape(1, 1, 3)
+        col = skin_base * (0.82 + 0.30 * mottle[:, :, None]) + (skin_warm - skin_base) * (0.28 * (1.0 - bristle[:, :, None]))
+
+        # Dried pen-mud splatters along the lower belly & lower flanks (v around 0.5, softer natural edges)
+        belly_w = np.exp(-((V - 0.5) / 0.14) ** 2)
+        mud_noise = BAKE._tileable_fbm(sz, base_freq=5, octaves=3, seed=937)
+        mud_speck = BAKE._tileable_fbm(sz, base_freq=18, octaves=2, seed=941)
+        mud_mask = np.clip((mud_noise * 0.78 + mud_speck * 0.22 - 0.48) * 2.8, 0.0, 1.0) * np.clip(belly_w * 1.15, 0.0, 1.0)
+        mud_col = np.array([0.16, 0.115, 0.078], dtype=np.float32).reshape(1, 1, 3) * (0.85 + 0.30 * mud_speck[:, :, None])
+        col = col * (1.0 - mud_mask[:, :, None]) + mud_col * mud_mask[:, :, None]
+
+        ao = np.clip(0.80 + 0.20 * pores - mud_mask * 0.18, 0.48, 1.0)
+        rough = np.clip(0.64 + (1.0 - pores) * 0.10 + mud_mask * 0.28, 0.50, 0.96)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        h = pores * 0.0012 + bristle * 0.0009 + crease * 0.0005 + mud_mask * (0.0028 + mud_speck * 0.0018)
+        nrm = BAKE._height_to_normal(h, 0.65, 0.65, strength=1.0)
+        s_m = _baked_organic_mat(
+            s_name, col, ao, rough, metal, nrm,
+            sheen=0.18, sheen_rough=0.60, spec_level=0.48, normal_strength=0.68,
+        )
+
+    if sn_m is None:
+        sz = 128
+        peb = BAKE._tileable_fbm(sz, base_freq=20, octaves=3, seed=953)
+        col = np.array([0.54, 0.30, 0.28], dtype=np.float32).reshape(1, 1, 3) * (0.88 + 0.24 * peb[:, :, None])
+        ao = np.clip(0.75 + 0.25 * peb, 0.55, 1.0)
+        rough = np.clip(0.36 + (1.0 - peb) * 0.12, 0.26, 0.55)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(peb * 0.0015, 0.15, 0.15, strength=0.9)
+        sn_m = _baked_organic_mat(sn_name, col, ao, rough, metal, nrm, coat=0.28, coat_rough=0.18, normal_strength=0.65)
+
+    return s_m, sn_m
+
+
+def _chicken_mats(name, feather_rgb):
+    """Baked 512x512 imbricated overlapping plumage texture + fleshy comb + scaly legs + beak."""
+    import numpy as np
+    import bake as BAKE
+
+    f_name = f"Chicken Plumage {name}"
+    c_name = "Chicken Comb Red"
+    l_name = "Chicken Leg Scales"
+    b_name = "Chicken Beak Horn"
+
+    fm = _cached_mat(f_name)
+    if fm is None:
+        sz = 512
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+
+        # Overlapping scalloped feathers: U runs front-to-back along bird body
+        rows_u, cols_v = 14, 14
+        ru = U * rows_u
+        iu = np.floor(ru).astype(np.int32)
+        rv = V * cols_v + (iu % 2) * 0.5
+        iv = np.floor(rv).astype(np.int32) % cols_v
+        fu = ru - np.floor(ru)  # 0 at feather base, 1 at trailing rounded tip
+        fv = rv - np.floor(rv)  # 0..1 across feather width
+
+        dx = (fv - 0.5) * 2.0  # -1..+1
+        # Rounded overlapping vane silhouette
+        tip_curve = 1.0 - 0.55 * (dx * dx)
+        inside = np.clip((tip_curve - fu) / 0.10, 0.0, 1.0)
+        # Shadow cast underneath trailing feather tip onto next feather row
+        overlap_sh = np.clip((0.18 - np.abs(tip_curve - fu)) / 0.18, 0.0, 1.0) * (fu > tip_curve - 0.18)
+        # Central pale rachis shaft + fine diagonal chevron feather barbs
+        quill = np.exp(-((dx / 0.09) ** 2)) * (1.0 - fu * 0.55)
+        barbs = 0.5 + 0.5 * np.sin((fu * 18.0 - np.abs(dx) * 9.0) * math.pi)
+        fh = BAKE._cell_hash(iu % rows_u, iv, 1009 if "white" in name.lower() else 1021)
+        macro = BAKE._tileable_fbm(sz, base_freq=4, octaves=2, seed=1031)
+
+        is_white = (feather_rgb[0] + feather_rgb[1] + feather_rgb[2]) > 2.0
+        if is_white:
+            base = np.array([0.65, 0.62, 0.56], dtype=np.float32).reshape(1, 1, 3)
+            edge_c = np.array([0.52, 0.49, 0.43], dtype=np.float32).reshape(1, 1, 3)
+        else:
+            base = np.array([0.33, 0.145, 0.055], dtype=np.float32).reshape(1, 1, 3)
+            edge_c = np.array([0.19, 0.075, 0.028], dtype=np.float32).reshape(1, 1, 3)
+
+        col = base * (0.88 + 0.22 * fh[:, :, None] + (macro[:, :, None] - 0.5) * 0.14)
+        col = col * (0.92 + 0.14 * barbs[:, :, None] + 0.10 * quill[:, :, None])
+        col = col * (1.0 - overlap_sh[:, :, None] * 0.45) + edge_c * (overlap_sh[:, :, None] * 0.45)
+        ao = np.clip(0.58 + 0.42 * inside - overlap_sh * 0.30, 0.38, 1.0)
+        rough = np.clip(0.76 + overlap_sh * 0.12 - barbs * 0.06, 0.62, 0.92)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        h = inside * (0.0024 + 0.0006 * barbs + 0.0005 * quill)
+        nrm = BAKE._height_to_normal(h, 0.35, 0.35, strength=1.15)
+        fm = _baked_organic_mat(
+            f_name, col, ao, rough, metal, nrm,
+            sheen=0.40, sheen_rough=0.52, spec_level=0.38, normal_strength=0.85,
+        )
+
+    cm = _cached_mat(c_name)
+    if cm is None:
+        sz = 128
+        peb = BAKE._tileable_fbm(sz, base_freq=22, octaves=3, seed=1039)
+        col = np.array([0.42, 0.052, 0.046], dtype=np.float32).reshape(1, 1, 3) * (0.84 + 0.30 * peb[:, :, None])
+        ao = np.clip(0.72 + 0.28 * peb, 0.50, 1.0)
+        rough = np.clip(0.42 + (1.0 - peb) * 0.14, 0.30, 0.62)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(peb * 0.0016, 0.10, 0.10, strength=1.0)
+        cm = _baked_organic_mat(c_name, col, ao, rough, metal, nrm, coat=0.22, coat_rough=0.18, normal_strength=0.70)
+
+    lm = _cached_mat(l_name)
+    if lm is None:
+        sz = 128
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+        scales = 0.5 + 0.5 * np.sin(U * 34.0 * math.pi + np.sin(V * 6.0 * math.pi) * 0.8)
+        col = np.array([0.55, 0.38, 0.12], dtype=np.float32).reshape(1, 1, 3) * (0.84 + 0.28 * scales[:, :, None])
+        ao = np.clip(0.72 + 0.28 * scales, 0.52, 1.0)
+        rough = np.clip(0.56 + (1.0 - scales) * 0.14, 0.44, 0.75)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(scales * 0.0012, 0.10, 0.10, strength=1.0)
+        lm = _baked_organic_mat(l_name, col, ao, rough, metal, nrm, normal_strength=0.70)
+
+    bm_m = _cached_mat(b_name)
+    if bm_m is None:
+        sz = 64
+        col = np.full((sz, sz, 3), (0.56, 0.40, 0.13), dtype=np.float32)
+        ao = np.ones((sz, sz), dtype=np.float32)
+        rough = np.full((sz, sz), 0.42, dtype=np.float32)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = np.zeros((sz, sz, 3), dtype=np.float32)
+        nrm[:, :, 2] = 1.0
+        bm_m = _baked_organic_mat(b_name, col, ao, rough, metal, nrm, coat=0.18, coat_rough=0.16, normal_strength=0.15)
+
+    return fm, cm, lm, bm_m
+
+
+def _corn_mats():
+    """Baked GLB-safe corn materials: cane stalk, alpha-masked veined leaf, ribbed husk, alpha-masked tassel."""
+    import numpy as np
+    import bake as BAKE
+
+    st_m = _cached_mat("Corn Stalk PBR")
+    lf_m = _cached_mat("Corn Leaf Alpha")
+    hk_m = _cached_mat("Corn Husk PBR")
+    ts_m = _cached_mat("Corn Tassel Alpha")
+
+    if st_m is None:
+        sz = 256
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+        fib = BAKE._tileable_fbm(sz, base_freq=18, octaves=3, seed=1103, stretch=(3.5, 0.25))
+        node_band = np.exp(-((((V * 4.0) % 1.0) - 0.5) / 0.06) ** 2)
+        base = np.array([0.13, 0.22, 0.062], dtype=np.float32).reshape(1, 1, 3)
+        node_c = np.array([0.24, 0.28, 0.10], dtype=np.float32).reshape(1, 1, 3)
+        col = (base * (1.0 - node_band[:, :, None] * 0.55) + node_c * (node_band[:, :, None] * 0.55)) * (0.86 + 0.26 * fib[:, :, None])
+        ao = np.clip(0.75 + 0.25 * fib - node_band * 0.12, 0.50, 1.0)
+        rough = np.clip(0.56 + (1.0 - fib) * 0.16, 0.42, 0.78)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(fib * 0.0016 + node_band * 0.0022, 0.3, 0.6, strength=0.9)
+        st_m = _baked_organic_mat("Corn Stalk PBR", col, ao, rough, metal, nrm, normal_strength=0.65)
+
+    if lf_m is None:
+        sz = 512
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz  # 0..1 across width
+        v = 1.0 - (np.arange(sz, dtype=np.float32) + 0.5) / sz  # 0 at base (bottom), 1 at tip (top)
+        U, V = np.meshgrid(u, v)
+
+        # Botanical corn blade silhouette with wavy ruffled margins & long acuminate tip
+        du = np.abs(U - 0.5)
+        wavy = 0.022 * np.sin(V * 24.0 * math.pi + 0.5) * np.sin(V * math.pi)
+        sin_v = np.maximum(1e-6, np.sin(math.pi * (0.08 + 0.88 * V)))
+        half_w = 0.45 * (sin_v ** 0.58) * (1.0 - 0.82 * (V ** 2.3)) + 0.02 + wavy
+        half_w = np.clip(half_w, 0.0, 0.48)
+        edge_dist = half_w - du
+        # Soft anti-aliased alpha around 0.5 so glTF MASK cutoff=0.45 gives crisp botanical blade edges
+        alpha = np.clip(0.5 + edge_dist / 0.024, 0.0, 1.0)
+        alpha = np.where((V < 0.01) | (V > 0.992), 0.0, alpha)
+
+        # Pale central midrib + parallel longitudinal venation + subtle tip yellowing
+        midrib_w = 0.052 * (1.0 - 0.65 * V) + 0.008
+        midrib = np.exp(-((du / np.maximum(midrib_w, 0.005)) ** 2))
+        veins = 0.5 + 0.5 * np.sin(du * 120.0 * math.pi)
+        var_n = BAKE._tileable_fbm(sz, base_freq=5, octaves=3, seed=1117)
+        td = np.clip((V - 0.78) / 0.22, 0.0, 1.0)
+        tip_dry = td * np.sqrt(td)
+
+        green = np.array([0.088, 0.178, 0.042], dtype=np.float32).reshape(1, 1, 3)
+        rib_c = np.array([0.27, 0.36, 0.14], dtype=np.float32).reshape(1, 1, 3)
+        dry_c = np.array([0.28, 0.27, 0.09], dtype=np.float32).reshape(1, 1, 3)
+        col = green * (0.84 + 0.24 * var_n[:, :, None] + 0.10 * veins[:, :, None])
+        col = col * (1.0 - midrib[:, :, None] * 0.78) + rib_c * (midrib[:, :, None] * 0.78)
+        col = col * (1.0 - tip_dry[:, :, None] * 0.42) + dry_c * (tip_dry[:, :, None] * 0.42)
+
+        ao = np.clip(0.78 + 0.16 * veins + 0.06 * midrib, 0.60, 1.0)
+        rough = np.clip(0.44 + (1.0 - veins) * 0.10 + tip_dry * 0.18, 0.34, 0.76)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        h = midrib * 0.0030 + veins * 0.0008
+        nrm = BAKE._height_to_normal(h, 0.16, 0.85, strength=1.1)
+        lf_m = _baked_organic_mat(
+            "Corn Leaf Alpha", col, ao, rough, metal, nrm,
+            alpha_map=alpha, alpha_cutoff=0.45, double_sided=True,
+            transmission=0.14, ior=1.45, spec_level=0.55, normal_strength=0.75,
+        )
+
+    if hk_m is None:
+        sz = 256
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = 1.0 - (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+        ribs = 0.5 + 0.5 * np.sin(U * 48.0 * math.pi + BAKE._tileable_fbm(sz, 8, 2, 1129) * 2.0)
+        tip = np.clip((V - 0.65) / 0.35, 0.0, 1.0)[:, :, None]
+        g_husk = np.array([0.21, 0.29, 0.085], dtype=np.float32).reshape(1, 1, 3)
+        d_husk = np.array([0.45, 0.37, 0.17], dtype=np.float32).reshape(1, 1, 3)
+        col = (g_husk * (1.0 - tip * 0.72) + d_husk * (tip * 0.72)) * (0.86 + 0.26 * ribs[:, :, None])
+        ao = np.clip(0.72 + 0.28 * ribs, 0.50, 1.0)
+        rough = np.clip(0.68 + tip[:, :, 0] * 0.16, 0.55, 0.90)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(ribs * 0.0018, 0.22, 0.30, strength=1.0)
+        hk_m = _baked_organic_mat("Corn Husk PBR", col, ao, rough, metal, nrm, normal_strength=0.75)
+
+    if ts_m is None:
+        sz = 256
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = 1.0 - (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+        du = np.abs(U - 0.5)
+        # Central panicle rachis + feathery alternating spikelet clusters
+        stem_m = np.clip((0.045 * (1.0 - 0.55 * V) - du) / 0.02, 0.0, 1.0)
+        floret_w = (0.34 * np.sin(math.pi * np.clip(V, 0.05, 0.98)) ** 0.7) * (0.55 + 0.45 * np.sin(V * 46.0 * math.pi + np.sign(U - 0.5) * 1.4))
+        floret_m = np.clip((floret_w - du) / 0.035, 0.0, 1.0) * (V > 0.04) * (V < 0.98)
+        grain = BAKE._tileable_fbm(sz, base_freq=22, octaves=2, seed=1151)
+        alpha = np.clip(np.maximum(stem_m, floret_m * (0.55 + 0.65 * grain)), 0.0, 1.0)
+        tan_c = np.array([0.48, 0.39, 0.19], dtype=np.float32).reshape(1, 1, 3)
+        amber_c = np.array([0.34, 0.24, 0.10], dtype=np.float32).reshape(1, 1, 3)
+        col = tan_c * (0.78 + 0.36 * grain[:, :, None]) * (1.0 - stem_m[:, :, None] * 0.25) + amber_c * (stem_m[:, :, None] * 0.25)
+        ao = np.clip(0.65 + 0.35 * grain, 0.45, 1.0)
+        rough = np.full((sz, sz), 0.84, dtype=np.float32)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(alpha * 0.002 + grain * 0.001, 0.15, 0.35, strength=0.9)
+        ts_m = _baked_organic_mat(
+            "Corn Tassel Alpha", col, ao, rough, metal, nrm,
+            alpha_map=alpha, alpha_cutoff=0.45, double_sided=True, sheen=0.20, normal_strength=0.65,
+        )
+
+    return st_m, lf_m, hk_m, ts_m
+
+
+def _wheat_mats():
+    """Baked GLB-safe wheat materials: golden culm straw stem + alpha-masked bearded wheat spikelets & awns."""
+    import numpy as np
+    import bake as BAKE
+
+    st_m = _cached_mat("Wheat Stem PBR")
+    hd_m = _cached_mat("Wheat Head Awns Alpha")
+
+    if st_m is None:
+        sz = 256
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        v = 1.0 - (np.arange(sz, dtype=np.float32) + 0.5) / sz
+        U, V = np.meshgrid(u, v)
+        fib = BAKE._tileable_fbm(sz, base_freq=16, octaves=3, seed=1201, stretch=(3.5, 0.3))
+        gold = np.array([0.56, 0.44, 0.19], dtype=np.float32).reshape(1, 1, 3)
+        olive = np.array([0.42, 0.35, 0.16], dtype=np.float32).reshape(1, 1, 3)
+        base_t = np.clip((0.28 - V) / 0.28, 0.0, 1.0)[:, :, None]
+        col = (gold * (1.0 - base_t * 0.45) + olive * (base_t * 0.45)) * (0.86 + 0.26 * fib[:, :, None])
+        ao = np.clip(0.74 + 0.26 * fib, 0.50, 1.0)
+        rough = np.clip(0.80 + (1.0 - fib) * 0.12, 0.68, 0.94)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(fib * 0.0014, 0.12, 0.85, strength=0.85)
+        st_m = _baked_organic_mat("Wheat Stem PBR", col, ao, rough, metal, nrm, double_sided=True, normal_strength=0.60)
+
+    if hd_m is None:
+        sz = 512
+        u = (np.arange(sz, dtype=np.float32) + 0.5) / sz  # 0..1 width
+        v = 1.0 - (np.arange(sz, dtype=np.float32) + 0.5) / sz  # 0 bottom (stem attachment) .. 1 top (awn tips)
+        U, V = np.meshgrid(u, v)
+
+        # Build braided 2-row bearded wheat ear (v in 0.02..0.64) + fine needle-like awns (whiskers) up to v = 0.98
+        ear_h = np.zeros((sz, sz), dtype=np.float32)
+        ear_a = np.zeros((sz, sz), dtype=np.float32)
+        awn_a = np.zeros((sz, sz), dtype=np.float32)
+
+        # 16 alternating plump grain spikelets (8 left, 8 right)
+        n_sp = 16
+        for i in range(n_sp):
+            t = i / (n_sp - 1)
+            side = -1.0 if (i % 2 == 0) else 1.0
+            vc = 0.06 + t * 0.54
+            taper = math.sin(math.pi * (0.14 + 0.82 * t)) ** 0.55
+            uc = 0.5 + side * (0.075 * taper)
+            # Angled plump ovoid glume/kernel
+            ang = side * 0.34
+            du = (U - uc) * math.cos(ang) + (V - vc) * math.sin(ang)
+            dv = -(U - uc) * math.sin(ang) + (V - vc) * math.cos(ang)
+            rw = 0.105 * taper + 0.032
+            rh = 0.062 * taper + 0.020
+            d2 = (du / rw) ** 2 + (dv / rh) ** 2
+            sp_h = np.where(d2 < 1.0, np.power(np.maximum(1.0 - d2, 1e-7), 0.65), 0.0)
+            sp_m = np.clip((1.05 - d2) / 0.14, 0.0, 1.0)
+            ear_h = np.maximum(ear_h, sp_h * (0.84 + 0.16 * (i % 3 == 0)))
+            ear_a = np.maximum(ear_a, sp_m)
+
+            # Fine bearded awn (whisker) sprouting upward & slightly outward from each spikelet tip
+            a_u0 = uc + side * rw * 0.55
+            a_v0 = vc + rh * 0.45
+            a_len = 0.33 + 0.06 * math.sin(i * 1.7)
+            a_u1 = a_u0 + side * (0.12 + 0.06 * (1.0 - t))
+            a_v1 = min(0.985, a_v0 + a_len)
+            # Distance to line segment (a_u0, a_v0) -> (a_u1, a_v1)
+            lx, ly = a_u1 - a_u0, a_v1 - a_v0
+            l2 = max(lx * lx + ly * ly, 1e-6)
+            proj = np.clip(((U - a_u0) * lx + (V - a_v0) * ly) / l2, 0.0, 1.0)
+            dist = np.hypot(U - (a_u0 + proj * lx), V - (a_v0 + proj * ly))
+            aw_w = 0.0125 * (1.0 - 0.42 * proj)
+            aw_m = np.clip((aw_w - dist) / 0.0050, 0.0, 1.0)
+            awn_a = np.maximum(awn_a, aw_m)
+
+        # Central stem stalk base entering bottom of ear
+        base_stem = np.clip((0.035 - np.abs(U - 0.5)) / 0.012, 0.0, 1.0) * (V < 0.14)
+        alpha = np.clip(np.maximum(np.maximum(ear_a, awn_a), base_stem), 0.0, 1.0)
+
+        grain_n = BAKE._tileable_fbm(sz, base_freq=26, octaves=2, seed=1217)
+        amber = np.array([0.64, 0.49, 0.21], dtype=np.float32).reshape(1, 1, 3)
+        gold_hi = np.array([0.74, 0.60, 0.28], dtype=np.float32).reshape(1, 1, 3)
+        crev = np.array([0.34, 0.24, 0.095], dtype=np.float32).reshape(1, 1, 3)
+
+        is_awn = (awn_a > ear_a).astype(np.float32)[:, :, None]
+        col = amber * (0.76 + 0.36 * ear_h[:, :, None]) * (0.90 + 0.18 * grain_n[:, :, None])
+        col = col * (1.0 - np.clip(0.55 - ear_h, 0.0, 0.55)[:, :, None]) + crev * np.clip(0.55 - ear_h, 0.0, 0.55)[:, :, None]
+        col = col * (1.0 - is_awn) + gold_hi * (0.86 + 0.20 * grain_n[:, :, None]) * is_awn
+
+        ao = np.clip(0.48 + 0.52 * np.maximum(ear_h, awn_a * 0.85), 0.40, 1.0)
+        rough = np.clip(0.82 - ear_h * 0.08, 0.68, 0.92)
+        metal = np.zeros((sz, sz), dtype=np.float32)
+        nrm = BAKE._height_to_normal(ear_h * 0.0045 + awn_a * 0.0012, 0.06, 0.18, strength=1.15)
+        hd_m = _baked_organic_mat(
+            "Wheat Head Awns Alpha", col, ao, rough, metal, nrm,
+            alpha_map=alpha, alpha_cutoff=0.42, double_sided=True, sheen=0.25, normal_strength=0.80,
+        )
+
+    return st_m, hd_m
+
+
 # ---- plants ----------------------------------------------------------------------------------------------------------
 
 def leaf(p, m, base, azimuth, length, width, rise=0.45, droop=0.55, segs=6):
-    """A long curved blade from `base`: rises, then droops, tapering to the tip."""
+    """A long curved V-creased blade from `base`: rises, then droops, tapering to the tip with clean UVs."""
     ca, sa = math.cos(azimuth), math.sin(azimuth)
-    left, right = [], []
+    left, mid, right = [], [], []
+    uv_layer = p.bm.loops.layers.uv.verify()
+    mi = p._mat(m)
     for i in range(segs + 1):
         t = i / segs
-        r, z = length * 0.85 * t, base[2] + length * (rise * t - droop * t * t)
-        w = width * math.sin(math.pi * (0.12 + 0.88 * t)) * (1 - t) + width * 0.05
+        r = length * 0.88 * t
+        z = base[2] + length * (rise * t - droop * t * t)
+        # Keep blade card full enough for alpha-masked leaf texture while still tapering naturally
+        w = width * (0.55 + 0.50 * math.sin(math.pi * (0.15 + 0.85 * t))) * (1.0 - 0.25 * t * t)
+        v_dip = 0.14 * w * math.sin(math.pi * t)
         cx, cy = base[0] + ca * r, base[1] + sa * r
-        left.append(p.bm.verts.new((cx - sa * w / 2, cy + ca * w / 2, z)))
-        right.append(p.bm.verts.new((cx + sa * w / 2, cy - ca * w / 2, z)))
+        left.append(p.bm.verts.new((cx - sa * w * 0.5, cy + ca * w * 0.5, z + v_dip)))
+        mid.append(p.bm.verts.new((cx, cy, z)))
+        right.append(p.bm.verts.new((cx + sa * w * 0.5, cy - ca * w * 0.5, z + v_dip)))
     for i in range(segs):
-        p.bm.faces.new((left[i], right[i], right[i + 1], left[i + 1]))
-    p._finish(left + right, m, False)
+        v0, v1 = i / segs, (i + 1) / segs
+        f1 = p.bm.faces.new((left[i], mid[i], mid[i + 1], left[i + 1]))
+        f2 = p.bm.faces.new((mid[i], right[i], right[i + 1], mid[i + 1]))
+        for f, u_pair in ((f1, (0.0, 0.5)), (f2, (0.5, 1.0))):
+            f.material_index = mi
+            f.smooth = True
+            u0, u1 = u_pair
+            for lp, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                lp[uv_layer].uv = uv
 
 
 def corn_stalk(coll, name, height, seed):
+    """Instancing-friendly photorealistic corn plant: segmented cane stalk with node rings, brace roots,
+    11 arching V-creased alpha-masked leaves, 2 angled husk ears with drooping silk, and a branched pollen tassel."""
+    import bmesh
+    from mathutils import Vector
+
     rng = random.Random(seed)
-    stalk = mat("Corn Stalk", (0.3, 0.42, 0.13), rough=0.7)
-    blade = mat("Corn Leaf", (0.27, 0.45, 0.12), rough=0.65)
-    tassel = mat("Corn Tassel", (0.75, 0.62, 0.33), rough=0.8)
-    husk = mat("Corn Husk", (0.5, 0.58, 0.22), rough=0.7)
-    p = Part()
-    p.cyl((0, 0, 0), 0.02, height, stalk, seg=6, r2=0.01, bevel=False)
-    az = rng.uniform(0, math.tau)
-    for i in range(7):
-        h = height * (0.18 + 0.1 * i)
-        az += math.pi + rng.uniform(-0.4, 0.4)  # leaves alternate sides
-        leaf(p, blade, (0, 0, h), az, rng.uniform(0.7, 0.95) * (1.1 - i * 0.06), 0.12)
-    for k in range(5):  # tassel spikes
-        leaf(p, tassel, (0, 0, height - 0.02), k * math.tau / 5 + az, 0.25, 0.02, rise=1.3, droop=0.5, segs=3)
-    ear_h = height * 0.45
-    p.sphere((0.05, 0, ear_h), 0.04, husk, sub=1, scale=(1, 1, 3.2))
-    p.sphere((0.06, 0, ear_h + 0.14), 0.02, tassel, sub=1)
-    return p.obj(name, coll, bevel=0.0, segments=1)
+    stalk_m, leaf_m, husk_m, tassel_m = _corn_mats()
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    mats = [stalk_m, leaf_m, husk_m, tassel_m]
+    m_stalk, m_leaf, m_husk, m_tassel = 0, 1, 2, 3
+
+    # Subtle natural lean/bow along stalk
+    lean_a = rng.uniform(0.0, math.tau)
+    lean_amp = rng.uniform(0.025, 0.065)
+    lc, ls = math.cos(lean_a), math.sin(lean_a)
+
+    def stalk_xy(z):
+        t = z / max(height, 0.1)
+        off = lean_amp * (t * t)
+        return (lc * off, ls * off)
+
+    # 1. Segmented cane stalk with subtle swollen node rings (6-sided smooth -> ~108 tris)
+    n_seg = 6
+    n_nodes = 9
+    stalk_rings = []
+    ring_zs = []
+    for i in range(n_nodes + 1):
+        t = i / n_nodes
+        z = height * t
+        r = 0.024 * (1.0 - 0.62 * t) + (0.0032 if 0 < i < n_nodes else 0.0)
+        sx, sy = stalk_xy(z)
+        ring = []
+        for s in range(n_seg):
+            a = s * math.tau / n_seg
+            ring.append(bm.verts.new((sx + r * math.cos(a), sy + r * math.sin(a), z)))
+        stalk_rings.append(ring)
+        ring_zs.append(z)
+    for i in range(n_nodes):
+        r0, r1 = stalk_rings[i], stalk_rings[i + 1]
+        v0, v1 = ring_zs[i] / height, ring_zs[i + 1] / height
+        for s in range(n_seg):
+            sn = (s + 1) % n_seg
+            f = bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+            f.material_index = m_stalk
+            f.smooth = True
+            for lp, uv in zip(f.loops, ((s / n_seg, v0), ((s + 1) / n_seg, v0), ((s + 1) / n_seg, v1), (s / n_seg, v1))):
+                lp[uv_layer].uv = uv
+
+    # 4 short angled brace (prop) roots flaring into z=0 at stalk base
+    for k in range(4):
+        ra = k * math.tau / 4.0 + rng.uniform(-0.3, 0.3)
+        rc, rsn = math.cos(ra), math.sin(ra)
+        _add_tapered_limb(
+            bm, uv_layer, m_stalk,
+            [((rc * 0.014, rsn * 0.014, 0.11), 0.007, 0.007), ((rc * 0.055, rsn * 0.055, 0.0), 0.004, 0.004)],
+            seg=4, cap_start=False, cap_end=False,
+        )
+
+    # 2. 13 arching V-creased leaves with alpha-masked veined leaf texture (3D spiral phyllotaxis for full volume)
+    az = rng.uniform(0.0, math.tau)
+    n_leaves = 13
+    for i in range(n_leaves):
+        frac = 0.12 + 0.80 * (i / (n_leaves - 1))
+        hz = height * frac
+        sx, sy = stalk_xy(hz)
+        # Alternating opposite sides with ~28 deg spiral precession so foliage fills 360 deg around stalk
+        az += math.pi + 0.48 + rng.uniform(-0.22, 0.22)
+        ca, sa = math.cos(az), math.sin(az)
+        length = rng.uniform(0.74, 0.98) * (0.82 + 0.34 * math.sin(math.pi * frac))
+        width = rng.uniform(0.125, 0.160) * (0.86 + 0.24 * math.sin(math.pi * frac))
+        rise = rng.uniform(0.42, 0.62) * (0.85 + 0.35 * frac)
+        droop = rng.uniform(0.58, 0.80) * (1.08 - 0.25 * frac)
+        segs_l = 4
+        # Slight lateral twist/curl so leaves look wind-sculpted
+        twist = rng.uniform(-0.18, 0.18)
+        left, mid, right = [], [], []
+        for j in range(segs_l + 1):
+            t = j / segs_l
+            r_out = length * 0.88 * t
+            z_cur = hz + length * (rise * t - droop * t * t)
+            # Keep quad width full along mid-blade so the alpha texture controls the botanical taper/ruffle
+            hw = width * 0.56 * (0.65 + 0.45 * math.sin(math.pi * (0.12 + 0.84 * t)))
+            v_lift = 0.18 * hw * math.sin(math.pi * t)
+            tw = twist * t
+            ctw, stw = math.cos(tw), math.sin(tw)
+            # Clasping base starts right at stalk radius
+            cx = sx + ca * (0.012 + r_out)
+            cy = sy + sa * (0.012 + r_out)
+            lx = -sa * hw * ctw
+            ly = ca * hw * ctw
+            lz = hw * stw
+            left.append(bm.verts.new((cx + lx, cy + ly, z_cur + v_lift + lz)))
+            mid.append(bm.verts.new((cx, cy, z_cur)))
+            right.append(bm.verts.new((cx - lx, cy - ly, z_cur + v_lift - lz)))
+        for j in range(segs_l):
+            v0, v1 = j / segs_l, (j + 1) / segs_l
+            f1 = bm.faces.new((left[j], mid[j], mid[j + 1], left[j + 1]))
+            f2 = bm.faces.new((mid[j], right[j], right[j + 1], mid[j + 1]))
+            for f, (u0, u1) in ((f1, (0.0, 0.5)), (f2, (0.5, 1.0))):
+                f.material_index = m_leaf
+                f.smooth = True
+                for lp, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                    lp[uv_layer].uv = uv
+
+    # 3. 2 tapered husk-wrapped corn ears angled naturally from mid-stalk nodes + drooping silk tuft
+    ear_specs = [(height * rng.uniform(0.40, 0.46), az + 0.85), (height * rng.uniform(0.53, 0.59), az + 3.95)]
+    for e_idx, (ez, ea) in enumerate(ear_specs):
+        ec, es = math.cos(ea), math.sin(ea)
+        sx, sy = stalk_xy(ez)
+        ear_len = rng.uniform(0.28, 0.33)
+        tilt = rng.uniform(0.46, 0.62)  # clearly angled outward from stalk node
+        st, ct = math.sin(tilt), math.cos(tilt)
+        # Tapered cob/husk profile along ear axis
+        ear_joints = []
+        for k, (frac_e, rad_e) in enumerate(((0.0, 0.022), (0.22, 0.044), (0.55, 0.046), (0.82, 0.030), (1.0, 0.010))):
+            px = sx + ec * (0.016 + ear_len * frac_e * st)
+            py = sy + es * (0.016 + ear_len * frac_e * st)
+            pz = ez + ear_len * frac_e * ct
+            ear_joints.append(((px, py, pz), rad_e, rad_e))
+        _add_tapered_limb(bm, uv_layer, m_husk, ear_joints, seg=6, cap_start=False, cap_end=True)
+        # Drooping corn silk ribbon tuft at the ear tip (2 crossed slim cards)
+        tip_p = Vector(ear_joints[-1][0])
+        for sk in range(2):
+            sa_s = ea + sk * math.pi * 0.5
+            sc_s, ss_s = math.cos(sa_s), math.sin(sa_s)
+            w_s = 0.028
+            p0 = tip_p
+            p1 = tip_p + Vector((ec * 0.042, es * 0.042, 0.015))
+            p2 = tip_p + Vector((ec * 0.088, es * 0.088, -0.075))
+            v_l = [bm.verts.new(p + Vector((-ss_s * w_s * (1.0 - 0.3 * i), sc_s * w_s * (1.0 - 0.3 * i), 0.0))) for i, p in enumerate((p0, p1, p2))]
+            v_r = [bm.verts.new(p + Vector((ss_s * w_s * (1.0 - 0.3 * i), -sc_s * w_s * (1.0 - 0.3 * i), 0.0))) for i, p in enumerate((p0, p1, p2))]
+            for j in range(2):
+                f = bm.faces.new((v_l[j], v_r[j], v_r[j + 1], v_l[j + 1]))
+                f.material_index = m_tassel
+                f.smooth = True
+                v0, v1 = j * 0.5, (j + 1) * 0.5
+                for lp, uv in zip(f.loops, ((0.0, v0), (1.0, v0), (1.0, v1), (0.0, v1))):
+                    lp[uv_layer].uv = uv
+
+    # 4. Branched panicle corn tassel at top (central crossed spike + 6 angled side pollen branches)
+    tx, ty = stalk_xy(height)
+    top_p = Vector((tx, ty, height - 0.02))
+    # Central vertical panicle (2 crossed alpha cards)
+    t_h = rng.uniform(0.34, 0.42)
+    for k in range(2):
+        ta = az + k * math.pi * 0.5
+        tc_t, ts_t = math.cos(ta), math.sin(ta)
+        hw = 0.052
+        pts_z = (0.0, t_h * 0.5, t_h)
+        vl = [bm.verts.new(top_p + Vector((-ts_t * hw, tc_t * hw, dz))) for dz in pts_z]
+        vr = [bm.verts.new(top_p + Vector((ts_t * hw, -tc_t * hw, dz))) for dz in pts_z]
+        for j in range(2):
+            f = bm.faces.new((vl[j], vr[j], vr[j + 1], vl[j + 1]))
+            f.material_index = m_tassel
+            f.smooth = True
+            for lp, uv in zip(f.loops, ((0.0, j * 0.5), (1.0, j * 0.5), (1.0, (j + 1) * 0.5), (0.0, (j + 1) * 0.5))):
+                lp[uv_layer].uv = uv
+    # 6 outward-arching side tassel branches
+    for k in range(6):
+        ba = az + k * math.tau / 6.0 + rng.uniform(-0.22, 0.22)
+        bc, bs = math.cos(ba), math.sin(ba)
+        b_len = rng.uniform(0.22, 0.30)
+        hw = 0.036
+        p0 = top_p + Vector((0.0, 0.0, 0.04 + 0.025 * (k % 2)))
+        p1 = p0 + Vector((bc * b_len * 0.52, bs * b_len * 0.52, b_len * 0.56))
+        p2 = p0 + Vector((bc * b_len * 1.0, bs * b_len * 1.0, b_len * 0.40))
+        vl = [bm.verts.new(p + Vector((-bs * hw, bc * hw, 0.0))) for p in (p0, p1, p2)]
+        vr = [bm.verts.new(p + Vector((bs * hw, -bc * hw, 0.0))) for p in (p0, p1, p2)]
+        for j in range(2):
+            f = bm.faces.new((vl[j], vr[j], vr[j + 1], vl[j + 1]))
+            f.material_index = m_tassel
+            f.smooth = True
+            for lp, uv in zip(f.loops, ((0.0, j * 0.5), (1.0, j * 0.5), (1.0, (j + 1) * 0.5), (0.0, (j + 1) * 0.5))):
+                lp[uv_layer].uv = uv
+
+    return _finalize_organic_bm(bm, mats, name, coll)
 
 
 def wheat_tuft(coll, name, seed):
+    """Dense 30-stem photorealistic wheat clump: 3D tubular curved culms, directly attached braided grain heads
+    with delicate golden alpha-masked awns (whiskers), and curling golden flag leaves."""
+    import bmesh
+    from mathutils import Vector
+
     rng = random.Random(seed)
-    stem = mat("Wheat Stem", (0.78, 0.66, 0.32), rough=0.8)
-    head = mat("Wheat Head", (0.88, 0.72, 0.36), rough=0.75)
-    p = Part()
-    for _ in range(12):
-        x, y = rng.uniform(-0.12, 0.12), rng.uniform(-0.12, 0.12)
-        h = rng.uniform(0.8, 1.0)
-        a = rng.uniform(0, math.tau)
-        leaf(p, stem, (x, y, 0), a, h * 0.25, 0.012, rise=3.6, droop=0.2, segs=2)
-        tip = (x + math.cos(a) * h * 0.18, y + math.sin(a) * h * 0.18, h * 0.86)
-        p.sphere(tip, 0.016, head, sub=1, scale=(1, 1, 3.5))
-    return p.obj(name, coll, bevel=0.0, segments=1)
+    stem_m, head_m = _wheat_mats()
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    mats = [stem_m, head_m]
+    m_stem, m_head = 0, 1
+
+    # Wind-lean bias for natural clump coherence
+    wind_a = rng.uniform(0.0, math.tau)
+    n_stems = 30
+    for idx in range(n_stems):
+        # Phyllotactic / jittered disk distribution across r <= 0.17 m (0.34 m diameter tuft)
+        rad_d = 0.17 * math.sqrt((idx + 0.5) / n_stems)
+        ang_d = idx * 2.39996 + rng.uniform(-0.25, 0.25)
+        x0 = rad_d * math.cos(ang_d)
+        y0 = rad_d * math.sin(ang_d)
+
+        h = rng.uniform(0.76, 1.02)
+        # Natural bend direction: outward from clump center mixed with subtle wind lean
+        bend_a = math.atan2(y0 + 0.08 * math.sin(wind_a), x0 + 0.08 * math.cos(wind_a)) + rng.uniform(-0.55, 0.55)
+        bc, bs = math.cos(bend_a), math.sin(bend_a)
+        bend_r = rng.uniform(0.08, 0.18) * (0.75 + 0.5 * (rad_d / 0.17))
+
+        # 4-segment smooth 3D tubular curved stem (3-sided prism tube -> never vanishes edge-on!)
+        n_st = 4
+        stem_pts = []
+        for k in range(n_st + 1):
+            t = k / n_st
+            r_k = bend_r * (t ** 1.85)
+            z_k = h * (t - 0.06 * (t ** 3.2))
+            stem_pts.append(Vector((x0 + bc * r_k, y0 + bs * r_k, z_k)))
+
+        r_base, r_tip = 0.0038, 0.0022
+        rings = []
+        for k, pt in enumerate(stem_pts):
+            t = k / n_st
+            rad_s = r_base * (1.0 - t) + r_tip * t
+            ring = []
+            for s in range(3):
+                a = bend_a + s * math.tau / 3.0
+                ring.append(bm.verts.new((pt.x + rad_s * math.cos(a), pt.y + rad_s * math.sin(a), pt.z)))
+            rings.append(ring)
+        for k in range(n_st):
+            r0, r1 = rings[k], rings[k + 1]
+            v0, v1 = k / n_st, (k + 1) / n_st
+            for s in range(3):
+                sn = (s + 1) % 3
+                f = bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+                f.material_index = m_stem
+                f.smooth = True
+                for lp, uv in zip(f.loops, ((s / 3.0, v0), ((s + 1) / 3.0, v0), ((s + 1) / 3.0, v1), (s / 3.0, v1))):
+                    lp[uv_layer].uv = uv
+
+        # EXACT attached wheat ear & awns starting 1 cm inside the terminal stem vertex along exact stem tangent!
+        p_end = stem_pts[-1]
+        tang = (stem_pts[-1] - stem_pts[-2]).normalized()
+        # Ripe wheat head nods gently further along the bend direction under grain weight
+        nod = Vector((bc * 0.34, bs * 0.34, -0.10))
+        ear_dir = (tang + nod).normalized()
+        lat1 = Vector((-bs, bc, 0.0))
+        lat2 = ear_dir.cross(lat1).normalized()
+
+        # Total card length covers braided grain spike (0..0.64) + delicate golden awns (0.64..1.0)
+        head_len = rng.uniform(0.175, 0.220)
+        head_w = rng.uniform(0.046, 0.058)
+        p_start = p_end - tang * 0.012  # 1.2 cm overlap guarantees zero detachment from any angle!
+        p_mid = p_start + ear_dir * (head_len * 0.52)
+        p_tip = p_mid + (ear_dir + nod * 0.45).normalized() * (head_len * 0.48)
+
+        # Two crossed alpha-masked bearded spikelet+awn cards (4 quads = 8 tris per ear)
+        for axis_v in (lat1, lat2):
+            hw = head_w * 0.5
+            vl = [bm.verts.new(p - axis_v * hw) for p in (p_start, p_mid, p_tip)]
+            vr = [bm.verts.new(p + axis_v * hw) for p in (p_start, p_mid, p_tip)]
+            for j in range(2):
+                f = bm.faces.new((vl[j], vr[j], vr[j + 1], vl[j + 1]))
+                f.material_index = m_head
+                f.smooth = True
+                v0, v1 = j * 0.5, (j + 1) * 0.5
+                for lp, uv in zip(f.loops, ((0.0, v0), (1.0, v0), (1.0, v1), (0.0, v1))):
+                    lp[uv_layer].uv = uv
+
+        # Slender curling golden flag leaf on every second stem (fills mid-canopy naturally)
+        if idx % 2 == 0:
+            fl_p = stem_pts[2]  # mid-upper stem node
+            fa = bend_a + rng.uniform(-1.3, 1.3)
+            fc, fs = math.cos(fa), math.sin(fa)
+            fl_len = rng.uniform(0.16, 0.24)
+            fl_w = 0.011
+            fpts = [
+                fl_p,
+                fl_p + Vector((fc * fl_len * 0.55, fs * fl_len * 0.55, fl_len * 0.28)),
+                fl_p + Vector((fc * fl_len, fs * fl_len, -fl_len * 0.18)),
+            ]
+            vl = [bm.verts.new(p + Vector((-fs * fl_w * (1.0 - 0.42 * j), fc * fl_w * (1.0 - 0.42 * j), 0.0))) for j, p in enumerate(fpts)]
+            vr = [bm.verts.new(p + Vector((fs * fl_w * (1.0 - 0.42 * j), -fc * fl_w * (1.0 - 0.42 * j), 0.0))) for j, p in enumerate(fpts)]
+            for j in range(2):
+                f = bm.faces.new((vl[j], vr[j], vr[j + 1], vl[j + 1]))
+                f.material_index = m_stem
+                f.smooth = True
+                for lp, uv in zip(f.loops, ((0.0, j * 0.5), (1.0, j * 0.5), (1.0, (j + 1) * 0.5), (0.0, (j + 1) * 0.5))):
+                    lp[uv_layer].uv = uv
+
+    return _finalize_organic_bm(bm, mats, name, coll)
 
 
-# ---- livestock (metres, facing +X) -----------------------------------------------------------------------------------
+# ---- livestock (metres, facing +X, standing on z = 0) ----------------------------------------------------------------
 
 def cow(P, coll, name, holstein, seed):
+    """Organic sculpted cow (~1.45 m at withers, ~2.40 m long) with Catmull-Clark subdivided anatomy,
+    articulated legs + cloven hooves, cupped ears, horns, moist muzzle, udder, hanging tail, and baked hide PBR."""
+    import bmesh
+    from mathutils import Vector
+
     rng = random.Random(seed)
-    hide = mat("Cow White", (0.92, 0.9, 0.86), rough=0.7) if holstein else mat("Cow Brown", (0.42, 0.22, 0.1), rough=0.7)
-    black, pink = mat("Cow Black", (0.04, 0.04, 0.04), rough=0.6), mat("Cow Pink", (0.9, 0.6, 0.58), rough=0.6)
-    p = Part()
-    p.box((-0.78, -0.33, 0.72), (0.72, 0.33, 1.38), hide)
-    for x in (-0.6, 0.55):
-        for y in (-0.21, 0.21):
-            p.cyl((x, y, 0.08), 0.075, 0.68, hide, seg=10, r2=0.065)
-            p.cyl((x, y, 0.0), 0.08, 0.09, black, seg=10)
-    p.box((0.68, -0.17, 1.08), (1.08, 0.17, 1.48), hide if holstein else mat("Cow Face White", (0.92, 0.9, 0.86)))
-    p.box((1.03, -0.15, 1.04), (1.2, 0.15, 1.22), pink)
-    for s in (-1, 1):
-        p.box((0.8, s * 0.17, 1.36), (0.92, s * 0.31, 1.42), hide)  # ears
-        p.cyl((0.82, s * 0.12, 1.47), 0.025, 0.1, P["cream"], seg=6, r2=0.008)  # horns
-        p.sphere((1.04, s * 0.16, 1.36), 0.03, black, sub=1)
-        p.sphere((1.2, s * 0.06, 1.13), 0.018, black, sub=1)
-    p.cyl((-0.8, 0, 0.62), 0.02, 0.72, hide, seg=6)
-    p.sphere((-0.8, 0, 0.6), 0.05, black, sub=1, scale=(1, 1, 1.6))
-    p.sphere((-0.45, 0, 0.7), 0.14, pink, sub=2, scale=(1.2, 1, 0.7))
-    if holstein:
-        for _ in range(9):
-            x, side = rng.uniform(-0.65, 0.6), rng.choice((-1, 1, 0))
-            if side:
-                p.sphere((x, side * 0.33, rng.uniform(0.85, 1.25)), 0.2, black, sub=2, scale=(rng.uniform(0.9, 1.5), 0.08, 0.8))
-            else:
-                p.sphere((x, rng.uniform(-0.2, 0.2), 1.38), 0.18, black, sub=2, scale=(rng.uniform(1, 1.4), 1.0, 0.07))
-    return p.obj(name, coll, bevel=0.07, segments=3)
+    hide_m = _cow_hide_mat(holstein, seed)
+    acc = _cow_accent_mats(holstein)
+    comm = _animal_common_mats()
+
+    # Slight seeded natural head pitch/yaw and leg stride so herd copies look alive
+    head_drop = rng.uniform(-0.08, 0.06)
+    head_yaw = rng.uniform(-0.14, 0.14)
+    stride = rng.uniform(-0.04, 0.04)
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    mats = [hide_m, acc["cream"], acc["muzzle"], acc["skin"], comm["hoof"], comm["horn"], comm["eye"]]
+    m_hide, m_cream, m_muzzle, m_skin, m_hoof, m_horn, m_eye = range(7)
+    m_head = m_hide if holstein else m_cream
+
+    # 1. Unified sculpted torso + muscular neck (Catmull-Clark smoothed!)
+    # Spec: (cx, cy, cz, ry_width, rz_top, rz_bot, pitch_rad, (back_ridge, belly_flat, pinch_low))
+    torso_rings = [
+        (-1.02, 0.0, 1.15, 0.21, 0.18, 0.22, -0.18, (0.22, 0.0, 0.12)),   # squared muscular rump / pin bones
+        (-0.84, 0.0, 1.12, 0.34, 0.29, 0.34, -0.06, (0.26, 0.04, 0.12)),  # full croup / hip
+        (-0.56, 0.0, 1.06, 0.37, 0.34, 0.38, 0.00,  (0.28, 0.06, 0.12)),  # hooks / rear flank
+        (-0.22, 0.0, 1.03, 0.40, 0.36, 0.41, 0.00,  (0.22, 0.10, 0.10)),  # deep barrel / ribcage
+        (0.14,  0.0, 1.03, 0.40, 0.38, 0.43, 0.00,  (0.24, 0.10, 0.10)),  # deep heart girth
+        (0.46,  0.0, 1.05, 0.36, 0.41, 0.46, 0.06,  (0.40, 0.06, 0.18)),  # prominent withers & deep brisket
+        (0.68,  0.0, 1.07, 0.28, 0.35, 0.40, 0.22,  (0.38, 0.0, 0.25)),   # muscular shoulder / hanging dewlap
+        (0.84,  0.0, 1.17 + head_drop * 0.4, 0.20, 0.26, 0.30, 0.34, (0.32, 0.0, 0.26)),  # thick bovine neck + dewlap
+        (0.95,  0.0, 1.27 + head_drop * 0.8, 0.16, 0.20, 0.21, 0.42, (0.18, 0.0, 0.15)),  # throatlatch / poll entry
+    ]
+    _add_organic_loft(
+        bm, uv_layer, m_hide, torso_rings, seg=14, cap_start=True, cap_end=True,
+        uv_u_range=(0.04, 0.86), uv_v_range=(0.0, 1.0), end_bulge=(0.04, 0.02),
+    )
+
+    # 2. Broad, heavy rectangular-wedge bovine skull & blunt boxy muzzle (poll -> brow -> heavy jaw -> broad muzzle)
+    hy_c, hy_s = math.cos(head_yaw), math.sin(head_yaw)
+    hx0, hz0 = 0.92, 1.29 + head_drop
+
+    def hpt(dx, dy, dz):
+        return (hx0 + dx * hy_c - dy * hy_s, dx * hy_s + dy * hy_c, hz0 + dz)
+
+    head_specs = [
+        (0.00, 0.0,  0.02, 0.155, 0.175, 0.185, 0.28, (0.10, 0.06, 0.10)),  # heavy poll & jowl
+        (0.11, 0.0,  0.01, 0.162, 0.165, 0.195, 0.40, (0.08, 0.06, 0.16)),  # broad forehead / heavy cheeks
+        (0.22, 0.0, -0.05, 0.132, 0.115, 0.145, 0.46, (0.08, 0.10, 0.14)),  # bridge of nose & lower jaw
+        (0.32, 0.0, -0.10, 0.115, 0.095, 0.108, 0.50, (0.04, 0.14, 0.06)),  # broad upper muzzle
+        (0.40, 0.0, -0.13, 0.106, 0.084, 0.092, 0.52, (0.00, 0.16, 0.00)),  # blunt wide bovine muzzle
+    ]
+    head_rings_world = [(*hpt(s[0], s[1], s[2]), s[3], s[4], s[5], s[6], s[7]) for s in head_specs]
+    _add_organic_loft(
+        bm, uv_layer, m_head, head_rings_world, seg=12, cap_start=True, cap_end=True,
+        uv_u_range=(0.82, 0.98), uv_v_range=(0.0, 1.0), end_bulge=(0.03, 0.02),
+    )
+
+    # 3. Four articulated legs seamlessly tucked inside shoulders & hips (zero protruding cap seam!)
+    for side in (-1.0, 1.0):
+        st_f = stride * side
+        st_h = -stride * side
+        # Front leg: upper shoulder tucked inside ribcage (y = +/-0.15), flaring cleanly through forearm to knee/cannon
+        front_j = [
+            ((0.46 + st_f * 0.15, side * 0.15, 1.02), 0.155, 0.125),
+            ((0.44 + st_f * 0.35, side * 0.21, 0.78), 0.125, 0.102),
+            ((0.42 + st_f * 0.55, side * 0.22, 0.60), 0.092, 0.080),
+            ((0.44 + st_f * 0.78, side * 0.215, 0.42), 0.064, 0.058),  # knee/carpus
+            ((0.44 + st_f * 0.90, side * 0.210, 0.17), 0.046, 0.044),  # cannon bone
+            ((0.45 + st_f,        side * 0.210, 0.12), 0.052, 0.048),  # fetlock nodule
+            ((0.48 + st_f,        side * 0.210, 0.065), 0.048, 0.045),  # pastern
+        ]
+        _add_tapered_limb(bm, uv_layer, m_hide, front_j, seg=10, cap_start=False, cap_end=False, uv_u_range=(0.55, 0.72), uv_v_range=(0.35, 0.65))
+
+        # Hind leg: broad muscular thigh tucked cleanly into pelvis (y = +/-0.16), stifle -> prominent hock -> cannon
+        hind_j = [
+            ((-0.68 + st_h * 0.15, side * 0.16, 1.08), 0.185, 0.135),
+            ((-0.62 + st_h * 0.35, side * 0.23, 0.84), 0.150, 0.115),
+            ((-0.60 + st_h * 0.50, side * 0.225, 0.68), 0.115, 0.090),  # stifle
+            ((-0.78 + st_h * 0.72, side * 0.215, 0.46), 0.074, 0.060),  # prominent hock
+            ((-0.77 + st_h * 0.90, side * 0.210, 0.17), 0.048, 0.044),  # hind cannon
+            ((-0.75 + st_h,        side * 0.210, 0.12), 0.052, 0.048),  # fetlock
+            ((-0.72 + st_h,        side * 0.210, 0.065), 0.048, 0.045),  # pastern
+        ]
+        _add_tapered_limb(bm, uv_layer, m_hide, hind_j, seg=10, cap_start=False, cap_end=False, uv_u_range=(0.15, 0.35), uv_v_range=(0.35, 0.65))
+
+    # Subdivide main organic hull (torso, neck, head, legs) with 1 level of Catmull-Clark
+    bm, uv_layer = _catmull_clark_bm(bm, uv_layer, levels=1)
+
+    # 4. Crisp anatomical details added post-subdivision (hooves, broad moist muzzle, nostrils, eyes, ears, horns, udder, tail)
+    for side in (-1.0, 1.0):
+        st_f = stride * side
+        st_h = -stride * side
+        _add_cloven_hoof(bm, uv_layer, m_hoof, 0.495 + st_f, side * 0.210, 0.074, 0.068, 0.056)
+        _add_cloven_hoof(bm, uv_layer, m_hoof, -0.705 + st_h, side * 0.210, 0.074, 0.068, 0.056)
+
+    # Broad moist pebbled muzzle pad + recessed dark nostrils
+    _add_uv_ellipsoid(bm, uv_layer, m_muzzle, hpt(0.415, 0.0, -0.135), (0.046, 0.098, 0.076), rot_euler=(0.0, 0.28, head_yaw), seg_u=12, seg_v=8)
+    for side in (-1.0, 1.0):
+        _add_uv_ellipsoid(bm, uv_layer, m_hoof, hpt(0.452, side * 0.044, -0.122), (0.014, 0.017, 0.020), rot_euler=(0.0, 0.2, head_yaw), seg_u=8, seg_v=6)
+        # Glossy eyes recessed naturally under brow
+        _add_uv_ellipsoid(bm, uv_layer, m_eye, hpt(0.145, side * 0.132, 0.038), (0.024, 0.016, 0.022), rot_euler=(0.0, 0.0, head_yaw), seg_u=10, seg_v=8)
+        # Cupped bovine ears projecting horizontally outward & slightly forward from behind poll
+        _add_sculpted_ear(
+            bm, uv_layer, m_head, m_skin,
+            hpt(0.03, side * 0.135, 0.105),
+            length=0.22, width=0.115, thickness=0.020,
+            yaw=head_yaw + side * 1.38, pitch=0.06, roll=side * 0.18, cup=0.38, droop=0.08,
+        )
+        # Short curved keratin horns
+        h_j = [
+            (hpt(0.05, side * 0.088, 0.165), 0.028, 0.028),
+            (hpt(0.08, side * 0.155, 0.215), 0.022, 0.022),
+            (hpt(0.13, side * 0.185, 0.255), 0.013, 0.013),
+            (hpt(0.17, side * 0.185, 0.282), 0.004, 0.004),
+        ]
+        _add_tapered_limb(bm, uv_layer, m_horn, h_j, seg=8, cap_start=False, cap_end=True)
+
+    # Udder (fuller on dairy Holstein, modest on brown beef cow) + 4 slim tapered teats
+    u_sc = 1.0 if holstein else 0.65
+    _add_uv_ellipsoid(bm, uv_layer, m_skin, (-0.42, 0.0, 0.64), (0.16 * u_sc, 0.13 * u_sc, 0.10 * u_sc), seg_u=12, seg_v=8)
+    for tx in (-0.46, -0.37):
+        for ty in (-0.055 * u_sc, 0.055 * u_sc):
+            _add_tapered_limb(
+                bm, uv_layer, m_skin,
+                [((tx, ty, 0.58), 0.014 * u_sc, 0.014 * u_sc), ((tx, ty, 0.50 + 0.03 * (1.0 - u_sc)), 0.009 * u_sc, 0.009 * u_sc)],
+                seg=6, cap_start=False, cap_end=True,
+            )
+
+    # Smooth hanging tail anchored inside rump + sculpted switch tuft
+    sway = rng.uniform(-0.04, 0.04)
+    tail_j = [
+        ((-0.94, 0.0, 1.27), 0.034, 0.034),
+        ((-1.06, 0.0, 1.24), 0.026, 0.026),
+        ((-1.11, sway * 0.3, 1.02), 0.020, 0.020),
+        ((-1.10, sway * 0.7, 0.76), 0.016, 0.016),
+        ((-1.08, sway, 0.50), 0.013, 0.013),
+    ]
+    _add_tapered_limb(bm, uv_layer, m_hide, tail_j, seg=7, cap_start=False, cap_end=False)
+    _add_uv_ellipsoid(bm, uv_layer, m_hoof, (-1.075, sway, 0.40), (0.032, 0.034, 0.105), seg_u=10, seg_v=8)
+
+    return _finalize_organic_bm(bm, mats, name, coll)
 
 
 def sheep(P, coll, name, seed):
+    """Organic woolly sheep (~0.82 m at back, ~1.30 m long): unified sculpted fleece body with curly-lock displacement
+    and KHR sheen, dark Suffolk face with drooping ears, thin articulated legs, and cloven hooves."""
+    import bmesh
+
     rng = random.Random(seed)
-    wool, face = mat("Wool", (0.9, 0.87, 0.78), rough=0.95), mat("Sheep Face", (0.08, 0.07, 0.07), rough=0.7)
-    p = Part()
-    for i in range(9):
-        p.sphere((rng.uniform(-0.38, 0.38), rng.uniform(-0.12, 0.12), rng.uniform(0.6, 0.85)), rng.uniform(0.2, 0.26), wool, sub=2)
-    for x in (-0.3, 0.3):
-        for y in (-0.12, 0.12):
-            p.cyl((x, y, 0.0), 0.03, 0.55, face, seg=8)
-    p.sphere((0.5, 0, 0.88), 0.12, face, sub=2, scale=(1.4, 0.85, 1))
-    for s in (-1, 1):
-        p.sphere((0.45, s * 0.12, 0.95), 0.05, face, sub=1, scale=(0.6, 1.4, 0.4))
-    p.sphere((0.42, 0, 0.98), 0.1, wool, sub=1)
-    return p.obj(name, coll, bevel=0.02)
+    wool_m, face_m = _sheep_mats(seed)
+    comm = _animal_common_mats()
+
+    head_drop = rng.uniform(-0.06, 0.05)
+    head_yaw = rng.uniform(-0.14, 0.14)
+    ph1 = rng.uniform(0.0, math.tau)
+    ph2 = rng.uniform(0.0, math.tau)
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    mats = [wool_m, face_m, comm["hoof"], comm["eye"]]
+    m_wool, m_face, m_hoof, m_eye = range(4)
+
+    # 1. Unified plump woolly fleece torso + woolly neck collar (organic fleece lock displacement, NOT bubble spheres!)
+    def fleece_disp(idx, t_long, a, x_e, y_l, z_l):
+        amp = 0.016 * math.sin(math.pi * min(1.0, max(0.08, t_long)))
+        d = amp * (
+            0.55 * math.sin(t_long * 19.0 + ph1) * math.cos(a * 4.0 + ph2)
+            + 0.45 * math.cos(t_long * 31.0 - a * 5.0 + ph2)
+        )
+        r_cur = max(math.hypot(y_l, z_l), 1e-4)
+        sc = (r_cur + d) / r_cur
+        return (x_e, y_l * sc, z_l * sc)
+
+    wool_rings = [
+        (-0.50, 0.0, 0.62, 0.17, 0.16, 0.19, -0.18, (0.05, 0.0, 0.0)),   # plump rounded woolly rump
+        (-0.38, 0.0, 0.62, 0.28, 0.23, 0.27, -0.05, (0.05, 0.06, 0.0)),  # full hind fleece skirt
+        (-0.16, 0.0, 0.61, 0.32, 0.25, 0.28, 0.00,  (0.04, 0.08, 0.0)),  # broad plump woolly barrel
+        (0.08,  0.0, 0.61, 0.31, 0.24, 0.28, 0.00,  (0.04, 0.08, 0.0)),  # deep woolly chest
+        (0.26,  0.0, 0.63, 0.26, 0.22, 0.24, 0.12,  (0.06, 0.04, 0.0)),  # woolly brisket / shoulder ruff
+        (0.38,  0.0, 0.69 + head_drop * 0.4, 0.19, 0.18, 0.17, 0.28, (0.08, 0.0, 0.05)),  # wool neck collar
+        (0.44,  0.0, 0.75 + head_drop * 0.7, 0.12, 0.12, 0.11, 0.40, (0.05, 0.0, 0.05)),  # collar rim
+    ]
+    _add_organic_loft(
+        bm, uv_layer, m_wool, wool_rings, seg=14, cap_start=True, cap_end=True,
+        uv_u_range=(0.0, 1.0), uv_v_range=(0.0, 1.0), profile_fn=fleece_disp, end_bulge=(0.05, 0.02),
+    )
+
+    # Short docked woolly tail hanging cleanly at rump
+    _add_tapered_limb(
+        bm, uv_layer, m_wool,
+        [((-0.47, 0.0, 0.64), 0.058, 0.062), ((-0.54, 0.0, 0.54), 0.050, 0.052), ((-0.55, 0.0, 0.44), 0.034, 0.036)],
+        seg=8, cap_start=False, cap_end=True,
+    )
+
+    # 2. Sculpted dark Suffolk ovine head (fuller cheeks, Roman nose bridge + soft muzzle)
+    hy_c, hy_s = math.cos(head_yaw), math.sin(head_yaw)
+    hx0, hz0 = 0.42, 0.76 + head_drop
+
+    def hpt(dx, dy, dz):
+        return (hx0 + dx * hy_c - dy * hy_s, dx * hy_s + dy * hy_c, hz0 + dz)
+
+    head_specs = [
+        (0.00, 0.0,  0.02, 0.092, 0.095, 0.088, 0.28, (0.05, 0.0, 0.08)),  # poll
+        (0.08, 0.0,  0.03, 0.090, 0.092, 0.086, 0.42, (0.08, 0.0, 0.12)),  # brow / cheeks
+        (0.16, 0.0, -0.01, 0.066, 0.068, 0.064, 0.54, (0.14, 0.05, 0.14)),  # Roman nose bridge
+        (0.24, 0.0, -0.05, 0.050, 0.048, 0.050, 0.60, (0.05, 0.10, 0.08)),  # soft muzzle
+    ]
+    _add_organic_loft(
+        bm, uv_layer, m_face,
+        [(*hpt(s[0], s[1], s[2]), s[3], s[4], s[5], s[6], s[7]) for s in head_specs],
+        seg=10, cap_start=True, cap_end=True, end_bulge=(0.02, 0.02),
+    )
+
+    # 3. Four thin articulated dark legs emerging cleanly from upper fleece chaps
+    for side in (-1.0, 1.0):
+        # Upper wool thigh/shoulder tufts tucked inside fleece skirt blending into slender legs
+        _add_tapered_limb(
+            bm, uv_layer, m_wool,
+            [((0.20, side * 0.13, 0.50), 0.092, 0.082), ((0.20, side * 0.135, 0.36), 0.052, 0.048)],
+            seg=8, cap_start=False, cap_end=True,
+        )
+        _add_tapered_limb(
+            bm, uv_layer, m_wool,
+            [((-0.28, side * 0.14, 0.52), 0.105, 0.088), ((-0.30, side * 0.14, 0.37), 0.056, 0.050)],
+            seg=8, cap_start=False, cap_end=True,
+        )
+        # Slender dark front & hind lower legs
+        f_j = [
+            ((0.20,  side * 0.135, 0.42), 0.034, 0.030),
+            ((0.205, side * 0.132, 0.26), 0.026, 0.024),  # knee
+            ((0.205, side * 0.130, 0.09), 0.022, 0.021),  # cannon
+            ((0.220, side * 0.130, 0.045), 0.024, 0.022),  # pastern
+        ]
+        _add_tapered_limb(bm, uv_layer, m_face, f_j, seg=8, cap_start=False, cap_end=False)
+        h_j = [
+            ((-0.29, side * 0.142, 0.44), 0.040, 0.034),
+            ((-0.35, side * 0.138, 0.28), 0.029, 0.025),  # hock
+            ((-0.34, side * 0.135, 0.09), 0.022, 0.021),  # cannon
+            ((-0.32, side * 0.135, 0.045), 0.024, 0.022),  # pastern
+        ]
+        _add_tapered_limb(bm, uv_layer, m_face, h_j, seg=8, cap_start=False, cap_end=False)
+
+    bm, uv_layer = _catmull_clark_bm(bm, uv_layer, levels=1)
+
+    # 4. Woolly crown topknot cap, prominent drooping ears, glossy eyes, and delicate cloven hooves
+    _add_uv_ellipsoid(bm, uv_layer, m_wool, hpt(0.03, 0.0, 0.102), (0.078, 0.086, 0.052), rot_euler=(0.0, 0.25, head_yaw), seg_u=12, seg_v=8)
+    for side in (-1.0, 1.0):
+        _add_cloven_hoof(bm, uv_layer, m_hoof, 0.226, side * 0.130, 0.048, 0.034, 0.028)
+        _add_cloven_hoof(bm, uv_layer, m_hoof, -0.312, side * 0.135, 0.048, 0.034, 0.028)
+        _add_uv_ellipsoid(bm, uv_layer, m_eye, hpt(0.10, side * 0.074, 0.038), (0.016, 0.012, 0.015), rot_euler=(0.0, 0.0, head_yaw), seg_u=8, seg_v=6)
+        _add_sculpted_ear(
+            bm, uv_layer, m_face, m_face,
+            hpt(0.02, side * 0.078, 0.060),
+            length=0.175, width=0.078, thickness=0.014,
+            yaw=head_yaw + side * 1.48, pitch=0.38, roll=side * 0.28, cup=0.32, droop=0.25,
+        )
+
+    return _finalize_organic_bm(bm, mats, name, coll)
 
 
 def pig(P, coll, name):
-    pink, snout = mat("Pig Pink", (0.95, 0.66, 0.66), rough=0.6), mat("Pig Snout", (0.88, 0.5, 0.52), rough=0.6)
-    p = Part()
-    p.sphere((0, 0, 0.5), 0.36, pink, sub=3, scale=(1.9, 1.05, 1.0))
-    p.sphere((0.66, 0, 0.56), 0.22, pink, sub=2)
-    p.cyl((0.82, 0, 0.53), 0.09, 0.08, snout, seg=14, axis="X")
-    for s in (-1, 1):
-        p.sphere((0.91, s * 0.035, 0.54), 0.018, P["charcoal"], sub=1)
-        p.sphere((0.8, s * 0.09, 0.64), 0.02, P["charcoal"], sub=1)
-        p.prism([(0.64, s * 0.1), (0.76, s * 0.1), (0.7, s * 0.2)], 0.72, 0.76, pink, plane="XY")  # ears
-    for x in (-0.38, 0.38):
-        for y in (-0.15, 0.15):
-            p.cyl((x, y, 0.0), 0.06, 0.25, pink, seg=8)
-    for i in range(4):  # curly tail
-        a = i * 1.6
-        p.sphere((-0.72 - 0.03 * math.cos(a), 0.03 * math.sin(a), 0.62 + i * 0.02), 0.022, pink, sub=1)
-    return p.obj(name, coll, bevel=0.02)
+    """Organic sculpted farm hog (~0.80 m tall, ~1.56 m long): arched back, heavy jowls, conical snout with flat
+    rimmed disc, floppy folded ears, articulated legs with split dark trotters, continuous connected curly tail,
+    and baked mud-dusted pig skin texture."""
+    import bmesh
+
+    skin_m, snout_m = _pig_mats()
+    comm = _animal_common_mats()
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    mats = [skin_m, snout_m, comm["hoof"], comm["eye"]]
+    m_skin, m_snout, m_hoof, m_eye = range(4)
+
+    # 1. Unified sculpted stocky hog body + heavy jowls + dished brow + broad upturned snout
+    body_rings = [
+        (-0.64, 0.0, 0.50, 0.16, 0.17, 0.19, -0.22, (0.05, 0.0, 0.0)),   # rounded hams rear
+        (-0.48, 0.0, 0.51, 0.26, 0.27, 0.28, -0.06, (0.08, 0.06, 0.0)),  # deep full hams
+        (-0.20, 0.0, 0.51, 0.28, 0.30, 0.29, 0.00,  (0.10, 0.10, 0.0)),  # arched loin & deep belly
+        (0.10,  0.0, 0.51, 0.28, 0.29, 0.29, 0.00,  (0.10, 0.10, 0.0)),  # ribcage
+        (0.32,  0.0, 0.52, 0.26, 0.26, 0.26, 0.08,  (0.12, 0.06, 0.0)),  # heavy muscular shoulders
+        (0.46,  0.0, 0.54, 0.23, 0.23, 0.22, 0.16,  (0.10, 0.0, 0.04)),  # thick meaty jowls / neck
+        (0.58,  0.0, 0.54, 0.175, 0.185, 0.165, 0.28, (0.08, 0.0, 0.10)),  # dished forehead / heavy cheeks
+        (0.69,  0.0, 0.49, 0.108, 0.092, 0.092, 0.18, (0.0, 0.08, 0.06)),  # broad tapered snout bridge
+        (0.76,  0.0, 0.48, 0.082, 0.068, 0.064, 0.10, (0.0, 0.10, 0.0)),   # snout tip collar
+    ]
+    _add_organic_loft(
+        bm, uv_layer, m_skin, body_rings, seg=14, cap_start=True, cap_end=True,
+        uv_u_range=(0.0, 1.0), uv_v_range=(0.0, 1.0), end_bulge=(0.045, 0.01),
+    )
+
+    # 2. Four sturdy porcine legs seamlessly tucked inside shoulders & hams
+    for side in (-1.0, 1.0):
+        f_j = [
+            ((0.30, side * 0.105, 0.44), 0.115, 0.095),
+            ((0.31, side * 0.140, 0.27), 0.072, 0.062),  # knee
+            ((0.32, side * 0.138, 0.11), 0.046, 0.042),  # cannon
+            ((0.34, side * 0.138, 0.05), 0.042, 0.038),  # pastern
+        ]
+        _add_tapered_limb(bm, uv_layer, m_skin, f_j, seg=9, cap_start=False, cap_end=False, uv_u_range=(0.6, 0.8), uv_v_range=(0.35, 0.65))
+        h_j = [
+            ((-0.38, side * 0.115, 0.46), 0.140, 0.105),
+            ((-0.44, side * 0.148, 0.27), 0.074, 0.062),  # hock
+            ((-0.42, side * 0.140, 0.11), 0.048, 0.043),  # cannon
+            ((-0.39, side * 0.140, 0.05), 0.044, 0.040),  # pastern
+        ]
+        _add_tapered_limb(bm, uv_layer, m_skin, h_j, seg=9, cap_start=False, cap_end=False, uv_u_range=(0.1, 0.3), uv_v_range=(0.35, 0.65))
+
+    bm, uv_layer = _catmull_clark_bm(bm, uv_layer, levels=1)
+
+    # 3. Broad flat-rimmed cartilaginous snout disc + recessed nostrils + glossy eyes + floppy ears + trotters
+    snout_rings = [
+        (0.755, 0.0, 0.480, 0.080, 0.066, 0.062, 0.08, (0.0, 0.0, 0.0)),
+        (0.790, 0.0, 0.482, 0.086, 0.070, 0.066, 0.04, (0.0, 0.0, 0.0)),
+        (0.798, 0.0, 0.482, 0.070, 0.056, 0.054, 0.03, (0.0, 0.0, 0.0)),
+    ]
+    _add_organic_loft(bm, uv_layer, m_snout, snout_rings, seg=14, cap_start=False, cap_end=True, end_bulge=(0.0, 0.005))
+
+    for side in (-1.0, 1.0):
+        _add_cloven_hoof(bm, uv_layer, m_hoof, 0.352, side * 0.138, 0.058, 0.048, 0.038)
+        _add_cloven_hoof(bm, uv_layer, m_hoof, -0.378, side * 0.140, 0.058, 0.048, 0.038)
+        # Nostrils on snout disc
+        _add_uv_ellipsoid(bm, uv_layer, m_hoof, (0.800, side * 0.030, 0.488), (0.009, 0.014, 0.018), seg_u=8, seg_v=6)
+        # Small glossy eyes under brow
+        _add_uv_ellipsoid(bm, uv_layer, m_eye, (0.595, side * 0.125, 0.585), (0.015, 0.012, 0.014), seg_u=8, seg_v=6)
+        # Floppy folded porcine ears angling forward and outward over the brow
+        _add_sculpted_ear(
+            bm, uv_layer, m_skin, m_snout,
+            (0.50, side * 0.118, 0.675),
+            length=0.21, width=0.145, thickness=0.018,
+            yaw=side * 0.48, pitch=0.34, roll=side * -0.45, cup=0.32, droop=0.30,
+        )
+
+    # 4. Continuous CONNECTED curly corkscrew tail emerging cleanly behind the upper rump (R55)
+    tail_j = [((-0.60, 0.0, 0.58), 0.022, 0.022), ((-0.685, 0.0, 0.605), 0.017, 0.017)]
+    n_curl = 20
+    for i in range(n_curl + 1):
+        t = i / n_curl
+        ang = t * math.tau * 1.25  # 1.25 full spiral turns clearly proud of rump
+        r_loop = 0.044 * (1.0 - 0.30 * t)
+        tx = -0.735 - 0.095 * t + r_loop * 0.42 * math.sin(ang)
+        ty = r_loop * math.sin(ang + 0.4)
+        tz = 0.635 + r_loop * math.cos(ang) + 0.030 * t
+        rad_t = 0.016 * (1.0 - 0.62 * t)
+        tail_j.append(((tx, ty, tz), rad_t, rad_t))
+    _add_tapered_limb(bm, uv_layer, m_skin, tail_j, seg=8, cap_start=False, cap_end=True)
+
+    return _finalize_organic_bm(bm, mats, name, coll)
 
 
 def chicken(P, coll, name, feather):
-    body = mat(f"Chicken {name}", feather, rough=0.8)
-    red, yellow = mat("Comb Red", (0.85, 0.1, 0.08)), mat("Beak Yellow", (0.95, 0.7, 0.15))
-    p = Part()
-    p.sphere((0, 0, 0.3), 0.16, body, sub=2, scale=(1.25, 0.9, 1))
-    p.sphere((0.16, 0, 0.48), 0.08, body, sub=2)
-    for i in range(3):
-        p.sphere((0.14 + i * 0.03, 0, 0.56 + 0.01 * (i % 2)), 0.025, red, sub=1)
-    p.sphere((0.22, 0, 0.42), 0.02, red, sub=1, scale=(1, 0.6, 1.5))
-    p.cyl((0.22, 0, 0.47), 0.022, 0.07, yellow, seg=6, axis="X", r2=0.0)
-    for s in (-1, 1):
-        p.sphere((0.2, s * 0.05, 0.5), 0.01, P["charcoal"], sub=1)
-        p.cyl((0, s * 0.05, 0.0), 0.008, 0.2, yellow, seg=5)
-    p.prism([(-0.15, 0.32), (-0.3, 0.52), (-0.24, 0.54), (-0.12, 0.4)], -0.05, 0.05, body)  # tail
-    return p.obj(f"Chicken {name}", coll, bevel=0.01)
+    """Real-scale (~0.35 m tall) sculpted hen with organic avian body + S-neck, folded sculpted side wings,
+    fanned multi-feather tail, serrated red comb & wattles, curved beak, scaly legs, and 4-toed splayed feet on z=0."""
+    import bmesh
+    from mathutils import Euler, Vector
+
+    plumage_m, comb_m, leg_m, beak_m = _chicken_mats(name, feather)
+    comm = _animal_common_mats()
+
+    bm = bmesh.new()
+    uv_layer = bm.loops.layers.uv.new("UVMap")
+    mats = [plumage_m, comb_m, leg_m, beak_m, comm["eye"], comm["hoof"]]
+    m_feath, m_comb, m_leg, m_beak, m_eye, m_claw = range(6)
+
+    # 1. Smooth organic avian body + graceful S-curved feathered neck + compact head (~0.35 m total height!)
+    body_rings = [
+        (-0.115, 0.0, 0.210, 0.034, 0.032, 0.036, -0.35, (0.05, 0.0, 0.0)),   # tail base rump
+        (-0.075, 0.0, 0.175, 0.060, 0.052, 0.068, -0.15, (0.08, 0.05, 0.0)),  # saddle / rear body
+        (-0.015, 0.0, 0.160, 0.072, 0.056, 0.078, 0.00,  (0.05, 0.06, 0.0)),  # broad keel / mid body
+        (0.048,  0.0, 0.168, 0.066, 0.058, 0.072, 0.15,  (0.05, 0.04, 0.0)),  # full rounded breast
+        (0.085,  0.0, 0.195, 0.046, 0.048, 0.048, 0.42,  (0.05, 0.0, 0.05)),  # chest / neck base
+        (0.098,  0.0, 0.242, 0.030, 0.032, 0.032, 0.72,  (0.05, 0.0, 0.05)),  # mid S-neck
+        (0.112,  0.0, 0.282, 0.026, 0.028, 0.026, 0.30,  (0.0, 0.0, 0.0)),    # head / cheeks
+        (0.135,  0.0, 0.282, 0.016, 0.016, 0.016, 0.05,  (0.0, 0.0, 0.0)),    # face / beak base
+    ]
+    _add_organic_loft(
+        bm, uv_layer, m_feath, body_rings, seg=12, cap_start=True, cap_end=True,
+        uv_u_range=(0.0, 1.0), uv_v_range=(0.0, 1.0), end_bulge=(0.015, 0.008),
+    )
+
+    # 2. Folded contoured side wings (left & right, hugging flanks and tapering smoothly toward tail)
+    for side in (-1.0, 1.0):
+        wing_rings = [
+            (0.055,  side * 0.056, 0.182, 0.016, 0.028, 0.026, 0.10, (0.0, 0.0, 0.0)),
+            (0.015,  side * 0.070, 0.174, 0.020, 0.044, 0.042, 0.05, (0.0, 0.0, 0.0)),
+            (-0.035, side * 0.066, 0.168, 0.016, 0.038, 0.036, -0.05, (0.0, 0.0, 0.0)),
+            (-0.088, side * 0.046, 0.168, 0.009, 0.022, 0.018, -0.15, (0.0, 0.0, 0.0)),
+            (-0.120, side * 0.030, 0.172, 0.004, 0.010, 0.008, -0.20, (0.0, 0.0, 0.0)),
+        ]
+        _add_organic_loft(
+            bm, uv_layer, m_feath, wing_rings, seg=10, cap_start=True, cap_end=True,
+            uv_u_range=(0.25, 0.78), uv_v_range=(0.1, 0.9), end_bulge=(0.012, 0.012),
+        )
+        # Feathered upper drumsticks (tibiotarsus)
+        _add_tapered_limb(
+            bm, uv_layer, m_feath,
+            [((0.002, side * 0.036, 0.125), 0.026, 0.024), ((-0.004, side * 0.036, 0.078), 0.012, 0.011)],
+            seg=8, cap_start=False, cap_end=True,
+        )
+
+    bm, uv_layer = _catmull_clark_bm(bm, uv_layer, levels=1)
+
+    # 3. Fanned multi-feather tail (9 individual curved tapered overlapping feathers — NO solid box paddle!)
+    n_tail = 9
+    for i in range(n_tail):
+        frac = -1.0 + 2.0 * (i / (n_tail - 1))  # -1..+1 left to right
+        arch = 1.0 - 0.35 * (frac * frac)
+        flen = 0.115 * arch + 0.028
+        fw = 0.017
+        # Arched inverted-V poultry tail fan
+        base_p = Vector((-0.100, frac * 0.018, 0.205 + 0.014 * arch))
+        dir_v = Vector((-0.78, frac * 0.28, 0.56 + 0.24 * arch)).normalized()
+        side_v = Vector((0.0, math.cos(frac * 0.55), -math.sin(frac * 0.55) * 0.45)).normalized()
+        thick_v = dir_v.cross(side_v).normalized()
+        f_segs = 3
+        v_l, v_m, v_r = [], [], []
+        for j in range(f_segs + 1):
+            t = j / f_segs
+            droop_t = -0.020 * (t * t)
+            c_p = base_p + dir_v * (flen * t) + Vector((0.0, 0.0, droop_t))
+            w_t = fw * math.sin(math.pi * (0.18 + 0.78 * t))
+            v_l.append(bm.verts.new(c_p - side_v * w_t))
+            v_m.append(bm.verts.new(c_p + thick_v * 0.003))
+            v_r.append(bm.verts.new(c_p + side_v * w_t))
+        for j in range(f_segs):
+            v0, v1 = j / f_segs, (j + 1) / f_segs
+            f1 = bm.faces.new((v_l[j], v_m[j], v_m[j + 1], v_l[j + 1]))
+            f2 = bm.faces.new((v_m[j], v_r[j], v_r[j + 1], v_m[j + 1]))
+            for f, (u0, u1) in ((f1, (0.0, 0.5)), (f2, (0.5, 1.0))):
+                f.material_index = m_feath
+                f.smooth = True
+                for lp, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
+                    lp[uv_layer].uv = uv
+
+    # 4. Curved two-part beak, sculpted serrated fleshy red comb (~0.35 m peak), paired wattles, and glossy eyes
+    _add_tapered_limb(
+        bm, uv_layer, m_beak,
+        [((0.132, 0.0, 0.282), 0.011, 0.010), ((0.152, 0.0, 0.280), 0.007, 0.006), ((0.172, 0.0, 0.272), 0.002, 0.0018)],
+        seg=7, cap_start=False, cap_end=True,
+    )
+    _add_tapered_limb(
+        bm, uv_layer, m_beak,
+        [((0.132, 0.0, 0.273), 0.007, 0.007), ((0.158, 0.0, 0.271), 0.002, 0.002)],
+        seg=6, cap_start=False, cap_end=True,
+    )
+    # Continuous serrated 5-point comb crest (max z ≈ 0.346 m!)
+    comb_pts = [
+        (0.088, 0.304, 0.011),
+        (0.098, 0.314, 0.019),
+        (0.108, 0.310, 0.015),
+        (0.118, 0.322, 0.021),  # peak ≈ 0.345 m
+        (0.128, 0.314, 0.015),
+        (0.136, 0.315, 0.014),
+        (0.142, 0.302, 0.007),
+    ]
+    comb_rings = [(cx, 0.0, cz, 0.0050, h_c, 0.013, 0.0, (0.3, 0.0, 0.0)) for cx, cz, h_c in comb_pts]
+    _add_organic_loft(bm, uv_layer, m_comb, comb_rings, seg=8, cap_start=True, cap_end=True, end_bulge=(0.005, 0.004))
+
+    for side in (-1.0, 1.0):
+        # Paired hanging fleshy red wattles
+        _add_uv_ellipsoid(bm, uv_layer, m_comb, (0.134, side * 0.009, 0.258), (0.010, 0.005, 0.017), seg_u=8, seg_v=6)
+        # Glossy eyes seated cleanly in head contour
+        _add_uv_ellipsoid(bm, uv_layer, m_eye, (0.126, side * 0.0195, 0.290), (0.0052, 0.0034, 0.0052), seg_u=8, seg_v=6)
+
+        # 5. Articulated scaly yellow tarsi (shanks) + 4 splayed toes resting solidly on z = 0.0
+        _add_tapered_limb(
+            bm, uv_layer, m_leg,
+            [((-0.004, side * 0.036, 0.084), 0.0075, 0.0070),
+             ((-0.002, side * 0.036, 0.048), 0.0062, 0.0058),
+             ((0.008,  side * 0.036, 0.008), 0.0068, 0.0065)],
+            seg=7, cap_start=False, cap_end=True,
+        )
+        foot_c = Vector((0.008, side * 0.036, 0.0055))
+        # 3 forward splayed toes (-32 deg, 0 deg, +32 deg) + 1 short rear hallux toe
+        for toe_ang, toe_len in ((-0.54, 0.036), (0.0, 0.046), (0.54, 0.036), (math.pi, 0.020)):
+            tc_a, ts_a = math.cos(toe_ang), math.sin(toe_ang)
+            p1 = foot_c + Vector((tc_a * toe_len * 0.55, ts_a * toe_len * 0.55, -0.001))
+            p2 = foot_c + Vector((tc_a * toe_len, ts_a * toe_len, -0.0025))
+            _add_tapered_limb(
+                bm, uv_layer, m_leg,
+                [(foot_c, 0.0048, 0.0046), (p1, 0.0038, 0.0036), (p2, 0.0028, 0.0026)],
+                seg=5, cap_start=False, cap_end=True,
+            )
+            # Tiny dark claw tip touching z = 0
+            p3 = p2 + Vector((tc_a * 0.007, ts_a * 0.007, -0.0025))
+            _add_tapered_limb(bm, uv_layer, m_claw, [(p2, 0.0024, 0.0022), (p3, 0.0008, 0.0008)], seg=4, cap_start=False, cap_end=True)
+
+    return _finalize_organic_bm(bm, mats, f"Chicken {name}", coll)
 
 
 # ---- farm structures -------------------------------------------------------------------------------------------------
@@ -1250,6 +3217,8 @@ def hay_bale(coll):
 # ---- crop rows node group --------------------------------------------------------------------------------------------
 
 def crop_group():
+    """Geometry Nodes crop field generator (R11/R57/R58): tightened realistic planting density (corn ~0.27 m in-row,
+    wheat ~0.34 m clumps), organic random lean & wheat wind-wave flow, and tilled furrow soil ridges with metric UVs."""
     ng = bpy.data.node_groups.get("GD Crop Rows") or bpy.data.node_groups.new("GD Crop Rows", "GeometryNodeTree")
     ng.nodes.clear()
     ng.interface.clear()
@@ -1261,23 +3230,55 @@ def crop_group():
                       ("Seed", I, 1, 0, 100000), ("Plants", "NodeSocketCollection"), ("Soil", "NodeSocketMaterial")])
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     g = t.node("NodeGroupInput").outputs
-    nx = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size X"], g["Plant Spacing"])), 1)
-    ny = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size Y"], g["Row Spacing"])), 1)
+
+    # Distinguish row crops (corn: Row Spacing > 0.65 m) from broadcast/drilled grains (wheat: <= 0.65 m)
+    is_row_crop = t.gt(g["Row Spacing"], 0.65)
+    # R11/R57/R58: tighten in-row corn spacing (0.60 -> 0.27 m) and wheat tuft spacing (0.50 -> 0.34 m)
+    eff_ps = t.mix(is_row_crop, t.mul(g["Plant Spacing"], 0.45), t.mul(g["Plant Spacing"], 0.68))
+    eff_rs = t.mix(is_row_crop, g["Row Spacing"], t.mul(g["Row Spacing"], 0.68))
+
+    nx = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size X"], eff_ps)), 1)
+    ny = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size Y"], eff_rs)), 1)
     grid = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": nx, "Vertices Y": ny}).outputs[0]
     pts = t.node("GeometryNodeMeshToPoints", {"Mesh": grid}).outputs[0]
-    jx = t.mul(t.sub(t.rand(g["Seed"]), 0.5), t.mul(g["Jitter"], g["Plant Spacing"]))
-    jy = t.mul(t.sub(t.rand(t.add(g["Seed"], 1)), 0.5), 0.06)
-    pts = t.node("GeometryNodeSetPosition", {"Geometry": pts, "Offset": t.xyz(jx, jy)}).outputs[0]
+
+    # Tight cross-row jitter for tilled corn rows, broader organic scatter for seamless golden wheat meadows
+    jx = t.mul(t.sub(t.rand(g["Seed"]), 0.5), t.mul(g["Jitter"], eff_ps))
+    jy_amp = t.mix(is_row_crop, 0.05, 0.24)
+    jy = t.mul(t.sub(t.rand(t.add(g["Seed"], 1)), 0.5), jy_amp)
+    # Plant corn on top of raised tilled furrow hills (+0.04 m)
+    jz = t.mix(is_row_crop, 0.045, 0.015)
+    pts = t.node("GeometryNodeSetPosition", {"Geometry": pts, "Offset": t.xyz(jx, jy, jz)}).outputs[0]
+
+    # Subtle natural stalk lean + gentle wind-wave ripple across wheat fields
+    px, py, _ = t.sep(t.pos())
+    wind_phase = t.add(t.mul(px, 0.28), t.mul(py, 0.19))
+    wind_lean = t.mul(t.math("SINE", wind_phase), t.mix(is_row_crop, 0.018, 0.085))
+    rx = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 5)), 0.5), t.mix(is_row_crop, 0.11, 0.14)), wind_lean)
+    ry = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 6)), 0.5), t.mix(is_row_crop, 0.11, 0.14)), t.mul(wind_lean, 0.5))
+    rz = t.mul(t.rand(t.add(g["Seed"], 4)), math.tau)
+
     kit = t.node("GeometryNodeCollectionInfo", {"Collection": g["Plants"], "Separate Children": True, "Reset Children": True}).outputs[0]
     h = t.fma(t.rand(t.add(g["Seed"], 2)), t.sub(g["Height Max"], g["Height Min"]), g["Height Min"])
+    girth = t.fma(t.rand(t.add(g["Seed"], 7)), 0.24, 0.88)
     plants = t.node("GeometryNodeInstanceOnPoints", {
         "Points": pts, "Instance": kit, "Pick Instance": True,
         "Instance Index": t.rand(t.add(g["Seed"], 3), kind="INT", lo=0, hi=1000),
-        "Rotation": t.xyz(z=t.mul(t.rand(t.add(g["Seed"], 4)), math.tau)),
-        "Scale": t.xyz(t.fma(h, 0.3, 0.7), t.fma(h, 0.3, 0.7), h)}).outputs[0]
-    soil = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": 2, "Vertices Y": 2}).outputs[0]
-    soil = t.node("GeometryNodeTransform", {"Geometry": soil, "Translation": (0, 0, 0.02)}).outputs[0]
+        "Rotation": t.xyz(rx, ry, rz),
+        "Scale": t.xyz(t.mul(t.fma(h, 0.25, 0.75), girth), t.mul(t.fma(h, 0.25, 0.75), girth), h)}).outputs[0]
+
+    # Tilled soil bed with raised cosine furrow ridges under corn rows & metric UVs
+    soil_ny = t.mix(is_row_crop, t.add(t.mul(ny, 2), 1), 6)
+    soil = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": 6, "Vertices Y": soil_ny}).outputs[0]
+    spx, spy, _ = t.sep(t.pos())
+    # Align furrow crest with plant rows (MeshGrid starts at -Size Y/2 and steps by Size Y/(ny-1))
+    furrow_ang = t.mul(t.div(t.add(spy, t.mul(g["Size Y"], 0.5)), eff_rs), math.tau)
+    furrow_h = t.mul(t.add(t.math("COSINE", furrow_ang), 1.0), t.mix(is_row_crop, 0.024, 0.005))
+    soil = t.node("GeometryNodeSetPosition", {"Geometry": soil, "Offset": t.xyz(z=t.add(0.015, furrow_h))}).outputs[0]
+    soil = t.store(soil, "UVMap", t.xyz(spx, spy, 0.0), kind="FLOAT2", domain="CORNER")
+    soil = t.node("GeometryNodeSetShadeSmooth", {"Mesh": soil, "Shade Smooth": True}).outputs[0]
     soil = t.node("GeometryNodeSetMaterial", {"Geometry": soil, "Material": g["Soil"]}).outputs[0]
+
     join = t.node("GeometryNodeJoinGeometry")
     for geo in (plants, soil):
         t.links.new(geo, join.inputs[0])
