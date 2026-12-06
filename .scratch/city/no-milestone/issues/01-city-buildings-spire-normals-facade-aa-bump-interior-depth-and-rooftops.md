@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-city` (`city.ts`: 3.8/10; `city-street-zoom.png`: 5.5/10 NEEDS FIX)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Unit test verifies all vertex normals on `buildingGeometry()` for a square `hip` spire (`L === W`, `roofHeight = 12`) have unit length (`|n| > 0.999`) and outward upward component (`ny > 0`); `MeshBuilder.quad()` / `flatNormal()` safely handles coinciding vertices
-- [ ] Steep spires clamp eave overhang drop cleanly; church landmarks feature lancet/arched window styles, belfry louvers, and finial cross details; rooftop `detailGeometry` replaces plain boxes with louvered HVAC units, water tanks, and chimneys; commercial/downtown `lots.ts` feature plaza apron paving
-- [ ] Oblique close-up street captures (`city-street-zoom`) render continuous upper-floor window panes with zero vertical dashed stippling (`aax = max(fwidth(wuv.x), 0.003)` & `aay = max(fwidth(v), 0.003)` + area-weighted sub-pixel prefiltering), fade `panel` (`mat === 4`) seams & `bond()` horizontal joints cleanly, and set roof glazing `metalness: 0.06`
-- [ ] Facades and pitched roofs render screen-space `bump()` normal relief on brick mortar, stone courses, planks, panel seams, tiles/slates, and window recesses, subtle interior room depth/gradient tint, and ground-contact AO (`smoothstep(0, 1.5, v)`); `packages/city` tests pass
+- [x] Unit test verifies all vertex normals on `buildingGeometry()` for a square `hip` spire (`L === W`, `roofHeight = 12`) have unit length (`|n| > 0.999`) and outward upward component (`ny > 0`); `MeshBuilder.quad()` / `flatNormal()` safely handles coinciding vertices
+- [x] Steep spires clamp eave overhang drop cleanly; church landmarks feature lancet/arched window styles, belfry louvers, and finial cross details; rooftop `detailGeometry` replaces plain boxes with louvered HVAC units, water tanks, and chimneys; commercial/downtown `lots.ts` feature plaza apron paving
+- [x] Oblique close-up street captures (`city-street-zoom`) render continuous upper-floor window panes with zero vertical dashed stippling (`aax = max(fwidth(wuv.x), 0.003)` & `aay = max(fwidth(v), 0.003)` + area-weighted sub-pixel prefiltering), fade `panel` (`mat === 4`) seams & `bond()` horizontal joints cleanly, and set roof glazing `metalness: 0.06`
+- [x] Facades and pitched roofs render screen-space `bump()` normal relief on brick mortar, stone courses, planks, panel seams, tiles/slates, and window recesses, subtle interior room depth/gradient tint, and ground-contact AO (`smoothstep(0, 1.5, v)`); `packages/city` tests pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `city #01`, `city #02`, and building/facade/roof/lot portions of old `city #04`. Do not edit `terrain.ts`, `road-mesh.ts`, `road-material.ts`, `population-map.ts`, `population-overlay.ts`, `example/city/vanilla/city.ts`, or `packages/city/src/index.ts` (parallel `city #02` and `city #03` run concurrently).*

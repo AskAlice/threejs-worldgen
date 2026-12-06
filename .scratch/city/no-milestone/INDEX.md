@@ -2,7 +2,7 @@
 
 Tickets touching this package and milestone. Each links to its single canonical file.
 
-- [01: Fix city spire degenerate normals, oblique facade stippling, panel aliasing & add PBR bumps, interior depth and rooftop/plaza detail](issues/01-city-buildings-spire-normals-facade-aa-bump-interior-depth-and-rooftops.md) — P0 · Wave 1 · open
+- [01: Fix city spire degenerate normals, oblique facade stippling, panel aliasing & add PBR bumps, interior depth and rooftop/plaza detail](issues/01-city-buildings-spire-normals-facade-aa-bump-interior-depth-and-rooftops.md) — P0 · Wave 1 · done
 - [02: Eliminate city road terrain poke-through, upgrade minimap, add curb fillets & crosswalks, and integrate Sky/Water/Trees in city.ts](issues/02-city-roads-curb-fillets-minimap-and-outdoor-sky-water-trees-scene.md) — P0 · Wave 1 · open
 - [03: Upgrade PopulationOverlay PBR shading, depth sorting, emissive lights & elevated corridors](issues/03-upgrade-population-overlay-pbr-sorting-emissive-lights-and-lines.md) — P1 · Wave 1 · open
 
