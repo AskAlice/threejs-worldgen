@@ -1,6 +1,6 @@
 # 56: Road asphalt reads as tiled slabs; avenue median is flat green
 
-**Status:** ready
+**Status:** in-progress
 **Blocked by:** none
 **Found:** 2026-12-06, coordinator re-review of ticket 38 (`renders/52/after-all/road-*.png`, close-up `renders/review/zoom-rv-road.png` in the coordinator scratchpad)
 **Files:** `scripts/blender/roads.py`, `scripts/blender/world.py` (`road_materials()`)

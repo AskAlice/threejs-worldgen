@@ -1,6 +1,6 @@
 # 53: Bounded GLB load concurrency and material dedupe in loadAssetLibrary()
 
-**Status:** ready
+**Status:** in-progress
 **Area:** app / three.js assets
 **Found:** 2026-12-06, coordinator review of ticket 50
 

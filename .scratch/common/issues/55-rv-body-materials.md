@@ -1,6 +1,6 @@
 # 55: RV and caravan body materials read as tiled grime
 
-**Status:** ready
+**Status:** in-progress
 **Blocked by:** none
 **Found:** 2026-12-06, coordinator re-review of ticket 37 (`renders/52/after-all/rv-*.png`, close-up `renders/review/zoom-rv-road.png` in the coordinator scratchpad)
 **Files:** `scripts/blender/suburbs.py` (RV builders)
