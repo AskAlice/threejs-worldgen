@@ -144,7 +144,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         const wind = treeUniforms.windStrength.value
         treeUniforms.windStrength.value = 0
         try {
-          const baked = await bakeImpostor(options.renderer, group, { size: 512, ...options.impostor }, (m) =>
+          const baked = await bakeImpostor(options.renderer, group, { size: 1024, ...options.impostor }, (m) =>
             impostorFoliageMask(foliage.has(m))
           )
           applyImpostorWeather(baked.material, baked.surface, { ...mo, rock: isRock, params: tree })

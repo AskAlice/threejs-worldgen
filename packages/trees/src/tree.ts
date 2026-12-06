@@ -154,6 +154,8 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
     const pts = nodes.map(at)
     const radii = nodes.map((n, k) => (k === 0 && from >= 0 ? sk.radius[nodes[1]] : sk.radius[n]))
     const isTrunk = chainIndex++ === 0
+    let collarWeight = 0
+    let collarRings = 0
     if (isTrunk) {
       // Reach below the ground (hides the base on slopes) and add rings near the ground for the flare.
       const r0 = pts[0]
@@ -166,6 +168,31 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
       const head: Vec3[] = [[r0[0], r0[1] - 0.4, r0[2]], r0, lerp(0.12), lerp(0.3), lerp(0.6)]
       pts.splice(0, 1, ...head)
       radii.splice(0, 1, ...head.map(() => radii[0]))
+    } else {
+      // Flared trunk-to-limb branch collar where child tubes meet parent stems, plus gentle terminal twig taper.
+      const rParent = sk.radius[from]
+      const rChild = radii[1]
+      collarWeight = Math.min(1, rChild / Math.max(p.tipRadius * 3, 1e-4))
+      if (collarWeight > 0) {
+        const a0 = pts[0]
+        const a1 = pts[1]
+        const segLen = Math.hypot(a1[0] - a0[0], a1[1] - a0[1], a1[2] - a0[2])
+        radii[0] = Math.min(rParent * 0.96, rChild * (1 + 0.55 * collarWeight))
+        if (detail >= 0.6 && rChild > p.tipRadius * 2.2 && segLen > 1e-4) {
+          const tCollar = Math.min(0.45, Math.max(0.22, (rParent * 0.8 + rChild * 0.9) / segLen))
+          pts.splice(1, 0, [
+            a0[0] + (a1[0] - a0[0]) * tCollar,
+            a0[1] + (a1[1] - a0[1]) * tCollar,
+            a0[2] + (a1[2] - a0[2]) * tCollar
+          ])
+          radii.splice(1, 0, Math.min(rParent * 0.94, rChild * (1 + 0.34 * collarWeight)))
+          radii[2] = Math.min(rParent * 0.92, rChild * (1 + 0.08 * collarWeight))
+          collarRings = 2
+        } else {
+          collarRings = 1
+        }
+      }
+      if (radii.length >= 3) radii[radii.length - 2] = Math.max(p.tipRadius * 0.7, radii[radii.length - 2] * 0.85)
     }
     const base = sk.radius[0]
     const segments = isTrunk
@@ -190,10 +217,23 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
                     Math.max(0, Math.cos(theta * 5 + lobePhase)) ** 3 *
                     Math.exp(-y / (base * 2.2 + 0.1))
                 : 1
-            return flare * lobes
+            const bulge =
+              (p.trunkBulge ?? 0) > 0
+                ? 1 + p.trunkBulge! * Math.sin(Math.PI * Math.min(1, y / Math.max(p.trunkHeight, 0.5))) ** 1.3
+                : 1
+            return flare * lobes * bulge
           }
-        : undefined,
-      shade: isTrunk ? (_k, q) => 0.7 + 0.3 * Math.min(1, Math.max(0, q[1]) / 1.5) : undefined
+        : collarRings > 0
+          ? (k, theta) =>
+              k <= collarRings
+                ? 1 + 0.12 * collarWeight * (1 - k / (collarRings + 1)) * (0.5 + 0.5 * Math.cos(theta * 2))
+                : 1
+          : undefined,
+      shade: isTrunk
+        ? (_k, q) => 0.7 + 0.3 * Math.min(1, Math.max(0, q[1]) / 1.5)
+        : collarRings > 0
+          ? (k) => (k === 0 ? 0.82 : k === 1 ? 0.92 : 1)
+          : undefined
     })
   }
 }

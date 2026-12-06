@@ -34,7 +34,8 @@ export function addLeafCards(
 
   for (let i = 1; i < sk.count; i++) {
     if (sk.tipDistance[i] > params.leafDepth) continue
-    let cards = params.leafDensity * keep
+    const tipBoost = !needle && sk.tipDistance[i] === 0 ? 1.2 : !needle && sk.tipDistance[i] === 1 ? 1.08 : 1
+    let cards = params.leafDensity * keep * tipBoost
     const p: Vec3 = [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]
     if (p[1] < params.trunkHeight * 0.5 && !needle) continue // no leaves on the bare lower trunk
     const q = sk.parent[i]
@@ -42,6 +43,7 @@ export function addLeafCards(
     const rel: Vec3 = [(p[0] - cx) / R, (p[1] - cy) / H, (p[2] - cz) / R]
     const outward = normalize(rel)
     const depth = Math.min(1, Math.hypot(...rel))
+    const sunLift = 0.94 + 0.14 * Math.max(0, Math.min(1, rel[1] * 0.5 + 0.5))
     while (cards > 0) {
       if (cards < 1 && rand() > cards) break
       cards--
@@ -56,11 +58,11 @@ export function addLeafCards(
       } else {
         // Clusters hang outward from the twig, turned randomly about it.
         axis = normalize([
-          outward[0] * 0.8 + along[0] * 0.6 + r3[0] * 0.7,
-          outward[1] * 0.5 + along[1] * 0.6 + r3[1] * 0.7 - 0.15,
-          outward[2] * 0.8 + along[2] * 0.6 + r3[2] * 0.7
+          outward[0] * 0.8 + along[0] * 0.6 + r3[0] * 0.75,
+          outward[1] * 0.5 + along[1] * 0.6 + r3[1] * 0.75 - 0.12,
+          outward[2] * 0.8 + along[2] * 0.6 + r3[2] * 0.75
         ])
-        const r = normalize([rand() * 2 - 1, rand() * 2 - 1 + 0.6, rand() * 2 - 1])
+        const r = normalize([rand() * 2 - 1, rand() * 2 - 1 + 0.65, rand() * 2 - 1])
         normal = normalize(sub(r, scale(axis, dot(r, axis))))
       }
       const side = normalize(cross(axis, normal))
@@ -70,7 +72,7 @@ export function addLeafCards(
       const origin: Vec3 = [p[0] + axis[0] * startAlong, p[1] + axis[1] * startAlong, p[2] + axis[2] * startAlong]
       const vary = 1 + (rand() * 2 - 1) * params.leafColorVariation
       const warm = (rand() * 2 - 1) * params.leafColorVariation * 0.6
-      const ao = 0.5 + 0.5 * depth ** 1.5
+      const ao = (0.42 + 0.58 * depth ** 1.4) * sunLift
       const card = rand()
       const color: Vec3 = [base[0] * vary * ao * (1 + warm), base[1] * vary * ao, base[2] * vary * ao * (1 - warm)]
       // Needle sprays get a second card crossed at 90° so they don't vanish when seen edge-on.

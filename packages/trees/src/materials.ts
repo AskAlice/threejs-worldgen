@@ -1,11 +1,11 @@
 import {
+  ClampToEdgeWrapping,
   Color,
   DataTexture,
   DoubleSide,
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshStandardNodeMaterial,
-  RepeatWrapping,
   RGBAFormat,
   Vector2,
   Vector3,
@@ -16,20 +16,25 @@ import {
   abs,
   attribute,
   cameraPosition,
+  clamp,
   cos,
   cross,
   dot,
   float,
   fract,
+  fwidth,
   hue,
+  length,
   max,
   min,
   mix,
   mx_fractal_noise_float,
   mx_noise_float,
   normalize,
+  normalLocal,
   normalViewGeometry,
   normalWorld,
+  normalWorldGeometry,
   positionGeometry,
   positionLocal,
   positionView,
@@ -40,6 +45,7 @@ import {
   sign,
   sin,
   smoothstep,
+  sqrt,
   step,
   texture,
   time,
@@ -52,7 +58,7 @@ import {
 } from 'three/tsl'
 import { scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
 import { drawLeafImage } from './leaf-texture.ts'
-import { DEFAULT_TREE_PARAMS, type LeafShape, type TreeParams } from './species.ts'
+import { DEFAULT_TREE_PARAMS, type LeafShape, type LeafStyle, type TreeParams } from './species.ts'
 
 /**
  * Uniforms shared by every vegetation and rock material: one wind, one sun and one global weather state. Change them
@@ -152,24 +158,45 @@ function weatherOf(o: MaterialOptions): Weather {
   }
 }
 
+function defaultSnowGrain() {
+  return mx_fractal_noise_float(positionWorld.mul(2.4), 2, 2, 0.5)
+    .mul(0.32)
+    .add(mx_noise_float(positionWorld.mul(13)).mul(0.1))
+}
+
+function defaultSnowSparkle() {
+  const glint = smoothstep(0.8, 0.94, mx_noise_float(positionWorld.mul(34).add(cameraPosition.mul(0.04))))
+  const fade = float(1).div(float(1).add(length(cameraPosition.sub(positionWorld)).mul(0.04)))
+  return glint.mul(fade).mul(0.45)
+}
+
 /**
- * TSL: albedo and roughness after wetness and snow (snow settles where `normal`, world space, faces up). `grain` breaks
- * up the snow line; it defaults to world-position noise, and an impostor passes a per-instance value instead, because
- * its camera-facing quad has no surface of its own to sample.
+ * TSL: albedo and roughness after wetness and clumped, sparkling snow on upward ridges (leaves pass a ridge-biased
+ * `grain` so foliage keeps shaded green gaps rather than turning whole cards flat white; impostors pass per-instance
+ * `grain` and `sparkle = float(0)` so snow noise stays locked to the tree, not the quad).
  */
 function weathered(
   albedo: any,
-  roughness: number,
+  roughness: number | any,
   w: Weather,
   normal: any = normalWorld,
-  grain: any = mx_noise_float(positionWorld.mul(1.7)).mul(0.25)
+  grain: any = defaultSnowGrain(),
+  sparkle: any = defaultSnowSparkle()
 ) {
+  const rNode = typeof roughness === 'number' ? float(roughness) : roughness
   const wet = albedo.mul(mix(float(1), float(0.55), w.wetness))
+  const snowGate = smoothstep(0.0, 0.12, w.snow)
+  const thresh = float(1.0).sub(w.snow.mul(0.72))
   const up = normal.y.add(grain)
-  const cover = smoothstep(0.15, 0.7, up).mul(w.snow).add(w.snow.mul(w.snow).mul(0.3)).clamp(0, 1)
+  const cover = smoothstep(thresh.sub(0.12), thresh.add(0.14), up).mul(snowGate).clamp(0, 1)
+  const snowTint = mix(vec3(0.76, 0.84, 0.94), vec3(0.96, 0.98, 1.0), normal.y.mul(0.5).add(0.5))
+  const glint = sparkle.mul(cover)
   return {
-    color: mix(wet, vec3(0.9, 0.93, 0.97), cover),
-    roughness: mix(mix(float(roughness), float(0.3), w.wetness), float(0.65), cover)
+    color: mix(wet, snowTint, cover).add(vec3(glint)),
+    roughness: mix(mix(rNode, float(0.3), w.wetness), float(0.72), cover)
+      .sub(glint.mul(0.45))
+      .clamp(0.05, 1),
+    cover
   }
 }
 
@@ -262,6 +289,29 @@ function bumpedNormal(height: any, strength: number): any {
   return normalize(abs(det).mul(n).sub(grad.mul(strength)))
 }
 
+/** TSL: perturbs the unflipped spherical crown normal `normalViewGeometry` by a tangent-space normal map. */
+function leafNormalNode(normalTex: DataTexture, strength = 0.5): any {
+  const N = normalize(normalViewGeometry)
+  const q0 = positionView.dFdx()
+  const q1 = positionView.dFdy()
+  const uvNode = uv()
+  const st0 = uvNode.dFdx()
+  const st1 = uvNode.dFdy()
+  const q1perp = cross(q1, N)
+  const q0perp = cross(N, q0)
+  const det = dot(q0, q1perp)
+  const flip = select(det.lessThan(0), float(-1), float(1))
+  const T = q1perp.mul(st0.x).add(q0perp.mul(st1.x)).mul(flip)
+  const B = q1perp.mul(st0.y).add(q0perp.mul(st1.y)).mul(flip)
+  const maxLen2 = max(dot(T, T), dot(B, B))
+  const invMax = select(maxLen2.greaterThan(1e-10), float(1).div(sqrt(maxLen2)), float(0))
+  const mapN = texture(normalTex, uvNode).xyz.mul(2).sub(1)
+  const texelRate = max(fwidth(uvNode.x), fwidth(uvNode.y)).mul(512)
+  const distAtten = float(1).sub(clamp(texelRate.sub(1.5).mul(0.08), 0, 0.7))
+  const s = distAtten.mul(strength)
+  return normalize(N.add(T.mul(invMax).mul(mapN.x).mul(s)).add(B.mul(invMax).mul(mapN.y).mul(s)))
+}
+
 const STILL: TreeParams['kind'][] = ['cactus', 'succulent', 'lilyPad']
 const GREEN: TreeParams['kind'][] = ['cactus', 'succulent', 'bamboo', 'lilyPad']
 
@@ -273,10 +323,10 @@ const leafLoss = (w: Weather) => w.damage.add(w.burn.mul(0.8))
 const CHAR = vec3(0.025, 0.022, 0.02)
 
 /**
- * Bark (and the solid parts of cacti, succulents, bamboo and lily pads): vertex colours from the generator, furrows
- * from seamless cylindrical noise with bump, optional dark birch marks, per-instance colour variation and wind sway.
- * Weather: wet bark darkens and shines, snow settles on top, burn chars it black along the furrows first, damage
- * breaks off side branches.
+ * Bark (and the solid parts of cacti, succulents, bamboo and lily pads): vertex colours from the generator, sharp
+ * multi-scale cylindrical fissures with crevice bump, basal moss near root flares, optional dark birch marks,
+ * per-instance colour variation and wind sway. Weather: wet bark darkens and shines, snow settles on top, burn
+ * chars it black along the fissures first, damage breaks off side branches.
  */
 export function createBarkMaterial(
   params: Partial<TreeParams> = {},
@@ -290,28 +340,57 @@ export function createBarkMaterial(
   const a = uv().x.mul(Math.PI * 2)
   const ring = vec2(cos(a), sin(a))
   const v = uv().y
-  const furrows = mx_fractal_noise_float(vec3(ring.mul(1.6), v.mul(2.2)), 3, 2, 0.5)
+  const plates = mx_fractal_noise_float(vec3(ring.mul(3.6), v.mul(1.35)), 4, 2.1, 0.52)
     .mul(0.5)
     .add(0.5)
-  const ridges = smoothstep(0.35, 0.75, furrows)
-  let detail: any = mix(float(1 - p.barkContrast * 0.55), float(1), ridges)
+  const crevice = abs(mx_fractal_noise_float(vec3(ring.mul(4.2), v.mul(1.2)), 4, 2.1, 0.55))
+  const micro = mx_fractal_noise_float(vec3(ring.mul(10.5), v.mul(5.2)), 3, 2, 0.5)
+    .mul(0.5)
+    .add(0.5)
+  const ridges = smoothstep(0.05, 0.44, crevice)
+    .mul(mix(float(0.78), float(1.06), plates))
+    .mul(mix(float(0.9), float(1.08), micro))
+    .clamp(0, 1)
+  let detail: any = mix(float(1 - p.barkContrast * 0.72), float(1.04), ridges)
   if (p.barkMarks > 0) {
     const marks = smoothstep(
-      0.55,
-      0.7,
-      mx_noise_float(vec3(ring.mul(1.2), v.mul(14)))
+      0.52,
+      0.66,
+      mx_noise_float(vec3(ring.mul(1.6), v.mul(19)))
         .mul(0.5)
         .add(0.5)
     )
-    detail = detail.mul(float(1).sub(marks.mul(p.barkMarks * 0.75)))
+    const basalRough = float(1)
+      .sub(smoothstep(0.1, 1.35, positionGeometry.y))
+      .mul(0.45 * p.barkMarks)
+    detail = detail
+      .mul(float(1).sub(marks.mul(p.barkMarks * 0.78)))
+      .mul(float(1).sub(basalRough.mul(float(1).sub(ridges))))
   }
   // Green plants vary like foliage; wood only a little.
   let color: any = tinted(varied(vertexColor().rgb.mul(detail), p, GREEN.includes(p.kind) ? 1 : 0.3))
-  color = mix(color, CHAR, smoothstep(furrows.sub(0.3), furrows.add(0.1), w.burn.mul(1.4)))
-  const look = weathered(color, 0.92, w)
+  let rough: any = mix(float(0.96), float(0.84), ridges)
+  if (!GREEN.includes(p.kind)) {
+    const mossH = Math.min(1.6, Math.max(0.35, p.height * 0.08))
+    const aridOrDead = p.leafStyle === 'acacia' || p.leafShape === 'none'
+    const mossWeight = aridOrDead ? 0.25 : 0.75
+    const heightFade = float(1).sub(smoothstep(float(0.05), float(mossH), positionGeometry.y))
+    const mossNoise = mx_fractal_noise_float(positionGeometry.mul(2.8).add(vec3(0, 0.4, 0)), 3, 2, 0.5)
+      .mul(0.5)
+      .add(0.5)
+    const creviceBias = float(1).sub(ridges).mul(0.28).add(max(normalLocal.y, 0).mul(0.25))
+    const mossCover = smoothstep(0.42, 0.68, mossNoise.add(creviceBias))
+      .mul(heightFade)
+      .mul(float(mossWeight).add(w.wetness.mul(0.2)).min(0.9))
+    const mossColor = mix(vec3(0.07, 0.115, 0.028), vec3(0.115, 0.175, 0.045), micro)
+    color = mix(color, mossColor, mossCover)
+    rough = mix(rough, float(0.88), mossCover)
+  }
+  color = mix(color, CHAR, smoothstep(ridges.sub(0.3), ridges.add(0.1), w.burn.mul(1.4)))
+  const look = weathered(color, rough, w)
   m.colorNode = look.color
   m.roughnessNode = look.roughness
-  m.normalNode = bumpedNormal(ridges, 0.35 * p.barkContrast)
+  m.normalNode = bumpedNormal(ridges, 0.78 * p.barkContrast + 0.08)
   const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0))
   m.positionNode = dropped(swaying, w.damage.mul(0.45))
   return m
@@ -325,32 +404,55 @@ export interface LeafMaterialOptions extends MaterialOptions {
   flutter?: number
 }
 
-const leafTextures = new Map<LeafShape, DataTexture>()
-/**
- * The procedurally drawn card texture for a leaf shape (cached; shared by all leaf materials, never disposed).
- * Alpha is coverage, RGB a grey detail value multiplied by the leaf colour.
- */
-export function getLeafTexture(shape: LeafShape): DataTexture {
-  let tex = leafTextures.get(shape)
-  if (!tex) {
-    const { data, size } = drawLeafImage(shape)
-    tex = new DataTexture(data, size, size, RGBAFormat)
-    tex.wrapS = tex.wrapT = RepeatWrapping
-    tex.minFilter = LinearMipmapLinearFilter
-    tex.magFilter = LinearFilter
-    tex.generateMipmaps = true
-    tex.anisotropy = 4
-    tex.needsUpdate = true
-    leafTextures.set(shape, tex)
-  }
+interface LeafTextureSet {
+  albedo: DataTexture
+  normal: DataTexture
+  surface: DataTexture
+}
+
+const leafTextureSets = new Map<string, LeafTextureSet>()
+
+function makeDataTexture(data: Uint8Array, size: number): DataTexture {
+  const tex = new DataTexture(data, size, size, RGBAFormat)
+  tex.wrapS = tex.wrapT = ClampToEdgeWrapping
+  tex.minFilter = LinearMipmapLinearFilter
+  tex.magFilter = LinearFilter
+  tex.generateMipmaps = true
+  tex.anisotropy = 4
+  tex.needsUpdate = true
   return tex
 }
 
+function getLeafTextureSet(shape: LeafShape | LeafStyle, style?: LeafStyle): LeafTextureSet {
+  const effectiveStyle = style && style !== 'default' ? style : 'default'
+  const key = `${shape}:${effectiveStyle}`
+  let set = leafTextureSets.get(key)
+  if (!set) {
+    const img = drawLeafImage(shape, 512, style)
+    set = {
+      albedo: makeDataTexture(img.data, img.size),
+      normal: makeDataTexture(img.normalData, img.size),
+      surface: makeDataTexture(img.surfaceData, img.size)
+    }
+    leafTextureSets.set(key, set)
+  }
+  return set
+}
+
 /**
- * Leaves: alpha-tested cards (texture drawn procedurally for `leafShape`), vertex colours with per-card variation,
- * per-instance hue / saturation shift and crown thinning (`densityVariation`), normals that are not flipped on back
- * faces (so a crown shades as one volume), back-lit translucency towards the sun, wind sway plus flutter. Weather:
- * wet leaves darken, snow settles, burn scorches them brown then black and drops them, damage drops leaf mass.
+ * The procedurally drawn card texture for a leaf shape (cached; shared by all leaf materials, never disposed).
+ * Alpha is coverage, RGB is dilated botanical detail multiplied by the leaf colour.
+ */
+export function getLeafTexture(shape: LeafShape | LeafStyle, style?: LeafStyle): DataTexture {
+  return getLeafTextureSet(shape, style).albedo
+}
+
+/**
+ * Leaves: alpha-to-coverage cards (species-specific 512px sprays with RGB border dilation + companion normal and
+ * thickness/roughness maps), vertex colours with per-card variation, per-instance hue/saturation shift and crown
+ * thinning, per-leaf normal relief blended with spherical crown normals, warm yellow-green chlorophyll SSS, and wind
+ * sway plus flutter. Weather: wet leaves darken, sparkly snow clumps along upper ridges, burn scorches brown then
+ * black and drops cards, damage drops leaf mass.
  */
 export function createLeafMaterial(
   params: Partial<TreeParams> = {},
@@ -359,22 +461,42 @@ export function createLeafMaterial(
   const p = { ...DEFAULT_TREE_PARAMS, ...params }
   const u = treeUniforms
   const w = weatherOf(options)
-  const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.7, metalness: 0 })
+  const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.65, metalness: 0 })
   m.name = 'leaves'
-  m.alphaTest = 0.5
-  const sample = texture(getLeafTexture(p.leafShape === 'none' ? 'broad' : p.leafShape), uv())
+  m.alphaToCoverage = true
+  m.alphaTest = 0.45
+  const uvNode = uv()
+  const texSet = getLeafTextureSet(p.leafShape === 'none' ? 'broad' : p.leafShape, p.leafStyle)
+  const sample = texture(texSet.albedo, uvNode)
+  const surf = texture(texSet.surface, uvNode)
+  const texelRate = max(fwidth(uvNode.x), fwidth(uvNode.y)).mul(512)
+  const mipAlpha = sample.a.mul(float(1).add(clamp(texelRate.sub(1).mul(0.06), 0, 0.35))).clamp(0, 1)
+
   const base = varied(vertexColor().rgb.mul(sample.rgb), p)
   const albedo = scorched(base, w) // untinted: the back-lit glow below never had the instance tint
-  const look = weathered(scorched(tinted(base), w), 0.7, w)
-  m.colorNode = vec4(look.color, sample.a)
+  const leafRough = mix(float(0.38), float(0.84), surf.r)
+  const ridgeWorld = normalize(normalWorldGeometry).y.mul(0.22).add(surf.b.sub(0.6).mul(0.55)).sub(0.14)
+  const leafGrain = mx_fractal_noise_float(positionWorld.mul(2.5), 2, 2, 0.5)
+    .mul(0.34)
+    .add(mx_noise_float(positionWorld.mul(12)).mul(0.14))
+    .add(ridgeWorld)
+  const look = weathered(scorched(tinted(base), w), leafRough, w, normalWorld, leafGrain)
+  m.colorNode = vec4(look.color, mipAlpha)
   m.roughnessNode = look.roughness
-  m.normalNode = normalViewGeometry
+  m.normalNode = leafNormalNode(texSet.normal, 0.5)
+
   const viewDir = normalize(cameraPosition.sub(positionWorld))
-  const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 3)
-  m.emissiveNode = albedo
+  const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 2.5)
+  const wrap = max(dot(normalWorldGeometry, u.sunDirection).mul(-0.35).add(0.42), 0)
+  const thinness = float(1).sub(surf.g).clamp(0.05, 1)
+  const sssTint = mix(albedo, albedo.mul(vec3(1.38, 1.48, 0.52)), float(0.65))
+  m.emissiveNode = sssTint
     .mul(u.sunColor)
-    .mul(back.mul(options.translucency ?? 0.5).mul(0.5))
+    .mul(back.mul(0.55).add(wrap.mul(0.22)))
+    .mul(options.translucency ?? 0.5)
+    .mul(thinness)
     .mul(float(1).sub(w.burn))
+    .mul(float(1).sub(look.cover.mul(0.9)))
   const thin = min(instanceRandoms().b.mul(p.densityVariation).add(leafLoss(w)), 1.01)
   m.positionNode = dropped(
     positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06))),
@@ -447,8 +569,8 @@ export interface ImpostorWeatherOptions extends MaterialOptions {
  * same `treeUniforms` (or `weather` inputs), so nothing pops at the mesh-to-impostor switch. Everything per instance
  * (the colour shift, the crown thinning, the snow noise) is read from `scatterParams`, because the bake has no
  * instances to vary. Snow settles by the baked normal; with a foliage mask ({@link impostorFoliageMask}) burn scorches
- * leaves and chars bark separately, burn and damage drop leaf cards, and damage breaks branches. Bake with clear
- * weather. The back-lit glow uses the tinted colour, which the mesh keeps untinted.
+ * leaves and chars bark separately, and burn and damage smoothly modulate foliage/branch coverage instead of
+ * hard-thresholding linearly filtered `mask` borders into Swiss-cheese holes.
  */
 export function applyImpostorWeather(
   material: MeshStandardNodeMaterial,
@@ -465,27 +587,42 @@ export function applyImpostorWeather(
   let alpha: any = s.alpha
   if (options.rock) color = s.color.mul(float(1).sub(w.burn.mul(0.75)))
   else {
-    const card = fract(s.mask.add(r.c.mul(7.13)))
-    foliage = step(0.5, s.mask)
-    const branch = step(0.002, s.mask).mul(step(s.mask, 0.497))
+    material.alphaToCoverage = true
+    foliage = smoothstep(0.45, 0.56, s.mask)
+    const branch = smoothstep(0.01, 0.08, s.mask)
+      .mul(float(1).sub(foliage))
+      .mul(smoothstep(0.65, 0.9, s.alpha))
     const shade = varied(s.color, p, mix(float(GREEN.includes(p.kind) ? 1 : 0.3), float(1), foliage))
     // Bark chars along its furrows (~0.5 on average, see the bark material).
     color = mix(mix(shade, CHAR, smoothstep(0.2, 0.6, w.burn.mul(1.4))), scorched(shade, w), foliage)
-    const thin = min(r.b.mul(p.densityVariation).add(leafLoss(w)), 1.01)
-    const gone = max(foliage.mul(step(card, thin)), branch.mul(step(card, w.damage.mul(0.45))))
-    alpha = select(gone.greaterThan(0.5), float(0), alpha)
-    glow = scorched(shade, w)
+    const thin = min(r.b.mul(p.densityVariation).add(leafLoss(w)), 1.0)
+    const keepFoliage = float(1).sub(thin).clamp(0, 1)
+    const keepBranch = float(1).sub(w.damage.mul(0.45)).clamp(0, 1)
+    const affected = max(foliage, branch)
+    const keep = mix(float(1), mix(keepBranch, keepFoliage, foliage), affected)
+    const loss = float(1).sub(keep)
+    const cardWave = sin(s.mask.mul(Math.PI * 2).add(r.c.mul(6.283)))
+      .mul(0.5)
+      .add(0.5)
+    const retain = smoothstep(loss.sub(0.35), loss.add(0.15), cardWave.mul(0.32).add(s.alpha.mul(0.68)))
+    const fadeKeep = smoothstep(0.0, 0.15, keep)
+      .mul(0.85)
+      .add(0.15)
+      .mul(pow(keep.max(1e-4), 0.15))
+    alpha = s.alpha.mul(mix(float(1), retain.mul(fadeKeep), affected))
+    glow = mix(scorched(shade, w), scorched(shade, w).mul(vec3(1.38, 1.48, 0.52)), float(0.65))
   }
   // The quad is camera-facing, so world-position noise would paint the snow line onto the quad instead of the tree.
-  const look = weathered(color, 0.85, w, s.normal, r.b.sub(0.5).mul(0.5))
+  const look = weathered(color, 0.85, w, s.normal, r.b.sub(0.5).mul(0.5), float(0))
   material.colorNode = vec4(look.color, alpha)
   material.roughnessNode = look.roughness
   if (!options.rock) {
-    const back = pow(max(dot(normalize(cameraPosition.sub(positionWorld)), treeUniforms.sunDirection.negate()), 0), 3)
+    const back = pow(max(dot(normalize(cameraPosition.sub(positionWorld)), treeUniforms.sunDirection.negate()), 0), 2.5)
     material.emissiveNode = glow
       .mul(treeUniforms.sunColor)
-      .mul(back.mul(options.translucency ?? 0.5).mul(0.5))
+      .mul(back.mul(options.translucency ?? 0.5).mul(0.55))
       .mul(float(1).sub(w.burn))
+      .mul(float(1).sub(look.cover.mul(0.9)))
       .mul(foliage)
   }
 }

@@ -4,6 +4,19 @@ export type CrownShape = 'sphere' | 'ellipsoid' | 'hemisphere' | 'cone' | 'colum
 /** Pattern drawn on leaf cards (generated procedurally, no image files). `'none'` = no foliage. */
 export type LeafShape = 'broad' | 'needle' | 'palm' | 'fern' | 'blade' | 'none'
 
+/** Species-specific foliage spray style used by {@link drawLeafImage} and leaf materials. */
+export type LeafStyle =
+  | 'default'
+  | 'oak'
+  | 'maple'
+  | 'birch'
+  | 'beech'
+  | 'acacia'
+  | 'olive'
+  | 'spruce'
+  | 'pine'
+  | 'redwood'
+
 /**
  * Which generator builds the plant: space colonisation for trees and shrubs, or a dedicated simple generator for
  * plants that don't branch like trees.
@@ -34,6 +47,12 @@ export interface TreeParams {
   crownRadius: number
   /** Vertical extent of the crown envelope, ending at `height`. */
   crownHeight: number
+  /** Number of billowing sub-crown domes/lobes inside the envelope (0 = single sculpted crown). */
+  crownLobes?: number
+  /** Number of horizontal branch whorl tiers along the crown (0 = continuous, >0 = layered boughs with gaps). */
+  crownTiers?: number
+  /** Mid-trunk bottle swelling as a fraction of radius (0 = straight taper, >0 = baobab-like bulge). */
+  trunkBulge?: number
   /** Attraction points sampled in the crown. More = denser, finer branching (and slower generation). */
   attractionPoints: number
   /** Length of one growth step (branch segment). */
@@ -70,6 +89,8 @@ export interface TreeParams {
   radialSegments: number
   /** Pattern on the leaf cards. */
   leafShape: LeafShape
+  /** Species-specific spray style (`'oak'`, `'maple'`, `'birch'`, `'spruce'`, `'pine'`, `'redwood'`, …). */
+  leafStyle?: LeafStyle
   /** Edge length of one leaf card (a cluster of leaves). For palms and ferns: frond length; for reeds: blade length. */
   leafSize: number
   /** Leaf cards per twig node (fractional values are random). Palms/ferns: fronds; reeds: blades per stalk. */
@@ -146,6 +167,9 @@ export const DEFAULT_TREE_PARAMS: TreeParams = {
   crownShape: 'ellipsoid',
   crownRadius: 6,
   crownHeight: 10.5,
+  crownLobes: 0,
+  crownTiers: 0,
+  trunkBulge: 0,
   attractionPoints: 2200,
   segmentLength: 0.35,
   killDistance: 0.7,
@@ -164,6 +188,7 @@ export const DEFAULT_TREE_PARAMS: TreeParams = {
   propRoots: 0,
   radialSegments: 9,
   leafShape: 'broad',
+  leafStyle: 'default',
   leafSize: 0.75,
   leafDensity: 2,
   leafDepth: 3,
@@ -192,8 +217,14 @@ export const species: Record<SpeciesName, TreeParams> = {
     trunkHeight: 3.2,
     crownRadius: 7,
     crownHeight: 11,
+    crownLobes: 3,
+    attractionPoints: 2500,
     jitter: 0.35,
     baseRadius: 0.45,
+    leafStyle: 'oak',
+    leafSize: 0.9,
+    leafDensity: 2.7,
+    leafDepth: 4,
     barkColor: '#54463a',
     barkContrast: 0.75
   }),
@@ -202,13 +233,18 @@ export const species: Record<SpeciesName, TreeParams> = {
     trunkHeight: 5,
     crownRadius: 7,
     crownHeight: 14,
+    crownLobes: 2,
     baseRadius: 0.4,
     barkColor: '#8b8a82',
     barkContrast: 0.2,
+    leafStyle: 'beech',
     leafColor: '#557a2e',
+    leafSize: 0.88,
+    leafDensity: 2.8,
+    leafDepth: 4,
     jitter: 0.18,
     tropism: [0, 0.08, 0],
-    attractionPoints: 2600
+    attractionPoints: 2900
   }),
   maple: p({
     height: 15,
@@ -216,27 +252,34 @@ export const species: Record<SpeciesName, TreeParams> = {
     crownShape: 'sphere',
     crownRadius: 6,
     crownHeight: 12,
+    crownLobes: 2,
     barkColor: '#5d544c',
     barkContrast: 0.5,
+    leafStyle: 'maple',
     leafColor: '#5d8a2c',
-    leafSize: 0.8
+    leafSize: 0.88,
+    leafDensity: 2.5,
+    leafDepth: 4
   }),
   birch: p({
     height: 16,
     trunkHeight: 4,
-    crownRadius: 3.2,
+    crownRadius: 3.6,
     crownHeight: 11.5,
+    crownLobes: 2,
     baseRadius: 0.2,
     tipRadius: 0.008,
     tropism: [0, -0.12, 0],
-    attractionPoints: 900,
+    attractionPoints: 1450,
     influenceDistance: 2.2,
     barkColor: '#dcd7cc',
     barkContrast: 0.25,
     barkMarks: 0.8,
+    leafStyle: 'birch',
     leafColor: '#6c9136',
-    leafSize: 0.55,
-    leafDensity: 1.8,
+    leafSize: 0.68,
+    leafDensity: 2.8,
+    leafDepth: 4,
     spacing: 6,
     segmentLength: 0.3,
     killDistance: 0.6
@@ -247,6 +290,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     crownShape: 'cone',
     crownRadius: 4,
     crownHeight: 20.5,
+    crownTiers: 5,
     leader: true,
     attractionPoints: 1400,
     segmentLength: 0.35,
@@ -259,8 +303,9 @@ export const species: Record<SpeciesName, TreeParams> = {
     tipRadius: 0.01,
     radialSegments: 8,
     leafShape: 'needle',
+    leafStyle: 'spruce',
     leafSize: 1.2,
-    leafDensity: 2.2,
+    leafDensity: 2.4,
     leafDepth: 8,
     barkColor: '#4b3a2f',
     leafColor: '#2b4a2b',
@@ -269,17 +314,21 @@ export const species: Record<SpeciesName, TreeParams> = {
   }),
   pine: p({
     height: 19,
-    trunkHeight: 9.5,
-    crownShape: 'ellipsoid',
-    crownRadius: 4.2,
-    crownHeight: 9,
-    attractionPoints: 1000,
-    tropism: [0, 0.14, 0],
-    jitter: 0.3,
+    trunkHeight: 8.5,
+    crownShape: 'umbrella',
+    crownRadius: 4.8,
+    crownHeight: 10.5,
+    crownLobes: 4,
+    crownTiers: 3,
+    attractionPoints: 1400,
+    tropism: [0, 0.12, 0],
+    jitter: 0.34,
+    trunkLean: 0.14,
     baseRadius: 0.38,
     leafShape: 'needle',
-    leafSize: 1.1,
-    leafDensity: 2.4,
+    leafStyle: 'pine',
+    leafSize: 1.15,
+    leafDensity: 2.6,
     leafDepth: 5,
     barkColor: '#7a4f35',
     barkContrast: 0.8,
@@ -287,7 +336,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     spacing: 7,
     segmentLength: 0.35,
     killDistance: 0.7,
-    influenceDistance: 2.4
+    influenceDistance: 2.5
   }),
   fir: p({
     height: 20,
@@ -295,6 +344,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     crownShape: 'cone',
     crownRadius: 3.4,
     crownHeight: 18.8,
+    crownTiers: 5,
     leader: true,
     attractionPoints: 1300,
     segmentLength: 0.33,
@@ -307,8 +357,9 @@ export const species: Record<SpeciesName, TreeParams> = {
     tipRadius: 0.01,
     radialSegments: 8,
     leafShape: 'needle',
+    leafStyle: 'spruce',
     leafSize: 1.1,
-    leafDensity: 2.4,
+    leafDensity: 2.5,
     leafDepth: 9,
     barkColor: '#5b5149',
     barkContrast: 0.35,
@@ -318,25 +369,28 @@ export const species: Record<SpeciesName, TreeParams> = {
   }),
   redwood: p({
     height: 48,
-    trunkHeight: 14,
+    trunkHeight: 13,
     crownShape: 'column',
-    crownRadius: 4.8,
-    crownHeight: 34,
+    crownRadius: 5.2,
+    crownHeight: 35,
+    crownLobes: 3,
+    crownTiers: 7,
     leader: true,
-    attractionPoints: 2500,
+    attractionPoints: 2800,
     segmentLength: 0.6,
     killDistance: 1.2,
-    influenceDistance: 3,
+    influenceDistance: 3.2,
     tropism: [0, -0.18, 0],
-    jitter: 0.15,
+    jitter: 0.18,
     radiusExponent: 2,
     baseRadius: 1.5,
     tipRadius: 0.015,
     rootFlare: 0.55,
     radialSegments: 12,
     leafShape: 'needle',
-    leafSize: 1.7,
-    leafDensity: 2.2,
+    leafStyle: 'redwood',
+    leafSize: 1.75,
+    leafDensity: 2.4,
     leafDepth: 6,
     barkColor: '#7b3f2a',
     barkContrast: 0.9,
@@ -349,6 +403,8 @@ export const species: Record<SpeciesName, TreeParams> = {
     crownShape: 'umbrella',
     crownRadius: 6.5,
     crownHeight: 2.4,
+    crownLobes: 4,
+    crownTiers: 2,
     attractionPoints: 1200,
     segmentLength: 0.35,
     killDistance: 0.7,
@@ -358,33 +414,39 @@ export const species: Record<SpeciesName, TreeParams> = {
     trunkLean: 0.15,
     baseRadius: 0.27,
     radiusExponent: 2.1,
-    leafSize: 0.6,
-    leafDensity: 2,
-    leafDepth: 2,
+    leafStyle: 'acacia',
+    leafSize: 0.72,
+    leafDensity: 3.0,
+    leafDepth: 3,
     barkColor: '#4a3e33',
     leafColor: '#69803a',
     spacing: 22
   }),
   baobab: p({
     height: 16,
-    trunkHeight: 10.5,
+    trunkHeight: 9.5,
     crownShape: 'umbrella',
-    crownRadius: 7,
-    crownHeight: 4.5,
-    attractionPoints: 220,
+    crownRadius: 7.2,
+    crownHeight: 6.2,
+    crownLobes: 4,
+    crownTiers: 2,
+    trunkBulge: 0.38,
+    attractionPoints: 450,
     segmentLength: 0.6,
     killDistance: 1.2,
     influenceDistance: 5,
-    tropism: [0, 0.2, 0],
-    jitter: 0.3,
+    tropism: [0, 0.22, 0],
+    jitter: 0.36,
+    trunkLean: 0.08,
     radiusExponent: 1.55,
     baseRadius: 1.7,
     tipRadius: 0.06,
     rootFlare: 0.25,
     radialSegments: 12,
-    leafSize: 0.7,
-    leafDensity: 0.7,
-    leafDepth: 1,
+    leafStyle: 'acacia',
+    leafSize: 0.85,
+    leafDensity: 2.3,
+    leafDepth: 3,
     barkColor: '#9a8b7a',
     barkContrast: 0.3,
     leafColor: '#5d7a2f',
@@ -406,23 +468,25 @@ export const species: Record<SpeciesName, TreeParams> = {
   }),
   jungleEmergent: p({
     height: 42,
-    trunkHeight: 30,
+    trunkHeight: 27,
     crownShape: 'umbrella',
-    crownRadius: 11,
-    crownHeight: 8,
-    attractionPoints: 2500,
+    crownRadius: 11.5,
+    crownHeight: 14,
+    crownLobes: 5,
+    crownTiers: 2,
+    attractionPoints: 2800,
     segmentLength: 0.6,
     killDistance: 1.2,
-    influenceDistance: 5,
+    influenceDistance: 5.2,
     tropism: [0, 0.12, 0],
-    jitter: 0.25,
+    jitter: 0.28,
     baseRadius: 1.0,
     rootFlare: 0.5,
     buttress: 0.9,
     radialSegments: 12,
-    leafSize: 1.1,
-    leafDensity: 1.6,
-    leafDepth: 2,
+    leafSize: 1.15,
+    leafDensity: 2.0,
+    leafDepth: 3,
     barkColor: '#8d8270',
     barkContrast: 0.35,
     leafColor: '#3e6a25',
@@ -433,6 +497,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     trunkHeight: 1.3,
     crownRadius: 3.6,
     crownHeight: 4.5,
+    crownLobes: 3,
     attractionPoints: 900,
     segmentLength: 0.25,
     killDistance: 0.5,
@@ -442,8 +507,9 @@ export const species: Record<SpeciesName, TreeParams> = {
     stems: 2,
     radiusExponent: 2.1,
     baseRadius: 0.32,
-    leafSize: 0.42,
-    leafDensity: 2,
+    leafStyle: 'olive',
+    leafSize: 0.45,
+    leafDensity: 2.3,
     barkColor: '#6b6359',
     barkContrast: 0.85,
     leafColor: '#7b8a5b',
@@ -456,6 +522,8 @@ export const species: Record<SpeciesName, TreeParams> = {
     crownShape: 'cone',
     crownRadius: 4.6,
     crownHeight: 19,
+    crownLobes: 2,
+    crownTiers: 4,
     leader: true,
     attractionPoints: 1500,
     segmentLength: 0.45,
@@ -468,6 +536,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     buttress: 0.7,
     radialSegments: 11,
     leafShape: 'needle',
+    leafStyle: 'redwood',
     leafSize: 1.2,
     leafDensity: 2.2,
     leafDepth: 6,
