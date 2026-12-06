@@ -27,7 +27,7 @@ export function crownProfile(shape: TreeParams['crownShape'], t: number): number
     case 'hemisphere':
       return Math.sqrt(1 - t * t)
     case 'column':
-      return Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 8)) * (1 - 0.35 * t)
+      return Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 6)) * (1 - 0.58 * t ** 1.45)
     case 'umbrella':
       return t ** 0.35
     case 'vase':
@@ -43,20 +43,76 @@ export function crownExtent(params: TreeParams): { bottom: number; height: numbe
   return { bottom: params.height - height, height }
 }
 
+interface CrownLobe {
+  x: number
+  t: number
+  z: number
+  r: number
+  ht: number
+}
+
 /**
- * Samples `params.attractionPoints` points uniformly inside the crown envelope, centred above `(cx, cz)`.
+ * Samples `params.attractionPoints` points inside the crown envelope, centred above `(cx, cz)`, with organic
+ * azimuthal asymmetry and optional multi-lobe sub-crowns (`crownLobes`) and horizontal bough tiers (`crownTiers`).
  * @returns Interleaved xyz.
  */
 export function sampleCrown(params: TreeParams, rand: () => number, cx = 0, cz = 0): Float32Array {
   const { bottom, height } = crownExtent(params)
   const R = params.crownRadius
   const out = new Float32Array(params.attractionPoints * 3)
+  const lobeCount = Math.max(0, Math.round(params.crownLobes ?? 0))
+  const tierCount = Math.max(0, params.crownTiers ?? 0)
+  const ph1 = rand() * Math.PI * 2
+  const ph2 = rand() * Math.PI * 2
+  const tierPhase = rand() * Math.PI * 2
+  const umbrella = params.crownShape === 'umbrella'
+
+  const lobes: CrownLobe[] = []
+  for (let k = 0; k < lobeCount; k++) {
+    const a = (k / lobeCount) * Math.PI * 2 + (rand() - 0.5) * 0.85
+    const t = umbrella ? 0.38 + 0.46 * rand() : 0.22 + 0.6 * rand()
+    const prof = Math.max(0.25, crownProfile(params.crownShape, t))
+    const dist = R * prof * (0.28 + 0.42 * rand())
+    lobes.push({
+      x: Math.cos(a) * dist,
+      t,
+      z: Math.sin(a) * dist,
+      r: R * prof * (0.34 + 0.22 * rand()),
+      ht: umbrella ? 0.22 + 0.16 * rand() : 0.18 + 0.14 * rand()
+    })
+  }
+
+  const maxTries = params.attractionPoints * 60
   let n = 0
-  for (let tries = 0; n < params.attractionPoints && tries < params.attractionPoints * 50; tries++) {
-    const x = (rand() * 2 - 1) * R
-    const z = (rand() * 2 - 1) * R
-    const t = rand()
-    if (Math.hypot(x, z) > R * crownProfile(params.crownShape, t)) continue
+  for (let tries = 0; n < params.attractionPoints && tries < maxTries; tries++) {
+    let x: number
+    let z: number
+    let t: number
+    const useLobe = lobes.length > 0 && tries < maxTries * 0.75 && rand() < 0.72
+    if (useLobe) {
+      const lobe = lobes[Math.floor(rand() * lobes.length)]
+      const a = rand() * Math.PI * 2
+      const rad = Math.sqrt(rand()) * lobe.r
+      const dy = (rand() * 2 - 1) * lobe.ht
+      // Spherical/ellipsoidal dome inside each sub-crown lobe.
+      if ((rad / lobe.r) ** 2 + (dy / lobe.ht) ** 2 > 1) continue
+      x = lobe.x + Math.cos(a) * rad
+      z = lobe.z + Math.sin(a) * rad
+      t = Math.min(0.99, Math.max(0.01, lobe.t + dy))
+    } else {
+      x = (rand() * 2 - 1) * R * 1.12
+      z = (rand() * 2 - 1) * R * 1.12
+      t = rand()
+      const theta = Math.atan2(z, x)
+      const asym = 1 + 0.14 * Math.cos(2 * theta + ph1) + 0.09 * Math.cos(3 * theta + ph2)
+      let limit = R * crownProfile(params.crownShape, t) * asym
+      if (tierCount > 0) {
+        const wave = 0.5 + 0.5 * Math.sin(t * tierCount * Math.PI * 2 + tierPhase)
+        if (wave < 0.24 && rand() > 0.28 && tries < maxTries * 0.75) continue
+        limit *= 0.68 + 0.36 * wave
+      }
+      if (Math.hypot(x, z) > limit) continue
+    }
     out[n * 3] = cx + x
     out[n * 3 + 1] = bottom + t * height
     out[n * 3 + 2] = cz + z
@@ -100,7 +156,7 @@ export function growSkeleton(params: TreeParams, rand: () => number): TreeSkelet
   // Trunk (or stems), grown straight up with a lean before colonisation starts.
   add(0, 0, 0, -1)
   const stems = Math.max(1, Math.round(params.stems))
-  const trunkTop = params.leader ? params.height * 0.97 : params.trunkHeight
+  const trunkTop = params.leader ? params.height * 0.96 : params.trunkHeight
   let topX = 0
   let topZ = 0
   for (let s = 0; s < stems; s++) {
@@ -111,7 +167,8 @@ export function growSkeleton(params: TreeParams, rand: () => number): TreeSkelet
     const steps = Math.max(1, Math.round(length / seg))
     let node = 0
     for (let k = 0; k < steps; k++) {
-      dir = jitterDir(dir[0], dir[1] + (params.leader ? 0.3 : 0), dir[2], params.jitter * 0.15)
+      const wobble = params.leader ? params.jitter * (0.12 + 0.1 * (k / steps)) : params.jitter * 0.15
+      dir = jitterDir(dir[0], dir[1] + (params.leader ? 0.28 : 0), dir[2], wobble)
       const step = length / steps
       node = add(
         px[node] + dir[0] * step,

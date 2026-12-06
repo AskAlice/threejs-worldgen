@@ -1,16 +1,19 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MeshStandardNodeMaterial, type BufferGeometry, type Node } from 'three/webgpu'
-import { float, positionWorld, vec3 } from 'three/tsl'
+import { ClampToEdgeWrapping, MeshStandardNodeMaterial, type BufferGeometry, type Node } from 'three/webgpu'
+import { float, normalLocal, normalViewGeometry, normalWorld, positionGeometry, positionWorld, vec3 } from 'three/tsl'
 import { mulberry32 } from 'threejs-scatter'
 import { BIOMES } from 'threejs-biomes'
 import {
   applyImpostorWeather,
+  createBarkMaterial,
+  createLeafMaterial,
   createVegetationLayers,
   drawLeafImage,
   generateRock,
   generateTree,
   generateTreeLevels,
+  getLeafTexture,
   growSkeleton,
   impostorFoliageMask,
   rocks,
@@ -306,4 +309,133 @@ test('impostor parity: per-instance colour and thinning, leaf back-light, per-in
   const rock = new MeshStandardNodeMaterial()
   applyImpostorWeather(rock, surface, { rock: true })
   assert.ok(!rock.emissiveNode, 'rocks do not glow')
+  assert.equal(m.alphaToCoverage, true, 'tree impostors smooth coverage edges without Swiss-cheese holes')
+})
+
+test('leaf atlases: 512px default, species-specific sprays, companion normal/surface maps & RGB dilation', () => {
+  const oakFull = drawLeafImage('broad', undefined, 'oak')
+  assert.equal(oakFull.size, 512)
+  assert.equal(oakFull.data.length, 512 * 512 * 4)
+  assert.equal(oakFull.normalData.length, 512 * 512 * 4)
+  assert.equal(oakFull.surfaceData.length, 512 * 512 * 4)
+
+  const styles = [
+    'broad',
+    'oak',
+    'maple',
+    'birch',
+    'beech',
+    'acacia',
+    'olive',
+    'needle',
+    'spruce',
+    'pine',
+    'redwood'
+  ] as const
+  const imgs = new Map<string, ReturnType<typeof drawLeafImage>>()
+  for (const style of styles) {
+    const img = drawLeafImage(style, 64)
+    imgs.set(style, img)
+    let covered = 0
+    let nonZeroTransparent = 0
+    let zeroTransparent = 0
+    let minThick = 255
+    let maxThick = 0
+    for (let i = 0; i < img.size * img.size; i++) {
+      const o = i * 4
+      const a = img.data[o + 3]
+      if (a >= 128) {
+        covered++
+        minThick = Math.min(minThick, img.surfaceData[o + 1])
+        maxThick = Math.max(maxThick, img.surfaceData[o + 1])
+      } else if (a === 0) {
+        if (img.data[o] > 0 || img.data[o + 1] > 0 || img.data[o + 2] > 0) nonZeroTransparent++
+        else zeroTransparent++
+      }
+      const nx = (img.normalData[o] / 255) * 2 - 1
+      const ny = (img.normalData[o + 1] / 255) * 2 - 1
+      const nz = (img.normalData[o + 2] / 255) * 2 - 1
+      const nLen = Math.hypot(nx, ny, nz)
+      assert.ok(nLen > 0.92 && nLen < 1.08, `${style} unit-length normal at ${i}: ${nLen}`)
+    }
+    const share = covered / (img.size * img.size)
+    assert.ok(share > 0.08 && share < 0.8, `${style} coverage ${share}`)
+    assert.equal(img.data[3], 0, `${style} bottom-left corner clear`)
+    assert.equal(img.data[(img.size * img.size - 1) * 4 + 3], 0, `${style} top-right corner clear`)
+    assert.equal(zeroTransparent, 0, `${style} has zero undilated black RGB in transparent pixels`)
+    assert.ok(nonZeroTransparent > 0, `${style} dilates leaf RGB into transparent pixels`)
+    assert.ok(maxThick > minThick + 30, `${style} surface map differentiates thick twigs from thin lamina`)
+  }
+  assert.notDeepEqual(imgs.get('oak')!.data, imgs.get('maple')!.data, 'oak and maple have distinct sprays')
+  assert.notDeepEqual(imgs.get('birch')!.data, imgs.get('beech')!.data, 'birch and beech have distinct sprays')
+  assert.notDeepEqual(imgs.get('spruce')!.data, imgs.get('pine')!.data, 'spruce and pine have distinct boughs')
+  assert.notDeepEqual(imgs.get('spruce')!.data, imgs.get('redwood')!.data, 'spruce and redwood have distinct boughs')
+})
+
+test('leaf and bark materials: alphaToCoverage, clamped textures, leaf normals + SSS, fissured bark + basal moss', () => {
+  const leafTex = getLeafTexture('broad', 'oak')
+  assert.equal(leafTex.wrapS, ClampToEdgeWrapping)
+  assert.equal(leafTex.wrapT, ClampToEdgeWrapping)
+
+  const leaf = createLeafMaterial(species.oak)
+  assert.equal(leaf.alphaToCoverage, true)
+  assert.ok(leaf.alphaTest > 0 && leaf.alphaTest < 0.5)
+  assert.ok(dependsOn(leaf.normalNode, normalViewGeometry), 'leaf normal blends spherical crown normal')
+  assert.ok(dependsOn(leaf.colorNode, normalWorld), 'snow localizes using leaf normalWorld')
+  assert.ok(dependsOn(leaf.emissiveNode, treeUniforms.sunDirection), 'leaf SSS responds to sun direction')
+
+  const bark = createBarkMaterial(species.oak)
+  assert.ok(
+    dependsOn(bark.colorNode, positionGeometry) && dependsOn(bark.colorNode, normalLocal),
+    'basal moss uses local height and normal'
+  )
+  assert.ok(dependsOn(bark.normalNode, normalViewGeometry), 'bark relief perturbs normal')
+})
+
+test('crown fullness, multi-tier/lobe silhouettes, baobab bulge and flared branch collars', () => {
+  const birch = generateTree(species.birch, 1)
+  assert.ok(birch.leaves!.getAttribute('position').count / 4 >= 1200, 'birch crown has fuller leaf density')
+
+  const baobabBulge = generateTree(species.baobab, 1).trunk
+  const baobabPlain = generateTree({ ...species.baobab, trunkBulge: 0 }, 1).trunk
+  const trunkRingRadius = (g: BufferGeometry, y0: number, y1: number) => {
+    const p = positions(g)
+    const c = g.getAttribute('cardRandom').array as Float32Array
+    let xs = 0
+    let zs = 0
+    let count = 0
+    for (let i = 0; i < c.length; i++) {
+      if (c[i] < 0 && p[i * 3 + 1] >= y0 && p[i * 3 + 1] <= y1) {
+        xs += p[i * 3]
+        zs += p[i * 3 + 2]
+        count++
+      }
+    }
+    if (!count) return 0
+    xs /= count
+    zs /= count
+    let r = 0
+    for (let i = 0; i < c.length; i++) {
+      if (c[i] < 0 && p[i * 3 + 1] >= y0 && p[i * 3 + 1] <= y1) {
+        r = Math.max(r, Math.hypot(p[i * 3] - xs, p[i * 3 + 2] - zs))
+      }
+    }
+    return r
+  }
+  assert.ok(
+    trunkRingRadius(baobabBulge, 4, 5) > trunkRingRadius(baobabPlain, 4, 5) * 1.2,
+    'baobab trunkBulge swells mid-trunk'
+  )
+
+  const redwood = generateTree(species.redwood, 1)
+  assert.ok(
+    reach(redwood.leaves!, 18, 28) > reach(redwood.leaves!, 42, 47) * 1.25,
+    'redwood tapers towards an organic upper spire instead of a blunt cylinder'
+  )
+
+  // Verify flared branch collars exist where major child limbs meet parent stems.
+  const oak = generateTree(species.oak, 1).trunk
+  const [fullOak, simpleOak] = generateTreeLevels(species.oak, 1, [1, 0.35])
+  assert.ok(positions(oak).length > positions(simpleOak.trunk).length, 'full detail keeps collar rings and fine twigs')
+  assert.equal(positions(fullOak.trunk).length, positions(oak).length)
 })
