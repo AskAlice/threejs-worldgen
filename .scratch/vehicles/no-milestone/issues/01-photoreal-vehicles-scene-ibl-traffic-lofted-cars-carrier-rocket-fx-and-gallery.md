@@ -6,13 +6,14 @@
 **Photorealism Audit:** `threejs-vehicles` (`vehicles.ts`: 2.9/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** closed
+**Resolution:** fixed
 
-- [ ] `liveScene()` in `example/vehicles/vanilla/vehicles.ts` sets `scene.environment = skyEnvironment(...)` (modulated in `setNight()`), `AgXToneMapping`, and atmospheric `scene.fog`, uses collision-avoiding `Traffic` (zero overlapping vehicles after 30 s), and eliminates coplanar `y = 0.03` road z-fighting stripes
-- [ ] Unit test verifies 1-stage rocket at `t = 0.5 s` emits both pad spill plumes and the main engine plume (`fx.count >= 3`) above `y = 1.0` without capacity overflow or pad burial (`fleet.ts:239,539-556`)
-- [ ] Legacy `sedan`, `hatchback`, `suv`, `van`, and `bus` in `MIXED_CARS` (`models.ts:160-307`) use smooth `loftBody()` silhouettes and `smoothWheel()` arches; land vehicles project warm night headlight beam pools & taillight bounce onto roads when `uniforms.lights > 0`
-- [ ] `liveScene()` replaces flat solid land/sea/cubes with weathered textured ground (`snow`/`wetness` unified with vehicles), `threejs-water` `Ocean` synced with `Fleet` `waves`, `threejs-sky`, windowed buildings, and `VehicleExhaust`
-- [ ] `aircraftCarrier` (`models.ts:943-996`), 4-sided launch tower + flame trench + lightning masts (`L1318-1343`), frothy wave-pitched Kelvin wakes (`material.ts`, `fleet.ts`), and real-scale studio tarmac `gallery()` framing pass all `packages/vehicles` tests & `check:options`
+- [x] `liveScene()` in `example/vehicles/vanilla/vehicles.ts` sets `scene.environment = skyEnvironment(...)` (modulated in `setNight()`), `AgXToneMapping`, and atmospheric `scene.fog`, uses collision-avoiding `Traffic` (zero overlapping vehicles after 30 s), and eliminates coplanar `y = 0.03` road z-fighting stripes
+- [x] Unit test verifies 1-stage rocket at `t = 0.5 s` emits both pad spill plumes and the main engine plume (`fx.count >= 3`) above `y = 1.0` without capacity overflow or pad burial (`fleet.ts:239,539-556`)
+- [x] Legacy `sedan`, `hatchback`, `suv`, `van`, and `bus` in `MIXED_CARS` (`models.ts:160-307`) use smooth `loftBody()` silhouettes and `smoothWheel()` arches; land vehicles project warm night headlight beam pools & taillight bounce onto roads when `uniforms.lights > 0`
+- [x] `liveScene()` replaces flat solid land/sea/cubes with weathered textured ground (`snow`/`wetness` unified with vehicles), `threejs-water` `Ocean` synced with `Fleet` `waves`, `threejs-sky`, windowed buildings, and `VehicleExhaust`
+- [x] `aircraftCarrier` (`models.ts:943-996`), 4-sided launch tower + flame trench + lightning masts (`L1318-1343`), frothy wave-pitched Kelvin wakes (`material.ts`, `fleet.ts`), and real-scale studio tarmac `gallery()` framing pass all `packages/vehicles` tests & `check:options`
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `vehicles #01`, `vehicles #02`, and `vehicles #03`.*

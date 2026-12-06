@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Frustum, Matrix4, PerspectiveCamera, Sphere } from 'three/webgpu'
+import { Frustum, type InstancedMesh, Matrix4, PerspectiveCamera, Sphere } from 'three/webgpu'
 import { World } from 'threejs-biomes'
 import { isPlausible } from '../../worldgen/src/assets.ts'
 import { MeshBuilder, paint, rgb, type MeshData } from '../src/mesh.ts'
@@ -1465,4 +1465,189 @@ test('every kind resolves missing parameters to its declared defaults', () => {
     )
     assert.equal(missing, JSON.stringify(buildVehicle(type, defaultParams(type))), `${type}: defaultParams matches`)
   }
+})
+
+test('rocket FX: 1-stage rocket at t = 0.5 s emits pad spill plumes and main plume above y = 1.0 without overflow', () => {
+  const fleet = new Fleet({
+    groups: [
+      {
+        type: 'rocket',
+        count: 1,
+        params: { stages: 1, pad: true },
+        route: { kind: 'pad', position: [0, 0, 0], heading: 0, period: 120, countdown: 0 }
+      }
+    ]
+  })
+  fleet.update(0.5)
+  const fx = fleet.object.getObjectByName('vehicle-fx') as InstancedMesh
+  assert.ok(fx, 'vehicle-fx mesh exists')
+  assert.ok(fx.instanceMatrix.count >= 4, `expected fx capacity >= 4, got ${fx.instanceMatrix.count}`)
+  assert.ok(fx.count >= 3, `expected fx.count >= 3 at t = 0.5 s, got ${fx.count}`)
+  const arr = fx.instanceMatrix.array as Float32Array
+  for (let i = 0; i < fx.count; i++) {
+    const py = arr[i * 16 + 13]
+    assert.ok(py > 1.0, `FX instance ${i} y=${py.toFixed(3)} buried inside launchpad`)
+  }
+  fleet.dispose()
+})
+
+test('legacy MIXED_CARS (sedan, hatchback, suv, van, bus): smooth lofted bodies, smoothWheel arches, bounds', () => {
+  for (const style of ['sedan', 'hatchback', 'suv', 'van', 'bus']) {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const m = buildVehicle('car', { style }, seed)
+      assert.equal(m.style, style)
+      for (const part of m.parts) checkMesh(part.mesh, `${style}/${part.name}`)
+      SIZES.car.forEach(([lo, hi], k) =>
+        assert.ok(
+          m.size[k] >= lo && m.size[k] <= hi,
+          `${style} seed ${seed}: size[${k}] = ${m.size[k].toFixed(2)} not in ${lo}..${hi}`
+        )
+      )
+      const wheels = m.parts.find((p) => p.name === 'wheel')!
+      assert.equal(wheels.mounts.length, 4)
+      assert.equal(wheels.mounts.filter((t) => t.steer).length, 2)
+      const b = m.parts[0].mesh
+      const seen = new Map<string, number[]>()
+      for (let i = 0; i < b.position.length / 3; i++) {
+        const key = [0, 1, 2].map((k) => b.position[i * 3 + k].toFixed(4)).join()
+        const list = seen.get(key) ?? []
+        list.push(i)
+        seen.set(key, list)
+      }
+      let shared = 0,
+        smooth = 0
+      for (const list of seen.values())
+        for (let a = 1; a < list.length; a++) {
+          shared++
+          const i = list[0],
+            j = list[a]
+          if (
+            b.normal[i * 3] * b.normal[j * 3] +
+              b.normal[i * 3 + 1] * b.normal[j * 3 + 1] +
+              b.normal[i * 3 + 2] * b.normal[j * 3 + 2] >
+            0.999
+          )
+            smooth++
+        }
+      assert.ok(smooth / shared > 0.6, `${style}: only ${((smooth / shared) * 100).toFixed(0)} % smooth vertices`)
+    }
+  }
+})
+
+test('land vehicles project headlight and taillight road pools when uniforms.lights > 0; wakes pitch on waves', () => {
+  const fleet = new Fleet({
+    groups: [
+      {
+        type: 'car',
+        count: 2,
+        params: { style: 'sedan' },
+        speed: [8, 8],
+        route: { kind: 'circle', center: [0, 0, 0], radius: 40 }
+      },
+      { type: 'speedboat', count: 1, speed: [14, 14], route: { kind: 'circle', center: [100, 0, 0], radius: 60 } }
+    ],
+    waves: {
+      count: 6,
+      seed: 2,
+      amplitude: 0.8,
+      wavelength: [8, 40],
+      direction: [1, 0.3],
+      spread: 0.5,
+      choppiness: 0.6,
+      speed: 1
+    }
+  })
+  fleet.update(0.1)
+  const pools = fleet.object.getObjectByName('vehicle-light-pools') as InstancedMesh
+  assert.ok(pools, 'vehicle-light-pools mesh exists')
+  assert.equal(pools.count, 0, 'lights off during day')
+  fleet.set({ lights: 1 })
+  fleet.update(0.1)
+  assert.equal(pools.count, 4, '2 cars emit 2 headlight + 2 taillight pools')
+  const wakes = fleet.object.getObjectByName('vehicle-wakes') as InstancedMesh
+  assert.ok(wakes && wakes.count === 1)
+  // Wake matrix y-axis (elements 4, 5, 6) tilts away from pure [0, 1, 0] on waves.
+  const wa = wakes.instanceMatrix.array as Float32Array
+  const upTilt = Math.hypot(wa[4], wa[6])
+  assert.ok(upTilt > 1e-4, `wake normal tilts with wave slope (${upTilt})`)
+  fleet.dispose()
+})
+
+test('traffic collision avoidance: zero overlapping vehicles after 30 s on a town grid', () => {
+  const roads = gridRoads(7, 75, (r, c) => (r === 3 || c === 3 ? 12 : 8))
+  const traffic = new Traffic(
+    { seed: 1, max: 140, innerRadius: 5, outerRadius: 1000, spawnRate: 180, population: 0.85, parked: 0.12 },
+    { roads }
+  )
+  const warmup = new PerspectiveCamera(50, 16 / 9, 0.1, 3000)
+  warmup.position.set(-400, 60, -400)
+  warmup.lookAt(-900, 20, -900)
+  for (let f = 0; f < 120; f++) traffic.update(1 / 30, warmup)
+  traffic.set({ innerRadius: 40, outerRadius: 2000, spawnRate: 40 })
+
+  const cam = new PerspectiveCamera(50, 16 / 9, 0.1, 3000)
+  cam.position.set(225, 110, 480)
+  cam.lookAt(225, 0, 225)
+  for (let f = 0; f < 900; f++) traffic.update(1 / 30, cam) // 30 s
+
+  const sim = traffic.fleet.sim
+  assert.ok(traffic.count > 20, `expected busy town traffic, got ${traffic.count}`)
+  const overlapsOBB = (a: number, b: number): boolean => {
+    const ma = sim.models[sim.model[a]],
+      mb = sim.models[sim.model[b]]
+    const ax = sim.pose[a * 8],
+      az = sim.pose[a * 8 + 2],
+      ay = sim.pose[a * 8 + 3]
+    const bx = sim.pose[b * 8],
+      bz = sim.pose[b * 8 + 2],
+      by = sim.pose[b * 8 + 3]
+    const dx = bx - ax,
+      dz = bz - az
+    const hwA = ma.size[0] * 0.48,
+      hlA = ma.size[2] * 0.48
+    const hwB = mb.size[0] * 0.48,
+      hlB = mb.size[2] * 0.48
+    if (Math.hypot(dx, dz) >= Math.hypot(hwA, hlA) + Math.hypot(hwB, hlB)) return false
+    const axes: [number, number][] = [
+      [Math.sin(ay), Math.cos(ay)],
+      [Math.cos(ay), -Math.sin(ay)],
+      [Math.sin(by), Math.cos(by)],
+      [Math.cos(by), -Math.sin(by)]
+    ]
+    for (const [ux, uz] of axes) {
+      const dist = Math.abs(dx * ux + dz * uz)
+      const projA =
+        Math.abs(Math.sin(ay) * ux + Math.cos(ay) * uz) * hlA + Math.abs(Math.cos(ay) * ux - Math.sin(ay) * uz) * hwA
+      const projB =
+        Math.abs(Math.sin(by) * ux + Math.cos(by) * uz) * hlB + Math.abs(Math.cos(by) * ux - Math.sin(by) * uz) * hwB
+      if (dist >= projA + projB) return false
+    }
+    return true
+  }
+  const active: number[] = []
+  for (let v = 0; v < sim.count; v++) if (sim.active[v]) active.push(v)
+  let overlaps = 0
+  for (let i = 0; i < active.length; i++)
+    for (let j = i + 1; j < active.length; j++) {
+      const a = active[i],
+        b = active[j]
+      if (sim.unit[a] === sim.unit[b]) continue
+      if (overlapsOBB(a, b)) overlaps++
+    }
+  assert.equal(overlaps, 0, `found ${overlaps} overlapping vehicle pairs after 30 s`)
+  traffic.dispose()
+})
+
+test('aircraftCarrier and rocket pad: enriched structural parts stay within bounds and have valid geometry', () => {
+  const carrier = buildVehicle('aircraft-carrier', { angledDeck: true, spots: 8 }, 1)
+  for (const part of carrier.parts) checkMesh(part.mesh, `carrier/${part.name}`)
+  assert.ok(carrier.parts[0].mesh.position.length / 3 > 400, 'carrier deck/catapult/wire/island detail present')
+  assert.equal(carrier.hosts.length, 8)
+  const rocket = buildVehicle('rocket', { stages: 2, pad: true }, 1)
+  for (const part of rocket.parts) checkMesh(part.mesh, `rocket/${part.name}`)
+  const pad = rocket.parts.find((p) => p.name === 'pad')!
+  assert.ok(pad && pad.mesh.position.length / 3 > 400, '4-sided tower, flame trench & lightning masts present')
+  SIZES.rocket.forEach(([lo, hi], k) =>
+    assert.ok(rocket.size[k] >= lo && rocket.size[k] <= hi, `rocket size[${k}] = ${rocket.size[k]}`)
+  )
 })

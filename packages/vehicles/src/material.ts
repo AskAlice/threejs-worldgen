@@ -3,21 +3,35 @@ import {
   DoubleSide,
   MeshBasicNodeMaterial,
   MeshPhysicalNodeMaterial,
+  Vector4,
   type Node,
   type NodeMaterial
 } from 'three/webgpu'
 import {
+  Fn,
+  If,
+  Loop,
   abs,
   attribute,
+  cos,
+  dot,
   float,
+  int,
   mix,
   mx_noise_float,
   normalGeometry,
+  normalView,
+  normalize,
   positionGeometry,
   positionLocal,
+  positionView,
+  positionWorld,
+  pow,
+  sin,
   smoothstep,
   time,
   uniform,
+  uniformArray,
   uv,
   vec2,
   vec3
@@ -110,33 +124,188 @@ export function createFxMaterial(): MeshBasicNodeMaterial {
   })
   const fx = attribute('fxLook', 'vec4') as any
   const v = uv().y // 0 at the nozzle, 1 at the tip
-  const n = mx_noise_float(vec3(uv().x.mul(6), v.mul(5).sub(time.mul(9)), fx.w.mul(17)))
+  const edge = abs(dot(normalize(normalView), normalize(positionView.negate())))
+  const n1 = mx_noise_float(vec3(uv().x.mul(7), v.mul(6).sub(time.mul(11)), fx.w.mul(17)))
     .mul(0.5)
     .add(0.5)
-  const core = smoothstep(0.35, 0, v)
-  m.colorNode = mix(fx.xyz, vec3(1, 0.95, 0.85), core.mul(0.7)).mul(n.mul(0.8).add(0.4))
-  m.opacityNode = v.oneMinus().pow(1.4).mul(n.mul(0.6).add(0.4))
+  const n2 = mx_noise_float(vec3(uv().x.mul(16), v.mul(14).sub(time.mul(19)), fx.w.mul(31).add(4.2)))
+    .mul(0.5)
+    .add(0.5)
+  const turb = n1.mul(0.65).add(n2.mul(0.35))
+  const core = smoothstep(0.52, 0, v).mul(pow(edge, 1.1))
+  m.colorNode = mix(fx.xyz, vec3(1, 0.96, 0.84), core.mul(0.9))
+    .mul(turb.mul(0.9).add(0.8))
+    .mul(pow(edge, 0.5))
+  m.opacityNode = smoothstep(0, 0.18, v)
+    .mul(smoothstep(1, 0.22, v))
+    .mul(pow(edge, 2.35))
+    .mul(turb.mul(0.55).add(0.45))
+    .clamp(0, 1)
   return m
 }
 
-/** Foam wakes behind boats: V-shaped arms and a churned centre, fading astern (`wakeLook` = strength, seed). */
-export function createWakeMaterial(): MeshBasicNodeMaterial {
-  const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: DoubleSide })
+const WAKE_MAX_WAVES = 16
+
+/** Live wave uniforms used by wakes to ride ocean Gerstner swells accurately. */
+export function createWakeWaveUniforms() {
+  return {
+    /** Active Gerstner wave count. */
+    waveCount: uniform(0, 'int'),
+    /** Per wave: dirX, dirZ, k, amplitude. */
+    waveA: uniformArray(
+      Array.from({ length: WAKE_MAX_WAVES }, () => new Vector4()),
+      'vec4'
+    ),
+    /** Per wave: chop, phase, omega, 0. */
+    waveB: uniformArray(
+      Array.from({ length: WAKE_MAX_WAVES }, () => new Vector4()),
+      'vec4'
+    )
+  }
+}
+
+/** Wave uniform bundle accepted by {@link createWakeMaterial}. */
+export type WakeWaveUniforms = ReturnType<typeof createWakeWaveUniforms>
+
+/**
+ * Foam wakes behind boats: Gerstner wave-conforming geometry + world-space multi-octave Kelvin
+ * crest froth with divergent V-arms and turbulent prop-wash (`wakeLook` = strength, seed, seaBase, hasWaves).
+ */
+export function createWakeMaterial(waves?: WakeWaveUniforms): MeshBasicNodeMaterial {
+  const m = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4
+  })
   const w = attribute('wakeLook', 'vec4') as any
+  if (waves) {
+    m.positionNode = Fn(() => {
+      const outPos = positionLocal.toVar()
+      If(w.w.greaterThan(0.5).and(waves.waveCount.greaterThan(0)), () => {
+        const dx = float(0).toVar(),
+          dy = float(0).toVar(),
+          dz = float(0).toVar()
+        Loop({ start: int(0), end: waves.waveCount, type: 'int', condition: '<' }, ({ i }: any) => {
+          const a = waves.waveA.element(i) as any
+          const b = waves.waveB.element(i) as any
+          const ph = dot(a.xy, positionLocal.xz).mul(a.z).add(b.y)
+          const c = cos(ph).mul(b.x)
+          dx.addAssign(a.x.mul(c))
+          dz.addAssign(a.y.mul(c))
+          dy.addAssign(a.w.mul(sin(ph)))
+        })
+        outPos.assign(vec3(positionLocal.x.add(dx), w.z.add(dy).add(0.14), positionLocal.z.add(dz)))
+      })
+      return outPos
+    })()
+  }
   const p = uv()
   const x = abs(p.x.sub(0.5).mul(2))
-  const arm = smoothstep(0.16, 0, abs(x.sub(p.y.mul(0.85).add(0.06))))
-  const centre = smoothstep(0.35, 0, x).mul(smoothstep(0.7, 0, p.y))
-  const n = mx_noise_float(vec3(p.x.mul(9), p.y.mul(14).sub(time.mul(1.2)), w.y))
+  const wp = positionWorld.xz
+
+  // World-space multi-octave froth (metres scale, independent of vessel/wake length).
+  const n1 = mx_noise_float(vec3(wp.div(14.0), time.mul(0.28).add(w.y)))
     .mul(0.5)
     .add(0.5)
-  m.colorNode = vec3(0.92, 0.96, 1)
-  m.opacityNode = arm
-    .mul(0.75)
-    .add(centre.mul(0.85))
-    .mul(n.mul(0.7).add(0.3))
-    .mul(p.y.oneMinus().pow(1.5))
-    .mul(w.x)
+  const n2 = mx_noise_float(vec3(wp.div(4.8), time.mul(0.55).add(w.y.add(7.1))))
+    .mul(0.5)
+    .add(0.5)
+  const n3 = mx_noise_float(vec3(wp.div(1.7), time.mul(0.95).add(w.y.add(17.3))))
+    .mul(0.5)
+    .add(0.5)
+  // Kelvin outer V-arms (~19.5 deg wedge) + inner cusp arm + churned prop-wash centre with dark water gaps.
+  const outerTrack = p.y.mul(0.74).add(0.08).add(n1.sub(0.5).mul(0.07)).add(n2.sub(0.5).mul(0.035))
+  const armOuter = smoothstep(0.085, 0, abs(x.sub(outerTrack)))
+  const armInner = smoothstep(0.07, 0, abs(x.sub(p.y.mul(0.42).add(0.05)).sub(n2.sub(0.5).mul(0.035)))).mul(0.58)
+  const centre = smoothstep(0.3, 0, x).mul(smoothstep(0.78, 0, p.y))
+  const boil = smoothstep(0.16, 0, x).mul(smoothstep(0.42, 0, p.y))
+
+  const froth = n1.mul(0.36).add(n2.mul(0.38)).add(n3.mul(0.26))
+  const foamBreakup = smoothstep(0.26, 0.82, froth)
+  const crestPeaks = smoothstep(0.46, 0.84, n2.mul(0.45).add(n3.mul(0.55)))
+
+  const baseShape = armOuter.mul(0.95).add(armInner).add(centre.mul(0.85))
+  const rawFoam = baseShape.mul(foamBreakup).add(armOuter.mul(crestPeaks).mul(0.8)).add(boil.mul(crestPeaks).mul(0.75))
+  const foam = smoothstep(0.14, 0.82, rawFoam)
+  const edgeFade = smoothstep(1.0, 0.78, x)
+    .mul(smoothstep(0, 0.06, p.y))
+    .mul(p.y.oneMinus().pow(1.3))
+
+  m.colorNode = mix(vec3(0.88, 0.95, 1.0), vec3(1.15, 1.18, 1.22), foam)
+  m.opacityNode = foam.mul(edgeFade).mul(w.x).clamp(0, 1)
+  return m
+}
+
+/**
+ * Road-projected night headlight beams & taillight bounce pools (`beamLook` = rgb tint, mode:
+ * >0.5 twin car/truck headlights, 0.15..0.5 single bicycle beam, <0.15 twin rear taillight bounce),
+ * scaled smoothly by `u.lights`.
+ */
+export function createLightPoolMaterial(u: VehicleUniforms): MeshBasicNodeMaterial {
+  const m = new MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    side: DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2
+  })
+  const beam = attribute('beamLook', 'vec4') as any
+  const p = uv()
+  const sx = p.x.sub(0.5).mul(2)
+  const ax = abs(sx)
+  const d = p.y // 0 at bumper, 1 at far reach
+
+  // Twin forward headlight beams + warm foreground pool.
+  const cx = mix(float(0.28), float(0.2), d)
+  const hw = mix(float(0.12), float(0.48), d)
+  const left = smoothstep(1.0, 0.08, abs(sx.add(cx)).div(hw))
+  const right = smoothstep(1.0, 0.08, abs(sx.sub(cx)).div(hw))
+  const fore = smoothstep(0.32, 0, d)
+    .mul(smoothstep(0.82, 0.1, ax))
+    .mul(0.45)
+  const twinBeam = left
+    .add(right)
+    .add(fore)
+    .clamp(0, 1.15)
+    .mul(smoothstep(0, 0.04, d))
+    .mul(d.oneMinus().pow(1.65))
+
+  // Single bicycle beam.
+  const singleHw = mix(float(0.16), float(0.55), d)
+  const singleBeam = smoothstep(1.0, 0.08, ax.div(singleHw))
+    .mul(smoothstep(0, 0.04, d))
+    .mul(d.oneMinus().pow(1.75))
+    .mul(0.85)
+
+  // Rear taillight bounce pools.
+  const tailHw = mix(float(0.16), float(0.46), d)
+  const tailL = smoothstep(1.0, 0.1, abs(sx.add(0.32)).div(tailHw))
+  const tailR = smoothstep(1.0, 0.1, abs(sx.sub(0.32)).div(tailHw))
+  const tailPool = tailL
+    .add(tailR)
     .clamp(0, 1)
+    .mul(smoothstep(0, 0.05, d))
+    .mul(d.oneMinus().pow(1.65))
+    .mul(0.95)
+
+  const isTwin = smoothstep(0.5, 0.8, beam.w)
+  const isSingle = smoothstep(0.15, 0.25, beam.w).mul(smoothstep(0.8, 0.5, beam.w))
+  const isTail = smoothstep(0.15, 0.02, beam.w)
+  const edge = smoothstep(1.0, 0.85, ax)
+  const intensity = twinBeam
+    .mul(isTwin)
+    .add(singleBeam.mul(isSingle))
+    .add(tailPool.mul(isTail))
+    .mul(edge)
+    .mul(u.lights)
+    .clamp(0, 1)
+
+  m.colorNode = beam.xyz
+  m.opacityNode = intensity
   return m
 }

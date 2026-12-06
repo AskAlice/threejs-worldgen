@@ -17,13 +17,17 @@ import {
   type Object3D
 } from 'three/webgpu'
 import { InstanceStates, type MaterialStates, type StateLook } from 'threejs-weathering'
+import { createWaves, sampleWaves, type Wave, type WaveSample } from 'threejs-water'
 import { rgb, type MeshData } from './mesh.ts'
 import {
   createFxMaterial,
+  createLightPoolMaterial,
   createVehicleMaterial,
   createVehicleUniforms,
   createWakeMaterial,
-  type VehicleUniforms
+  createWakeWaveUniforms,
+  type VehicleUniforms,
+  type WakeWaveUniforms
 } from './material.ts'
 import type { VehicleParams, VehicleParamsOf, VehicleType } from './models.ts'
 import type { RoadNetwork } from './paths.ts'
@@ -81,6 +85,9 @@ const _p = new Vector3(),
   _up = new Vector3(0, 1, 0)
 const ZERO = new Matrix4().makeScale(0, 0, 0)
 const stage = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, hidden: false }
+const _wave: WaveSample = { height: 0, nx: 0, ny: 1, nz: 0 }
+const HEADLIGHT_TINT = rgb('#ffe4b8')
+const TAILLIGHT_TINT = rgb('#ff2418')
 
 function toGeometry(data: MeshData): BufferGeometry {
   const g = new BufferGeometry()
@@ -147,9 +154,13 @@ export class Fleet {
   readonly material: MeshPhysicalNodeMaterial
   private fxMaterial: MeshBasicNodeMaterial
   private wakeMaterial: MeshBasicNodeMaterial
+  private lightPoolMaterial: MeshBasicNodeMaterial
   private views: PartView[] = []
   private fx: InstancedMesh | null = null
   private wakes: InstancedMesh | null = null
+  private lightPools: InstancedMesh | null = null
+  private wakeWaves: Wave[] = []
+  private readonly wakeUniforms: WakeWaveUniforms = createWakeWaveUniforms()
   private roads: RoadNetwork | null
   private height: ((x: number, z: number) => number) | null
   private autoUpdate: boolean
@@ -170,7 +181,8 @@ export class Fleet {
     this.uniforms = createVehicleUniforms()
     this.material = createVehicleMaterial(this.uniforms, options.look)
     this.fxMaterial = createFxMaterial()
-    this.wakeMaterial = createWakeMaterial()
+    this.wakeMaterial = createWakeMaterial(this.wakeUniforms)
+    this.lightPoolMaterial = createLightPoolMaterial(this.uniforms)
     this.object.name = 'vehicles'
     this.apply(true)
   }
@@ -202,6 +214,7 @@ export class Fleet {
       if (input.waves !== undefined) this.sim.setWaves(s.waves)
       if (input.leftHand !== undefined) this.sim.setRoads(this.roads)
     }
+    if (first || input.waves !== undefined) this.wakeWaves = s.waves ? createWaves(s.waves) : []
     this.uniforms.lights.value = s.lights
     this.uniforms.crumple.value = s.crumple
     // Settings states apply when they change (not on every reset), so weathering picked up in the world sticks.
@@ -232,12 +245,17 @@ export class Fleet {
     const byModel: number[][] = sim.models.map(() => [])
     for (let v = 0; v < sim.count; v++) byModel[sim.model[v]].push(v)
     let fxCapacity = 0,
-      wakeCapacity = 0
+      wakeCapacity = 0,
+      lightPoolCapacity = 0
     sim.models.forEach((model, mi) => {
       const vehicles = byModel[mi]
       if (!vehicles.length) return
-      fxCapacity += vehicles.length * (model.exhausts.length + 1)
+      fxCapacity += vehicles.length * (model.exhausts.length + (model.type === 'rocket' ? 3 : 1))
       if (model.wake > 0) wakeCapacity += vehicles.length
+      if (model.domain === 'land') {
+        const perVehicle = (model.hitch?.kingpin === undefined ? 1 : 0) + (model.hitch?.coupling === undefined ? 1 : 0)
+        lightPoolCapacity += vehicles.length * perVehicle
+      }
       model.parts.forEach((part, pi) => {
         const capacity = vehicles.length * part.mounts.length
         const geometry = toGeometry(part.mesh)
@@ -259,7 +277,15 @@ export class Fleet {
       })
     })
     if (fxCapacity) {
-      const cone = new CylinderGeometry(0, 1, 1, 12, 1, true).translate(0, 0.5, 0)
+      const cone = new CylinderGeometry(1, 1, 1, 20, 14, true).translate(0, 0.5, 0)
+      const fpos = cone.attributes.position
+      for (let i = 0; i < fpos.count; i++) {
+        const py = Math.min(1, Math.max(0, fpos.getY(i)))
+        const taper = Math.sin(py ** 0.52 * Math.PI) * (1 - 0.25 * py)
+        fpos.setX(i, fpos.getX(i) * taper)
+        fpos.setZ(i, fpos.getZ(i) * taper)
+      }
+      cone.computeVertexNormals()
       cone.setAttribute(
         'fxLook',
         new InstancedBufferAttribute(new Float32Array(fxCapacity * 4), 4).setUsage(DynamicDrawUsage)
@@ -272,7 +298,7 @@ export class Fleet {
       this.object.add(this.fx)
     }
     if (wakeCapacity) {
-      const plane = new PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0, -0.5)
+      const plane = new PlaneGeometry(1, 1, 16, 48).rotateX(-Math.PI / 2).translate(0, 0, -0.5)
       plane.setAttribute(
         'wakeLook',
         new InstancedBufferAttribute(new Float32Array(wakeCapacity * 4), 4).setUsage(DynamicDrawUsage)
@@ -283,6 +309,22 @@ export class Fleet {
       this.wakes.renderOrder = 1
       this.wakes.name = 'vehicle-wakes'
       this.object.add(this.wakes)
+    }
+    if (lightPoolCapacity) {
+      const pool = new PlaneGeometry(1, 1)
+        .rotateX(-Math.PI / 2)
+        .rotateY(Math.PI)
+        .translate(0, 0, 0.5)
+      pool.setAttribute(
+        'beamLook',
+        new InstancedBufferAttribute(new Float32Array(lightPoolCapacity * 4), 4).setUsage(DynamicDrawUsage)
+      )
+      this.lightPools = new InstancedMesh(pool, this.lightPoolMaterial, lightPoolCapacity)
+      this.lightPools.instanceMatrix.setUsage(DynamicDrawUsage)
+      this.lightPools.frustumCulled = false
+      this.lightPools.renderOrder = 1
+      this.lightPools.name = 'vehicle-light-pools'
+      this.object.add(this.lightPools)
     }
     this.statesVersion = -1
     this.hadHeat = true
@@ -315,9 +357,9 @@ export class Fleet {
     return this.sim.time
   }
 
-  /** Draw calls the fleet costs (one per part mesh, plus fx and wakes). */
+  /** Draw calls the fleet costs (one per part mesh, plus fx, wakes and active light pools). */
   get drawCalls(): number {
-    return this.views.length + (this.fx ? 1 : 0) + (this.wakes ? 1 : 0)
+    return this.views.length + (this.fx ? 1 : 0) + (this.wakes ? 1 : 0) + (this.lightPools?.visible ? 1 : 0)
   }
 
   /** What vehicle `i` is and where it is. */
@@ -472,6 +514,7 @@ export class Fleet {
     }
     this.updateFx()
     this.updateWakes()
+    this.updateLightPools()
   }
 
   private vehicleMatrix(v: number, out: Matrix4): Matrix4 {
@@ -544,13 +587,13 @@ export class Fleet {
                 for (const side of [-1, 1])
                   emit(
                     a[v * 4],
-                    a[v * 4 + 1] + 0.5,
+                    a[v * 4 + 1] + 1.08,
                     a[v * 4 + 2],
-                    _d.set(c * side, 0.25, -sn * side).normalize(),
-                    ex.radius * 2.5,
-                    model.size[1] * 0.5 * spill,
-                    rgb('#ffcf8a'),
-                    2,
+                    _d.set(c * side, 0.06, -sn * side).normalize(),
+                    ex.radius * 1.1,
+                    model.size[1] * 0.24 * spill,
+                    rgb('#ff7a14'),
+                    4.2,
                     v + side
                   )
               }
@@ -564,7 +607,7 @@ export class Fleet {
               ex.radius * (0.8 + 0.2 * throttle),
               length,
               rgb(ex.color),
-              model.stages ? 3 : 1.6,
+              model.stages ? 4.8 : 1.6,
               v * 0.37
             )
           }
@@ -596,6 +639,19 @@ export class Fleet {
     const wakes = this.wakes
     if (!wakes) return
     const sim = this.sim
+    const waveCount = Math.min(16, this.wakeWaves.length)
+    this.wakeUniforms.waveCount.value = waveCount
+    const waveA = this.wakeUniforms.waveA.array as unknown as {
+      set(x: number, y: number, z: number, w: number): void
+    }[]
+    const waveB = this.wakeUniforms.waveB.array as unknown as {
+      set(x: number, y: number, z: number, w: number): void
+    }[]
+    for (let i = 0; i < waveCount; i++) {
+      const wv = this.wakeWaves[i]
+      waveA[i].set(wv.dirX, wv.dirZ, wv.k, wv.amplitude)
+      waveB[i].set(wv.chop, -wv.omega * sim.time, wv.omega, 0)
+    }
     const arr = wakes.instanceMatrix.array as Float32Array
     const look = wakes.geometry.getAttribute('wakeLook') as InstancedBufferAttribute
     const la = look.array as Float32Array
@@ -606,22 +662,102 @@ export class Fleet {
           speed = sim.speed[v]
         if (!sim.active[v] || !model.wake || speed < 0.5 || n >= wakes.instanceMatrix.count) continue
         const o = v * 8,
-          yaw = sim.pose[o + 3]
+          yaw = sim.pose[o + 3],
+          sx = Math.sin(yaw),
+          cz = Math.cos(yaw)
         const back = model.size[2] * 0.45
-        _q.setFromAxisAngle(_up, yaw)
-        _mm
-          .compose(
-            _p.set(sim.pose[o] - Math.sin(yaw) * back, sim.pose[o + 1] + 0.06, sim.pose[o + 2] - Math.cos(yaw) * back),
-            _q,
-            _s.set(model.size[0] * model.wake * (1.2 + speed * 0.12), 1, (model.size[2] * 0.8 + speed * 6) * model.wake)
-          )
-          .toArray(arr, n * 16)
-        la[n * 4] = Math.min(1, speed / 8)
+        const wx = sim.pose[o] - sx * back
+        const wz = sim.pose[o + 2] - cz * back
+        const wakeW = Math.min(model.size[0] * 1.4, model.size[0] * model.wake * (1.1 + speed * 0.08))
+        const wakeL = Math.min((model.size[2] * 0.8 + speed * 6) * model.wake, 320)
+        let seaBase = sim.pose[o + 1]
+        let wy = sim.pose[o + 1] + 0.14
+        let rx = sim.pose[o + 4]
+        let rz = sim.pose[o + 5]
+        if (this.wakeWaves.length) {
+          const hCenter = sampleWaves(this.wakeWaves, sim.pose[o], sim.pose[o + 2], sim.time, _wave).height
+          const h0 = sampleWaves(this.wakeWaves, wx, wz, sim.time, _wave).height
+          const h1 = sampleWaves(this.wakeWaves, wx - sx * wakeL * 0.4, wz - cz * wakeL * 0.4, sim.time, _wave).height
+          const hw = wakeW * 0.35
+          const hL = sampleWaves(this.wakeWaves, wx + cz * hw, wz - sx * hw, sim.time, _wave).height
+          const hR = sampleWaves(this.wakeWaves, wx - cz * hw, wz + sx * hw, sim.time, _wave).height
+          seaBase = sim.pose[o + 1] - hCenter
+          wy = seaBase + h0 + 0.14
+          rx = Math.max(-0.45, Math.min(0.45, -Math.atan2(h0 - h1, Math.max(1, wakeL * 0.4))))
+          rz = Math.max(-0.45, Math.min(0.45, Math.atan2(hL - hR, Math.max(0.5, hw * 2))))
+        }
+        _q.setFromEuler(_e.set(rx, yaw, rz, 'YXZ'))
+        _mm.compose(_p.set(wx, wy, wz), _q, _s.set(wakeW, 1, wakeL)).toArray(arr, n * 16)
+        la[n * 4] = Math.min(1, 0.45 + speed / 7)
         la[n * 4 + 1] = v * 1.3
+        la[n * 4 + 2] = seaBase
+        la[n * 4 + 3] = waveCount > 0 ? 1 : 0
         n++
       }
     wakes.count = n
     wakes.instanceMatrix.needsUpdate = true
+    look.needsUpdate = true
+  }
+
+  private updateLightPools(): void {
+    const pools = this.lightPools
+    if (!pools) return
+    if (this.uniforms.lights.value <= 0.001) {
+      pools.count = 0
+      pools.visible = false
+      return
+    }
+    pools.visible = true
+    const sim = this.sim
+    const arr = pools.instanceMatrix.array as Float32Array
+    const look = pools.geometry.getAttribute('beamLook') as InstancedBufferAttribute
+    const la = look.array as Float32Array
+    const cap = pools.instanceMatrix.count
+    let n = 0
+    for (let v = 0; v < sim.count && n < cap; v++) {
+      if (!sim.active[v]) continue
+      const model = sim.models[sim.model[v]]
+      if (model.domain !== 'land') continue
+      const o = v * 8
+      const px = sim.pose[o],
+        py = sim.pose[o + 1],
+        pz = sim.pose[o + 2],
+        yaw = sim.pose[o + 3],
+        rx = sim.pose[o + 4],
+        rz = sim.pose[o + 5]
+      const isBike = model.type === 'bicycle'
+      if (model.hitch?.kingpin === undefined && n < cap) {
+        _q.setFromEuler(_e.set(rx, yaw, rz, 'YXZ'))
+        _p.set(0, 0.045, model.size[2] * 0.48)
+          .applyQuaternion(_q)
+          .add(_d.set(px, py, pz))
+        const w = isBike ? 1.5 : Math.max(2.8, model.size[0] * 1.9)
+        const len = isBike ? 7 : Math.min(26, 13 + model.size[2] * 1.2)
+        _mm.compose(_p, _q, _s.set(w, 1, len)).toArray(arr, n * 16)
+        la[n * 4] = HEADLIGHT_TINT[0] * 1.25
+        la[n * 4 + 1] = HEADLIGHT_TINT[1] * 1.25
+        la[n * 4 + 2] = HEADLIGHT_TINT[2] * 1.25
+        la[n * 4 + 3] = isBike ? 0.25 : 1
+        n++
+      }
+      if (model.hitch?.coupling === undefined && n < cap) {
+        _q.setFromEuler(_e.set(rx, yaw, rz, 'YXZ'))
+        _p.set(0, 0.042, -model.size[2] * 0.48)
+          .applyQuaternion(_q)
+          .add(_d.set(px, py, pz))
+        _q.setFromEuler(_e.set(-rx, yaw + Math.PI, -rz, 'YXZ'))
+        const w = isBike ? 1.1 : Math.max(2.6, model.size[0] * 1.55)
+        const len = isBike ? 2.4 : 6.2
+        _mm.compose(_p, _q, _s.set(w, 1, len)).toArray(arr, n * 16)
+        la[n * 4] = TAILLIGHT_TINT[0] * 1.45
+        la[n * 4 + 1] = TAILLIGHT_TINT[1] * 1.45
+        la[n * 4 + 2] = TAILLIGHT_TINT[2] * 1.45
+        la[n * 4 + 3] = 0
+        n++
+      }
+    }
+    pools.count = n
+    pools.instanceMatrix.needsUpdate = true
     look.needsUpdate = true
   }
 
@@ -632,13 +768,13 @@ export class Fleet {
       this.object.remove(v.mesh)
     }
     this.views = []
-    for (const m of [this.fx, this.wakes])
+    for (const m of [this.fx, this.wakes, this.lightPools])
       if (m) {
         m.geometry.dispose()
         m.dispose()
         this.object.remove(m)
       }
-    this.fx = this.wakes = null
+    this.fx = this.wakes = this.lightPools = null
   }
 
   /** Frees GPU resources. */
@@ -647,6 +783,7 @@ export class Fleet {
     this.material.dispose()
     this.fxMaterial.dispose()
     this.wakeMaterial.dispose()
+    this.lightPoolMaterial.dispose()
   }
 }
 

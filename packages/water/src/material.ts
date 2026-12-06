@@ -684,6 +684,7 @@ export function createWaterMaterial(
       nz = float(0).toVar()
     const lost = float(0).toVar() // slope variance of detail too small to draw → extra roughness
     const surfaceFoam = float(0).toVar()
+    const waveCrestMod = float(1).toVar()
     const windRoughFactor = float(1).toVar()
 
     if (kind === 'waves') {
@@ -723,6 +724,7 @@ export function createWaterMaterial(
       const waveGroup = mx_noise_float(vec3(p.div(58.0).sub(drift.mul(0.06)), u.time.mul(0.035)))
         .mul(0.5)
         .add(0.5)
+      waveCrestMod.assign(smoothstep(0.32, 0.85, waveGroup))
       const groupGain = mix(float(0.28), float(1.42), waveGroup)
       nx.mulAssign(groupGain)
       nz.mulAssign(groupGain)
@@ -1061,12 +1063,15 @@ export function createWaterMaterial(
     const waveH = kind === 'waves' ? vWaveH!.mul(shallowTaper) : float(0)
     const crestMask =
       kind === 'waves'
-        ? smoothstep(0.05, 0.45, waveH)
+        ? smoothstep(0.18, 0.55, waveH)
             .mul(shallowTaper)
-            .mul(smoothstep(10, 1.5, footprint))
+            .mul(smoothstep(1.2, 0.2, footprint))
+            .mul(waveCrestMod)
         : float(0)
-    const sssView = pow(max(dot(V, normalize(L.negate().add(N.mul(0.35)))), 0), 3)
-    const sss = vec3(0.04, 0.28, 0.24).mul(u.sunColor).mul(sssView.mul(0.6).add(0.15)).mul(crestMask)
+    const sunLin = vec3(1).mul(u.sunColor)
+    const sssSun = sunLin.div(sunLin.add(vec3(1)))
+    const sssView = pow(max(dot(V, normalize(L.negate().add(N.mul(0.35)))), 0), 4)
+    const sss = vec3(0.03, 0.18, 0.16).mul(sssSun).mul(sssView.mul(0.75).add(0.03)).mul(crestMask)
     const body = litBehind
       .mul(transmit)
       .add(u.scatterColor.mul(day).mul(float(1).sub(transmit)))

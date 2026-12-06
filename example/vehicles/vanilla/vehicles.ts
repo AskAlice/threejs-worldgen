@@ -1,9 +1,33 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import {
+  abs,
+  attribute,
+  float,
+  floor,
+  fract,
+  fwidth,
+  hash,
+  max,
+  mix,
+  mx_noise_float,
+  normalGeometry,
+  positionGeometry,
+  positionWorld,
+  smoothstep,
+  step,
+  uniform,
+  vec2,
+  vec3
+} from 'three/tsl'
 import { RoadGraph } from 'threejs-city'
+import { ParticleLighting, ParticleSystem } from 'threejs-particles'
+import { ROAD_PART, RoadSurface } from 'threejs-props'
+import { Sky } from 'threejs-sky'
 import {
   DEFAULT_VEHICLE,
   Fleet,
+  Traffic,
   VEHICLE_KINDS,
   VEHICLE_TYPES,
   Vehicle,
@@ -13,8 +37,16 @@ import {
   defaultParams,
   fieldRoute,
   type FleetEnvironment,
-  type FleetGroup
+  type FleetGroup,
+  type VehicleType
 } from 'threejs-vehicles'
+import { Ocean, type WaveOptions } from 'threejs-water'
+import {
+  StateLook,
+  applyMaterialStatesTo,
+  createMaterialStateUniforms,
+  type MaterialStateUniforms
+} from 'threejs-weathering'
 import { patch, type Ranges } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
 import {
@@ -33,24 +65,29 @@ import {
   threeQuarter
 } from '../shared/vehicles-rows'
 
-// threejs-vehicles sandbox. Default: a gallery of every vehicle type, each with its own parameters, and
-// real-scale rows of the car lookalikes, pickups, trucks and tractors behind it (`?row=cars&focus=2`
-// frames one exhibit in a ¾ view).
-// `?scene`: a live scene with traffic on a road graph, a train, harbour boats, a carrier with parked
-// jets, planes overhead and a rocket launch, with weather toggles (rain, snow, wildfire, damage, night).
+// threejs-vehicles sandbox. Default: a studio tarmac gallery of every vehicle type organized into
+// real-scale and comparative scale zones, plus real-scale rows of the car lookalikes, pickups, trucks
+// and tractors behind it (`?row=cars&focus=2` frames one exhibit in a ¾ view).
+// `?scene`: a live scene with Sky, Ocean synced with Fleet waves, weathered textured ground & roads,
+// windowed buildings, collision-avoiding Traffic on a road graph, a train, harbour boats, a carrier
+// with parked jets, planes overhead, a rocket launch, and GPU VehicleExhaust, with weather & night toggles.
 const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
 
 const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMapping = THREE.AgXToneMapping
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
 const day = new THREE.Color('#9cc4e4'),
-  night = new THREE.Color('#0b1220')
+  night = new THREE.Color('#050914'),
+  dayFog = new THREE.Color('#a8c4dc'),
+  nightFog = new THREE.Color('#050914'),
+  daySun = new THREE.Color('#fff4e0'),
+  nightMoon = new THREE.Color('#7490cc')
 scene.background = day.clone()
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 30_000)
 const sun = new THREE.DirectionalLight('#fff4e0', 3)
@@ -65,11 +102,20 @@ addEventListener('resize', () => {
   renderer.setSize(innerWidth, innerHeight)
 })
 
-/** Day/night: dims the lights and switches headlights and windows on. */
+let skyControlled = false
+let nightHook: ((n: number) => void) | null = null
+
+/** Day/night: dims lights, IBL environment and fog, and switches headlights and windows on. */
 function setNight(n: number) {
-  ;(scene.background as THREE.Color).copy(day).lerp(night, n)
-  sun.intensity = 3 * (1 - n) + 0.05
-  hemi.intensity = 1.1 * (1 - n) + 0.15
+  if (!skyControlled) {
+    ;(scene.background as THREE.Color).copy(day).lerp(night, n)
+    if (scene.fog) scene.fog.color.copy(dayFog).lerp(nightFog, n)
+    scene.environmentIntensity = 0.85 * (1 - n) + 0.14 * n
+    sun.intensity = 3 * (1 - n) + 0.14 * n
+    sun.color.copy(daySun).lerp(nightMoon, n)
+    hemi.intensity = 1.1 * (1 - n) + 0.18 * n
+  }
+  nightHook?.(n)
 }
 
 let frames = 0,
@@ -88,15 +134,62 @@ function tickFps() {
 if (params.has('scene')) await liveScene()
 else gallery()
 
-function gallery() {
-  scene.add(new THREE.GridHelper(120, 60, '#6d8aa0', '#86a3b8'))
-  skyEnvironment(renderer, scene)
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(500, 400).rotateX(-Math.PI / 2).translate(20, -0.01, 80),
-    new THREE.MeshStandardNodeMaterial({ color: '#8b8d8f', roughness: 0.92 })
+function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(680, 620).rotateX(-Math.PI / 2).translate(10, -0.01, 130)
+  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.88, metalness: 0.02 })
+  const p = positionWorld
+  const grain = mx_noise_float(p.mul(2.8))
+    .mul(0.035)
+    .add(mx_noise_float(p.mul(0.22)).mul(0.04))
+  // Concrete apron expansion joints (10 m bays) — architectural tarmac, not a wireframe grid.
+  const gx = abs(fract(p.x.div(10).add(0.5)).sub(0.5)).mul(10)
+  const gz = abs(fract(p.z.div(10).add(0.5)).sub(0.5)).mul(10)
+  const seam = float(1).sub(smoothstep(0.015, 0.06, gx).mul(smoothstep(0.015, 0.06, gz)))
+
+  // Studio zones: concrete-grey showcase bays around front exhibits & rows, dark tarmac elsewhere.
+  const inFront = smoothstep(8, 2, p.z).mul(smoothstep(-44, -38, p.z))
+  const inRows = smoothstep(38, 44, p.z)
+    .mul(smoothstep(235, 225, p.z))
+    .mul(smoothstep(42, 34, abs(p.x)))
+  const padMask = max(inFront, inRows.mul(0.65))
+  const baseAsphalt = vec3(0.18, 0.195, 0.215).add(grain)
+  const concretePad = vec3(0.32, 0.335, 0.35).add(grain.mul(0.9))
+  let col = mix(baseAsphalt, concretePad, padMask).mul(float(1).sub(seam.mul(0.28)))
+
+  // Painted studio tarmac markings: yellow safety divider stripe at z = 6 and scale-zone borders.
+  const stripe = float(1)
+    .sub(smoothstep(0.06, 0.14, abs(p.z.sub(6))))
+    .mul(smoothstep(74, 68, abs(p.x.sub(10))))
+  const zoneDiv1 = float(1)
+    .sub(smoothstep(0.04, 0.11, abs(p.x.add(15))))
+    .mul(smoothstep(5, 0, p.z))
+    .mul(smoothstep(-40, -35, p.z))
+  const zoneDiv2 = float(1)
+    .sub(smoothstep(0.04, 0.11, abs(p.x.sub(34))))
+    .mul(smoothstep(5, 0, p.z))
+    .mul(smoothstep(-40, -35, p.z))
+  const mark = max(stripe, max(zoneDiv1, zoneDiv2))
+  col = mix(col, vec3(0.84, 0.64, 0.16), mark.mul(0.9))
+
+  mat.colorNode = col
+  mat.roughnessNode = mix(float(0.86), float(0.76), padMask).add(seam.mul(0.08)).clamp(0.1, 1)
+  applyMaterialStatesTo(
+    mat,
+    { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
+    { look }
   )
+  const ground = new THREE.Mesh(geo, mat)
   ground.receiveShadow = true
-  scene.add(ground)
+  return ground
+}
+
+function gallery() {
+  skyEnvironment(renderer, scene, 0.85)
+  scene.fog = new THREE.Fog(dayFog.clone(), 240, 1600)
+  const galleryWeather = createMaterialStateUniforms()
+  const galleryLook = new StateLook()
+  scene.add(createStudioTarmac(galleryWeather, galleryLook))
+
   renderer.shadowMap.enabled = true
   sun.castShadow = true
   sun.shadow.mapSize.set(4096, 4096)
@@ -108,26 +201,83 @@ function gallery() {
   const shared = structuredClone(DEFAULT_VEHICLE) as Record<string, any>
   shared.speed = 6
   for (const k of ['type', 'params', 'tint', 'heading']) delete shared[k]
+
+  // Comparative scale zones on the studio apron:
+  // 1) Land 1:1 zone (car, pickup, bicycle, tractor, truck) at honest real-world proportions;
+  // 2) Rail & Sea zone (boats at real/half scale; liner, train & carrier on scale-model plinths);
+  // 3) Air & Space zone (aircraft & launch pad on scale-model plinths).
+  interface BayLayout {
+    x: number
+    z: number
+    scale: number
+    yaw?: number
+    plinthRadius?: number
+  }
+  const bays: Record<VehicleType, BayLayout> = {
+    car: { x: -36, z: -28, scale: 1 },
+    pickup: { x: -30, z: -28, scale: 1 },
+    bicycle: { x: -24, z: -28, scale: 1 },
+    tractor: { x: -18, z: -28, scale: 1 },
+    truck: { x: -22, z: -8, scale: 0.85, yaw: Math.PI / 2 },
+    'fishing-boat': { x: -8, z: -28, scale: 0.55, plinthRadius: 5.0 },
+    speedboat: { x: 3, z: -28, scale: 0.88, plinthRadius: 4.0 },
+    hovercraft: { x: 14, z: -28, scale: 0.42, plinthRadius: 4.8 },
+    'cruise-liner': { x: 27, z: -28, scale: 0.05, plinthRadius: 6.0 },
+    train: { x: -3, z: -8, scale: 0.22, yaw: Math.PI / 2, plinthRadius: 6.2 },
+    'aircraft-carrier': { x: 15, z: -8, scale: 0.042, yaw: Math.PI / 2, plinthRadius: 7.4 },
+    airplane: { x: 42, z: -28, scale: 0.24, plinthRadius: 6.4 },
+    'fighter-jet': { x: 55, z: -28, scale: 0.48, plinthRadius: 5.0 },
+    rocket: { x: 34, z: -8, scale: 0.22, plinthRadius: 5.2 }
+  }
+  const plinthMat = new THREE.MeshStandardNodeMaterial({ color: '#24272c', roughness: 0.68, metalness: 0.15 })
+  const plinthTrimMat = new THREE.MeshStandardNodeMaterial({ color: '#c49a2c', roughness: 0.5, metalness: 0.2 })
+
   const vehicles = VEHICLE_TYPES.map((type, i) => {
-    const v = new Vehicle({ ...shared, type, seed: i + 1, params: type === 'train' ? { wagons: 2 } : {} })
-    // Shown about 9 m long so a bicycle and a carrier compare by shape; standing on the grid.
-    const m = v.fleet.sim.models[0]
-    const k = 9 / Math.max(...m.size)
-    const minY = Math.min(...m.parts.map((p) => p.mesh.bounds[1]))
+    const v = new Vehicle(
+      { ...shared, type, seed: i + 1, params: type === 'train' ? { wagons: 1 } : {} },
+      { look: galleryLook }
+    )
+    v.fleet.set({ wakes: false })
+    const bay = bays[type]
     const pivot = new THREE.Group()
-    pivot.position.set(((i % 4) - 1.5) * 15, 0, (Math.floor(i / 4) - 1) * 15)
-    v.object.scale.setScalar(k)
-    v.object.position.y = -minY * k
-    pivot.add(v.object)
+    const holder = new THREE.Group()
+    const plinthH = bay.plinthRadius ? 0.22 : 0
+    if (bay.plinthRadius) {
+      const base = new THREE.Mesh(
+        new THREE.CylinderGeometry(bay.plinthRadius, bay.plinthRadius + 0.25, plinthH, 32),
+        plinthMat
+      )
+      base.position.y = plinthH / 2
+      base.receiveShadow = base.castShadow = true
+      const ring = new THREE.Mesh(
+        new THREE.RingGeometry(bay.plinthRadius - 0.14, bay.plinthRadius - 0.02, 48).rotateX(-Math.PI / 2),
+        plinthTrimMat
+      )
+      ring.position.y = plinthH + 0.004
+      pivot.add(base, ring)
+    }
+    pivot.position.set(bay.x, 0, bay.z)
+    v.object.scale.setScalar(bay.scale)
+    v.update(0)
+    const box = new THREE.Box3().setFromObject(v.object)
+    const center = box.getCenter(new THREE.Vector3())
+    v.object.position.set(-center.x, plinthH - box.min.y, -center.z)
+    if (bay.yaw) holder.rotation.y = bay.yaw
+    holder.add(v.object)
+    pivot.add(holder)
     scene.add(pivot)
     return { v, pivot }
   })
-  camera.position.set(0, 26, 52)
-  controls.target.set(0, 2, 0)
+  camera.position.set(8, 26, 36)
+  controls.target.set(8, 2, -15)
+
   // Real-scale rows, facing the camera's side of the gallery (+z), wheels turning with `speed`.
   const rows = GALLERY_ROWS.map((row, r) =>
     row.items.map((item, i) => {
-      const v = new Vehicle({ ...shared, type: item.type, params: item.params, seed: 11 + r * 17 + i })
+      const v = new Vehicle(
+        { ...shared, type: item.type, params: item.params, seed: 11 + r * 17 + i },
+        { look: galleryLook }
+      )
       const [x, z] = rowPosition(r, i)
       v.object.position.set(x, 0, z)
       v.fleet.object.traverse((o) => {
@@ -225,7 +375,25 @@ function gallery() {
       controls.target.set((x0 + x1) / 2, 0.8, z)
     }
   }
-  const all = { set: (input: any) => [...vehicles, ...rows.flat()].forEach(({ v }) => v.set(input)) }
+  const all = {
+    set: (input: any) => {
+      for (const { v } of vehicles) {
+        v.set(input)
+        v.fleet.set({ wakes: false })
+      }
+      for (const { v } of rows.flat()) {
+        v.set(input)
+        v.fleet.set({ wakes: false })
+      }
+      const st = input?.states
+      if (st) {
+        if (st.wetness !== undefined) galleryWeather.wetness.value = st.wetness
+        if (st.snow !== undefined) galleryWeather.snow.value = st.snow
+        if (st.burn !== undefined) galleryWeather.burn.value = st.burn
+        if (st.damage !== undefined) galleryWeather.damage.value = st.damage
+      }
+    }
+  }
   const ui = { turntable: !rowName, night: 0 }
   const classes: PanelClass[] = [
     classOf('exhaust (smoke scene)', exhaust, structuredClone(exhaust.settings) as Record<string, any>, {
@@ -274,8 +442,10 @@ function gallery() {
       return {
         name: type,
         target: { ...defaultParams(type), tint: '' },
-        onChange: (path: string[], value: unknown) =>
-          void vehicles[i].v.set(path[0] === 'tint' ? { tint: String(value) } : { params: patch(path, value) as any }),
+        onChange: (path: string[], value: unknown) => {
+          vehicles[i].v.set(path[0] === 'tint' ? { tint: String(value) } : { params: patch(path, value) as any })
+          vehicles[i].v.fleet.set({ wakes: false })
+        },
         ranges,
         choices
       } satisfies PanelClass
@@ -287,6 +457,9 @@ function gallery() {
   sandbox.add(ui, 'night', 0, 1, 0.01).onChange((n: number) => {
     setNight(n)
     all.set({ lights: n })
+    junction.set({ lights: n })
+    field.set({ lights: n })
+    smoke.set({ lights: n })
   })
   const goto = { row: GALLERY_ROWS.some((r) => r.name === rowName) ? rowName! : GALLERY_ROWS[0].name, exhibit: 0 }
   const jump = () =>
@@ -336,64 +509,224 @@ function gallery() {
     exhaust.update(renderer, dt, camera)
     renderer.render(scene, camera)
     tickFps()
-    hud.textContent = `${fps.toFixed(0)} fps · ${VEHICLE_TYPES.length} vehicle types, each at ~9 m for comparison\none InstancedMesh per part (body, wheels, fans, stages), one material`
+    hud.textContent = `${fps.toFixed(0)} fps · ${VEHICLE_TYPES.length} vehicle types · real-scale land bays, scale-model plinths & rows\nstudio tarmac apron · one InstancedMesh per part, shared material`
   })
 }
 
 async function liveScene() {
-  // --- Ground: land to the west, sea to the east, a town, a railway and a launch pad.
   const SHORE = 350
-  const land = new THREE.Mesh(
-    new THREE.PlaneGeometry(4000, 8000).rotateX(-Math.PI / 2).translate(SHORE - 2000, 0, 0),
-    new THREE.MeshStandardNodeMaterial({ color: '#6b8f45', roughness: 0.95 })
-  )
-  const beach = new THREE.Mesh(
-    new THREE.PlaneGeometry(40, 8000).rotateX(-Math.PI / 2).translate(SHORE + 10, -0.3, 0),
-    new THREE.MeshStandardNodeMaterial({ color: '#d8c79a', roughness: 1 })
-  )
-  const sea = new THREE.Mesh(
-    new THREE.PlaneGeometry(30000, 30000).rotateX(-Math.PI / 2).translate(15000 + SHORE, -0.5, 0),
-    new THREE.MeshStandardNodeMaterial({ color: '#2b6f8a', roughness: 0.15, metalness: 0.1 })
-  )
-  land.receiveShadow = true
-  scene.add(land, beach, sea)
+  const SEA_LEVEL = -1.0
+  const X0 = -820,
+    Z0 = -260,
+    N = 7,
+    S = 75
+  const pad: [number, number, number] = [-200, 0, 700]
 
-  // Town: a street grid as a threejs-city RoadGraph (what `city.graph` gives you on a generated city).
+  // Shared weathering state look & uniforms across terrain, roads, buildings and vehicles.
+  const look = new StateLook()
+  const groundWeather = createMaterialStateUniforms()
+
+  // Physically based Sky (dome, sun/moon discs, stars, clouds) driving sun, moon, IBL, shadows and atmospheric fog coherently.
+  scene.remove(sun, sun.target, hemi)
+  skyControlled = true
+  const sky = await Sky.create({
+    renderer,
+    scene,
+    camera,
+    clock: { date: '2026-06-21T14:30:00Z', paused: true },
+    observer: { latitude: 38, longitude: 0 },
+    clouds: { enabled: true, coverage: 0.28 },
+    lighting: {
+      shadows: true,
+      lightDistance: 450,
+      environmentIntensity: 0.65,
+      environmentFacesPerFrame: 6,
+      fogDensity: 0.00018,
+      autoExposure: false
+    }
+  })
+  sky.sun.shadow.mapSize.set(2048, 2048)
+  sky.sun.shadow.bias = -0.0005
+  sky.sun.shadow.normalBias = 0.25
+  Object.assign(sky.sun.shadow.camera, { left: -450, right: 450, top: 450, bottom: -450, near: 10, far: 2000 })
+  sky.sun.shadow.camera.updateProjectionMatrix()
+  sky.follow(controls.target)
+  sky.setTimeOfDay(14.5)
+  sky.update(0)
+
+  // --- Weathered coastal terrain: flat under town/rail/pad, rolling inland hills, sloping beach into Ocean.
+  const terrainHeight = (x: number, z: number) => {
+    // Keep town, car park, railway oval and rocket pad strictly level at y = 0.
+    const inTown = x > -1060 && x < -150 && z > -390 && z < 320
+    const nearPad = Math.hypot(x - pad[0], z - pad[2]) < 115
+    const shoreDrop = Math.max(0, Math.min(1, (x - (SHORE - 20)) / 95))
+    if (shoreDrop > 0) {
+      const beach = shoreDrop * shoreDrop * (3 - 2 * shoreDrop) * -5.5
+      const shelf = Math.max(0, Math.min(1, (x - (SHORE + 50)) / 350))
+      return beach - shelf * shelf * (3 - 2 * shelf) * 16.5
+    }
+    if (inTown || nearPad) return 0
+    const fadeTown = Math.min(1, Math.max(0, (Math.max(-1060 - x, x + 150, -390 - z, z - 320) || 0) / 160))
+    const fadePad = Math.min(1, Math.max(0, (Math.hypot(x - pad[0], z - pad[2]) - 115) / 140))
+    const fadeShore = Math.min(1, Math.max(0, (SHORE - 20 - x) / 140))
+    const farDist = Math.max(0, -1060 - x, x + 150, -450 - z, z - 850)
+    const farScale = Math.min(1, farDist / 1800)
+    const distantRidge =
+      farScale *
+      (22 + Math.sin(x * 0.0009 + 0.7) * Math.cos(z * 0.0008 - 0.4) * 18 + Math.cos(x * 0.0021 - z * 0.0017) * 9)
+    const hills =
+      (Math.sin(x * 0.0028) * Math.cos(z * 0.0024) * 7 + Math.sin(x * 0.007 + z * 0.005) * 2.5 + 3.5 + distantRidge) *
+      fadeTown *
+      fadePad *
+      fadeShore
+    return Math.max(0, hills)
+  }
+  const terrain = coastalTerrain(terrainHeight, SHORE, pad, [X0 - 60, Z0 + 120], groundWeather, look)
+  scene.add(terrain)
+
+  // Shared wave spectrum synced between threejs-water Ocean and threejs-vehicles Fleet.
+  const waves: WaveOptions = {
+    count: 12,
+    seed: 3,
+    amplitude: 0.4,
+    wavelength: [1.8, 36],
+    direction: [1, 0.4],
+    spread: 0.85,
+    choppiness: 0.6,
+    speed: 1
+  }
+  const ocean = await Ocean.create({
+    camera,
+    renderer,
+    sun: sky.sun,
+    seaLevel: SEA_LEVEL,
+    waves,
+    range: 20000,
+    whitecaps: 0.35,
+    environment: scene.environment
+  })
+  scene.add(ocean.object)
+
+  // Town: a 7 x 7 orthogonal RoadGraph with non-overlapping RoadSurface intersections & sidewalks.
   const graph = new RoadGraph(70)
-  const N = 7,
-    S = 75,
-    X0 = -820,
-    Z0 = -260
   const ids: number[] = []
-  for (let j = 0; j < N; j++)
-    for (let i = 0; i < N; i++) ids.push(graph.addNode(X0 + i * S + (j % 2) * 6, Z0 + j * S + (i % 3) * 4))
+  for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) ids.push(graph.addNode(X0 + i * S, Z0 + j * S))
   for (let j = 0; j < N; j++)
     for (let i = 0; i < N; i++) {
       const main = i === 3 || j === 3
       if (i < N - 1) graph.addEdge(ids[j * N + i], ids[j * N + i + 1], main ? 'primary' : 'minor', main ? 12 : 8, 2)
       if (j < N - 1) graph.addEdge(ids[j * N + i], ids[(j + 1) * N + i], main ? 'primary' : 'minor', main ? 12 : 8, 2)
     }
-  scene.add(roadMesh(graph))
-  scene.add(blocks(X0, Z0, S, N))
+  const roadSurface = new RoadSurface(
+    { wear: 0.45, cracks: 0.35, patches: 0.3 },
+    {
+      halfWidth: attribute('roadData', 'vec4').x,
+      lanes: attribute('roadData', 'vec4').y,
+      centreLine: attribute('roadData', 'vec4').z,
+      states: {
+        wetness: groundWeather.wetness,
+        snow: groundWeather.snow,
+        burn: groundWeather.burn,
+        damage: groundWeather.damage
+      },
+      look
+    }
+  )
+  scene.add(roadMesh(graph, roadSurface))
+
+  const buildingNight = uniform(0)
+  scene.add(blocks(X0, Z0, S, N, buildingNight, groundWeather, look))
+
+  // Paved car park & launchpad concrete aprons so vehicles stand on real tarmac/concrete.
+  const apronMat = new THREE.MeshStandardNodeMaterial({ color: '#3b3e42', roughness: 0.9 })
+  applyMaterialStatesTo(
+    apronMat,
+    {
+      wetness: groundWeather.wetness,
+      snow: groundWeather.snow,
+      burn: groundWeather.burn,
+      damage: groundWeather.damage
+    },
+    { look }
+  )
+  const carParkPad = new THREE.Mesh(new THREE.PlaneGeometry(58, 24).rotateX(-Math.PI / 2), apronMat)
+  carParkPad.position.set(X0 - 38, 0.02, Z0 + 120)
+  carParkPad.receiveShadow = true
+  const padMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0.02 })
+  {
+    const wp = positionWorld
+    const dx = wp.x.sub(pad[0]),
+      dz = wp.z.sub(pad[2])
+    const dist = dx.mul(dx).add(dz.mul(dz)).sqrt()
+    const scorch = smoothstep(32, 4, dist)
+    const rim = smoothstep(45.2, 45.7, dist)
+    const joints = max(
+      float(1).sub(smoothstep(0.03, 0.09, abs(fract(dx.div(6).add(0.5)).sub(0.5)).mul(6))),
+      float(1).sub(smoothstep(0.03, 0.09, abs(fract(dz.div(6).add(0.5)).sub(0.5)).mul(6)))
+    )
+    const grain = mx_noise_float(wp.mul(0.8)).mul(0.05)
+    const innerCol = mix(vec3(0.32, 0.34, 0.36), vec3(0.14, 0.145, 0.15), scorch)
+      .add(grain)
+      .mul(float(1).sub(joints.mul(0.22)))
+    padMat.colorNode = mix(innerCol, vec3(0.52, 0.53, 0.54).add(grain.mul(0.6)), rim)
+  }
+  applyMaterialStatesTo(
+    padMat,
+    {
+      wetness: groundWeather.wetness,
+      snow: groundWeather.snow,
+      burn: groundWeather.burn,
+      damage: groundWeather.damage
+    },
+    { look }
+  )
+  const launchApron = new THREE.Mesh(new THREE.CylinderGeometry(48, 50, 0.36, 64), padMat)
+  launchApron.position.set(pad[0], -0.15, pad[2])
+  launchApron.receiveShadow = true
+  scene.add(carParkPad, launchApron)
 
   // Railway: an oval round the town.
-  const rail = circlePoints([X0 + (S * (N - 1)) / 2, 0.4, Z0 + (S * (N - 1)) / 2], 1, 64).map(([x, y, z]) => {
+  const rail = circlePoints([X0 + (S * (N - 1)) / 2, 0.14, Z0 + (S * (N - 1)) / 2], 1, 64).map(([x, y, z]) => {
     const cx = X0 + (S * (N - 1)) / 2,
       cz = Z0 + (S * (N - 1)) / 2
     return [cx + (x - cx) * 420, y, cz + (z - cz) * 330] as [number, number, number]
   })
   scene.add(railMesh(rail))
-  const pad: [number, number, number] = [-200, 0, 700]
 
+  // Collision-avoiding ambient Traffic on the town road network.
+  const traffic = new Traffic(
+    {
+      seed: 1,
+      max: Number(params.get('cars') ?? 160),
+      innerRadius: 0,
+      outerRadius: 550,
+      spawnRate: 240,
+      population: 0.9,
+      parked: 0.14
+    },
+    { roads: graph, height: () => 0.05, look }
+  )
+  // Warm up traffic with camera looking straight up so all town streets sit out of frustum and fill densely.
+  const warmupCam = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 3000)
+  warmupCam.position.set(X0 + S * 3, 20, Z0 + S * 3)
+  warmupCam.lookAt(X0 + S * 3, 1000, Z0 + S * 3)
+  warmupCam.updateMatrixWorld()
+  warmupCam.updateProjectionMatrix()
+  for (let i = 0; i < 180; i++) traffic.update(1 / 30, warmupCam)
+  traffic.set({ innerRadius: 15, outerRadius: 2500, spawnRate: 55 })
+  scene.add(traffic.object)
+
+  // Named group indices for rail, sea, air, space and parked cars in the non-road Fleet.
+  const TRAIN_GROUP = 0
+  const CARRIER_GROUP = 5
+  const ROCKET_GROUP = 10
   const groups: FleetGroup[] = [
-    { type: 'car', count: Number(params.get('cars') ?? 140), variants: 8, route: { kind: 'roads' } },
-    { type: 'bicycle', count: 30, route: { kind: 'roads' } },
     { type: 'train', count: 1, params: { wagons: 8, cargo: 'mixed' }, route: { kind: 'path', points: rail } },
-    { type: 'fishing-boat', count: 5, route: { kind: 'circle', center: [SHORE + 260, 0, -300], radius: 170 } },
+    { type: 'fishing-boat', count: 5, route: { kind: 'circle', center: [SHORE + 260, SEA_LEVEL, -300], radius: 170 } },
     {
       type: 'speedboat',
       count: 6,
-      route: { kind: 'circle', center: [SHORE + 420, 0, 150], radius: 260, clockwise: true }
+      route: { kind: 'circle', center: [SHORE + 420, SEA_LEVEL, 150], radius: 260, clockwise: true }
     },
     {
       type: 'hovercraft',
@@ -401,19 +734,23 @@ async function liveScene() {
       route: {
         kind: 'path',
         points: [
-          [SHORE + 60, 0, -900],
-          [SHORE + 60, 0, 900]
+          [SHORE + 60, SEA_LEVEL, -900],
+          [SHORE + 60, SEA_LEVEL, 900]
         ],
         closed: false
       }
     },
-    { type: 'cruise-liner', count: 1, route: { kind: 'circle', center: [SHORE + 1900, 0, -400], radius: 900 } },
+    {
+      type: 'cruise-liner',
+      count: 1,
+      route: { kind: 'circle', center: [SHORE + 1450, SEA_LEVEL, -900], radius: 650 }
+    },
     {
       type: 'aircraft-carrier',
       count: 1,
-      route: { kind: 'circle', center: [SHORE + 2400, 0, 1400], radius: 1300, clockwise: true }
+      route: { kind: 'circle', center: [SHORE + 2400, SEA_LEVEL, 1400], radius: 1300, clockwise: true }
     },
-    { type: 'fighter-jet', count: 6, route: { kind: 'host', group: 7 } },
+    { type: 'fighter-jet', count: 6, route: { kind: 'host', group: CARRIER_GROUP } },
     { type: 'airplane', count: 3, route: { kind: 'circle', center: [0, 650, 0], radius: 2600 } },
     {
       type: 'airplane',
@@ -425,7 +762,7 @@ async function liveScene() {
     {
       type: 'rocket',
       count: 1,
-      route: { kind: 'pad', position: pad, heading: Math.PI / 2, period: 90, delay: 4, countdown: 8 }
+      route: { kind: 'pad', position: pad, heading: Math.PI / 2, period: 90, delay: -21.6, countdown: 20 }
     },
     // A car park west of town: parked cars collect snow that moving traffic sheds.
     {
@@ -440,29 +777,82 @@ async function liveScene() {
     {
       seed: 1,
       groups,
-      waves: {
-        count: 8,
-        seed: 3,
-        amplitude: 0.45,
-        wavelength: [3, 45],
-        direction: [1, 0.4],
-        spread: 0.6,
-        choppiness: 0.5,
-        speed: 1
-      },
+      waves,
       rocket: { accel: 6, turn: 3500, separation: [28, 55], fallTime: 35 }
     },
-    { roads: graph, height: () => 0.05 }
+    { roads: graph, height: () => 0.05, look }
   )
   scene.add(fleet.object)
 
-  // Shadows around the town.
+  // GPU particle exhaust for both road traffic and trains/ships.
+  const trafficExhaust = new VehicleExhaust(traffic.fleet, {
+    temperature: 6,
+    humidity: 0.72,
+    maxVents: 192,
+    maxDistance: 450
+  })
+  const fleetExhaust = new VehicleExhaust(fleet, {
+    temperature: 6,
+    humidity: 0.72,
+    maxVents: 64,
+    maxDistance: 700
+  })
+
+  // Billowing sunlit launchpad deluge/exhaust steam cloud via threejs-particles.
+  const padLighting = new ParticleLighting().fromScene(scene)
+  const padSteam = new ParticleSystem({
+    seed: 17,
+    capacity: 320,
+    rate: 95,
+    maxPerFrame: 32,
+    life: [2.2, 4.2],
+    lighting: padLighting,
+    emitter: {
+      shape: 'disc',
+      position: [pad[0], 1.6, pad[2]],
+      size: [9, 1.5, 9],
+      velocity: [0, 3.2, 0],
+      spread: 15,
+      temperature: [380, 560]
+    },
+    forces: {
+      gravity: 0,
+      buoyancy: 0.55,
+      ambientTemperature: 280,
+      cooling: 0.4,
+      wind: [1.5, 0, 0.8],
+      windShear: 0.15,
+      drag: 1.25,
+      turbulence: 2.2,
+      turbulenceScale: 5,
+      turbulenceSpeed: 0.5
+    },
+    curves: {
+      size: [0.55, 1.1, 1.65, 2.1],
+      opacity: [0, 0.55, 0.42, 0],
+      color: ['#fff6ea', '#ebe6de', '#dcdad6', '#cfd2d6']
+    },
+    render: {
+      shading: 'smoke',
+      blending: 'alpha',
+      size: 11,
+      sizeRandom: [0.75, 1.3],
+      sort: true,
+      softness: 0.7,
+      detail: 0.75,
+      detailDistance: 350,
+      absorption: 1.4,
+      anisotropy: 0.45,
+      silverLining: 0.65,
+      albedo: ['#f4f2ee', '#66635e']
+    }
+  })
+  padSteam.object.renderOrder = 1
+  scene.add(padSteam.object)
+  for (let i = 0; i < 40; i++) padSteam.update(renderer, 1 / 20, camera)
+
+  // Shadows follow controls.target automatically via sky.follow(controls.target).
   renderer.shadowMap.enabled = true
-  sun.castShadow = true
-  sun.shadow.mapSize.set(2048, 2048)
-  Object.assign(sun.shadow.camera, { left: -600, right: 600, top: 600, bottom: -600, near: 10, far: 2000 })
-  sun.position.set(-400, 700, 300)
-  sun.target.position.set(-600, 0, 0)
 
   // Weather toggles: rain and snow exposure, a wildfire across the main street, a storm-damage zone.
   const ui = {
@@ -501,24 +891,49 @@ async function liveScene() {
         }
       : undefined
     fireMarker.visible = ui.wildfire
-    fleet.set({ exposure: { rain: ui.rain ? 1 : 0, snowfall: ui.snowfall ? 1 : 0 } })
+    const exposure = { rain: ui.rain ? 1 : 0, snowfall: ui.snowfall ? 1 : 0 }
+    fleet.set({ exposure })
+    traffic.fleet.set({ exposure })
   }
-  const setStates = () =>
-    fleet.set({
-      states: {
-        wetness: ui.wet ? 1 : 0,
-        snow: ui.snowy ? 0.9 : 0,
-        burn: ui.burnt ? 0.8 : 0,
-        damage: ui.damaged ? 0.7 : 0,
-        heat: ui.onFire ? 1 : 0
-      }
+  const setStates = () => {
+    const states = {
+      wetness: ui.wet ? 1 : 0,
+      snow: ui.snowy ? 0.9 : 0,
+      burn: ui.burnt ? 0.8 : 0,
+      damage: ui.damaged ? 0.7 : 0,
+      heat: ui.onFire ? 1 : 0
+    }
+    fleet.set({ states })
+    traffic.fleet.set({ states })
+    groundWeather.wetness.value = states.wetness
+    groundWeather.snow.value = states.snow
+    groundWeather.burn.value = states.burn
+    groundWeather.damage.value = states.damage
+  }
+
+  nightHook = (n: number) => {
+    ui.night = n
+    fleet.set({ lights: n })
+    traffic.fleet.set({ lights: n })
+    sky.setTimeOfDay(n <= 0 ? 14.5 : 19.5 + n * 4.0)
+    sky.set({ clouds: { coverage: 0.28 * (1 - n * 0.85) } })
+    sky.update(0)
+    buildingNight.value = n
+    ocean.set({
+      environment: scene.environment,
+      skyColor: new THREE.Color('#6e9fd6').lerp(new THREE.Color('#040914'), n).getStyle(),
+      horizonColor: new THREE.Color('#cfe0ee').lerp(new THREE.Color('#060c18'), n).getStyle(),
+      scatterColor: new THREE.Color('#0b3247').lerp(new THREE.Color('#02070f'), n).getStyle(),
+      environmentIntensity: 0.85 * (1 - 0.94 * n)
     })
+  }
+  setNight(0)
 
   // Views: [camera offset from target, target, vehicle to follow (group) or none].
   const views: Record<string, [number[], number[], number?]> = {
     town: [
-      [90, 90, 160],
-      [X0 + S * 3, 0, Z0 + S * 4]
+      [78, 58, 124],
+      [X0 + S * 3, 2, Z0 + S * 4]
     ],
     'car park': [
       [-14, 9, 26],
@@ -526,11 +941,15 @@ async function liveScene() {
     ],
     harbour: [
       [-420, 140, -380],
-      [SHORE + 300, 0, -150]
+      [SHORE + 300, SEA_LEVEL, -150]
     ],
-    carrier: [[-260, 120, 240], [0, 0, 0], 7],
-    train: [[-40, 25, 50], [0, 0, 0], 2],
-    'launch pad': [[-220, 10, 200], [0, 0, 0], 12],
+    carrier: [[250, 72, 195], [0, 8, 0], CARRIER_GROUP],
+    train: [[-40, 25, 50], [0, 0, 0], TRAIN_GROUP],
+    'launch pad': [
+      [-135, 42, 150],
+      [pad[0], 34, pad[2]]
+    ],
+    rocket: [[-200, 15, 180], [0, 0, 0], ROCKET_GROUP],
     sky: [
       [-1200, -300, 1800],
       [0, 600, 0]
@@ -553,13 +972,19 @@ async function liveScene() {
   }
   goTo('town')
 
+  const fleetSync = {
+    set(input: Record<string, unknown>) {
+      fleet.set(input)
+      traffic.fleet.set(input)
+    }
+  }
   const fleetOptions = structuredClone(fleet.settings) as Record<string, any>
   const gui = createPanel(
     [
       {
         name: 'threejs-vehicles',
         classes: [
-          classOf('Fleet', fleet, fleetOptions, {
+          classOf('Fleet', fleetSync, fleetOptions, {
             skip: ['groups', 'waves', 'separation', 'seed'],
             ranges: {
               timeScale: [0, 5],
@@ -593,19 +1018,56 @@ async function liveScene() {
   sandbox.add(ui, 'night', 0, 1, 0.01).onChange((n: number) => {
     setNight(n)
     fleet.set({ lights: n })
+    traffic.fleet.set({ lights: n })
   })
   const states = sandbox.addFolder('states (every vehicle)')
   for (const k of ['wet', 'snowy', 'burnt', 'damaged', 'onFire'] as const) states.add(ui, k).onChange(setStates)
   let ignited = 0
-  sandbox.add({ ignite: () => fleet.ignite((++ignited * 7919) % fleet.count) }, 'ignite').name('set a vehicle on fire')
-  Object.assign(window, { fleet, graph, scene, camera, goTo, ui, syncEnv, setStates, setNight }) // for the console
+  sandbox
+    .add({ ignite: () => traffic.fleet.ignite((++ignited * 7919) % Math.max(1, traffic.fleet.count)) }, 'ignite')
+    .name('set a vehicle on fire')
+  Object.assign(window, {
+    fleet,
+    traffic,
+    sky,
+    ocean,
+    trafficExhaust,
+    fleetExhaust,
+    graph,
+    scene,
+    camera,
+    goTo,
+    ui,
+    syncEnv,
+    setStates,
+    setNight
+  }) // for the console
 
   let last = performance.now()
   renderer.setAnimationLoop(() => {
     const now = performance.now(),
       dt = Math.min(0.1, (now - last) / 1000)
     last = now
+
+    // Sync unified ground/road/building weather with exposure toggles.
+    const wetTarget = ui.wet || ui.rain ? 1 : 0
+    const snowTarget = ui.snowy ? 0.9 : ui.snowfall ? 1 : 0
+    const gWet = groundWeather.wetness.value
+    groundWeather.wetness.value =
+      wetTarget > gWet ? gWet + (wetTarget - gWet) * (1 - Math.exp(-0.4 * dt)) : Math.max(wetTarget, gWet - dt / 120)
+    const gSnow = groundWeather.snow.value
+    groundWeather.snow.value =
+      snowTarget > gSnow
+        ? gSnow + (snowTarget - gSnow) * (1 - Math.exp(-(1 / 40) * dt))
+        : Math.max(snowTarget, gSnow - dt / 180)
+
+    traffic.update(dt, camera, env)
     fleet.update(dt, env)
+    ocean.time = fleet.sim.time
+    ocean.update(0)
+    sky.update(dt)
+    if (scene.environment && ocean.settings.environment !== scene.environment)
+      ocean.set({ environment: scene.environment })
     if (follow >= 0) {
       // Keep the followed vehicle centred: move camera and target with it.
       const t = target(),
@@ -614,61 +1076,505 @@ async function liveScene() {
       camera.position.add(d)
     }
     controls.update()
+    trafficExhaust.update(renderer, dt, camera)
+    fleetExhaust.update(renderer, dt, camera)
+    const rvSteam = fleet.sim.vehiclesOf(ROCKET_GROUP)[0]
+    const rAlt = fleet.sim.pose[rvSteam * 8 + 1] - pad[1]
+    const rThr = fleet.sim.pose[rvSteam * 8 + 7]
+    padSteam.set({ rate: rAlt < 85 && rThr > 0.05 ? 95 : 0 })
+    padLighting.fromScene(scene)
+    padSteam.update(renderer, dt, camera)
     renderer.render(scene, camera)
     tickFps()
     let burning = 0
     for (let i = 0; i < fleet.count; i++) if (fleet.sim.heat[i] > 0) burning++
-    const r = fleet.sim.flightTime[fleet.sim.vehiclesOf(12)[0]]
-    hud.textContent = `${fps.toFixed(0)} fps · ${fleet.count} vehicles · ${fleet.drawCalls} draw calls
-rocket: ${r < 0 ? `T−${(-r).toFixed(0)} s` : `T+${r.toFixed(0)} s, stage ${fleet.sim.activeStage(fleet.sim.vehiclesOf(12)[0]) + 1}`} · burning: ${burning}`
+    for (let i = 0; i < traffic.fleet.count; i++) if (traffic.fleet.sim.heat[i] > 0) burning++
+    const rv = fleet.sim.vehiclesOf(ROCKET_GROUP)[0]
+    const r = fleet.sim.flightTime[rv]
+    const totalVehicles = traffic.count + fleet.count
+    const totalDrawCalls = traffic.fleet.drawCalls + fleet.drawCalls
+    hud.textContent = `${fps.toFixed(0)} fps · ${totalVehicles} vehicles · ${totalDrawCalls} draw calls
+rocket: ${r < 0 ? `T−${(-r).toFixed(0)} s` : `T+${r.toFixed(0)} s, stage ${fleet.sim.activeStage(rv) + 1}`} · burning: ${burning}`
   })
 }
 
-/** Road surfaces of a RoadGraph as one merged mesh. */
-function roadMesh(graph: RoadGraph): THREE.Mesh {
+/** Subdivided coastal terrain mesh with TSL procedural grass, loam, beach sand, gravel and unified weathering. */
+function coastalTerrain(
+  heightAt: (x: number, z: number) => number,
+  shoreX: number,
+  pad: [number, number, number],
+  carPark: [number, number],
+  weather: MaterialStateUniforms,
+  look: StateLook
+): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(2, 2, 180, 180).rotateX(-Math.PI / 2)
+  const pos = geo.attributes.position
+  for (let i = 0; i < pos.count; i++) {
+    const u = pos.getX(i),
+      v = pos.getZ(i)
+    const x =
+      u >= -0.25
+        ? -1500 + ((u + 0.25) / 1.25) * 2600
+        : -1500 - 1560 * ((-0.25 - u) / 0.75) - 11940 * ((-0.25 - u) / 0.75) ** 3
+    const z = 1600 * v + 12400 * v * v * v
+    pos.setXYZ(i, x, heightAt(x, z), z)
+  }
+  geo.computeVertexNormals()
+
+  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.94 })
+  const p = positionWorld
+  const macro = mx_noise_float(p.mul(0.012)).mul(0.5).add(0.5)
+  const med = mx_noise_float(p.mul(0.08)).mul(0.5).add(0.5)
+  const fine = mx_noise_float(p.mul(0.65)).mul(0.5).add(0.5)
+
+  const meadow = mix(vec3(0.18, 0.31, 0.11), vec3(0.32, 0.42, 0.16), macro)
+  const soil = vec3(0.32, 0.25, 0.16)
+  const grass = mix(meadow, soil, smoothstep(0.58, 0.88, med).mul(0.38)).mul(fine.mul(0.24).add(0.88))
+
+  // Coastal sand band approaching SHORE & below y = 0.7 m.
+  const sandZone = smoothstep(shoreX - 38, shoreX - 4, p.x.add(med.mul(10)))
+  const sand = vec3(0.69, 0.61, 0.43).mul(fine.mul(0.16).add(0.92))
+  let col = mix(grass, sand, sandZone)
+
+  // Subtle compacted gravel/soil pad around the launch complex and car park.
+  const dPad = positionWorld.xz.distance(vec2(pad[0], pad[2]))
+  const dPark = positionWorld.xz.distance(vec2(carPark[0], carPark[1]))
+  const urbanGravel = max(smoothstep(75, 42, dPad), smoothstep(65, 35, dPark))
+  col = mix(col, vec3(0.34, 0.33, 0.31).mul(fine.mul(0.2).add(0.9)), urbanGravel.mul(0.65))
+
+  mat.colorNode = col
+  mat.roughnessNode = mix(float(0.94), float(0.86), sandZone)
+  applyMaterialStatesTo(
+    mat,
+    { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
+    { look }
+  )
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.receiveShadow = true
+  return mesh
+}
+
+/**
+ * Non-overlapping road surfaces of a RoadGraph as one merged mesh: edges are trimmed clear of
+ * intersections (`ta`/`tb`) so carriageway quads never overlap at `y = 0.03`, convex junction polygons
+ * fill each intersection flush edge-to-edge, and raised sidewalks + curbs frame every street.
+ */
+function roadMesh(graph: RoadGraph, roadSurface: RoadSurface): THREE.Mesh {
   const pos: number[] = []
+  const uvs: number[] = []
+  const parts: number[] = []
+  const data: number[] = [] // (halfWidth, lanes, centreLineCode, 0)
+  const idx: number[] = []
+
+  const sw = 2.0
+  const kerbH = 0.12
+  const baseY = 0.03
+
+  // Compute junction trim radius at every node with >= 2 edges.
+  const trim = new Float64Array(graph.nodes.length)
+  for (let ni = 0; ni < graph.nodes.length; ni++) {
+    const n = graph.nodes[ni]
+    if (n.edges.length < 2) continue
+    let r = 0
+    for (const ei of n.edges) r = Math.max(r, graph.edges[ei].width / 2 + sw)
+    trim[ni] = r
+  }
+
+  const pushVert = (
+    x: number,
+    y: number,
+    z: number,
+    u: number,
+    v: number,
+    part: number,
+    hw: number,
+    lanes: number,
+    centre: number
+  ) => {
+    const id = pos.length / 3
+    pos.push(x, y, z)
+    uvs.push(u, v)
+    parts.push(part)
+    data.push(hw, lanes, centre, 0)
+    return id
+  }
+
+  const pushQuad = (
+    p0: [number, number, number, number, number],
+    p1: [number, number, number, number, number],
+    p2: [number, number, number, number, number],
+    p3: [number, number, number, number, number],
+    part: number,
+    hw: number,
+    lanes: number,
+    centre: number
+  ) => {
+    const a = pushVert(...p0, part, hw, lanes, centre)
+    const b = pushVert(...p1, part, hw, lanes, centre)
+    const c = pushVert(...p2, part, hw, lanes, centre)
+    const d = pushVert(...p3, part, hw, lanes, centre)
+    idx.push(a, b, c, a, c, d)
+  }
+
+  // Per-node orthogonal corner intersection geometry so 12 m primary and 8 m minor sidewalks join without diagonal gaps or foldbacks.
+  const intersect = (
+    p1x: number,
+    p1z: number,
+    d1x: number,
+    d1z: number,
+    p2x: number,
+    p2z: number,
+    d2x: number,
+    d2z: number
+  ): [number, number, number, number] | null => {
+    const det = d1x * d2z - d1z * d2x
+    if (Math.abs(det) < 0.2) return null
+    const dx = p2x - p1x,
+      dz = p2z - p1z
+    const t = (dx * d2z - dz * d2x) / det
+    const s = (dx * d1z - dz * d1x) / det
+    return [p1x + d1x * t, p1z + d1z * t, t, s]
+  }
+  const edgeTrim = (ei: number, ni: number) => {
+    const n = graph.nodes[ni]
+    if (n.edges.length < 2) return 0
+    const e = graph.edges[ei]
+    const other = graph.nodes[e.a === ni ? e.b : e.a]
+    const l = Math.hypot(other.x - n.x, other.z - n.z) || 1
+    const ux = (other.x - n.x) / l,
+      uz = (other.z - n.z) / l
+    const lx = -uz,
+      lz = ux
+    const hw = e.width / 2
+    let maxSpan = 0
+    for (const oei of n.edges) {
+      if (oei === ei) continue
+      const oe = graph.edges[oei]
+      const on = graph.nodes[oe.a === ni ? oe.b : oe.a]
+      const ol = Math.hypot(on.x - n.x, on.z - n.z) || 1
+      const oux = (on.x - n.x) / ol,
+        ouz = (on.z - n.z) / ol
+      const olx = -ouz,
+        olz = oux
+      const ohw = oe.width / 2
+      const sin = Math.abs(ux * ouz - uz * oux)
+      if (sin > 0.25) {
+        maxSpan = Math.max(maxSpan, (ohw + sw) / sin)
+        for (const s0 of [-1, 1]) {
+          for (const s1 of [-1, 1]) {
+            const hit = intersect(
+              n.x + lx * s0 * hw,
+              n.z + lz * s0 * hw,
+              ux,
+              uz,
+              n.x + olx * s1 * ohw,
+              n.z + olz * s1 * ohw,
+              oux,
+              ouz
+            )
+            if (hit && hit[2] >= 0 && hit[2] < 24 && hit[3] >= 0 && hit[3] < 24) {
+              maxSpan = Math.max(maxSpan, hit[2] + sw * 0.25)
+            }
+          }
+        }
+      }
+    }
+    return maxSpan || trim[ni]
+  }
+
   for (const e of graph.edges) {
     const a = graph.nodes[e.a],
       b = graph.nodes[e.b]
-    const l = Math.hypot(b.x - a.x, b.z - a.z),
-      nx = ((-(b.z - a.z) / l) * e.width) / 2,
-      nz = (((b.x - a.x) / l) * e.width) / 2
-    const ex = (((b.x - a.x) / l) * e.width) / 2,
-      ez = (((b.z - a.z) / l) * e.width) / 2
-    const q = [
-      [a.x - nx - ex, a.z - nz - ez],
-      [b.x - nx + ex, b.z - nz + ez],
-      [b.x + nx + ex, b.z + nz + ez],
-      [a.x + nx - ex, a.z + nz - ez]
-    ]
-    for (const k of [0, 2, 1, 0, 3, 2]) pos.push(q[k][0], 0.03, q[k][1])
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1
+    const ta = edgeTrim(graph.edges.indexOf(e), e.a),
+      tb = edgeTrim(graph.edges.indexOf(e), e.b)
+    if (ta + tb >= len - 0.5) continue
+    const ux = (b.x - a.x) / len,
+      uz = (b.z - a.z) / len
+    const lx = -uz,
+      lz = ux
+    const hw = e.width / 2
+    const lanes = e.width >= 11 ? 2 : 1
+    const centre = e.width >= 11 ? 3 : 1 // double yellow vs dashed yellow
+    const ax = a.x + ux * ta,
+      az = a.z + uz * ta
+    const bx = b.x - ux * tb,
+      bz = b.z - uz * tb
+    const segLen = len - ta - tb
+
+    // Carriageway (non-overlapping between ta and len - tb).
+    pushQuad(
+      [ax - lx * hw, baseY, az - lz * hw, -hw, 0],
+      [ax + lx * hw, baseY, az + lz * hw, hw, 0],
+      [bx + lx * hw, baseY, bz + lz * hw, hw, segLen],
+      [bx - lx * hw, baseY, bz - lz * hw, -hw, segLen],
+      ROAD_PART.carriageway,
+      hw,
+      lanes,
+      centre
+    )
+    // Raised sidewalks & curbs on both sides.
+    for (const s of [-1, 1]) {
+      const i0 = s * hw,
+        i1 = s * (hw + sw)
+      // Curb face.
+      if (s > 0)
+        pushQuad(
+          [ax + lx * i0, baseY, az + lz * i0, 0, 0],
+          [ax + lx * i0, baseY + kerbH, az + lz * i0, kerbH, 0],
+          [bx + lx * i0, baseY + kerbH, bz + lz * i0, kerbH, segLen],
+          [bx + lx * i0, baseY, bz + lz * i0, 0, segLen],
+          ROAD_PART.curb,
+          hw,
+          lanes,
+          centre
+        )
+      else
+        pushQuad(
+          [ax + lx * i0, baseY + kerbH, az + lz * i0, kerbH, 0],
+          [ax + lx * i0, baseY, az + lz * i0, 0, 0],
+          [bx + lx * i0, baseY, bz + lz * i0, 0, segLen],
+          [bx + lx * i0, baseY + kerbH, bz + lz * i0, kerbH, segLen],
+          ROAD_PART.curb,
+          hw,
+          lanes,
+          centre
+        )
+      // Sidewalk top.
+      const q0: [number, number, number, number, number] = [ax + lx * i0, baseY + kerbH, az + lz * i0, i0, 0]
+      const q1: [number, number, number, number, number] = [ax + lx * i1, baseY + kerbH, az + lz * i1, i1, 0]
+      const q2: [number, number, number, number, number] = [bx + lx * i1, baseY + kerbH, bz + lz * i1, i1, segLen]
+      const q3: [number, number, number, number, number] = [bx + lx * i0, baseY + kerbH, bz + lz * i0, i0, segLen]
+      if (s > 0) pushQuad(q0, q1, q2, q3, ROAD_PART.sidewalk, hw, lanes, centre)
+      else pushQuad(q1, q0, q3, q2, ROAD_PART.sidewalk, hw, lanes, centre)
+    }
   }
-  const g = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+
+  // Watertight non-overlapping junction polygons + orthogonal sidewalk/curb corners at every intersection node.
+  for (let ni = 0; ni < graph.nodes.length; ni++) {
+    const n = graph.nodes[ni]
+    if (n.edges.length < 2) continue
+    let maxHw = 4
+    const arms: { ux: number; uz: number; lx: number; lz: number; hw: number; r: number; ang: number }[] = []
+    for (const ei of n.edges) {
+      const e = graph.edges[ei]
+      const other = graph.nodes[e.a === ni ? e.b : e.a]
+      const l = Math.hypot(other.x - n.x, other.z - n.z) || 1
+      const ux = (other.x - n.x) / l,
+        uz = (other.z - n.z) / l
+      const hw = e.width / 2
+      maxHw = Math.max(maxHw, hw)
+      arms.push({ ux, uz, lx: -uz, lz: ux, hw, r: edgeTrim(ei, ni), ang: Math.atan2(uz, ux) })
+    }
+    arms.sort((p, q) => p.ang - q.ang)
+    const cId = pushVert(n.x, baseY, n.z, 0, 0, ROAD_PART.junction, maxHw, 1, 0)
+    const poly: [number, number][] = []
+    for (let k = 0; k < arms.length; k++) {
+      const a0 = arms[k],
+        a1 = arms[(k + 1) % arms.length]
+      // Right-hand side of arm k (`-l`) meets left-hand side of next CCW arm k+1 (`+l`).
+      const p0x = n.x + a0.ux * a0.r - a0.lx * a0.hw,
+        p0z = n.z + a0.uz * a0.r - a0.lz * a0.hw
+      const p1x = n.x + a0.ux * a0.r + a0.lx * a0.hw,
+        p1z = n.z + a0.uz * a0.r + a0.lz * a0.hw
+      poly.push([p0x, p0z], [p1x, p1z])
+      const nextRightX = n.x + a1.ux * a1.r - a1.lx * a1.hw,
+        nextRightZ = n.z + a1.uz * a1.r - a1.lz * a1.hw
+      const inner = intersect(p1x, p1z, a0.ux, a0.uz, nextRightX, nextRightZ, a1.ux, a1.uz)
+      const outer = intersect(
+        p1x + a0.lx * sw,
+        p1z + a0.lz * sw,
+        a0.ux,
+        a0.uz,
+        nextRightX - a1.lx * sw,
+        nextRightZ - a1.lz * sw,
+        a1.ux,
+        a1.uz
+      )
+      if (inner && inner[2] <= 0.5 && inner[3] <= 0.5 && Math.hypot(inner[0] - n.x, inner[1] - n.z) < 20) {
+        poly.push([inner[0], inner[1]])
+        if (outer && outer[2] <= 0.5 && outer[3] <= 0.5 && Math.hypot(outer[0] - n.x, outer[1] - n.z) < 24) {
+          const s1x = p1x + a0.lx * sw,
+            s1z = p1z + a0.lz * sw
+          const s2x = nextRightX - a1.lx * sw,
+            s2z = nextRightZ - a1.lz * sw
+          pushQuad(
+            [p1x, baseY + kerbH, p1z, p1x, p1z],
+            [inner[0], baseY + kerbH, inner[1], inner[0], inner[1]],
+            [outer[0], baseY + kerbH, outer[1], outer[0], outer[1]],
+            [s1x, baseY + kerbH, s1z, s1x, s1z],
+            ROAD_PART.sidewalk,
+            maxHw,
+            1,
+            0
+          )
+          pushQuad(
+            [inner[0], baseY + kerbH, inner[1], inner[0], inner[1]],
+            [nextRightX, baseY + kerbH, nextRightZ, nextRightX, nextRightZ],
+            [s2x, baseY + kerbH, s2z, s2x, s2z],
+            [outer[0], baseY + kerbH, outer[1], outer[0], outer[1]],
+            ROAD_PART.sidewalk,
+            maxHw,
+            1,
+            0
+          )
+          pushQuad(
+            [p1x, baseY, p1z, 0, 0],
+            [inner[0], baseY, inner[1], 0, sw],
+            [inner[0], baseY + kerbH, inner[1], kerbH, sw],
+            [p1x, baseY + kerbH, p1z, kerbH, 0],
+            ROAD_PART.curb,
+            maxHw,
+            1,
+            0
+          )
+          pushQuad(
+            [inner[0], baseY, inner[1], 0, sw],
+            [nextRightX, baseY, nextRightZ, 0, 0],
+            [nextRightX, baseY + kerbH, nextRightZ, kerbH, 0],
+            [inner[0], baseY + kerbH, inner[1], kerbH, sw],
+            ROAD_PART.curb,
+            maxHw,
+            1,
+            0
+          )
+        }
+      }
+    }
+    const ring = poly.map(([px, pz]) => pushVert(px, baseY, pz, px - n.x, pz - n.z, ROAD_PART.junction, maxHw, 1, 0))
+    for (let k = 0; k < ring.length; k++) {
+      const a = ring[k],
+        b = ring[(k + 1) % ring.length]
+      // Triangle (cId, b, a) winds counter-clockwise looking down from +Y.
+      idx.push(cId, b, a)
+    }
+  }
+
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
+  g.setAttribute('roadPart', new THREE.Float32BufferAttribute(parts, 1))
+  g.setAttribute('roadData', new THREE.Float32BufferAttribute(data, 4))
+  g.setIndex(idx)
   g.computeVertexNormals()
-  const m = new THREE.Mesh(g, new THREE.MeshStandardNodeMaterial({ color: '#3a3b3e', roughness: 0.9 }))
+  const m = new THREE.Mesh(g, roadSurface.material)
   m.receiveShadow = true
   return m
 }
 
-/** Simple building blocks between the streets: one instanced box mesh. */
-function blocks(x0: number, z0: number, s: number, n: number): THREE.InstancedMesh {
-  const mesh = new THREE.InstancedMesh(
-    new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0),
-    new THREE.MeshStandardNodeMaterial({ color: '#c9c2b6', roughness: 0.85 }),
-    (n - 1) * (n - 1) * 4
+/** Windowed, weathered city buildings with procedural facades, night-lit windows and rooftop penthouses. */
+function blocks(
+  x0: number,
+  z0: number,
+  s: number,
+  n: number,
+  nightUniform: THREE.UniformNode<'float', number>,
+  weather: MaterialStateUniforms,
+  look: StateLook
+): THREE.Group {
+  const count = (n - 1) * (n - 1) * 4
+  const box = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
+  const bSize = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4)
+  const bTint = new THREE.InstancedBufferAttribute(new Float32Array(count * 3), 3)
+  box.setAttribute('bldgSize', bSize)
+  box.setAttribute('bldgTint', bTint)
+
+  const szAttr = attribute('bldgSize', 'vec4')
+  const tintAttr = attribute('bldgTint', 'vec3')
+  const isRoof = smoothstep(0.5, 0.85, normalGeometry.y)
+  const wallLen = abs(normalGeometry.z).mul(szAttr.x).add(abs(normalGeometry.x).mul(szAttr.z))
+  const wallX = abs(normalGeometry.z)
+    .mul(positionGeometry.x.add(0.5).mul(szAttr.x))
+    .add(abs(normalGeometry.x).mul(positionGeometry.z.add(0.5).mul(szAttr.z)))
+  const wallY = positionGeometry.y.mul(szAttr.y)
+  const bayW = float(3.2)
+  const floorH = float(3.3)
+  const bayIdx = floor(wallX.div(bayW))
+  const floorIdx = floor(wallY.div(floorH))
+  const fu = abs(fract(wallX.div(bayW)).sub(0.5)).mul(bayW)
+  const fv = fract(wallY.div(floorH)).mul(floorH)
+  const aaX = max(fwidth(wallX), 0.025)
+  const aaY = max(fwidth(wallY), 0.025)
+  const maxFloors = floor(szAttr.y.sub(0.65).div(floorH))
+  const inWall = step(0.85, wallX)
+    .mul(step(wallX, wallLen.sub(0.85)))
+    .mul(step(1, floorIdx))
+    .mul(step(floorIdx.add(0.5), maxFloors))
+  const winX = float(1).sub(smoothstep(float(0.82).sub(aaX), float(0.82).add(aaX), fu))
+  const winY = smoothstep(float(0.85).sub(aaY), float(0.85).add(aaY), fv).mul(
+    float(1).sub(smoothstep(float(2.55).sub(aaY), float(2.55).add(aaY), fv))
   )
+  const winMask = winX.mul(winY).mul(inWall)
+  const frmX = float(1).sub(smoothstep(float(0.96).sub(aaX), float(0.96).add(aaX), fu))
+  const frmY = smoothstep(float(0.75).sub(aaY), float(0.75).add(aaY), fv).mul(
+    float(1).sub(smoothstep(float(2.65).sub(aaY), float(2.65).add(aaY), fv))
+  )
+  const frameMask = frmX.mul(frmY).mul(inWall).sub(winMask).max(0)
+
+  const winSeed = hash(bayIdx.add(1024).mul(131).add(floorIdx.mul(37)).add(szAttr.w.mul(19)))
+  const lit = step(0.45, winSeed).mul(winMask).mul(nightUniform)
+  const brick = mx_noise_float(vec3(wallX.mul(1.8), wallY.mul(4.5), szAttr.w)).mul(0.06)
+  const wallCol = tintAttr.mul(float(1).add(brick))
+  const glassCol = vec3(0.05, 0.09, 0.14)
+  const frameCol = vec3(0.24, 0.25, 0.27)
+  const roofCol = vec3(0.24, 0.25, 0.27).add(mx_noise_float(positionWorld.mul(0.35)).mul(0.04))
+
+  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.85 })
+  let col = mix(wallCol, frameCol, frameMask)
+  col = mix(col, glassCol, winMask)
+  col = mix(col, roofCol, isRoof)
+  mat.colorNode = col
+  mat.roughnessNode = mix(mix(float(0.84), float(0.18), winMask), float(0.92), isRoof)
+  mat.metalnessNode = mix(float(0.04), float(0.15), winMask)
+  mat.emissiveNode = vec3(1.0, 0.82, 0.5).mul(lit).mul(2.4)
+  applyMaterialStatesTo(
+    mat,
+    { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
+    { look }
+  )
+
+  const mesh = new THREE.InstancedMesh(box, mat, count)
+  const roofBox = new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0)
+  const roofMat = new THREE.MeshStandardNodeMaterial({ color: '#585c62', roughness: 0.85 })
+  applyMaterialStatesTo(
+    roofMat,
+    { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
+    { look }
+  )
+  const penthouses = new THREE.InstancedMesh(roofBox, roofMat, count)
+
+  const palettes = [
+    new THREE.Color('#9c5b48'),
+    new THREE.Color('#c8bfb0'),
+    new THREE.Color('#777c84'),
+    new THREE.Color('#cfc3ac'),
+    new THREE.Color('#5c6e7f'),
+    new THREE.Color('#a6785e')
+  ]
   const m = new THREE.Matrix4()
   let k = 0
   for (let j = 0; j < n - 1; j++)
     for (let i = 0; i < n - 1; i++)
       for (let q = 0; q < 4; q++) {
-        const h = 5 + ((i * 7 + j * 13 + q * 5) % 9) * (i === 3 || j === 3 ? 2.2 : 1)
-        const cx = x0 + (i + 0.5) * s + ((q % 2) - 0.5) * s * 0.42,
-          cz = z0 + (j + 0.5) * s + (Math.floor(q / 2) - 0.5) * s * 0.42
-        mesh.setMatrixAt(k++, m.makeScale(s * 0.3, h, s * 0.3).setPosition(cx, 0, cz))
+        const seed = i * 17 + j * 31 + q * 7
+        const h = 6.8 + ((i * 7 + j * 13 + q * 5) % 9) * (i === 3 || j === 3 ? 2.4 : 1.15)
+        const w = s * (0.24 + (seed % 5) * 0.012),
+          d = s * (0.24 + ((seed + 2) % 5) * 0.012)
+        const cx = x0 + (i + 0.5) * s + ((q % 2) - 0.5) * s * 0.4,
+          cz = z0 + (j + 0.5) * s + (Math.floor(q / 2) - 0.5) * s * 0.4
+        mesh.setMatrixAt(k, m.makeScale(w, h, d).setPosition(cx, 0, cz))
+        bSize.setXYZW(k, w, h, d, seed)
+        const pc = palettes[seed % palettes.length]
+        bTint.setXYZ(k, pc.r, pc.g, pc.b)
+        const ph = 1.4 + (seed % 3) * 0.8
+        penthouses.setMatrixAt(k, m.makeScale(w * 0.36, ph, d * 0.36).setPosition(cx, h - 0.15, cz))
+        k++
       }
   mesh.castShadow = mesh.receiveShadow = true
-  return mesh
+  penthouses.castShadow = penthouses.receiveShadow = true
+  const group = new THREE.Group()
+  group.add(mesh, penthouses)
+  return group
 }
 
 /** A ballast bed with two rails along a closed loop. */
@@ -707,7 +1613,7 @@ function railMesh(points: [number, number, number][]): THREE.Group {
       [-0.8, -0.65],
       [0.65, 0.8]
     ],
-    0.4,
+    0.14,
     '#9a9fa6'
   )
   return group
