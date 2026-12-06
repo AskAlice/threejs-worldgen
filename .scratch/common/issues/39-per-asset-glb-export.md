@@ -28,3 +28,5 @@
   export must share or dedupe texture sets and downscale or convert them (KTX2/WebP) to stay in budget. The Blender
   5.3 exporter also warns "More than one shader node tex image used for a texture" on the `toon_kit.mat()` ORM split
   (harmless so far).
+- 2026-12-06: Ticket 33's city GLBs are 13–25 MB each, and the Apartments are 610k triangles. Ticket 49 trims the
+  Apartments; the export here still needs a per-asset triangle and texture budget check.
