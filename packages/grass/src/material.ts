@@ -9,7 +9,6 @@ import {
   type Node
 } from 'three/webgpu'
 import {
-  Discard,
   Fn,
   Loop,
   abs,
@@ -22,15 +21,14 @@ import {
   dot,
   faceDirection,
   float,
-  floor,
   fract,
+  fwidth,
   hash,
   int,
   length,
   max,
   min,
   mix,
-  sign,
   modelWorldMatrix,
   mx_noise_float,
   normalize,
@@ -77,6 +75,8 @@ export function createGrassUniforms() {
     patchiness: uniform(0),
     /** Back-lit glow strength. */
     translucency: uniform(0),
+    /** Base surface roughness (0..1; modulated across veins and dry blades). */
+    roughness: uniform(0.5),
     /** Blade height in metres. */
     bladeHeight: uniform(0),
     /** Blade base width in metres. */
@@ -206,8 +206,19 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
       .clamp(0, 1)
   const density = mix(mix(mix(k.x, k.y, seg(d.x, d.y)), k.z, seg(d.y, d.z)), k.w, seg(d.z, d.w))
   const thin = float(1).sub(smoothstep(density.mul(0.75), density, aParams.z))
-  const widthCompensation = density.max(0.02).sqrt().reciprocal() // fewer blades → wider blades, same coverage
+  // Cap lateral thickening so mid-far LOD blades/billboards never bloat into dark dots.
+  const widthCompensation = min(density.max(0.05).sqrt().reciprocal(), float(billboard ? 2.4 : 2.8))
   const lodIndex = step(d.y, dist).add(step(d.z, dist)).add(step(d.w, dist))
+
+  // Smoothly taper LOD 2-3 blade contrast, height, and width into the meadow terrain so 25-120 m stays seamless.
+  const farStart = d.x.max(8)
+  const farEnd = max(d.z, farStart.add(10))
+  const vertexFarness = smoothstep(farStart, farEnd, dist)
+  const midStart = d.y
+  const midEnd = max(d.w, midStart.add(10))
+  const vertexFarLod = smoothstep(midStart, midEnd, dist)
+  const heightTaper = mix(float(1), float(0.38), vertexFarLod)
+  const widthTaper = mix(float(1), float(0.68), smoothstep(max(d.z, midStart.add(5)), midEnd, dist))
 
   // Grass map: R = coverage, G = height. Blades thin out *and* shorten towards map edges,
   // so painted borders look like grass growing out rather than a hard cut.
@@ -215,13 +226,13 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const covered = float(1).sub(smoothstep(map.coverage.sub(0.08), map.coverage, fract(seed.mul(13.37))))
   const edgeTaper = mix(float(0.3), float(1), smoothstep(0, 0.75, map.coverage))
 
-  const distanceFade = float(1).sub(smoothstep(u.maxDistance.mul(0.85), u.maxDistance, dist))
+  const distanceFade = float(1).sub(smoothstep(u.maxDistance.mul(0.8), u.maxDistance, dist))
   const fade = thin.mul(covered).mul(distanceFade)
 
-  const height = u.bladeHeight.mul(aParams.x).mul(map.height).mul(edgeTaper).mul(fade)
+  const height = u.bladeHeight.mul(aParams.x).mul(map.height).mul(edgeTaper).mul(heightTaper).mul(fade)
   const width = billboard
-    ? u.bladeHeight.mul(1.4).mul(aParams.y).mul(widthCompensation).mul(fade)
-    : u.bladeWidth.mul(aParams.y).mul(widthCompensation).mul(fade)
+    ? u.bladeHeight.mul(1.35).mul(aParams.y).mul(widthCompensation).mul(widthTaper).mul(fade)
+    : u.bladeWidth.mul(aParams.y).mul(widthCompensation).mul(widthTaper).mul(fade)
 
   const yaw = billboard ? atan(toView.x, toView.y) : aOffset.w
   const facing = vec2(sin(yaw), cos(yaw))
@@ -271,7 +282,9 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   // would make TSL re-evaluate the noise and interactor loop for each of them.
   const vWind = varyingProperty('vec4', 'vGrassWind') // bend direction xz, bend amount, gust
   const vFrame = varyingProperty('vec4', 'vGrassFrame') // facing xz, side xz (twisted)
-  const vExtra = varyingProperty('vec2', 'vGrassExtra') // LOD index, farness
+  const vExtra = varyingProperty('vec4', 'vGrassExtra') // LOD index, farness, farLod, dryBlade
+
+  const dryBlade = smoothstep(0.86, 0.9, fract(seed.mul(53.17))) // ~12% dry yellow-tan straw blades
 
   const position = Fn(() => {
     const bend = bendVec.toVar()
@@ -280,13 +293,13 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
     vWind.assign(vec4(bendDir, amount, gust))
     vFrame.assign(vec4(facingT, sideT))
     // 0 near, 1 far: per-blade detail fades so the distant field reads as a soft carpet, not noise.
-    vExtra.assign(vec2(lodIndex, smoothstep(12, 70, dist)))
+    vExtra.assign(vec4(lodIndex, vertexFarness, vertexFarLod, dryBlade))
 
     // Bend the tip along `bendDir` while (approximately) preserving blade length.
     const offset = bendDir.mul(amount)
-    // Folded blade: the midrib (uv.x = 0.5) sits behind the edges, giving a V cross-section.
+    // Folded blade: the midrib (uv.x = 0.5) sits slightly behind the edges for a shallow curved trough.
     const midrib = float(1).sub(abs(uv().x.mul(2).sub(1)))
-    const fold = billboard ? vec2(0) : facingT.mul(midrib.mul(width).mul(-0.22))
+    const fold = billboard ? vec2(0) : facingT.mul(midrib.mul(width).mul(-0.18))
     const xz = sideT
       .mul(positionGeometry.x.mul(width))
       .add(fold)
@@ -295,87 +308,211 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
     return aOffset.xyz.add(vec3(xz.x, y, xz.y))
   })
 
+  // Static per-blade extras for the fragment stage: large-scale light/dark and dry patches.
+  const patches = varying(vec2(aPatch.x, aPatch.y))
+  const farness = vExtra.y
+  const farLod = vExtra.z
+  const dryMask = vExtra.w.mul(float(1).sub(farness))
+
   // Gusts tilt normals downwind, so moving light/dark bands show the wind crossing the field.
-  const windTilt = vec3(u.windDirection.x, 0, u.windDirection.y).mul(vWind.w.mul(u.windStrength).mul(0.9))
-  const billboardNormal = Fn(() => normalize(vec3(0, 1, 0).add(windTilt)))
+  const windTilt = vec3(u.windDirection.x, 0, u.windDirection.y).mul(vWind.w.mul(u.windStrength).mul(0.85))
+  const billboardNormal = Fn(() => {
+    const side3 = vec3(vFrame.z, 0, vFrame.w)
+    const uSigned = uv().x.mul(2).sub(1)
+    const tuftCurve = mix(vec3(0, 1, 0).sub(side3.mul(uSigned.mul(0.28))), vec3(0, 1, 0), farness)
+    return normalize(tuftCurve.add(windTilt))
+  })
   const bladeNormal = Fn(() => {
     // The front face tilts up as the blade bends towards it.
     const facing3 = normalize(vec3(vFrame.x, dot(vFrame.xy, vWind.xy).mul(vWind.z).mul(t).mul(1.5), vFrame.y))
     const side3 = vec3(vFrame.z, 0, vFrame.w)
-    // Which half of the fold this pixel is on. Each triangle lies on one side of the midrib,
-    // so the interpolated uv.x gives a crisp crease: one half lit, the other in shade.
-    const half = sign(uv().x.sub(0.5))
-    const folded = normalize(facing3.sub(side3.mul(half.mul(0.6)))).mul(faceDirection)
-    // Keep some of the up vector so the field still reads as one surface from a distance.
-    return normalize(mix(folded, vec3(0, 1, 0).add(windTilt), 0.4))
+    // Soft curved cross-section across the blade width (smoothstep fold; no hard sign() crease).
+    const uSigned = uv().x.mul(2).sub(1)
+    const curve = mix(uSigned, smoothstep(-0.35, 0.35, uSigned).mul(2).sub(1), 0.38)
+    const folded = normalize(facing3.sub(side3.mul(curve.mul(0.42)))).mul(faceDirection)
+    // Ramp smoothly towards the upward meadow surface normal so distant blades never pepper.
+    const upBias = mix(float(0.42), float(0.95), max(farness.mul(0.75), farLod))
+    return normalize(mix(folded, vec3(0, 1, 0).add(windTilt), upBias))
   })
 
-  // Static per-blade extras for the fragment stage: large-scale light/dark and dry patches.
-  const patches = varying(vec2(aPatch.x, aPatch.y))
-  const farness = vExtra.y
+  const bladeVeins = (x: Node<'float'>) => {
+    const veinFade = billboard
+      ? float(0)
+      : float(1)
+          .sub(smoothstep(0.06, 0.24, fwidth(x)))
+          .mul(float(1).sub(farness))
+    const midribGlow = float(1).sub(smoothstep(0, 0.14, abs(x.sub(0.5))))
+    const veins = cos(x.sub(0.5).mul(Math.PI * 14))
+      .mul(0.5)
+      .add(0.5)
+    return { veinFade, midribGlow, veins }
+  }
+
+  const STRAND_COUNT = 9
 
   const albedo = Fn(() => {
-    let tipT: any = t
+    const x = uv().x
+    const tipT = t.toVar()
+    const coverage = float(1).toVar()
+    const strandShade = float(1).toVar()
+    const strandDry = dryMask.toVar()
+    const strandAcross = x.mul(2).sub(1).toVar()
+
     if (billboard) {
-      // Cut the quad into a clump of tapered, leaning strands.
-      const strands = 17
-      const sx = uv().x.mul(strands)
-      const id = floor(sx)
-      const strandHeight = hash(id.add(seed.mul(1000)))
-        .pow(0.6)
-        .mul(0.7)
-        .add(0.3)
-      const lean = hash(id.mul(3.1).add(seed.mul(500)))
-        .sub(0.5)
-        .mul(2.4)
-      const fx = fract(sx).sub(0.5).sub(lean.mul(t))
-      const halfWidth = float(0.42).mul(float(1).sub(t.div(strandHeight)).pow(0.8))
-      Discard(t.greaterThan(strandHeight).or(abs(fx).greaterThan(halfWidth)))
-      tipT = t.div(strandHeight)
+      // Staggered curved multi-blade tuft silhouette with smooth fwidth / alpha-to-coverage edges.
+      // Derivative footprint is hoisted outside the loop so fwidth runs once in uniform control flow.
+      const px = max(fwidth(x).add(fwidth(t).mul(0.55)), 1e-4).toVar()
+      const bestCov = float(0).toVar()
+      const bestTip = t.toVar()
+      const bestShade = float(1).toVar()
+      const bestDry = float(0).toVar()
+      const bestAcross = float(0).toVar()
+      const baseHalfW = clamp(u.bladeWidth.div(max(u.bladeHeight, 0.05)).mul(0.34), 0.028, 0.058).toVar()
+
+      Loop({ start: int(0), end: int(STRAND_COUNT), type: 'int', condition: '<' }, ({ i }) => {
+        const fi = float(i)
+        const slot = fract(fi.mul(5 / STRAND_COUNT)).add(0.5 / STRAND_COUNT)
+        const isFront = step(4.5, fi)
+        const rPos = hash(fi.mul(131).add(17).add(seed.mul(4093)))
+        const rLean = hash(fi.mul(263).add(53).add(seed.mul(3571)))
+        const rHeight = hash(fi.mul(389).add(97).add(seed.mul(2999)))
+        const rDry = hash(fi.mul(503).add(149).add(seed.mul(2311)))
+
+        const baseX = mix(float(0.24), float(0.76), slot).add(rPos.sub(0.5).mul(0.08))
+        const fan = slot.sub(0.5).mul(0.44).add(rLean.sub(0.5).mul(0.22))
+        const curveX = baseX.add(fan.mul(t.mul(0.42).add(t.mul(t).mul(0.58))))
+        const centerArch = float(1).sub(abs(slot.sub(0.5)).mul(0.55))
+        const bladeH = clamp(centerArch.mul(0.62).add(rHeight.mul(0.36)), 0.34, 0.98)
+        const bt = clamp(t.div(bladeH), 0, 1)
+        const taper = pow(max(float(1).sub(bt), 0.002), 0.72).mul(float(1).sub(smoothstep(0.92, 1, bt)))
+        const halfW = baseHalfW.mul(taper).mul(float(0.72).add(min(float(1), bt.div(0.22)).mul(0.28)))
+
+        const dx = halfW.sub(abs(x.sub(curveX)))
+        const dy = bladeH.sub(t).mul(0.4)
+        const sd = min(dx, dy)
+        const cov = smoothstep(px.negate(), px, sd)
+        const layerW = smoothstep(0.2, 0.8, cov)
+
+        bestCov.assign(max(bestCov, cov))
+        bestTip.assign(mix(bestTip, bt, layerW))
+        bestShade.assign(mix(bestShade, mix(mix(float(0.78), float(1), isFront), float(1), farness), layerW))
+        bestDry.assign(mix(bestDry, smoothstep(0.86, 0.9, rDry), layerW))
+        bestAcross.assign(mix(bestAcross, clamp(x.sub(curveX).div(max(halfW, 1e-4)), -1, 1), layerW))
+      })
+
+      coverage.assign(bestCov)
+      tipT.assign(bestTip)
+      strandShade.assign(bestShade)
+      strandDry.assign(bestDry.mul(float(1).sub(farness)))
+      strandAcross.assign(bestAcross)
     }
+
     const variation = float(1).add(
       fract(seed.mul(91.7)).sub(0.5).mul(2).mul(u.colorVariation).mul(float(1).sub(farness))
     )
-    let c: any = mix(u.baseColor, u.tipColor, pow(tipT, 1.2)).mul(variation)
+    const bladeGrad = mix(u.baseColor, u.tipColor, pow(tipT, 1.2)).mul(variation)
+    const meadowAvg = mix(u.baseColor, u.tipColor, 0.55)
+    let c: any = mix(bladeGrad, meadowAvg, max(farness.mul(0.55), farLod.mul(0.88)))
+
+    // Longitudinal veins & subtle midrib highlight on close-up blades.
+    const { veinFade, midribGlow, veins } = bladeVeins(x)
+    const localMidrib = billboard ? float(1).sub(smoothstep(0, 0.38, abs(strandAcross))) : midribGlow
+    c = c.mul(mix(float(1), mix(float(0.91), float(1.08), veins), veinFade.mul(0.85)))
+    c = mix(
+      c,
+      c.mul(vec3(1.12, 1.15, 0.88)),
+      localMidrib.mul(0.28).mul(billboard ? float(1).sub(farness).mul(0.5) : veinFade)
+    )
+
+    // Mix ~12% dry yellow-tan straw blades from seed (faded out cleanly with distance).
+    const strawBase = mix(u.baseColor.rgb.mul(vec3(1.35, 1.05, 0.45)), vec3(0.2, 0.14, 0.045), 0.72)
+    const strawTip = mix(u.tipColor.rgb.mul(vec3(1.25, 1.05, 0.45)), vec3(0.48, 0.36, 0.12), 0.72)
+    const straw = mix(strawBase, strawTip, pow(tipT, 0.85)).mul(variation)
+    c = mix(c, straw, strandDry)
+
     // Field-scale variation: brighter/darker patches and sun-dried yellowish areas.
     c = c.mul(float(1).add(patches.x.mul(u.patchiness).mul(0.7)))
     c = mix(c, c.mul(vec3(1.3, 1.12, 0.55)), smoothstep(0.05, 0.55, patches.y).mul(u.patchiness))
-    // Bent blades catch more sky light.
-    c = c.mul(float(1).add(vWind.w.mul(u.windStrength).mul(0.5).mul(tipT)))
-    // Dense grass occludes its own base.
-    c = c.mul(mix(mix(float(0.32), float(0.7), farness), float(1), smoothstep(0, 0.75, tipT)))
+    // Bent blades catch more sky light near the camera, fading gently in distant LODs.
+    c = c.mul(
+      float(1).add(
+        vWind.w
+          .mul(u.windStrength)
+          .mul(0.4)
+          .mul(tipT)
+          .mul(mix(float(1), float(0.4), farLod))
+      )
+    )
+    // Dense grass occludes its own base near the camera, ramping smoothly to 1.0 far away.
+    const rootAO = mix(float(0.34), float(1), farness)
+    c = c.mul(mix(rootAO, float(1), smoothstep(0, 0.75, tipT))).mul(strandShade)
+
     const i = vExtra.x
     const lodColor = mix(
       mix(mix(color(LOD_COLORS[0]), color(LOD_COLORS[1]), step(0.5, i)), color(LOD_COLORS[2]), step(1.5, i)),
       color(LOD_COLORS[3]),
       step(2.5, i)
     )
-    return vec4(mix(c, lodColor.mul(mix(float(0.4), float(1), tipT)), u.debugLods), 1)
+    return vec4(mix(c, lodColor.mul(mix(float(0.4), float(1), tipT)), u.debugLods), coverage)
   })
 
-  // Thin blades transmit sunlight: glow when looking towards the sun.
+  // Longitudinal vein roughness (~0.35-0.65): smoother waxy ribs/midrib, rougher grooves and dry straw.
+  const roughnessNode = Fn(() => {
+    const { veinFade, midribGlow, veins } = bladeVeins(uv().x)
+    const waxy = veins.mul(0.7).add(midribGlow.mul(0.3))
+    const veinRough = mix(u.roughness.add(0.11), u.roughness.sub(0.11), waxy)
+    const baseRough = mix(u.roughness.add(0.06), veinRough, veinFade)
+    const withDry = mix(baseRough, float(0.64), dryMask.mul(0.85))
+    const withSheath = withDry.add(
+      float(1)
+        .sub(smoothstep(0, 0.35, t))
+        .mul(0.04)
+    )
+    return clamp(withSheath, 0.35, 0.65)
+  })
+
+  // Thin blades transmit warm chlorophyll sunlight + wrap diffuse when backlit or grazing.
   const translucency = Fn(() => {
     const viewDir = normalize(cameraPosition.sub(positionWorld))
-    const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 4)
-    const albedo = mix(u.baseColor, u.tipColor, t)
-    return albedo
+    const worldN = billboard ? billboardNormal() : bladeNormal()
+    const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 2.5)
+    const nDotL = dot(worldN, u.sunDirection)
+    const wrap = clamp(nDotL.add(0.45).div(1.45), 0, 1)
+    const wrapExcess = max(wrap.sub(max(nDotL, 0)), 0)
+    const bladeAlbedo = mix(u.baseColor, u.tipColor, t)
+    const chlorophyll = mix(vec3(1.4, 1.35, 0.45), vec3(1.15, 0.95, 0.45), dryMask)
+    const scatter = back.mul(0.38).add(wrapExcess.mul(0.24))
+    return bladeAlbedo
+      .mul(chlorophyll)
       .mul(u.sunColor)
-      .mul(back.mul(u.translucency).mul(t.mul(t)).mul(0.45))
+      .mul(scatter)
+      .mul(u.translucency)
+      .mul(pow(t, 1.35))
+      .mul(mix(float(1), float(0.25), farLod))
       .mul(float(1).sub(u.debugLods))
   })
 
-  // Physical only for its specular-intensity knob: grass is glossy, but full dielectric Fresnel at grazing
-  // angles turns a whole field white when looking towards the sun.
+  const specularIntensity = Fn(() => {
+    const close = billboard ? float(0.08) : float(0.13)
+    const far = billboard ? float(0.025) : float(0.035)
+    return mix(close, far, farness).mul(mix(float(1), float(0.35), dryMask))
+  })
+
+  // Physical only for its specular-intensity knob: grass has waxy specular, toned down at grazing
+  // angles and distance so wide blades and hills never blow out white.
   const material = new MeshPhysicalNodeMaterial({
     side: DoubleSide,
     roughness: 0.5,
     metalness: 0,
-    specularIntensity: billboard ? 0.18 : 0.24
+    alphaToCoverage: billboard,
+    alphaTest: billboard ? 0.08 : 0
   })
   material.positionNode = position()
   material.normalNode = transformNormalToView(billboard ? billboardNormal() : bladeNormal())
   material.colorNode = albedo()
+  material.roughnessNode = roughnessNode()
   material.emissiveNode = translucency()
-  material.specularColorNode = mix(u.tipColor, vec3(1), 0.35) // sheen picks up the blade colour
+  material.specularIntensityNode = specularIntensity()
+  material.specularColorNode = mix(u.tipColor, vec3(0.88, 0.92, 0.72), 0.16)
   return material
 }

@@ -92,10 +92,10 @@ const DEFAULTS: Omit<GrassSettings, keyof GrassStyle | 'wind'> = {
   tileSize: 25,
   maxDistance: 200,
   lods: [
-    { distance: 8, density: 1, segments: 5 },
-    { distance: 25, density: 0.25, segments: 3 },
-    { distance: 60, density: 0.06, segments: 2 },
-    { distance: 120, density: 0.03, segments: 1 }
+    { distance: 10, density: 1, segments: 5 },
+    { distance: 28, density: 0.28, segments: 3 },
+    { distance: 65, density: 0.08, segments: 2 },
+    { distance: 130, density: 0.02, segments: 1 }
   ],
   maxSlope: 1.2,
   grassMap: null,
@@ -140,6 +140,7 @@ export function writeSettings(u: GrassUniforms, s: GrassSettings): void {
   u.interactionStrength.value = s.interactionStrength
   u.patchiness.value = s.patchiness
   u.translucency.value = s.translucency
+  u.roughness.value = s.roughness ?? 0.5
   u.debugLods.value = s.debugLods ? 1 : 0
   if (s.grassMap) {
     u.map.value = s.grassMap.texture

@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { PerspectiveCamera } from 'three/webgpu'
-import { Grass, type GrassLOD } from '../src/index.ts'
+import { GLSLNodeBuilder, Mesh, PerspectiveCamera, Scene, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu'
+import { Grass, presets, type GrassLOD, type PresetName } from '../src/index.ts'
+import { resolveSettings } from '../src/grass-settings.ts'
+import { createGrassMaterial, createGrassUniforms } from '../src/material.ts'
 
 type Vec4 = [number, number, number, number]
 
@@ -66,4 +68,159 @@ test('lod density: material.ts still implements the pinned four-level curve', ()
     'const density = mix(mix(mix(k.x, k.y, seg(d.x, d.y)), k.z, seg(d.y, d.z)), k.w, seg(d.z, d.w))'
   ])
     assert.ok(src.includes(squash(line)), `material.ts lost: ${line}`)
+})
+
+test('lod density: tuned default LODs taper smoothly across mid-far distances', () => {
+  const grass = field()
+  const lods = grass.settings.lods
+  for (let i = 1; i < lods.length; i++) {
+    assert.ok(lods[i].distance > lods[i - 1].distance, `LOD ${i} distance increases`)
+    assert.ok(lods[i].density < lods[i - 1].density, `LOD ${i} density decreases`)
+    assert.ok(lods[i].segments <= lods[i - 1].segments, `LOD ${i} segments taper`)
+  }
+  assert.ok(lods[0].distance >= 10 && lods[1].distance >= 25 && lods[2].distance >= 60 && lods[3].distance >= 120)
+  assert.ok(grass.densityAt(grass.settings.maxDistance) <= 0.03, 'far field density stays sparse')
+  grass.dispose()
+})
+
+interface BuiltShader {
+  scene: Scene
+  camera: PerspectiveCamera
+  vertexShader: string
+  fragmentShader: string
+  build(): void
+}
+
+function buildShader(mesh: Mesh, camera: PerspectiveCamera, forceWebGL: boolean): BuiltShader {
+  const canvas = {
+    width: 640,
+    height: 480,
+    style: {},
+    addEventListener: () => {},
+    removeEventListener: () => {}
+  } as unknown as HTMLCanvasElement
+  const renderer = new WebGPURenderer({ canvas, forceWebGL })
+  renderer.hasFeature = () => true
+  renderer.hasCompatibility = () => true
+  renderer.getMaxAnisotropy = () => 16
+  const builder = (forceWebGL
+    ? new GLSLNodeBuilder(mesh, renderer)
+    : new WGSLNodeBuilder(mesh, renderer)) as unknown as BuiltShader
+  builder.scene = new Scene()
+  builder.camera = camera
+  builder.build()
+  return builder
+}
+
+test('grass material: blades and billboards compile clean WGSL and GLSL with upgraded shading nodes', () => {
+  const u = createGrassUniforms()
+  const blades = createGrassMaterial(u, 'blades')
+  const billboards = createGrassMaterial(u, 'billboards')
+
+  for (const [name, m] of [
+    ['blades', blades],
+    ['billboards', billboards]
+  ] as const) {
+    for (const key of [
+      'positionNode',
+      'normalNode',
+      'colorNode',
+      'roughnessNode',
+      'emissiveNode',
+      'specularIntensityNode',
+      'specularColorNode'
+    ] as const) {
+      assert.ok(m[key], `${name} configures ${key}`)
+    }
+  }
+  assert.equal(blades.alphaToCoverage, false)
+  assert.equal(blades.alphaTest, 0)
+  assert.equal(billboards.alphaToCoverage, true)
+  assert.ok(billboards.alphaTest > 0)
+  blades.dispose()
+  billboards.dispose()
+
+  const src = readFileSync(new URL('../src/material.ts', import.meta.url), 'utf8')
+  const codeOnly = src.replace(/\/\/.*$/gm, '')
+  assert.ok(!/\bsign\s*\(/.test(codeOnly), 'bladeNormal must not use hard sign() crease')
+  assert.ok(src.includes('vec3(1.4, 1.35, 0.45)'), 'warm chlorophyll translucency tint present')
+  assert.ok(src.includes('pow(') && src.includes('2.5'), 'softer pow(..., 2.5) translucency falloff present')
+  assert.ok(src.includes('mix(float(0.34), float(1), farness)'), 'far root AO ramps smoothly to 1.0')
+  assert.ok(src.includes('2.8') && src.includes('2.4'), 'widthCompensation is capped <= 3.0')
+
+  for (const type of ['blades', 'billboards'] as const) {
+    const camera = new PerspectiveCamera()
+    const grass = new Grass({ camera, type, maxDistance: 25 })
+    grass.update(Infinity)
+    const mesh = grass.object.children.find((o) => o.visible) as Mesh | undefined
+    assert.ok(mesh, `${type} builds visible tile mesh`)
+    for (const forceWebGL of [false, true]) {
+      const built = buildShader(mesh, camera, forceWebGL)
+      const label = `${type} ${forceWebGL ? 'GLSL' : 'WGSL'}`
+      assert.ok(built.vertexShader.length > 0 && built.fragmentShader.length > 0, `${label} compiled`)
+      assert.ok(!/\bsign\b/.test(built.fragmentShader), `${label} has no sign() crease`)
+      assert.ok(/2\.5/.test(built.fragmentShader), `${label} uses pow(..., 2.5)`)
+      assert.ok(/fwidth|dFdx/.test(built.fragmentShader), `${label} uses screen-space derivative antialiasing`)
+      if (type === 'billboards') {
+        const loopStart = built.fragmentShader.indexOf('for (')
+        assert.ok(loopStart >= 0, `${label} compiles multi-strand Loop`)
+        const loopEnd = built.fragmentShader.indexOf('}', loopStart)
+        const loopBody = built.fragmentShader.slice(loopStart, loopEnd)
+        assert.ok(!/fwidth|dFdx/.test(loopBody), `${label} keeps derivative calls outside Loop`)
+      }
+    }
+    grass.dispose()
+  }
+})
+
+const hexToRgb = (hex: string): [number, number, number] => {
+  assert.match(hex, /^#[0-9a-f]{6}$/i, `valid hex color: ${hex}`)
+  return [
+    Number.parseInt(hex.slice(1, 3), 16),
+    Number.parseInt(hex.slice(3, 5), 16),
+    Number.parseInt(hex.slice(5, 7), 16)
+  ]
+}
+
+test('presets: real-species palettes avoid cyan/teal hues and grazing washout, and sync roughness', () => {
+  const realSpecies: PresetName[] = [
+    'kentuckyBluegrass',
+    'perennialRyegrass',
+    'tallFescue',
+    'bermudaGrass',
+    'zoysiaGrass',
+    'stAugustineGrass',
+    'buffaloGrass',
+    'fineFescue'
+  ]
+
+  for (const name of realSpecies) {
+    const p = presets[name]
+    for (const hex of [p.baseColor, p.tipColor]) {
+      const [r, g, b] = hexToRgb(hex)
+      assert.ok(g > r && r >= b, `${name} (${hex}) keeps warm chlorophyll green with zero cyan/teal shift`)
+    }
+    assert.ok(
+      p.roughness !== undefined && p.roughness >= 0.35 && p.roughness <= 0.65,
+      `${name} roughness (${p.roughness}) calibrated in [0.35, 0.65]`
+    )
+  }
+
+  assert.ok(presets.stAugustineGrass.bladeWidth <= 0.075, 'stAugustineGrass width calibrated against ribbon glare')
+  assert.ok((presets.stAugustineGrass.roughness ?? 0) >= 0.55, 'stAugustineGrass roughness suppresses grazing blowout')
+
+  const grass = field()
+  grass.update(Infinity)
+  const initialMaterial = (grass.object.children[0] as Mesh | undefined)?.material
+  for (const name of Object.keys(presets) as PresetName[]) {
+    const resolved = resolveSettings({ preset: name })
+    assert.ok(resolved.roughness !== undefined && resolved.roughness >= 0.35 && resolved.roughness <= 0.65)
+    grass.reset({ preset: name })
+    assert.equal(grass.uniforms.roughness.value, resolved.roughness, `${name} updates roughness uniform`)
+  }
+  if (initialMaterial) {
+    const currentMaterial = (grass.object.children[0] as Mesh | undefined)?.material
+    assert.equal(currentMaterial, initialMaterial, 'switching presets keeps the material instance')
+  }
+  grass.dispose()
 })
