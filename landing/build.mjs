@@ -10,6 +10,9 @@
 // exists their demo links appear, and once landing/media/<short>/hero.jpg exists it replaces the illustration. Re-run
 // this script.
 //
+// The dev server (example/vite.config.ts) imports this module and renders the same pages per request with page();
+// only `node landing/build.mjs` writes files.
+//
 // SEO: every page gets a search title and description, canonical, Open Graph/Twitter card (landing/media/og/, rendered
 // by landing/og.mjs) and JSON-LD. The built demo pages (<out>/demo/**, matching the example/ tree) get the same tags
 // injected, and the script writes sitemap.xml, robots.txt, site.webmanifest and the icons. Check the result with
@@ -47,10 +50,12 @@ const RELATED = {
 
 // Package order: ORDER in landing/seo.mjs. threejs-heightfield gets a lander but no homepage card: the homepage links
 // it from the foundations note.
+// The package files are imported with this module's own query, so the dev server's re-import (?v=<mtime>) reloads them.
+const bust = new URL(import.meta.url).search
 const pkgs = await Promise.all(
   readdirSync(join(root, 'landing/packages'))
     .filter((f) => f.endsWith('.mjs'))
-    .map(async (f) => (await import(pathToFileURL(join(root, 'landing/packages', f)))).default)
+    .map(async (f) => (await import(pathToFileURL(join(root, 'landing/packages', f)).href + bust)).default)
 )
 pkgs.sort((a, b) => ORDER.indexOf(a.short) - ORDER.indexOf(b.short))
 const cards = pkgs.filter((p) => p.short !== 'heightfield')
@@ -91,6 +96,17 @@ const hasDemo = (href) => existsSync(join(root, 'example', href.split(/[?#]/)[0]
 const demosOf = (p) => (p.demos ?? []).filter((d) => hasDemo(d.href))
 const docsOf = (p) => `docs/modules/${p.name}.html`
 const reactDocsOf = (p) => `docs/modules/${p.name}_react.html`
+const hasReact = (p) => existsSync(join(root, `packages/${p.short}/src/react.tsx`))
+// "Demo three.js · R3F" and "Docs three.js · R3F": the first demo of each variant (example/<pkg>/<vanilla|react>/)
+// and the two API modules. A variant that doesn't exist yet is shown greyed out, not linked.
+function variants(p, P = '') {
+  const demo = (v) => demosOf(p).find((d) => d.href.split(/[?#]/)[0].split('/')[1] === v)
+  const [three, react] = [demo('vanilla'), demo('react')]
+  const link = (href, label, missing) =>
+    href ? `<a href="${href}">${label}</a>` : `<span class="off" title="${missing}">${label}</span>`
+  return `<span class="variant"><b>Demo</b>${link(three && `${P}demo/${three.href}`, 'three.js', 'No three.js demo yet')}${link(react && `${P}demo/${react.href}`, 'R3F', 'No React Three Fiber demo yet')}</span>
+              <span class="variant"><b>Docs</b>${link(P + docsOf(p), 'three.js')}${link(hasReact(p) && P + reactDocsOf(p), 'R3F', 'No React Three Fiber entry point')}</span>`
+}
 
 // Tiny highlighter for the code cards: comments, strings, numbers, keywords, Types, calls and JSX tags.
 const TOKENS =
@@ -231,7 +247,7 @@ function lander(p) {
   const heroImg = p.hero?.img && hasMedia(p.hero.img) ? p.hero.img : null
   const shortName = p.name.replace(/^threejs/, '')
   const docs = P + docsOf(p)
-  const reactDocs = existsSync(join(root, `packages/${p.short}/src/react.tsx`)) ? P + reactDocsOf(p) : null
+  const reactDocs = hasReact(p) ? P + reactDocsOf(p) : null
   const barText =
     p.hero?.embed && main
       ? '<span class="live">live · rendered in your browser</span>'
@@ -462,7 +478,6 @@ const FLOW = [
 function home() {
   const by = Object.fromEntries(pkgs.map((p) => [p.short, p]))
   const card = (p) => {
-    const demos = demosOf(p)
     const thumb = p.thumb && hasMedia(p.thumb) ? p.thumb : p.hero?.img && hasMedia(p.hero.img) ? p.hero.img : null
     const alt = imgAlt(p, thumb) ?? `${p.name} screenshot`
     const img = thumb
@@ -478,8 +493,7 @@ function home() {
             <code>npm i ${esc(p.name)}</code>
             <div class="links">
               <a href="${p.short}/">Overview</a>
-              ${demos.length ? `<a href="demo/${demos[0].href}">Demo</a>` : '<span>Demo soon</span>'}
-              <a href="${docsOf(p)}">Docs</a>
+              ${variants(p)}
             </div>
           </div>
         </li>`
@@ -590,8 +604,8 @@ function home() {
         <ul class="cards">${cards.map(card).join('')}
         </ul>
         <div class="foundations reveal">
-          <div><b>Foundations: threejs-heightfield</b>Bakes any mesh into a fast <code>(x, z) =&gt; y</code> lookup with slope and ray-marching. It's the ground every other package stands on. <a href="heightfield/">Overview →</a> <a href="docs/modules/threejs-heightfield.html">Docs →</a></div>
-          <div><b>Umbrella: threejs-worldgen</b>One <code>&lt;World&gt;</code> that composes all of the above with biome-driven grass and a scale-aware camera. Work in progress. <a href="docs/modules/threejs-worldgen.html">Docs →</a></div>
+          <div><b>Foundations: threejs-heightfield</b>Bakes any mesh into a fast <code>(x, z) =&gt; y</code> lookup with slope and ray-marching. It's the ground every other package stands on. <span class="links"><a href="heightfield/">Overview</a> ${variants(by.heightfield)}</span></div>
+          <div><b>Umbrella: threejs-worldgen</b>One <code>&lt;World&gt;</code> that composes all of the above with biome-driven grass and a scale-aware camera. Work in progress. <span class="links"><span class="variant"><b>Docs</b><a href="docs/modules/threejs-worldgen.html">three.js</a><a href="docs/modules/threejs-worldgen_react.html">R3F</a></span></span></div>
         </div>
       </div>
     </section>
@@ -628,23 +642,17 @@ ${footer('threejs-worldgen · Apache-2.0', [
 ${script({ src: 'biomes/vanilla/terrain.html?embed', title: 'Live procedural planet demo', ns: 'threejs-biomes' }, '')}`
 }
 
-// ---------- write ----------
+// ---------- pages ----------
 
-mkdirSync(out, { recursive: true })
-writeFileSync(join(out, 'index.html'), home())
-for (const p of pkgs) {
-  mkdirSync(join(out, p.short), { recursive: true })
-  writeFileSync(join(out, p.short, 'index.html'), lander(p))
+/** The HTML of one landing page by its site path ('index.html' or '<short>/index.html'), or undefined. */
+export function page(path) {
+  if (path === 'index.html') return home()
+  const p = pkgs.find((q) => `${q.short}/index.html` === path)
+  return p && lander(p)
 }
-cpSync(join(root, 'landing/site.css'), join(out, 'site.css'))
-cpSync(join(root, 'media'), join(out, 'media'), { recursive: true })
-cpSync(join(root, 'landing/media'), join(out, 'media'), { recursive: true })
-for (const f of ['favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) {
-  if (existsSync(join(root, 'landing', f))) cpSync(join(root, 'landing', f), join(out, f))
-  else warnings.push(`missing landing/${f} (run node landing/og.mjs)`)
-}
-writeFileSync(
-  join(out, 'site.webmanifest'),
+
+/** site.webmanifest, written with the site and served by the dev server. */
+export const manifest = () =>
   JSON.stringify(
     {
       name: 'threejs-worldgen',
@@ -664,87 +672,108 @@ writeFileSync(
     null,
     2
   ) + '\n'
-)
 
-// Demo pages (built by Vite into <out>/demo): inject the same head tags between <!-- seo --> markers (idempotent).
-// Demos are grouped <package>/<vanilla|react>/<page>.html, so this walks the tree and keeps posix relative paths.
-const demoDir = join(out, 'demo')
-const demoFiles = (dir, prefix = '') =>
-  readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
-    e.isDirectory()
-      ? demoFiles(join(dir, e.name), `${prefix}${e.name}/`)
-      : e.name.endsWith('.html')
-        ? [`${prefix}${e.name}`]
-        : []
-  )
-const demos = existsSync(demoDir) ? demoFiles(demoDir).sort() : []
-// The redirects example/vite.config.ts emits at the old flat URLs: generic tags, no warning, not in the sitemap.
-const redirects = new Set()
-for (const f of demos) {
-  let html = readFileSync(join(demoDir, f), 'utf8').replace(/\n\s*<!-- seo -->[\s\S]*?<!-- \/seo -->/, '')
-  const current = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? f
-  if (!DEMOS[f] && html.includes('http-equiv="refresh"')) redirects.add(f)
-  else if (!DEMOS[f]) warnings.push(`demo/${f}: no entry in DEMOS, using a generic title and description`)
-  const [short, title, description] = DEMOS[f] ?? [
-    null,
-    `${current} · threejs-worldgen live demo`,
-    `${current}: a live WebGPU demo from threejs-worldgen, procedural worlds for three.js and React Three Fiber.`
-  ]
-  const p = pkgs.find((q) => q.short === short)
-  const tags = seoTags({
-    title,
-    description,
-    url: `${SITE}demo/${f}`,
-    image: ogImage(short),
-    imageAlt: `${p?.name ?? 'threejs-worldgen'} live demo`,
-    themeColor: p?.accent ?? HOME.accent
-  })
-  // The icon links climb from the page's own depth to the site root (demo/a/b/x.html -> ../../).
-  const up = '../'.repeat(f.split('/').length)
-  html = html.replace(/<html(?![^>]*\blang=)/, '<html lang="en"').replace(
-    /<title>[^<]*<\/title>/,
-    `<title>${esc(title)}</title>
+// ---------- write ----------
+
+// Only when run as a script: the dev server imports this module for page() and must not write the site.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) write()
+
+function write() {
+  mkdirSync(out, { recursive: true })
+  writeFileSync(join(out, 'index.html'), home())
+  for (const p of pkgs) {
+    mkdirSync(join(out, p.short), { recursive: true })
+    writeFileSync(join(out, p.short, 'index.html'), lander(p))
+  }
+  cpSync(join(root, 'landing/site.css'), join(out, 'site.css'))
+  cpSync(join(root, 'media'), join(out, 'media'), { recursive: true })
+  cpSync(join(root, 'landing/media'), join(out, 'media'), { recursive: true })
+  for (const f of ['favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png']) {
+    if (existsSync(join(root, 'landing', f))) cpSync(join(root, 'landing', f), join(out, f))
+    else warnings.push(`missing landing/${f} (run node landing/og.mjs)`)
+  }
+  writeFileSync(join(out, 'site.webmanifest'), manifest())
+
+  // Demo pages (built by Vite into <out>/demo): inject the same head tags between <!-- seo --> markers (idempotent).
+  // Demos are grouped <package>/<vanilla|react>/<page>.html, so this walks the tree and keeps posix relative paths.
+  const demoDir = join(out, 'demo')
+  const demoFiles = (dir, prefix = '') =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory()
+        ? demoFiles(join(dir, e.name), `${prefix}${e.name}/`)
+        : e.name.endsWith('.html')
+          ? [`${prefix}${e.name}`]
+          : []
+    )
+  const demos = existsSync(demoDir) ? demoFiles(demoDir).sort() : []
+  // The redirects example/vite.config.ts emits at the old flat URLs: generic tags, no warning, not in the sitemap.
+  const redirects = new Set()
+  for (const f of demos) {
+    let html = readFileSync(join(demoDir, f), 'utf8').replace(/\n\s*<!-- seo -->[\s\S]*?<!-- \/seo -->/, '')
+    const current = html.match(/<title>([^<]*)<\/title>/)?.[1] ?? f
+    if (!DEMOS[f] && html.includes('http-equiv="refresh"')) redirects.add(f)
+    else if (!DEMOS[f]) warnings.push(`demo/${f}: no entry in DEMOS, using a generic title and description`)
+    const [short, title, description] = DEMOS[f] ?? [
+      null,
+      `${current} · threejs-worldgen live demo`,
+      `${current}: a live WebGPU demo from threejs-worldgen, procedural worlds for three.js and React Three Fiber.`
+    ]
+    const p = pkgs.find((q) => q.short === short)
+    const tags = seoTags({
+      title,
+      description,
+      url: `${SITE}demo/${f}`,
+      image: ogImage(short),
+      imageAlt: `${p?.name ?? 'threejs-worldgen'} live demo`,
+      themeColor: p?.accent ?? HOME.accent
+    })
+    // The icon links climb from the page's own depth to the site root (demo/a/b/x.html -> ../../).
+    const up = '../'.repeat(f.split('/').length)
+    html = html.replace(/<html(?![^>]*\blang=)/, '<html lang="en"').replace(
+      /<title>[^<]*<\/title>/,
+      `<title>${esc(title)}</title>
     <!-- seo -->
     ${tags.replace(/\n {2}/g, '\n    ')}
     <link rel="icon" href="${up}favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="${up}apple-touch-icon.png" />
     <!-- /seo -->`
-  )
-  writeFileSync(join(demoDir, f), html)
-}
+    )
+    writeFileSync(join(demoDir, f), html)
+  }
 
-// sitemap.xml: homepage, landers, demos and the docs entry pages. TypeDoc writes docs/sitemap.xml with every API page.
-const docsModules = existsSync(join(out, 'docs/modules'))
-  ? readdirSync(join(out, 'docs/modules'))
-      .filter((f) => f.endsWith('.html'))
-      .sort()
-      .map((f) => `docs/modules/${f}`)
-  : []
-const docsIndex = existsSync(join(out, 'docs/index.html')) ? ['docs/'] : []
-const today = new Date().toISOString().slice(0, 10)
-const urls = [
-  '',
-  ...pkgs.map((p) => `${p.short}/`),
-  ...demos.filter((f) => !redirects.has(f)).map((f) => `demo/${f}`),
-  ...docsIndex,
-  ...docsModules
-]
-writeFileSync(
-  join(out, 'sitemap.xml'),
-  `<?xml version="1.0" encoding="UTF-8"?>
+  // sitemap.xml: homepage, landers, demos and the docs entry pages. TypeDoc writes docs/sitemap.xml with every API page.
+  const docsModules = existsSync(join(out, 'docs/modules'))
+    ? readdirSync(join(out, 'docs/modules'))
+        .filter((f) => f.endsWith('.html'))
+        .sort()
+        .map((f) => `docs/modules/${f}`)
+    : []
+  const docsIndex = existsSync(join(out, 'docs/index.html')) ? ['docs/'] : []
+  const today = new Date().toISOString().slice(0, 10)
+  const urls = [
+    '',
+    ...pkgs.map((p) => `${p.short}/`),
+    ...demos.filter((f) => !redirects.has(f)).map((f) => `demo/${f}`),
+    ...docsIndex,
+    ...docsModules
+  ]
+  writeFileSync(
+    join(out, 'sitemap.xml'),
+    `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls.map((u) => `  <url><loc>${SITE}${u}</loc><lastmod>${today}</lastmod></url>`).join('\n')}
 </urlset>
 `
-)
-writeFileSync(
-  join(out, 'robots.txt'),
-  `User-agent: *
+  )
+  writeFileSync(
+    join(out, 'robots.txt'),
+    `User-agent: *
 Allow: /
 
 Sitemap: ${SITE}sitemap.xml
 ${existsSync(join(out, 'docs/sitemap.xml')) ? `Sitemap: ${SITE}docs/sitemap.xml\n` : ''}`
-)
+  )
 
-for (const w of warnings) console.warn('warning:', w)
-console.log(`landing: wrote ${out}/index.html and ${pkgs.length} landers (${pkgs.map((p) => p.short).join(', ')})`)
+  for (const w of warnings) console.warn('warning:', w)
+  console.log(`landing: wrote ${out}/index.html and ${pkgs.length} landers (${pkgs.map((p) => p.short).join(', ')})`)
+}

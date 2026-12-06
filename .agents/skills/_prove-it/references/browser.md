@@ -13,7 +13,7 @@ demo points here.
 
 ## Steps
 
-1. **Open** `http://localhost:8460/<page>` in a tab. Use one tab per page and close it when the check is done.
+1. **Open** `http://localhost:8460/demo/<page>` in a tab. Use one tab per page and close it when the check is done.
 2. **Wait for the canvas and the HUD.** Evaluate:
 
    ```js

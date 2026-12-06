@@ -22,7 +22,10 @@ export default {
   thumb: 'heightfield/thumb.jpg',
   thumbAlt:
     'Grass growing over a smooth rolling hill, each blade set on the baked heightfield, hills fading into haze behind',
-  demos: [{ label: 'Sandbox', href: 'heightfield/vanilla/heightfield.html' }],
+  demos: [
+    { label: 'Sandbox', href: 'heightfield/vanilla/heightfield.html' },
+    { label: 'React Three Fiber sandbox', href: 'heightfield/react/heightfield-r3f.html' }
+  ],
   stats: [
     ['4', 'functions, one peer dependency'],
     ['1024', 'samples per side by default'],

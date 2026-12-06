@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 
@@ -53,33 +53,105 @@ const flatRedirects = (): Plugin => ({
 })
 
 /**
- * The site serves landing/media/ and media/ at /media/ (landing/build.mjs copies both, landing/ first), and the demo
- * index's thumbnails point there. The dev server mirrors that, so the thumbnails show under `npm run dev` too.
+ * The dev server mirrors the published site's layout, so links behave the same under `npm run dev`: the homepage at
+ * `/`, each package's lander at `/<short>/` (rendered on request by landing/build.mjs, re-imported when landing/ changes),
+ * the demos at `/demo/` (Vite's base while serving), media at `/media/` (landing/media/ first, then media/, the same order
+ * landing/build.mjs copies them), TypeDoc at `/docs/` once `npm run docs` has built it, and the landing assets. Demo URLs
+ * from before the move (`/demos.html`) redirect to `/demo/demos.html`.
  */
-const MEDIA_DIRS = ['../landing/media', '../media'].map((d) => fileURLToPath(new URL(`${d}/`, import.meta.url)))
-const MEDIA_TYPES: Record<string, string> = {
+const repo = fileURLToPath(new URL('..', import.meta.url))
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
   '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
   '.mp4': 'video/mp4',
-  '.webm': 'video/webm'
+  '.webm': 'video/webm',
+  '.woff2': 'font/woff2',
+  '.txt': 'text/plain; charset=utf-8',
+  '.xml': 'application/xml'
 }
-const devMedia = (): Plugin => ({
-  name: 'dev-media',
+const SITE_DIRS: Record<string, string[]> = {
+  media: ['landing/media', 'media'],
+  docs: ['site/docs'],
+  '': ['landing'] // site.css and the icons
+}
+/** The first file at `rel` inside one of `dirs` (a directory means its index.html), never outside them. */
+const fileIn = (dirs: string[], rel: string) =>
+  dirs
+    .map((d) => {
+      const dir = join(repo, d)
+      const f = resolve(dir, `.${rel}`)
+      if (f !== dir && !f.startsWith(dir + sep)) return undefined
+      return existsSync(f) && statSync(f).isDirectory() ? join(f, 'index.html') : f
+    })
+    .find((f) => f && existsSync(f) && statSync(f).isFile())
+const landingVersion = () =>
+  Math.max(
+    ...['landing', 'landing/packages'].flatMap((d) =>
+      readdirSync(join(repo, d))
+        .filter((f) => f.endsWith('.mjs'))
+        .map((f) => statSync(join(repo, d, f)).mtimeMs)
+    )
+  )
+const devSite = (): Plugin => ({
+  name: 'dev-site',
   apply: 'serve',
   configureServer(server) {
-    server.middlewares.use('/media', (req, res, next) => {
-      const path = decodeURIComponent((req.url ?? '').split('?')[0])
-      const type = MEDIA_TYPES[extname(path).toLowerCase()]
-      const file =
-        type &&
-        MEDIA_DIRS.map((dir) => resolve(dir, `.${path}`)).find((f, i) => f.startsWith(MEDIA_DIRS[i]) && existsSync(f))
-      if (!file) return next()
-      res.setHeader('Content-Type', type)
-      res.setHeader('Content-Length', statSync(file).size)
-      createReadStream(file).pipe(res)
+    // Registered directly (not returned as a post hook), so it runs before Vite's base check would 404 these paths.
+    server.middlewares.use(async (req, res, next) => {
+      try {
+        const [rawPath, query = ''] = (req.url ?? '/').split('?')
+        const path = decodeURIComponent(rawPath)
+        if (path === '/demo' || path.startsWith('/demo/') || path.startsWith('/@')) return next()
+        const send = (status: number, type: string, body: string) => {
+          res.statusCode = status
+          res.setHeader('Content-Type', type)
+          res.end(body)
+        }
+        const top = path.split('/')[1]
+        if (path === '/site.webmanifest') {
+          const { manifest } = await import(
+            `${pathToFileURL(join(repo, 'landing/build.mjs')).href}?v=${landingVersion()}`
+          )
+          return send(200, 'application/manifest+json', manifest())
+        }
+        // Landing pages: '/' and '/<short>/' ('/<short>' redirects to the slash form, as GitHub Pages does).
+        const short = /^\/([\w-]+)(\/(index\.html)?)?$/.exec(path)
+        if (path === '/' || path === '/index.html' || short) {
+          const { page } = await import(`${pathToFileURL(join(repo, 'landing/build.mjs')).href}?v=${landingVersion()}`)
+          const html = page(short && short[1] !== 'index' ? `${short[1]}/index.html` : 'index.html')
+          if (html && short && !short[2]) {
+            res.writeHead(302, { Location: `${path}/${query ? `?${query}` : ''}` })
+            return res.end()
+          }
+          if (html) return send(200, TYPES['.html'], html)
+        }
+        const [dirs, rel] =
+          top in SITE_DIRS && top ? [SITE_DIRS[top], path.slice(top.length + 1)] : [SITE_DIRS[''], path]
+        const file = fileIn(dirs, rel)
+        if (file) {
+          res.setHeader('Content-Type', TYPES[extname(file).toLowerCase()] ?? 'application/octet-stream')
+          res.setHeader('Content-Length', statSync(file).size)
+          return createReadStream(file).pipe(res)
+        }
+        if (top === 'docs')
+          return send(404, TYPES['.txt'], 'The API docs are not built yet. Run `npm run docs`, then reload.\n')
+        // A demo URL from before the dev server moved the demos under /demo/.
+        if (fileIn(['example'], path) && top !== 'media') {
+          res.writeHead(302, { Location: `/demo${path}${query ? `?${query}` : ''}` })
+          return res.end()
+        }
+        next()
+      } catch (e) {
+        next(e)
+      }
     })
   }
 })
@@ -103,8 +175,10 @@ const packages = [
 ]
 const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threejs-${dir}`)
 
-export default defineConfig({
-  plugins: [react(), flatRedirects(), devMedia()],
+export default defineConfig(({ command }) => ({
+  // The site serves the demos at /demo/, so the dev server does too (the build sets its own relative base).
+  base: command === 'serve' ? '/demo/' : undefined,
+  plugins: [react(), flatRedirects(), devSite()],
   // Demos run straight from each package's src/, so edits show up without a build.
   resolve: {
     alias: [
@@ -127,4 +201,4 @@ export default defineConfig({
       input: htmlPages(root)
     }
   }
-})
+}))

@@ -112,7 +112,7 @@ Never drive an instance you did not start: check `.prove-it/server.pid`.
 
 **Copies**: nothing.
 
-**Done looks like**: the page loads at `http://localhost:8460/<page>`, the canvas has non-zero size, the HUD (where the page has one) shows text, the screenshot is not blank or a single flat colour, and the console reports no errors.
+**Done looks like**: the page loads at `http://localhost:8460/demo/<page>`, the canvas has non-zero size, the HUD (where the page has one) shows text, the screenshot is not blank or a single flat colour, and the console reports no errors.
 
 **Could fool you**:
 - A missing WebGPU adapter leaves the canvas black without throwing: check the console for adapter messages, then retry with `?webgl` and record that WebGL2 was what passed.
