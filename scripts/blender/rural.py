@@ -2150,7 +2150,7 @@ def _baked_pbr_mat(name, base_lin, ao, rough_map, metal_map, normal_xyz, tile=(1
         K._mats.pop(name, None)
 
     h, w = base_lin.shape[:2]
-    key = hashlib.sha256(f"rural35v2:{name}:{w}x{h}:{tile}:{coat:.2f}".encode("utf-8")).hexdigest()[:12]
+    key = hashlib.sha256(f"rural51v4:{name}:{w}x{h}:{tile}:{coat:.2f}".encode("utf-8")).hexdigest()[:12]
     stem = f"{BAKE._slug(name)}_{key}"
     p_base = os.path.join(BAKE.BAKED_DIR, f"{stem}_basecolor.png")
     p_orm = os.path.join(BAKE.BAKED_DIR, f"{stem}_orm.png")
@@ -2219,8 +2219,19 @@ def _baked_pbr_mat(name, base_lin, ao, rough_map, metal_map, normal_xyz, tile=(1
     return m
 
 
+# Real pressure-graded tension-rod elevations (metres) for the 14 m concrete stave silo:
+# dense near base (0.36-0.50 m spacing where silage lateral pressure peaks), sparser near top (1.12-1.50 m).
+_SILO_CONCRETE_Z_BOT = 0.48
+_SILO_CONCRETE_Z_TOP = 14.00
+_SILO_CONCRETE_HOOP_ZS = (
+    0.68, 1.04, 1.40, 1.78, 2.18, 2.60, 3.06, 3.56,
+    4.12, 4.74, 5.44, 6.22, 7.10, 8.08, 9.20, 10.45, 11.85, 13.35,
+)
+
+
 def _silo_concrete_mat():
-    """Weathered precast concrete stave material with vertical mortar seams & rust stains beneath hoops."""
+    """Weathered grey precast concrete stave material with real stave joints, height-mapped weathering,
+    CC0 scanned concrete grain, and organic rust drips directly beneath the pressure-graded steel hoops."""
     import numpy as np
     import bake as BAKE
     import toon_kit as K
@@ -2233,14 +2244,20 @@ def _silo_concrete_mat():
         except ReferenceError:
             pass
 
-    size = 512
-    tile = (2.2, 2.2)
+    size = 1024
+    # U wraps 2x seamlessly around the 2*pi*2.80 m circumference (8.796 m/tile);
+    # V spans the full 13.52 m silo wall height (0.48..14.00 m) so rust drips align with exact hoop elevations.
+    z_bot, z_top = _SILO_CONCRETE_Z_BOT, _SILO_CONCRETE_Z_TOP
+    wall_h = z_top - z_bot
+    tile = (math.tau * 2.80 / 2.0, wall_h)
+
     u = (np.arange(size, dtype=np.float32) + 0.5) / size
     v = (np.arange(size, dtype=np.float32) + 0.5) / size
-    U, V = np.meshgrid(u, v)
+    U, V = np.meshgrid(u, v)  # V=0 at top of silo (z=z_top), V=1 at bottom (z=z_bot)
+    z_m = z_top - V * wall_h
 
-    # Vertical concrete staves (~0.275 m wide x 0.73 m tall, half-staggered)
-    cols, rows = 8, 3
+    # Real precast concrete silo staves: ~0.26 m wide x ~0.75 m tall (10" x 30"), half-staggered
+    cols, rows = 34, 18
     ru = U * cols
     ix = np.floor(ru).astype(np.int32) % cols
     rv = V * rows + (ix % 2) * 0.5
@@ -2248,32 +2265,132 @@ def _silo_concrete_mat():
     fu = ru - np.floor(ru)
     fv = rv - np.floor(rv)
 
-    ju = np.clip((0.038 - np.minimum(fu, 1.0 - fu)) / 0.018, 0.0, 1.0)
-    jv = np.clip((0.022 - np.minimum(fv, 1.0 - fv)) / 0.010, 0.0, 1.0)
+    # Subtle weathering irregularity along stave joint edges (crisp flat-faced precast staves, narrow mortar seams)
+    edge_n = BAKE._tileable_fbm(size, base_freq=28, octaves=2, seed=109)
+    ju_w = 0.036 + (edge_n - 0.5) * 0.014
+    jv_w = 0.018 + (edge_n - 0.5) * 0.007
+    du = np.minimum(fu, 1.0 - fu)
+    dv_s = np.minimum(fv, 1.0 - fv)
+    ju = np.clip((ju_w - du) / 0.018, 0.0, 1.0)
+    jv = np.clip((jv_w - dv_s) / 0.010, 0.0, 1.0)
     joint = np.maximum(ju, jv)
+    # Narrow micro-chamfer flanking each stave joint so staves stay flat-faced (not pillowed) while joints stay crisp
+    bevel_u = np.clip((0.062 - du) / 0.026, 0.0, 1.0) * (1.0 - ju)
+    bevel_v = np.clip((0.032 - dv_s) / 0.014, 0.0, 1.0) * (1.0 - jv)
+    bevel = np.maximum(bevel_u, bevel_v)
 
     stave_var = BAKE._cell_hash(ix, iy, 107)
-    fine = BAKE._tileable_fbm(size, base_freq=18, octaves=3, seed=113)
-    streak = BAKE._tileable_fbm(size, base_freq=6, octaves=3, seed=127, stretch=(2.5, 0.35))
-    # Subtle rust drip streaks beneath horizontal hoop intervals
-    hoop_v = (V * 2.0) % 1.0
-    drip = np.exp(-hoop_v * 5.0) * np.clip((streak - 0.38) * 1.9, 0.0, 1.0) * 0.42
+    stave_warm = BAKE._cell_hash(ix, iy, 139) - 0.5
+    macro = BAKE._tileable_fbm(size, base_freq=4, octaves=3, seed=111)
+    fine = BAKE._tileable_fbm(size, base_freq=24, octaves=3, seed=113)
+    streak = BAKE._tileable_fbm(size, base_freq=10, octaves=3, seed=127, stretch=(5.0, 0.28))
+    drip_n = BAKE._tileable_fbm(size, base_freq=18, octaves=3, seed=131, stretch=(6.5, 0.30))
 
-    base = np.array([0.50, 0.48, 0.44], dtype=np.float32).reshape(1, 1, 3)
-    rust = np.array([0.24, 0.12, 0.06], dtype=np.float32).reshape(1, 1, 3)
-    mortar = np.array([0.34, 0.33, 0.30], dtype=np.float32).reshape(1, 1, 3)
+    # Blend scanned CC0 brushed concrete (tiled 4x4 seamlessly across 1024x1024) for photographic concrete grain
+    cc0 = BAKE._load_cc0_set("concrete", 256)
+    cc0_lum = np.ones((size, size), dtype=np.float32)
+    cc0_rough = np.full((size, size), 0.86, dtype=np.float32)
+    cc0_ao = np.ones((size, size), dtype=np.float32)
+    cc0_norm = None
+    if cc0 is not None:
+        if cc0["color"] is not None:
+            c_tile = np.tile(cc0["color"], (4, 4, 1))
+            lum = 0.2126 * c_tile[:, :, 0] + 0.7152 * c_tile[:, :, 1] + 0.0722 * c_tile[:, :, 2]
+            cc0_lum = np.clip(lum / max(float(lum.mean()), 1e-4), 0.72, 1.28)
+        if cc0["rough"] is not None:
+            cc0_rough = np.tile(cc0["rough"], (4, 4))
+        if cc0["ao"] is not None:
+            cc0_ao = np.tile(cc0["ao"], (4, 4))
+        if cc0["normal"] is not None:
+            cc0_norm = np.tile(cc0["normal"], (4, 4, 1))
 
-    tone = (0.91 + stave_var * 0.14) * (0.93 + fine * 0.14) * (0.94 + streak * 0.10)
-    col = base * tone[:, :, None]
-    col = col * (1.0 - drip[:, :, None]) + rust * drip[:, :, None]
-    col = col * (1.0 - joint[:, :, None] * 0.72) + mortar * (joint[:, :, None] * 0.72)
+    # Height-dependent natural agricultural concrete weathering
+    # 1) Rain-wash darkening & mineral grime streaking down from dome overhang (top 2.2 m)
+    top_wash = np.exp(-np.maximum(0.0, z_top - z_m) / 1.45) * np.clip(0.45 + 0.85 * streak, 0.0, 1.0)
+    # 2) Damp splash & darker aged concrete near base (bottom 3.0 m)
+    bot_damp = np.exp(-np.maximum(0.0, z_m - z_bot) / 2.20) * np.clip(0.55 + 0.65 * macro, 0.0, 1.0)
+    # 3) Subtle vertical silage-acid / mineral staining along scattered stave seams in lower half
+    lower_mask = np.clip((7.5 - z_m) / 5.0, 0.0, 1.0)
+    seam_stain = np.clip((streak - 0.56) * 2.4, 0.0, 1.0) * lower_mask * (0.35 + 0.65 * np.clip(ju + bevel_u * 0.7, 0.0, 1.0))
 
-    ao = np.clip(1.0 - joint * 0.42 - drip * 0.15, 0.35, 1.0)
-    col = np.clip(col * (0.76 + 0.24 * ao[:, :, None]), 0.035, 0.84)
-    rough = np.clip(0.84 + (fine - 0.5) * 0.12 + joint * 0.10 + drip * 0.08, 0.65, 0.96)
+    # 4) Organic rust drips & oxidation stains directly below the REAL tension-rod heights
+    rust_drip = np.zeros((size, size), dtype=np.float32)
+    hoop_stain = np.zeros((size, size), dtype=np.float32)
+    rng_r = np.random.default_rng(5103)
+    for h_idx, zh in enumerate(_SILO_CONCRETE_HOOP_ZS):
+        # Distance downward below hoop in metres (positive below hoop)
+        dz_down = zh - z_m
+        below = dz_down >= -0.015
+        # Tight dark contact-oxidation line right under each steel rod
+        hoop_stain += np.where(below, np.exp(-np.maximum(0.0, dz_down) / 0.045), 0.0) * 0.24
+        # Continuous irregular rust wash weeping down from weathered rods (stronger on mid/lower hoops)
+        h_strength = 0.62 + 0.38 * (1.0 - (zh - z_bot) / wall_h)
+        wash_len = 0.28 + 0.38 * streak
+        wash = np.where(below, np.exp(-np.maximum(0.0, dz_down) / wash_len), 0.0)
+        wash *= np.clip((drip_n - 0.40) * 2.4, 0.0, 1.0) * 0.48 * h_strength
+        rust_drip += wash
+        # Discrete prominent rust drip plumes (e.g. under turnbuckles, corroded spots, stave joints)
+        n_plumes = 8 if zh < 6.5 else 5
+        for _ in range(n_plumes):
+            u0 = float(rng_r.uniform(0.0, 1.0))
+            w_u = float(rng_r.uniform(0.006, 0.018))
+            d_len = float(rng_r.uniform(0.32, 1.05)) * (0.85 + 0.35 * h_strength)
+            amp = float(rng_r.uniform(0.34, 0.74)) * h_strength
+            # Periodic distance in U so plumes never clip at U=0/1 seam
+            du_p = np.abs(((U - u0 + 0.5) % 1.0) - 0.5)
+            # Slight downward taper + streak break-up
+            taper = 1.0 + np.maximum(0.0, dz_down) * 0.65
+            plume = np.where(
+                below & (dz_down < d_len * 2.5),
+                np.exp(-((du_p / (w_u * taper)) ** 2)) * np.exp(-np.maximum(0.0, dz_down) / d_len),
+                0.0,
+            )
+            rust_drip += plume * amp * (0.62 + 0.52 * drip_n)
+
+    rust_drip = np.clip(rust_drip, 0.0, 0.85)
+    hoop_stain = np.clip(hoop_stain, 0.0, 0.55)
+
+    # Physical weathered outdoor grey concrete palette (cool-neutral weathered Portland grey, NOT white!)
+    base = np.array([0.275, 0.274, 0.266], dtype=np.float32).reshape(1, 1, 3)
+    warm_shift = np.stack([stave_warm * 0.020, stave_warm * 0.009, -stave_warm * 0.017], axis=-1)
+    mortar = np.array([0.140, 0.139, 0.134], dtype=np.float32).reshape(1, 1, 3)
+    grime = np.array([0.130, 0.134, 0.124], dtype=np.float32).reshape(1, 1, 3)
+    rust_col = np.array([0.22, 0.082, 0.032], dtype=np.float32).reshape(1, 1, 3)
+    efflor = np.array([0.38, 0.375, 0.355], dtype=np.float32).reshape(1, 1, 3)
+
+    # Combine per-stave variation, CC0 concrete grain, and subtle macro mottling
+    tone = (0.87 + stave_var * 0.22) * (0.76 + 0.24 * cc0_lum) * (0.92 + fine * 0.14) * (0.92 + macro * 0.16)
+    col = (base + warm_shift) * tone[:, :, None]
+
+    # Apply weathering overlays
+    grime_amt = np.clip(top_wash * 0.42 + bot_damp * 0.36 + hoop_stain * 0.30 + np.maximum(streak - 0.48, 0.0) * 0.28, 0.0, 0.65)
+    col = col * (1.0 - grime_amt[:, :, None]) + grime * grime_amt[:, :, None]
+    col = col * (1.0 - seam_stain[:, :, None] * 0.28) + efflor * (seam_stain[:, :, None] * 0.28)
+    col = col * (1.0 - rust_drip[:, :, None] * 0.80) + rust_col * (rust_drip[:, :, None] * 0.80)
+    col = col * (1.0 - joint[:, :, None] * 0.78) + mortar * (joint[:, :, None] * 0.78)
+
+    ao = np.clip((0.82 + 0.18 * cc0_ao) * (1.0 - joint * 0.50 - bevel * 0.08 - hoop_stain * 0.20 - rust_drip * 0.14), 0.28, 1.0)
+    col = np.clip(col * (0.78 + 0.22 * ao[:, :, None]), 0.035, 0.70)
+
+    rough = np.clip(
+        0.78 + (cc0_rough - 0.75) * 0.35 + (fine - 0.5) * 0.10 + joint * 0.11 + rust_drip * 0.08 + bot_damp * 0.04,
+        0.68, 0.97,
+    )
     metal = np.zeros((size, size), dtype=np.float32)
-    height = (1.0 - joint) * 0.005 + fine * 0.0012
-    normal = BAKE._height_to_normal(height, tile[0], tile[1], strength=1.1)
+
+    # Flat-faced precast stave relief + RNM blend with scanned CC0 concrete micro-normals
+    height = (1.0 - joint) * 0.0048 - bevel * 0.0010 + stave_var * 0.0010 + fine * 0.0014
+    proc_norm = BAKE._height_to_normal(height, tile[0], tile[1], strength=1.10)
+    if cc0_norm is not None:
+        # Soften CC0 normal slightly so scanned grain complements stave joints without noisy sparkle
+        cn = cc0_norm.copy()
+        cn[:, :, 0] *= 0.45
+        cn[:, :, 1] *= 0.45
+        cn = cn / np.maximum(np.linalg.norm(cn, axis=-1, keepdims=True), 1e-5)
+        normal = BAKE._blend_normals_rnm(proc_norm, cn)
+    else:
+        normal = proc_norm
+
     return _baked_pbr_mat(name, col, ao, rough, metal, normal, tile=tile, coat=0.0, normal_strength=0.95)
 
 
@@ -2400,48 +2517,202 @@ def _hay_bale_mats():
     norm_s = BAKE._height_to_normal(stalk_h * 0.014, tile_s[0], tile_s[1], strength=1.25)
     side_mat = _baked_pbr_mat(side_name, col_s, ao_s, rough_s, metal_s, norm_s, tile=tile_s, normal_strength=1.0)
 
-    # 2) Spiral windrow end face (mapped [0,1]x[0,1] onto circular end)
-    dx = (U - 0.5) * 2.0
-    dy = (V - 0.5) * 2.0
+    # 2) Irregular windrow spiral end face (1024x1024 mapped [0,1]x[0,1] onto circular bale end)
+    # Real round-baler windrow ends have bold, irregular overlapping hay layers with strongly varying width,
+    # deep broken dark folds that open/close/fork, tangled core, and bundled + loose cross-bridging straw stems.
+    esize = 1024
+    eu = (np.arange(esize, dtype=np.float32) + 0.5) / esize
+    ev = (np.arange(esize, dtype=np.float32) + 0.5) / esize
+    EU, EV = np.meshgrid(eu, ev)
+
+    # Slightly off-center bale core (real round bales never roll mathematically centered)
+    dx = (EU - 0.53) * 2.0
+    dy = (EV - 0.48) * 2.0
     rad = np.sqrt(dx * dx + dy * dy)
     ang = np.arctan2(dy, dx)
-    # Archimedean spiral (~7.5 tight windrow turns) broken up organically by overlapping straw stalks
-    noise_e = BAKE._tileable_fbm(size, base_freq=8, octaves=3, seed=367)
-    noise_f = BAKE._tileable_fbm(size, base_freq=24, octaves=3, seed=373)
-    turns = 7.2
-    sp_phase = rad * turns - ang / math.tau + (noise_e - 0.5) * 0.58 + (noise_f - 0.5) * 0.18
-    sp_frac = sp_phase - np.floor(sp_phase)
-    # Organic compressed crevice between adjacent spiral windrow layers (modulated so it never looks like a clean pastry)
-    seam_mod = np.clip(0.55 + 0.75 * noise_e, 0.25, 1.0)
-    sp_seam = np.exp(-((np.minimum(sp_frac, 1.0 - sp_frac)) / 0.11) ** 2) * seam_mod
-    swirl = 0.5 + 0.5 * np.sin(sp_phase * 14.0 * math.pi + noise_f * 5.0)
-    end_h = np.clip((1.0 - sp_seam * 0.54) * (0.50 + 0.26 * swirl + 0.28 * noise_f), 0.0, 1.0)
-    # Scatter 650 tangential & semi-radial cut straw stalks across the end face to break up the spiral organically
-    rng_e = np.random.default_rng(389)
-    half_s = size * 0.5
-    for _ in range(650):
-        rr = float(rng_e.uniform(0.04, 0.98))
-        aa = float(rng_e.uniform(0.0, math.tau))
-        cx = half_s + rr * half_s * math.cos(aa)
-        cy = half_s + rr * half_s * math.sin(aa)
-        tang_a = aa + math.pi * 0.5 + float(rng_e.uniform(-0.38, 0.38))
-        slen = int(rng_e.integers(18, 68))
-        val = float(rng_e.uniform(0.58, 1.0))
-        ts = np.linspace(-0.5, 0.5, slen) * slen
-        xs = np.clip(np.round(cx + ts * math.cos(tang_a)).astype(np.int32), 0, size - 1)
-        ys = np.clip(np.round(cy + ts * math.sin(tang_a)).astype(np.int32), 0, size - 1)
-        end_h[ys, xs] = np.maximum(end_h[ys, xs], val)
-    core_dim = 1.0 - 0.18 * np.exp(-(rad / 0.18) ** 2)
 
-    t_oe = np.clip((noise_e - 0.46) * 1.9, 0.0, 0.52)[:, :, None]
-    col_e = gold * (1.0 - t_oe) + olive * t_oe
-    col_e = col_e * (0.64 + 0.54 * end_h[:, :, None]) * core_dim[:, :, None]
-    col_e = col_e * (1.0 - sp_seam[:, :, None] * 0.38) + shadow * (sp_seam[:, :, None] * 0.38)
-    ao_e = np.clip(0.42 + 0.58 * end_h, 0.28, 1.0)
-    col_e = np.clip(col_e, 0.04, 0.72)
-    rough_e = np.clip(0.93 - end_h * 0.06, 0.82, 0.98)
-    norm_e = BAKE._height_to_normal(end_h * 0.018, 1.5, 1.5, strength=1.25)
-    end_mat = _baked_pbr_mat(end_name, col_e, ao_e, rough_e, metal_s, norm_e, tile=(1.0, 1.0), normal_strength=1.0)
+    # Multi-scale organic domain warping & intermittency fields
+    warp_lo = BAKE._tileable_fbm(esize, base_freq=3, octaves=3, seed=359)
+    noise_e = BAKE._tileable_fbm(esize, base_freq=7, octaves=3, seed=367)
+    noise_f = BAKE._tileable_fbm(esize, base_freq=22, octaves=3, seed=373)
+    break_lo = BAKE._tileable_fbm(esize, base_freq=4, octaves=3, seed=379)
+    break_hi = BAKE._tileable_fbm(esize, base_freq=10, octaves=2, seed=383)
+    pocket_n = BAKE._tileable_fbm(esize, base_freq=8, octaves=3, seed=397)
+    fork_mask_n = BAKE._tileable_fbm(esize, base_freq=5, octaves=2, seed=401)
+
+    # Non-uniform radial layer density (monotone integral -> individual windrow layers vary ~2.8x in width!)
+    r_lut = np.linspace(0.0, 1.35, 512, dtype=np.float32)
+    layer_dens = (
+        1.0
+        + 0.52 * np.sin(r_lut * 11.2 + 0.5)
+        + 0.36 * np.cos(r_lut * 19.5 - 1.4)
+        + 0.24 * np.sin(r_lut * 29.0 + 2.2)
+    )
+    layer_dens = np.clip(layer_dens, 0.38, 2.15)
+    cum_t = np.cumsum(layer_dens)
+    cum_t = (cum_t - cum_t[0]) / max(float(cum_t[int(511 / 1.35)] - cum_t[0]), 1e-4) * 5.6
+
+    # Strong organic radial bulge/pinch by angle + spatial domain warp so layers thicken & pinch organically
+    r_distorted = np.clip(
+        rad
+        + 0.068 * np.cos(2.0 * ang + 0.4) * np.clip(rad, 0.0, 1.0)
+        + 0.044 * np.sin(3.0 * ang - 1.0) * np.clip(rad, 0.0, 1.0)
+        + 0.025 * np.cos(5.0 * ang + 1.7) * np.clip(rad, 0.0, 1.0)
+        + (warp_lo - 0.5) * 0.19,
+        0.0, 1.34,
+    )
+    turns_r = np.interp(r_distorted, r_lut, cum_t).astype(np.float32)
+
+    # Primary irregular spiral + secondary splitting/forking fold so windrow layers visually tuck and branch
+    sp_phase = turns_r - ang / math.tau + (warp_lo - 0.5) * 0.92 + (noise_e - 0.5) * 0.52
+    sp_frac = sp_phase - np.floor(sp_phase)
+    d_seam = np.minimum(sp_frac, 1.0 - sp_frac)
+
+    # Genuine breaks: crevice drops cleanly to 0.0 across ~35% of each turn (no continuous pastry spiral!)
+    break_field = break_lo * 0.64 + break_hi * 0.36
+    gap_lin = np.clip((break_field - 0.34) / 0.32, 0.0, 1.0)
+    gap_mask = gap_lin * np.sqrt(np.maximum(gap_lin, 1e-6)) * (gap_lin > 0.0)
+    core_fade = np.clip((rad - 0.11) / 0.18, 0.0, 1.0)
+    rim_fade = np.clip((1.05 - rad) / 0.13, 0.0, 1.0)
+
+    # Spatially varying crevice width (tight pinch vs wide dark folded gap)
+    seam_w = 0.065 + 0.145 * noise_e
+    sp_seam = np.exp(-((d_seam / seam_w) ** 2)) * gap_mask * core_fade * rim_fade
+
+    # Secondary tucked/forking sub-folds (appear only where fork_mask_n > 0.55)
+    sp2_frac = (sp_phase + 0.48 + (noise_e - 0.5) * 0.25) % 1.0
+    d_seam2 = np.minimum(sp2_frac, 1.0 - sp2_frac)
+    fork_m = np.clip((fork_mask_n - 0.52) / 0.32, 0.0, 1.0)
+    sp_fork = np.exp(-((d_seam2 / (0.06 + 0.09 * pocket_n)) ** 2)) * fork_m * core_fade * rim_fade * 0.72
+
+    # Organic matted compression pockets + chaotic inner core folds (independent of main spiral)
+    pock_lin = np.clip((0.38 - pocket_n) / 0.26, 0.0, 1.0)
+    pockets = pock_lin * pock_lin * 0.65
+    core_folds = (1.0 - core_fade) * np.clip((0.46 - noise_e) / 0.30, 0.0, 1.0) * 0.70
+
+    crevice_base = np.clip(np.maximum(sp_seam, sp_fork) * 0.96 + pockets * 0.48 + core_folds * 0.65, 0.0, 0.96)
+
+    # Asymmetric overlapping windrow ridge (pure organic noise + layer crown, no sine-wave fingerprint ripples)
+    layer_crown = np.sin(np.clip(sp_frac, 0.0, 1.0) * math.pi) * (0.55 + 0.45 * warp_lo)
+    micro_n = BAKE._tileable_fbm(esize, base_freq=48, octaves=2, seed=409)
+    end_h = np.clip(
+        (0.28 + 0.24 * layer_crown + 0.24 * noise_f + 0.14 * micro_n) * (1.0 - crevice_base * 0.78),
+        0.04, 0.84,
+    )
+
+    # Rich golden/amber/olive/sun-bleached hay base (deep warm crevice shadows so windrow reads clearly from 3-10 m!)
+    deep_shadow = np.array([0.085, 0.062, 0.024], dtype=np.float32).reshape(1, 1, 3)
+    t_oe = np.clip((noise_e - 0.45) * 2.0, 0.0, 0.52)[:, :, None]
+    t_be = np.clip((0.46 - warp_lo) * 1.9, 0.0, 0.46)[:, :, None]
+    col_e = gold * (1.0 - t_oe - t_be) + olive * t_oe + bleached * t_be
+    col_e = col_e * (0.56 + 0.58 * end_h[:, :, None])
+
+    # Pass 1 & 2: Paint ~780 dense bundled windrow straw wisps (each bundle = 4-6 parallel flowing stalks)
+    # BEFORE applying the deepest windrow crevices, so the fibrous hay lives INSIDE each rolled layer!
+    rng_e = np.random.default_rng(5189)
+    half_e = esize * 0.5
+    cx_e = esize * 0.53
+    cy_e = esize * 0.48
+    stem_palette = np.array([
+        [0.49, 0.37, 0.15],   # warm golden straw
+        [0.58, 0.48, 0.22],   # sun-bleached pale straw
+        [0.40, 0.30, 0.115],  # deep amber hay
+        [0.33, 0.28, 0.125],  # dried olive grass
+        [0.53, 0.43, 0.21],   # sunlit buff straw
+    ], dtype=np.float32)
+
+    def _paint_stems(count, r_lo, r_hi, ajit, l_lo, l_hi, h_lo, h_hi, thick_rng, smult, cross_frac, bundle_n, bridge_crevice):
+        u_r = rng_e.uniform(0.0, 1.0, size=count)
+        rrs = r_lo + (r_hi - r_lo) * np.sqrt(u_r)
+        aas = rng_e.uniform(0.0, math.tau, size=count)
+        is_cross = rng_e.uniform(0.0, 1.0, size=count) < cross_frac
+        da_rand = rng_e.uniform(-ajit, ajit, size=count)
+        da_cross = rng_e.uniform(-1.35, 1.35, size=count)
+        slens = rng_e.integers(l_lo, l_hi + 1, size=count)
+        curvs = rng_e.uniform(-0.007, 0.007, size=count)
+        hvals = rng_e.uniform(h_lo, h_hi, size=count).astype(np.float32)
+        p_idx = rng_e.integers(0, len(stem_palette), size=count)
+        tones = rng_e.uniform(0.82, 1.16, size=count).astype(np.float32) * smult
+
+        for k in range(count):
+            rr = float(rrs[k])
+            aa = float(aas[k])
+            sx0 = cx_e + rr * half_e * math.cos(aa)
+            sy0 = cy_e + rr * half_e * math.sin(aa)
+            if rr < 0.17 or is_cross[k]:
+                tang0 = aa + math.pi * 0.5 + float(da_cross[k])
+            else:
+                tang0 = aa + math.pi * 0.5 + float(da_rand[k])
+            slen0 = int(slens[k])
+            n_sub = int(rng_e.integers(bundle_n[0], bundle_n[1] + 1))
+            base_col = stem_palette[p_idx[k]] * float(tones[k])
+            ca0, sa0 = math.cos(tang0), math.sin(tang0)
+            for bi in range(n_sub):
+                lat = (bi - (n_sub - 1) * 0.5) * float(rng_e.uniform(2.2, 3.8))
+                sx = sx0 + (-sa0) * lat + float(rng_e.uniform(-4.0, 4.0))
+                sy = sy0 + ca0 * lat + float(rng_e.uniform(-4.0, 4.0))
+                tang_a = tang0 + float(rng_e.uniform(-0.10, 0.10))
+                ca, sa = math.cos(tang_a), math.sin(tang_a)
+                slen = max(16, int(slen0 * float(rng_e.uniform(0.75, 1.15))))
+                ts = np.arange(slen, dtype=np.float32) - (slen - 1) * 0.5
+                curve = (0.0038 / max(rr, 0.24)) + float(curvs[k])
+                bend = (ts * ts) * curve * 0.085
+                xs = np.round(sx + ts * ca - bend * sa).astype(np.int32)
+                ys = np.round(sy + ts * sa + bend * ca).astype(np.int32)
+                valid = (xs >= 2) & (xs < esize - 2) & (ys >= 2) & (ys < esize - 2)
+                xs, ys = xs[valid], ys[valid]
+                if xs.size == 0:
+                    continue
+                hv = float(hvals[k]) * float(rng_e.uniform(0.90, 1.08))
+                scol = base_col * float(rng_e.uniform(0.86, 1.12))
+                taper_h = 0.85 + 0.15 * np.sin(np.linspace(0.15, math.pi - 0.15, xs.size, dtype=np.float32))
+                hv_arr = hv * taper_h
+                if not bridge_crevice:
+                    # Keep layer-internal bundles recessed inside open crevices so windrow gaps stay crisp!
+                    crev_here = crevice_base[ys, xs]
+                    hv_arr = hv_arr * (1.0 - crev_here * 0.72)
+                    scol_px = scol[None, :] * (1.0 - crev_here[:, None] * 0.72) + deep_shadow[0, 0][None, :] * (crev_here[:, None] * 0.72)
+                else:
+                    scol_px = np.broadcast_to(scol[None, :], (xs.size, 3))
+                # Soft dark contact shadow 1-2 px beside each stalk
+                ox, oy = int(round(-sa * 1.4)), int(round(ca * 1.4))
+                col_e[ys + oy, xs + ox] *= 0.80
+                thick = int(rng_e.integers(thick_rng[0], thick_rng[1] + 1))
+                for dt in range(thick):
+                    off = dt - (thick - 1) * 0.5
+                    px_x = xs + int(round(off * (-sa)))
+                    px_y = ys + int(round(off * ca))
+                    mask = hv_arr >= end_h[px_y, px_x] - 0.08
+                    if np.any(mask):
+                        my, mx = px_y[mask], px_x[mask]
+                        end_h[my, mx] = np.maximum(end_h[my, mx], hv_arr[mask])
+                        blend = 0.78 if dt == 0 else 0.56
+                        col_e[my, mx] = col_e[my, mx] * (1.0 - blend) + scol_px[mask] * blend
+
+    # 1) Dense bundled hay layers covering 100% of the end face along the irregular rolled windrow
+    _paint_stems(1350, 0.01, 1.04, 0.32, 38, 138, 0.40, 0.80, (2, 4), 0.96, 0.14, (4, 6), bridge_crevice=False)
+    # 1b) Chaotic tangled core hay mass (rad < 0.26) so the center reads as real compressed hay, not a swirl
+    _paint_stems(220, 0.00, 0.26, 1.35, 22, 68, 0.44, 0.82, (2, 3), 0.94, 0.85, (2, 4), bridge_crevice=False)
+
+    # Apply strong shadowed windrow crevices & pockets onto the bundled mat so the irregular spiral reads clearly!
+    col_e = col_e * (1.0 - crevice_base[:, :, None] * 0.76) + deep_shadow * (crevice_base[:, :, None] * 0.76)
+    end_h = np.clip(end_h * (1.0 - crevice_base * 0.64), 0.03, 0.90)
+
+    # 2) Loose surface & cross-cutting straw stems painted OVER the crevices (physically bridging breaks & fraying rim/core!)
+    _paint_stems(620, 0.00, 1.05, 0.58, 30, 118, 0.58, 0.88, (2, 3), 1.05, 0.46, (1, 2), bridge_crevice=True)
+
+    # Soft organic darkening in tangled core without a neat bullseye dot
+    core_dim = 1.0 - 0.14 * np.exp(-(rad / 0.22) ** 2) * (0.45 + 0.55 * noise_e)
+    col_e = col_e * core_dim[:, :, None]
+    ao_e = np.clip((0.34 + 0.66 * end_h) * (1.0 - crevice_base * 0.36), 0.20, 1.0)
+    col_e = np.clip(col_e, 0.036, 0.72)
+    rough_e = np.clip(0.95 - end_h * 0.07, 0.83, 0.98)
+    metal_e = np.zeros((esize, esize), dtype=np.float32)
+    # Light 3x3 binomial anti-aliasing on heightfield before normal derivation to eliminate diagonal pixel-step jaggies
+    h_x = 0.25 * np.roll(end_h, -1, axis=1) + 0.50 * end_h + 0.25 * np.roll(end_h, 1, axis=1)
+    h_aa = 0.25 * np.roll(h_x, -1, axis=0) + 0.50 * h_x + 0.25 * np.roll(h_x, 1, axis=0)
+    norm_e = BAKE._height_to_normal((0.40 * end_h + 0.60 * h_aa) * 0.018, 1.5, 1.5, strength=1.18)
+    end_mat = _baked_pbr_mat(end_name, col_e, ao_e, rough_e, metal_e, norm_e, tile=(1.0, 1.0), normal_strength=0.95)
     return side_mat, end_mat
 
 
@@ -2667,12 +2938,13 @@ def silo(P, coll, name, blue):
     from mathutils import Matrix
 
     wall_m = _silo_harvestore_mat() if blue else _silo_concrete_mat()
-    base_m = mat("Silo Foundation", (0.46, 0.44, 0.40), rough=0.88, archetype="concrete", weathering=0.50)
-    galv_m = mat("Silo Galvanized", (0.56, 0.58, 0.60), rough=0.38, metal=0.84, archetype="metal", weathering=0.45)
-    chute_m = mat("Silo Chute Sheet", (0.50, 0.52, 0.54), rough=0.42, metal=0.80, archetype="corrugated_metal", weathering=0.45)
-    band_m = mat("Silo Band", (0.28, 0.28, 0.30), rough=0.48, metal=0.80, archetype="metal", weathering=0.55)
+    base_m = mat("Silo Foundation", (0.28, 0.275, 0.26), rough=0.90, archetype="concrete", weathering=0.60)
+    galv_m = mat("Silo Galvanized", (0.52, 0.54, 0.56), rough=0.40, metal=0.82, archetype="metal", weathering=0.48)
+    chute_m = mat("Silo Chute Sheet", (0.48, 0.50, 0.52), rough=0.44, metal=0.78, archetype="corrugated_metal", weathering=0.48)
+    band_m = mat("Silo Band", (0.38, 0.39, 0.40), rough=0.46, metal=0.78, archetype="metal", weathering=0.50)
+    hoop_m = mat("Silo Hoop Rod", (0.34, 0.31, 0.28), rough=0.60, metal=0.72, archetype="metal", weathering=0.65)
     dome_m = mat("Silo Dome White", (0.68, 0.67, 0.65), rough=0.34, metal=0.25, coat=0.55, archetype="metal", weathering=0.22) if blue else \
-        mat("Silo Dome", (0.60, 0.62, 0.64), rough=0.34, metal=0.84, archetype="metal", weathering=0.40)
+        mat("Silo Dome", (0.56, 0.58, 0.60), rough=0.36, metal=0.82, archetype="metal", weathering=0.42)
 
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.new("UVMap")
@@ -2701,13 +2973,17 @@ def silo(P, coll, name, blue):
             if zh < 13.4:
                 _add_lathe(bm, uv_layer, mi(band_m), [(R, zh - 0.02), (R + 0.025, zh - 0.02), (R + 0.025, zh + 0.02), (R, zh + 0.02)], seg=seg, smooth_z=False)
     else:
-        _add_lathe(bm, uv_layer, mi(wall_m), [(R, 0.48), (R, H)], seg=seg, smooth_z=True)
-        # 16 tension hoops (tighter spacing near bottom where silage pressure is highest)
-        hoop_zs = [0.75, 1.25, 1.80, 2.40, 3.05, 3.75, 4.50, 5.30, 6.15, 7.05, 8.00, 9.00, 10.05, 11.15, 12.30, 13.45]
-        for zh in hoop_zs:
-            _add_lathe(bm, uv_layer, mi(band_m), [(R, zh - 0.025), (R + 0.036, zh - 0.025), (R + 0.036, zh + 0.025), (R, zh + 0.025)], seg=seg, smooth_z=False)
-            # Tension turnbuckle lug on front-right side
-            _add_box_direct(bm, uv_layer, mi(band_m), (R - 0.02, -0.08, zh - 0.055), (R + 0.09, 0.08, zh + 0.055))
+        _add_lathe(bm, uv_layer, mi(wall_m), [(R, _SILO_CONCRETE_Z_BOT), (R, H)], seg=seg, smooth_z=True)
+        # 18 pressure-graded galvanized/weathered steel tension rods (~20 mm round rod profile, denser low / sparser high)
+        for zh in _SILO_CONCRETE_HOOP_ZS:
+            _add_lathe(
+                bm, uv_layer, mi(hoop_m),
+                [(R - 0.002, zh - 0.009), (R + 0.011, zh - 0.010), (R + 0.018, zh),
+                 (R + 0.011, zh + 0.010), (R - 0.002, zh + 0.009)],
+                seg=seg, smooth_z=True,
+            )
+            # Compact cast spreader / turnbuckle lug on front-right seam
+            _add_box_direct(bm, uv_layer, mi(hoop_m), (R - 0.005, -0.042, zh - 0.028), (R + 0.048, 0.042, zh + 0.028))
 
     # 3. Flanged eave overhang drip lip + smooth 36-segment UV lathe dome (zero scalloped seam!)
     _add_lathe(
@@ -3078,6 +3354,8 @@ def hay_bale(coll):
     L = 1.25
     zc = 0.715  # slightly settled center height so bottom contact patch rests flat on z = 0
 
+    twine_yns = (-0.76, -0.46, -0.15, 0.15, 0.46, 0.76)
+
     def bale_pt(theta, y_norm, r_extra=0.0):
         """Point on the slumped organic round bale (axis along Y, resting flat on z=0)."""
         # Organic multi-harmonic irregularity
@@ -3091,7 +3369,11 @@ def hay_bale(coll):
         shoulder = 1.0 - 0.075 * max(0.0, (ay - 0.74) / 0.26) ** 1.8
         # Slight side haunch bulge near lower sides
         haunch = 1.0 + 0.045 * math.exp(-((math.sin(theta) + 0.45) / 0.45) ** 2) * (math.cos(theta) ** 2)
-        rad = (R * haunch + irreg) * shoulder + r_extra
+        # Subtle cinch groove where sisal twine compresses the hay wrap
+        cinch = 0.0
+        for ty in twine_yns:
+            cinch += 0.0045 * math.exp(-((y_norm - ty) / 0.045) ** 2)
+        rad = (R * haunch + irreg) * shoulder - cinch + r_extra
         x = rad * math.cos(theta)
         z = zc + rad * math.sin(theta)
         # Soft bottom ground-contact flattening onto z = 0
@@ -3123,32 +3405,48 @@ def hay_bale(coll):
             for loop, uv in zip(f.loops, ((u0, v0), (u1, v0), (u1, v1), (u0, v1))):
                 loop[uv_layer].uv = uv
 
-    # 2. Concentric spiral-relief end faces on both ends (y = -L/2 and y = +L/2)
-    n_er = 7
+    # 2. Organic matted end faces on both ends (y = -L/2 and y = +L/2) — irregular lumpiness, no uniform rings
+    n_er = 10
     for end_sign, outer_ring in ((-1.0, ax_rings[0]), (1.0, ax_rings[-1])):
         y_base = end_sign * (L * 0.5)
         end_rings = []
+        ph = 0.0 if end_sign < 0 else 1.9
+        # Slightly offset core matching the off-center texture core
+        core_ox = 0.032 * R * (-1.0 if end_sign < 0 else 0.7)
+        core_oz = -0.022 * R
         for rk in range(1, n_er):
             frac = rk / n_er
             ring = []
             for s in range(seg):
                 theta = s * math.tau / seg
                 ox, _, oz = bale_pt(theta, end_sign)
-                ex = ox * frac
-                ez = zc + (oz - zc) * frac
+                ex = core_ox * (1.0 - frac) + ox * frac
+                ez = (zc + core_oz) * (1.0 - frac) + oz * frac
                 if ez < 0.005:
                     ez = 0.005
-                # Subtle 3D Archimedean spiral windrow relief on the flat ends
-                sp = math.sin((frac * 7.5 - theta / math.tau) * math.tau)
-                bulge = (1.0 - frac * frac) * 0.022 + sp * 0.008 * frac
+                # Irregular matted hay-chamber compression lumpiness (non-concentric, asymmetric)
+                lump = (
+                    0.011 * math.sin(2.0 * theta + frac * 3.4 + ph)
+                    + 0.008 * math.cos(3.0 * theta - frac * 5.1 + ph * 1.3)
+                    + 0.005 * math.sin(5.0 * theta + frac * 4.2 - ph)
+                ) * frac * (1.0 - 0.35 * frac)
+                core_dip = -0.026 * math.exp(-((frac / 0.24) ** 2))
+                bulge = (1.0 - frac * frac) * 0.020 + lump + core_dip
                 ey = y_base + end_sign * bulge
                 ring.append(bm.verts.new((ex, ey, ez)))
             end_rings.append(ring)
         end_rings.append(outer_ring)
-        center_v = bm.verts.new((0.0, y_base - end_sign * 0.012, zc))
+        center_v = bm.verts.new((core_ox, y_base - end_sign * 0.016, zc + core_oz))
+
+        uv_rot = 0.0 if end_sign < 0 else 1.15
+        c_ur, s_ur = math.cos(uv_rot), math.sin(uv_rot)
 
         def end_uv(co):
-            return (0.5 + 0.47 * co.x / (R * 1.04), 0.5 + 0.47 * (co.z - zc) / (R * 1.04))
+            ux = co.x / (R * 1.04)
+            uz = (co.z - zc) / (R * 1.04)
+            rx = ux * c_ur - uz * s_ur
+            rz = ux * s_ur + uz * c_ur
+            return (0.5 + 0.47 * rx, 0.5 + 0.47 * rz)
 
         # Center fan
         r_in = end_rings[0]
@@ -3160,7 +3458,7 @@ def hay_bale(coll):
             f.smooth = True
             for loop in f.loops:
                 loop[uv_layer].uv = end_uv(loop.vert.co)
-        # Concentric rings
+        # Concentric mesh topology carrying the irregular matted end relief
         for rk in range(len(end_rings) - 1):
             r0, r1 = end_rings[rk], end_rings[rk + 1]
             for s in range(seg):
@@ -3172,35 +3470,67 @@ def hay_bale(coll):
                 for loop in f.loops:
                     loop[uv_layer].uv = end_uv(loop.vert.co)
 
-    # 3. Six taut sisal baling twine strands wrapped around the slumped circumference
-    for yn in (-0.76, -0.46, -0.15, 0.15, 0.46, 0.76):
-        t_pts = [bale_pt(s * math.tau / seg, yn, r_extra=0.006) for s in range(seg)]
-        _add_tube_path(bm, uv_layer, m_twine, t_pts, radius=0.0085, seg=6, closed=True)
+    # 3. Six taut sisal baling twine strands seated snugly around the slumped circumference
+    for yn in twine_yns:
+        t_pts = [bale_pt(s * math.tau / seg, yn, r_extra=0.005) for s in range(seg)]
+        _add_tube_path(bm, uv_layer, m_twine, t_pts, radius=0.0055, seg=6, closed=True)
 
-    # 4. Subtle stray straw wisps breaking up the rigid cylinder silhouette around shoulders & sides
+    # 4. Loose stray straw wisps around barrel shoulders/sides AND across both end faces
     rng = random.Random(6101)
-    for _ in range(32):
+    for _ in range(36):
         theta = rng.uniform(0.0, math.tau)
-        yn = rng.uniform(-0.92, 0.92)
-        px, py, pz = bale_pt(theta, yn, r_extra=-0.01)
-        if pz < 0.04:
+        yn = rng.uniform(-0.96, 0.96)
+        px, py, pz = bale_pt(theta, yn, r_extra=-0.008)
+        if pz < 0.16:
             continue
         nx, nz = math.cos(theta), math.sin(theta)
         tx, tz = -nz, nx
-        wlen = rng.uniform(0.06, 0.14)
-        ang_w = rng.uniform(-0.5, 0.5)
-        dx = (nx * 0.45 + tx * math.cos(ang_w)) * wlen
-        dy = math.sin(ang_w) * wlen * 0.8
-        dz = (nz * 0.45 + tz * math.cos(ang_w)) * wlen
-        w_w = 0.006
+        wlen = rng.uniform(0.06, 0.15)
+        ang_w = rng.uniform(-0.65, 0.65)
+        dx = (nx * 0.42 + tx * math.cos(ang_w)) * wlen
+        dy = math.sin(ang_w) * wlen * 0.85
+        dz = (nz * 0.42 + tz * math.cos(ang_w)) * wlen
+        w_w = rng.uniform(0.0045, 0.0075)
         v0 = bm.verts.new((px - tx * w_w, py - w_w, pz - tz * w_w))
         v1 = bm.verts.new((px + tx * w_w, py + w_w, pz + tz * w_w))
-        v2 = bm.verts.new((px + dx, py + dy, max(0.005, pz + dz)))
+        v2 = bm.verts.new((px + dx, py + dy, max(0.03, pz + dz)))
         f = bm.faces.new((v0, v1, v2))
         f.material_index = m_side
         f.smooth = False
+        u_s = rng.uniform(0.1, 0.9)
         for loop in f.loops:
-            loop[uv_layer].uv = (0.3, 0.3)
+            loop[uv_layer].uv = (u_s, 0.35)
+
+    # Delicate 3D stray straw stems protruding around frayed end rims & hugging across end faces
+    # (3-sided slender tubes so they never go pitch-black edge-on to sunlight!)
+    for end_sign in (-1.0, 1.0):
+        y_face = end_sign * (L * 0.5)
+        for idx_w in range(38):
+            # Bias 65% toward frayed outer rim (0.72..0.97 R) and 35% loosely across face/core
+            if idx_w < 25:
+                rr = rng.uniform(0.72, 0.96) * R
+                out_y = end_sign * rng.uniform(0.014, 0.048)
+            else:
+                rr = math.sqrt(rng.uniform(0.02, 0.68)) * R
+                out_y = end_sign * rng.uniform(0.005, 0.016)
+            aa = rng.uniform(0.0, math.tau)
+            px = rr * math.cos(aa)
+            pz = zc + rr * math.sin(aa)
+            if pz < 0.14:
+                continue
+            py = y_face + end_sign * rng.uniform(-0.004, 0.006)
+            tang = aa + math.pi * 0.5 + rng.uniform(-0.95, 0.95)
+            wlen = rng.uniform(0.07, 0.17)
+            ca, sa = math.cos(tang), math.sin(tang)
+            rad_drift = rng.uniform(-0.02, 0.045) if idx_w < 25 else rng.uniform(-0.02, 0.02)
+            p0 = (px, py, pz)
+            p1 = (px + ca * wlen * 0.52 + math.cos(aa) * rad_drift * 0.4,
+                  py + out_y * 0.52,
+                  max(0.03, pz + sa * wlen * 0.52 + math.sin(aa) * rad_drift * 0.4))
+            p2 = (px + ca * wlen + math.cos(aa) * rad_drift,
+                  py + out_y,
+                  max(0.03, pz + sa * wlen + math.sin(aa) * rad_drift))
+            _add_tube_path(bm, uv_layer, m_side, [p0, p1, p2], radius=rng.uniform(0.0022, 0.0036), seg=4, cap=True)
 
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.normal_update()
@@ -3225,7 +3555,7 @@ def crop_group():
     t = G.Tree(ng)
     F, I = "NodeSocketFloat", "NodeSocketInt"
     G.add_inputs(ng, [("Size X", F, 60.0, 1.0, 1000.0), ("Size Y", F, 80.0, 1.0, 1000.0),
-                      ("Row Spacing", F, 0.76, 0.1, 10.0), ("Plant Spacing", F, 0.6, 0.05, 10.0),
+                      ("Row Spacing", F, 0.76, 0.1, 10.0), ("Plant Spacing", F, 0.27, 0.05, 10.0),
                       ("Jitter", F, 0.25, 0.0, 1.0), ("Height Min", F, 0.85, 0.1, 2.0), ("Height Max", F, 1.12, 0.1, 2.0),
                       ("Seed", I, 1, 0, 100000), ("Plants", "NodeSocketCollection"), ("Soil", "NodeSocketMaterial")])
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
@@ -3233,9 +3563,8 @@ def crop_group():
 
     # Distinguish row crops (corn: Row Spacing > 0.65 m) from broadcast/drilled grains (wheat: <= 0.65 m)
     is_row_crop = t.gt(g["Row Spacing"], 0.65)
-    # R11/R57/R58: tighten in-row corn spacing (0.60 -> 0.27 m) and wheat tuft spacing (0.50 -> 0.34 m)
-    eff_ps = t.mix(is_row_crop, t.mul(g["Plant Spacing"], 0.45), t.mul(g["Plant Spacing"], 0.68))
-    eff_rs = t.mix(is_row_crop, g["Row Spacing"], t.mul(g["Row Spacing"], 0.68))
+    eff_ps = g["Plant Spacing"]
+    eff_rs = g["Row Spacing"]
 
     nx = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size X"], eff_ps)), 1)
     ny = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size Y"], eff_rs)), 1)
@@ -3377,7 +3706,7 @@ class Farmer:
         mod = ob.modifiers.new("Crop Rows", "NODES")
         mod.node_group = self.crop_ng
         corn = crop == "corn"
-        spacing = (0.76, 0.6) if corn else (0.5, 0.5)
+        spacing = (0.76, 0.27) if corn else (0.34, 0.34)
         values = {"Size X": sx, "Size Y": sy, "Row Spacing": spacing[0], "Plant Spacing": spacing[1],
                   "Seed": self.rng.randint(0, 9999), "Plants": self.corn if corn else self.wheat,
                   "Soil": self.soil if corn else self.stubble, "Height Min": 0.85 if corn else 0.8, "Height Max": 1.12 if corn else 1.1}
