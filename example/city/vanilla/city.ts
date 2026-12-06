@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import { World } from 'threejs-biomes'
 import { City, mergeOptions, SETTLEMENT_SIZES, type CityInput } from 'threejs-city'
 import { Props } from 'threejs-props'
@@ -23,11 +24,12 @@ import { worldGround } from '../../shared/world-ground'
 // a hamlet at a junction, a village along its road, a town with a main street, a city, a metropolis.
 // Keys (they drive the panel): 1–6 class · R new seed · N night · W wet · S snow · B burn · D damage · G layout
 
+const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
-const renderer = new THREE.WebGPURenderer({ antialias: true })
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMapping = THREE.AgXToneMapping
 renderer.shadowMap.enabled = true
 document.body.appendChild(renderer.domElement)
 await renderer.init()
@@ -37,6 +39,9 @@ const day = new THREE.Color('#9cc4e4'),
   night = new THREE.Color('#0b1020')
 scene.background = day.clone()
 scene.fog = new THREE.Fog(day.clone(), 1500, 9000)
+const pmrem = new THREE.PMREMGenerator(renderer)
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
+scene.environmentIntensity = 0.65
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 1, 30000)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
@@ -206,6 +211,7 @@ renderer.setAnimationLoop(() => {
   ;(scene.fog as THREE.Fog).color.copy(scene.background as THREE.Color)
   sun.intensity = 3 * (1 - nightValue) + 0.05
   sky.intensity = 1.2 * (1 - nightValue * 0.85)
+  scene.environmentIntensity = 0.65 * (1 - nightValue * 0.82)
   const s = city.stats
   const farm = city.plan?.farm
   const crops = farm

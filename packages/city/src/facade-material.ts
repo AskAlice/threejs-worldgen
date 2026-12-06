@@ -310,8 +310,8 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const glass = mix(u.glass, u.glass.mul(1.6), h2.mul(0.5))
   let color: N = mix(tint.mul(factor), glass, glassMask)
   color = mix(color, u.frame.mul(mix(float(1), tint.mul(0.8), eq(mat, 5))), frame)
-  const roughness = mix(wallRough, float(0.12), glassMask)
-  const metalness = mix(wallMetal, float(0.55), glassMask)
+  const roughness = mix(wallRough, float(0.08), glassMask)
+  const metalness = mix(wallMetal, float(0.06), glassMask)
   const glow = u.windowLight.mul(u.lightIntensity).mul(u.night).mul(lit).mul(glassMask).mul(h2.mul(0.8).add(0.4))
   const w = buildingWeather(u.wallWeather, weather)
   const ws = weatherSurface(
