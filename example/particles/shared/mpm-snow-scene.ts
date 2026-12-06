@@ -1,18 +1,39 @@
 import * as THREE from 'three/webgpu'
-import { attribute, color, float, mix, normalWorld, smoothstep } from 'three/tsl'
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js'
+import {
+  abs,
+  attribute,
+  clamp,
+  float,
+  max,
+  mix,
+  mx_noise_float,
+  normalWorldGeometry,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  smoothstep,
+  texture,
+  transformNormalToView,
+  vec2,
+  vec3
+} from 'three/tsl'
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
 import {
   MPMReference,
   type MPMSnowSurface,
   MPMSolver,
+  ParticleLighting,
   SNOW_PRESETS,
   groundAt,
   snowMaterial,
   snowShading,
+  snowSpindriftSources,
   type MPMCollider,
   type MPMEmit,
   type MPMInput,
+  type ParticleInput,
+  type ParticleSystem,
   type SnowParams
 } from 'threejs-particles'
 
@@ -166,6 +187,318 @@ export const SCENES: Record<SceneName, SceneSpec> = {
 }
 
 /**
+ * Billowing airborne spindrift powder plume (`ParticleSystem`, `shading: 'smoke'`) for `?scene=avalanche`.
+ * Low absorption and high forward anisotropy keep sunlit alpine powder radiant white with pale-blue self-shadowing.
+ */
+export const SPINDRIFT: ParticleInput = {
+  seed: 7,
+  capacity: 2048,
+  rate: 0.28,
+  maxPerFrame: 256,
+  life: [1.4, 2.8],
+  emitter: {
+    shape: 'sources',
+    position: [0, 0, 0],
+    size: [0.22, 0.14, 0.22],
+    velocity: [0, 0.85, 0],
+    spread: 1.05,
+    temperature: [268, 268]
+  },
+  forces: {
+    gravity: 0.65,
+    buoyancy: 0,
+    ambientTemperature: 268,
+    cooling: 0,
+    wind: [0.75, 0.1, -0.35],
+    windShear: 0.2,
+    drag: 1.5,
+    turbulence: 2.6,
+    turbulenceScale: 2.5,
+    turbulenceSpeed: 0.5,
+    gridLift: 0
+  },
+  curves: {
+    size: [0.38, 0.9, 1.5, 2.0],
+    opacity: [0, 0.55, 0.35, 0],
+    color: ['#ffffff']
+  },
+  render: {
+    shading: 'smoke',
+    blending: 'alpha',
+    size: 1.15,
+    sizeRandom: [0.65, 1.4],
+    sort: true,
+    shadowSteps: 2,
+    absorption: 0.72,
+    anisotropy: 0.62,
+    silverLining: 0.85,
+    albedo: ['#f6f9fe', '#c8d6e8'],
+    glow: '#000000',
+    glowStrength: 0,
+    opacity: 0.52,
+    softness: 0.6,
+    detail: 1,
+    detailDistance: 260
+  }
+}
+
+/** Sun and cool alpine sky lighting calibrated to match PBR snow luminance under `sun = 7`. */
+export function spindriftLighting(spec: SceneSpec): ParticleLighting {
+  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, (90 - spec.sun[0]) * DEG, spec.sun[1] * DEG)
+  return new ParticleLighting().set(
+    sunDir.toArray(),
+    new THREE.Color('#fff4e6').multiplyScalar(7 / Math.PI),
+    new THREE.Color('#80b2ed').multiplyScalar(0.55)
+  )
+}
+
+/** Reads fast-moving snow particles from `mpm` and updates `spindrift` weighted spawn sources + inherited motion. */
+export async function refreshSpindrift(mpm: MPMSolver, spindrift: ParticleSystem): Promise<void> {
+  const d = await mpm.read()
+  const { sources, motion, count } = snowSpindriftSources(d, mpm.options.origin)
+  spindrift.setSources(sources, count, motion)
+}
+
+// ---- Procedural triplanar alpine rock, scree & turf PBR textures ----
+
+interface AlpinePack {
+  albedo: THREE.DataTexture
+  normal: THREE.DataTexture
+  props: THREE.DataTexture
+}
+
+interface AlpineTextures {
+  rock: AlpinePack
+  turf: AlpinePack
+}
+
+let cachedAlpineTextures: AlpineTextures | null = null
+
+const wrapMod = (i: number, m: number) => ((i % m) + m) % m
+
+function periodicValue(u: number, v: number, freq: number, seed: number): number {
+  const x = u * freq,
+    y = v * freq
+  const i0 = Math.floor(x),
+    j0 = Math.floor(y)
+  const fx = x - i0,
+    fy = y - j0
+  const sx = fx * fx * (3 - 2 * fx),
+    sy = fy * fy * (3 - 2 * fy)
+  const ia = wrapMod(i0, freq),
+    ib = wrapMod(i0 + 1, freq)
+  const ja = wrapMod(j0, freq),
+    jb = wrapMod(j0 + 1, freq)
+  const a = hash2(ia + seed * 31, ja + seed * 17)
+  const b = hash2(ib + seed * 31, ja + seed * 17)
+  const c = hash2(ia + seed * 31, jb + seed * 17)
+  const d = hash2(ib + seed * 31, jb + seed * 17)
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy
+}
+
+function periodicFbm(u: number, v: number, baseFreq: number, octaves: number, seed: number): number {
+  let sum = 0,
+    amp = 0.5,
+    norm = 0,
+    f = baseFreq
+  for (let o = 0; o < octaves; o++) {
+    sum += periodicValue(u, v, f, seed + o * 13) * amp
+    norm += amp
+    amp *= 0.5
+    f *= 2
+  }
+  return sum / norm
+}
+
+function periodicWorley(u: number, v: number, cells: number, seed: number): { f1: number; edge: number; id: number } {
+  const x = u * cells,
+    y = v * cells
+  const cx = Math.floor(x),
+    cy = Math.floor(y)
+  let f1 = 1e9,
+    f2 = 1e9,
+    bestId = 0
+  for (let dj = -1; dj <= 1; dj++)
+    for (let di = -1; di <= 1; di++) {
+      const ix = wrapMod(cx + di, cells),
+        iy = wrapMod(cy + dj, cells)
+      const px = cx + di + 0.15 + 0.7 * hash2(ix + seed * 19, iy + seed * 43)
+      const py = cy + dj + 0.15 + 0.7 * hash2(ix + seed * 59, iy + seed * 7)
+      const dx = px - x,
+        dy = py - y
+      const d = Math.hypot(dx, dy)
+      if (d < f1) {
+        f2 = f1
+        f1 = d
+        bestId = hash2(ix + seed * 97, iy + seed * 11)
+      } else if (d < f2) {
+        f2 = d
+      }
+    }
+  return { f1, edge: Math.min(1, (f2 - f1) * 1.45), id: bestId }
+}
+
+function makeRepeatTex(data: Uint8Array, size: number, srgb: boolean): THREE.DataTexture {
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat)
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping
+  tex.minFilter = THREE.LinearMipmapLinearFilter
+  tex.magFilter = THREE.LinearFilter
+  tex.generateMipmaps = true
+  tex.anisotropy = 16
+  tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace
+  tex.needsUpdate = true
+  return tex
+}
+
+function bakeAlpinePack(
+  size: number,
+  normalStrength: number,
+  sample: (
+    u: number,
+    v: number
+  ) => { h: number; r: number; g: number; b: number; rough: number; ao: number; mask: number }
+): AlpinePack {
+  const n = size * size
+  const height = new Float32Array(n)
+  const albedoData = new Uint8Array(n * 4)
+  const normalData = new Uint8Array(n * 4)
+  const propsData = new Uint8Array(n * 4)
+  const byte = (x: number) => Math.max(0, Math.min(255, Math.round(x * 255)))
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const k = y * size + x
+      const s = sample(x / size, y / size)
+      height[k] = s.h
+      albedoData[k * 4] = byte(s.r)
+      albedoData[k * 4 + 1] = byte(s.g)
+      albedoData[k * 4 + 2] = byte(s.b)
+      albedoData[k * 4 + 3] = 255
+      propsData[k * 4] = byte(s.rough)
+      propsData[k * 4 + 1] = byte(s.ao)
+      propsData[k * 4 + 2] = byte(s.mask)
+      propsData[k * 4 + 3] = 255
+    }
+  for (let y = 0; y < size; y++)
+    for (let x = 0; x < size; x++) {
+      const h = (dx: number, dy: number) => height[wrapMod(y + dy, size) * size + wrapMod(x + dx, size)]
+      const gx = (h(1, -1) + 2 * h(1, 0) + h(1, 1) - (h(-1, -1) + 2 * h(-1, 0) + h(-1, 1))) * normalStrength
+      const gy = (h(-1, 1) + 2 * h(0, 1) + h(1, 1) - (h(-1, -1) + 2 * h(0, -1) + h(1, -1))) * normalStrength
+      const len = Math.hypot(gx, gy, 1)
+      const k = (y * size + x) * 4
+      normalData[k] = byte((-gx / len) * 0.5 + 0.5)
+      normalData[k + 1] = byte((-gy / len) * 0.5 + 0.5)
+      normalData[k + 2] = byte((1 / len) * 0.5 + 0.5)
+      normalData[k + 3] = 255
+    }
+  return {
+    albedo: makeRepeatTex(albedoData, size, true),
+    normal: makeRepeatTex(normalData, size, false),
+    props: makeRepeatTex(propsData, size, false)
+  }
+}
+
+function getAlpineTextures(): AlpineTextures {
+  if (cachedAlpineTextures) return cachedAlpineTextures
+  const SIZE = 256
+  const rock = bakeAlpinePack(SIZE, 3.0, (u, v) => {
+    const wu = u + (periodicFbm(u, v, 4, 2, 11) - 0.5) * 0.08
+    const wv = v + (periodicFbm(u, v, 4, 2, 29) - 0.5) * 0.08
+    const coarse = periodicWorley(wu, wv, 6, 3)
+    const cobble = periodicWorley(wu, wv, 14, 17)
+    const grain = periodicFbm(u, v, 16, 4, 41)
+    const micro = periodicFbm(u, v, 32, 2, 73)
+    const crack = smooth(0.02, 0.24, coarse.edge)
+    const clastCrack = smooth(0.03, 0.28, cobble.edge)
+    const facet = 0.5 + (coarse.id - 0.5) * 0.35 + (cobble.id - 0.5) * 0.2
+    const h = crack * (0.45 * facet + 0.3 * clastCrack + 0.25 * grain) + 0.08 * micro
+    // Cool alpine granite + warm iron/feldspar flecks + dark moss/lichen in joints.
+    const tone = 0.24 + 0.22 * facet * crack + 0.1 * (grain - 0.5)
+    const warm = smooth(0.45, 0.85, coarse.id) * 0.06
+    const lichen = (1 - crack) * smooth(0.55, 0.85, grain)
+    const r = Math.max(0.08, tone * (0.94 + warm) - lichen * 0.06)
+    const g = Math.max(0.08, tone * (0.95 + warm * 0.3) - lichen * 0.02)
+    const b = Math.max(0.09, tone * (1.02 - warm * 0.8) - lichen * 0.09)
+    const rough = 0.94 - crack * (0.14 + 0.14 * coarse.id) - 0.05 * (micro - 0.5)
+    const ao = 0.42 + 0.38 * crack + 0.2 * clastCrack
+    return { h, r, g, b, rough, ao, mask: clastCrack }
+  })
+  const turf = bakeAlpinePack(SIZE, 2.2, (u, v) => {
+    const blades = periodicFbm((u * 2) % 1, v, 16, 3, 91)
+    const cross = periodicFbm(u, (v * 2) % 1, 16, 3, 107)
+    const tufts = periodicWorley(u, v, 10, 53)
+    const grit = periodicWorley(u, v, 24, 71)
+    const soil = periodicFbm(u, v, 8, 3, 19)
+    const tuftMask = smooth(0.18, 0.72, 0.55 * blades + 0.45 * cross + 0.25 * (1 - tufts.f1) - 0.22 * soil)
+    const pebble = 1 - smooth(0.08, 0.32, grit.f1)
+    const h = 0.42 * tuftMask + 0.28 * soil + 0.18 * (1 - grit.f1) + 0.12 * blades
+    // Dry late-season alpine fescue/sedge (warm straw-olive) over dark alpine peat soil + grey grit.
+    const rSoil = 0.22 + 0.09 * soil,
+      gSoil = 0.18 + 0.07 * soil,
+      bSoil = 0.13 + 0.05 * soil
+    const rGrass = 0.38 + 0.14 * blades,
+      gGrass = 0.34 + 0.11 * cross,
+      bGrass = 0.21 + 0.06 * tufts.id
+    let r = rSoil + (rGrass - rSoil) * tuftMask
+    let g = gSoil + (gGrass - gSoil) * tuftMask
+    let b = bSoil + (bGrass - bSoil) * tuftMask
+    const stone = pebble * (1 - tuftMask * 0.75) * 0.6
+    r = r + (0.46 - r) * stone
+    g = g + (0.44 - g) * stone
+    b = b + (0.41 - b) * stone
+    const rough = 0.96 - pebble * 0.14 - tuftMask * 0.05
+    const ao = 0.54 + 0.26 * tuftMask + 0.2 * soil
+    return { h, r, g, b, rough, ao, mask: tuftMask }
+  })
+  cachedAlpineTextures = { rock, turf }
+  return cachedAlpineTextures
+}
+
+function triSample(tex: THREE.DataTexture, uvX: any, uvY: any, uvZ: any, w: any) {
+  return texture(tex, uvX).mul(w.x).add(texture(tex, uvY).mul(w.y)).add(texture(tex, uvZ).mul(w.z))
+}
+
+function triNormal(tex: THREE.DataTexture, uvX: any, uvY: any, uvZ: any, w: any, geomN: any, strength: number) {
+  const tnX = texture(tex, uvX).xyz.mul(2).sub(1),
+    tnY = texture(tex, uvY).xyz.mul(2).sub(1),
+    tnZ = texture(tex, uvZ).xyz.mul(2).sub(1)
+  const bX = vec3(geomN.x.mul(tnX.z), tnX.y.mul(strength).add(geomN.y), tnX.x.mul(strength).add(geomN.z))
+  const bY = vec3(tnY.x.mul(strength).add(geomN.x), geomN.y.mul(tnY.z), tnY.y.mul(strength).add(geomN.z))
+  const bZ = vec3(tnZ.x.mul(strength).add(geomN.x), tnZ.y.mul(strength).add(geomN.y), geomN.z.mul(tnZ.z))
+  return normalize(bX.mul(w.x).add(bY.mul(w.y)).add(bZ.mul(w.z)))
+}
+
+function createAlpineBedMaterial(textures: AlpineTextures): THREE.MeshStandardNodeMaterial {
+  const m = new THREE.MeshStandardNodeMaterial()
+  m.name = 'Alpine bed'
+  const P = positionWorld
+  const G = normalize(normalWorldGeometry)
+  const n4 = pow(abs(G), 4)
+  const w = n4.div(max(n4.x.add(n4.y).add(n4.z), 1e-4))
+  const warp = vec3(
+    mx_noise_float(P.mul(0.25)),
+    mx_noise_float(P.mul(0.25).add(11.3)),
+    mx_noise_float(P.mul(0.25).add(29.7))
+  ).mul(0.28)
+  const Pw = P.add(warp)
+  const uvX = Pw.zy.mul(0.65),
+    uvY = Pw.xz.mul(0.65),
+    uvZ = Pw.xy.mul(0.65)
+  const turfCol = triSample(textures.turf.albedo, uvX, uvY, uvZ, w).rgb
+  const turfProps = triSample(textures.turf.props, uvX, uvY, uvZ, w)
+  const rockCol = triSample(textures.rock.albedo, uvX.mul(1.7), uvY.mul(1.7), uvZ.mul(1.7), w).rgb
+  const rockProps = triSample(textures.rock.props, uvX.mul(1.7), uvY.mul(1.7), uvZ.mul(1.7), w)
+  const gravel = smoothstep(0.35, 0.75, mx_noise_float(P.mul(0.85)).mul(0.5).add(0.5))
+  const nTurf = triNormal(textures.turf.normal, uvX, uvY, uvZ, w, G, 0.9)
+  const nRock = triNormal(textures.rock.normal, uvX.mul(1.7), uvY.mul(1.7), uvZ.mul(1.7), w, G, 1.05)
+  m.colorNode = mix(turfCol.mul(0.72), rockCol.mul(0.8), gravel.mul(0.6))
+  m.roughnessNode = clamp(mix(turfProps.r, rockProps.r, gravel.mul(0.6)), 0.7, 0.97)
+  m.aoNode = clamp(mix(turfProps.g, rockProps.g, gravel.mul(0.6)), 0.45, 1)
+  m.normalNode = transformNormalToView(normalize(mix(nTurf, nRock, gravel.mul(0.6))))
+  m.metalnessNode = float(0)
+  return m
+}
+
+/**
  * The static scenery of a scene: sky (also prefiltered into the environment light), fog, the sun with soft shadows
  * over the domain, the bed under the simulated snow, the static snow ring round it and the far mountains. Added to
  * `scene`; returns a function that removes it.
@@ -175,6 +508,7 @@ export function snowStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, sp
   const span = [(RES[0] - 1) * DX, (RES[2] - 1) * DX]
   const center = [origin[0] + span[0] / 2, origin[2] + span[1] / 2]
   const added: THREE.Object3D[] = []
+  const disposables: { dispose: () => void }[] = []
   const add = (...objects: THREE.Object3D[]) => {
     added.push(...objects)
     scene.add(...objects)
@@ -190,9 +524,12 @@ export function snowStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, sp
   sky.sunPosition.value.copy(sunDir)
   const pmrem = new THREE.PMREMGenerator(renderer)
   const envScene = new THREE.Scene()
+  sky.showSunDisc.value = false
   envScene.add(sky)
-  scene.environment = pmrem.fromScene(envScene as any, 0.02).texture
-  scene.environmentIntensity = 0.18
+  const envTarget = pmrem.fromScene(envScene as any, 0.02)
+  sky.showSunDisc.value = true
+  scene.environment = envTarget.texture
+  scene.environmentIntensity = 0.38
   add(sky)
   scene.fog = new THREE.FogExp2('#c5d3e2', 0.0016)
 
@@ -210,53 +547,121 @@ export function snowStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, sp
   add(sun, sun.target)
 
   // Static snow and ground around and under the simulated patch.
+  const textures = getAlpineTextures()
   const shading = snowShading()
   const domainRect: Rect = [origin[0], origin[0] + span[0], origin[2], origin[2] + span[1]]
   const ring = Math.round(spec.ring / DX) * DX // whole cells, so the ring's vertices meet the domain edge exactly
   const ringRect: Rect = [domainRect[0] - ring, domainRect[1] + ring, domainRect[2] - ring, domainRect[3] + ring]
-  const bed =
-    spec.bed === 'ground'
-      ? new THREE.MeshStandardNodeMaterial({ color: '#4c463f', roughness: 0.95 })
-      : snowMaterial(shading, float(0.62))
-  add(
-    terrainMesh(
-      spec.ground,
-      domainRect,
-      DX,
-      null,
-      () => 0,
-      () => 1,
-      bed,
-      true
-    )
+  const bed = spec.bed === 'ground' ? createAlpineBedMaterial(textures) : snowMaterial(shading, float(0.62))
+  const bedMesh = terrainMesh(
+    spec.ground,
+    domainRect,
+    DX,
+    null,
+    () => 0,
+    () => 1,
+    bed,
+    true
   )
-  // Land: snow where the scene's cover says and the slope holds it (< ~40°), else dry grass, or rock where steep.
+  disposables.push(bed, bedMesh.geometry)
+  add(bedMesh)
+
+  // Land: snow where the scene's cover says and the slope holds it (< ~40°), else triplanar alpine grass, gully scree,
+  // or stratified granite rock walls where steep.
   const land = snowMaterial(shading)
-  const snowy = attribute('cover', 'float').mul(smoothstep(0.68, 0.78, normalWorld.y))
-  const ground = mix(color('#4f4a45'), color('#6a5b41'), smoothstep(0.78, 0.92, normalWorld.y))
-  land.colorNode = mix(ground, land.colorNode as any, snowy)
-  land.roughnessNode = mix(float(0.95), land.roughnessNode as any, snowy)
+  const P = positionWorld
+  const G = normalize(normalWorldGeometry)
+  const n4 = pow(abs(G), 4)
+  const triW = n4.div(max(n4.x.add(n4.y).add(n4.z), 1e-4))
+  const macro = mx_noise_float(P.mul(0.06))
+  const warp = vec3(
+    mx_noise_float(P.mul(0.08)),
+    mx_noise_float(P.mul(0.08).add(17.1)),
+    mx_noise_float(P.mul(0.08).add(39.3))
+  ).mul(0.55)
+  const Pw = P.add(warp)
+  const uvRockX = Pw.zy.mul(0.28),
+    uvRockY = Pw.xz.mul(0.28),
+    uvRockZ = Pw.xy.mul(0.28)
+  const uvScreeX = Pw.zy.mul(0.72),
+    uvScreeY = Pw.xz.mul(0.72),
+    uvScreeZ = Pw.xy.mul(0.72)
+  const uvTurfX = Pw.zy.mul(0.45),
+    uvTurfY = Pw.xz.mul(0.45),
+    uvTurfZ = Pw.xy.mul(0.45)
+
+  const rockTexCol = triSample(textures.rock.albedo, uvRockX, uvRockY, uvRockZ, triW).rgb
+  const rockTexProps = triSample(textures.rock.props, uvRockX, uvRockY, uvRockZ, triW)
+  const rockTexNrm = triNormal(textures.rock.normal, uvRockX, uvRockY, uvRockZ, triW, G, 1.1)
+  const strata = mx_noise_float(vec3(P.x.mul(0.04), P.y.mul(0.32).add(macro.mul(1.8)), P.z.mul(0.04)))
+  const rockCol = rockTexCol.mul(float(0.88).add(strata.mul(0.24)))
+
+  const screeTexCol = triSample(textures.rock.albedo, uvScreeX, uvScreeY, uvScreeZ, triW).rgb
+  const screeTexProps = triSample(textures.rock.props, uvScreeX, uvScreeY, uvScreeZ, triW)
+  const screeTexNrm = triNormal(textures.rock.normal, uvScreeX, uvScreeY, uvScreeZ, triW, G, 1.2)
+  const screeCol = screeTexCol.mul(vec3(1.06, 1.03, 0.98))
+
+  const turfTexCol = triSample(textures.turf.albedo, uvTurfX, uvTurfY, uvTurfZ, triW).rgb
+  const turfTexProps = triSample(textures.turf.props, uvTurfX, uvTurfY, uvTurfZ, triW)
+  const turfTexNrm = triNormal(textures.turf.normal, uvTurfX, uvTurfY, uvTurfZ, triW, G, 0.9)
+  const meadowPatch = float(0.88).add(mx_noise_float(P.xz.mul(0.11)).mul(0.18))
+  const turfCol = turfTexCol.mul(meadowPatch)
+
+  const rockMask = smoothstep(0.83, 0.67, G.y.add(macro.mul(0.07)))
+  const screeMask = smoothstep(0.92, 0.74, G.y.add(macro.mul(0.05)))
+    .max(smoothstep(18, 44, P.y.add(macro.mul(6))))
+    .mul(rockMask.oneMinus())
+
+  const groundCol = mix(mix(turfCol, screeCol, screeMask), rockCol, rockMask)
+  const groundRough = clamp(mix(mix(turfTexProps.r, screeTexProps.r, screeMask), rockTexProps.r, rockMask), 0.62, 0.97)
+  const groundAO = clamp(mix(mix(turfTexProps.g, screeTexProps.g, screeMask), rockTexProps.g, rockMask), 0.42, 1)
+  const groundNormalView = transformNormalToView(
+    normalize(mix(mix(turfTexNrm, screeTexNrm, screeMask), rockTexNrm, rockMask))
+  )
+
+  const snowy = attribute('cover', 'float').mul(smoothstep(0.68, 0.78, G.y))
+  land.colorNode = mix(groundCol, land.colorNode as any, snowy)
+  land.roughnessNode = mix(groundRough, land.roughnessNode as any, snowy)
+  land.normalNode = normalize(mix(groundNormalView, land.normalNode as any, snowy))
+  land.aoNode = mix(groundAO, land.aoNode as any, snowy)
+  land.clearcoatNode = (land.clearcoatNode as any).mul(snowy)
   land.thicknessColorNode = (land.thicknessColorNode as any).mul(snowy)
+
   const farGround = (x: number, z: number) => spec.ground(x, z) + spec.hills(x - center[0], z - center[1])
   const cover = (x: number, z: number) => spec.cover(x, z, farGround(x, z))
   // The cover thins out towards its edge (depth ∝ cover²), so the snowline is a feathered edge, not a wall.
-  add(terrainMesh(farGround, ringRect, DX, domainRect, (x, z) => spec.edgeDepth * cover(x, z) ** 2, cover, land, true))
-  add(
-    terrainMesh(
-      farGround,
-      [center[0] - 1500, center[0] + 1500, center[1] - 1500, center[1] + 1500],
-      6,
-      [domainRect[0] - 1, domainRect[1] + 1, domainRect[2] - 1, domainRect[3] + 1],
-      (x, z) => spec.edgeDepth * cover(x, z) ** 2 - 0.03,
-      cover,
-      land,
-      false
-    )
+  const nearRing = terrainMesh(
+    farGround,
+    ringRect,
+    DX,
+    domainRect,
+    (x, z) => spec.edgeDepth * cover(x, z) ** 2,
+    cover,
+    land,
+    true
   )
+  const farRange = terrainMesh(
+    farGround,
+    [center[0] - 1500, center[0] + 1500, center[1] - 1500, center[1] + 1500],
+    6,
+    [domainRect[0] - 1, domainRect[1] + 1, domainRect[2] - 1, domainRect[3] + 1],
+    (x, z) => spec.edgeDepth * cover(x, z) ** 2 - 0.03,
+    cover,
+    land,
+    false
+  )
+  disposables.push(land, nearRing.geometry, farRange.geometry)
+  add(nearRing, farRange)
 
   return () => {
     scene.remove(...added)
     scene.environment = scene.fog = null
+    envTarget.dispose()
+    pmrem.dispose()
+    sun.shadow.map?.dispose()
+    sky.geometry.dispose()
+    sky.material.dispose()
+    for (const d of disposables) d.dispose()
   }
 }
 
@@ -474,6 +879,421 @@ export function voronoiAt(px: number, py: number, pz: number, size: number): num
   return id
 }
 
+// ---- Sculpted winter boot & treaded tire + rim geometry builders ----
+
+class PartBuilder {
+  readonly pos: number[] = []
+  readonly idx: number[] = []
+
+  addBox(
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rx = 0,
+    ry = 0,
+    rz = 0,
+    taperX = 1,
+    taperZ = 1
+  ) {
+    const hx = sx / 2,
+      hy = sy / 2,
+      hz = sz / 2
+    const tx = hx * taperX,
+      tz = hz * taperZ
+    const raw: [number, number, number][] = [
+      [-hx, -hy, -hz],
+      [hx, -hy, -hz],
+      [hx, -hy, hz],
+      [-hx, -hy, hz],
+      [-tx, hy, -tz],
+      [tx, hy, -tz],
+      [tx, hy, tz],
+      [-tx, hy, tz]
+    ]
+    const cx0 = Math.cos(rx),
+      sx0 = Math.sin(rx)
+    const cy0 = Math.cos(ry),
+      sy0 = Math.sin(ry)
+    const cz0 = Math.cos(rz),
+      sz0 = Math.sin(rz)
+    const base = this.pos.length / 3
+    for (const [px0, py0, pz0] of raw) {
+      // R = Ry * Rx * Rz
+      const x1 = px0 * cz0 - py0 * sz0,
+        y1 = px0 * sz0 + py0 * cz0,
+        z1 = pz0
+      const y2 = y1 * cx0 - z1 * sx0,
+        z2 = y1 * sx0 + z1 * cx0
+      const x3 = x1 * cy0 + z2 * sy0,
+        z3 = -x1 * sy0 + z2 * cy0
+      this.pos.push(cx + x3, cy + y2, cz + z3)
+    }
+    const quads = [
+      [0, 1, 2, 3], // bottom (-y)
+      [7, 6, 5, 4], // top (+y)
+      [3, 2, 6, 7], // +z
+      [1, 0, 4, 5], // -z
+      [2, 1, 5, 6], // +x
+      [0, 3, 7, 4] // -x
+    ]
+    for (const [a, b, c, d] of quads) this.idx.push(base + a, base + b, base + c, base + a, base + c, base + d)
+  }
+
+  /** Places a beveled box in radial coordinates (radial `sr`, tangential `st`, axial `sz`) around the z axis. */
+  addRadialBox(
+    r: number,
+    z: number,
+    angle: number,
+    sr: number,
+    st: number,
+    sz: number,
+    chevron = 0,
+    dish = 0,
+    taperR = 1,
+    taperZ = 1
+  ) {
+    const hx = sr / 2,
+      hy = st / 2,
+      hz = sz / 2
+    const ty = hy * taperR,
+      tz = hz * taperZ
+    // Local box: x = radial (+ outward), y = tangential, z = axial; top face at +x is tapered for lugs.
+    const raw: [number, number, number][] = [
+      [-hx, -hy, -hz],
+      [-hx, hy, -hz],
+      [-hx, hy, hz],
+      [-hx, -hy, hz],
+      [hx, -ty, -tz],
+      [hx, ty, -tz],
+      [hx, ty, tz],
+      [hx, -ty, tz]
+    ]
+    const cc = Math.cos(chevron),
+      sc = Math.sin(chevron)
+    const cd = Math.cos(dish),
+      sd = Math.sin(dish)
+    const ca = Math.cos(angle),
+      sa = Math.sin(angle)
+    const base = this.pos.length / 3
+    for (const [lx, ly, lz] of raw) {
+      // 1) chevron tilt in tangential-axial (y-z) plane, 2) radial dish in (x-z) plane, 3) revolve by angle.
+      const y1 = ly * cc - lz * sc,
+        z1 = ly * sc + lz * cc
+      const x2 = lx * cd - z1 * sd,
+        z2 = lx * sd + z1 * cd
+      const xr = r + x2
+      this.pos.push(xr * ca - y1 * sa, xr * sa + y1 * ca, z + z2)
+    }
+    const quads = [
+      [0, 3, 2, 1], // inner (-radial)
+      [4, 5, 6, 7], // outer (+radial)
+      [1, 2, 6, 5], // +tangential
+      [3, 0, 4, 7], // -tangential
+      [3, 7, 6, 2], // +axial
+      [0, 1, 5, 4] // -axial
+    ]
+    for (const [a, b, c, d] of quads) this.idx.push(base + a, base + b, base + c, base + a, base + c, base + d)
+  }
+
+  /** Lofts cross-sections along +x (or vertically when `vertical` is true: sections along +y). */
+  addLoft(
+    sections: { a: number; bCenter: number; cCenter: number; rb: number; rc: number; round?: number }[],
+    segs = 18,
+    vertical = false,
+    capStart = true,
+    capEnd = true
+  ) {
+    const base = this.pos.length / 3
+    const sgnpow = (v: number, p: number) => Math.sign(v) * Math.abs(v) ** p
+    for (const s of sections) {
+      const p = 0.25 + 0.75 * (s.round ?? 0.9)
+      for (let j = 0; j < segs; j++) {
+        const th = (j / segs) * Math.PI * 2
+        const db = sgnpow(Math.sin(th), p) * s.rb
+        const dc = sgnpow(Math.cos(th), p) * s.rc
+        if (vertical) this.pos.push(s.bCenter + db, s.a, s.cCenter + dc)
+        else this.pos.push(s.a, s.bCenter + db, s.cCenter + dc)
+      }
+    }
+    for (let i = 0; i < sections.length - 1; i++) {
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs
+        const a = base + i * segs + j
+        const b = base + (i + 1) * segs + j
+        const c = base + (i + 1) * segs + jn
+        const d = base + i * segs + jn
+        if (vertical) this.idx.push(a, c, b, a, d, c)
+        else this.idx.push(a, b, c, a, c, d)
+      }
+    }
+    if (capStart) {
+      const s = sections[0]
+      const cIdx = this.pos.length / 3
+      if (vertical) this.pos.push(s.bCenter, s.a, s.cCenter)
+      else this.pos.push(s.a, s.bCenter, s.cCenter)
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs
+        if (vertical) this.idx.push(cIdx, base + jn, base + j)
+        else this.idx.push(cIdx, base + j, base + jn)
+      }
+    }
+    if (capEnd) {
+      const last = sections.length - 1
+      const s = sections[last]
+      const ring = base + last * segs
+      const cIdx = this.pos.length / 3
+      if (vertical) this.pos.push(s.bCenter, s.a, s.cCenter)
+      else this.pos.push(s.a, s.bCenter, s.cCenter)
+      for (let j = 0; j < segs; j++) {
+        const jn = (j + 1) % segs
+        if (vertical) this.idx.push(cIdx, ring + j, ring + jn)
+        else this.idx.push(cIdx, ring + jn, ring + j)
+      }
+    }
+  }
+
+  build(smooth = true): THREE.BufferGeometry {
+    const geo = new THREE.BufferGeometry()
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(this.pos, 3))
+    geo.setIndex(this.idx)
+    const out = smooth ? geo : geo.toNonIndexed()
+    if (!smooth) geo.dispose()
+    out.computeVertexNormals()
+    return out
+  }
+}
+
+function createBootAssets() {
+  const s = new PartBuilder()
+  // Vibram-style outsole contour (sole lug bottom at y = 0, midsole top at y = 0.036).
+  s.addLoft(
+    [
+      { a: -0.142, bCenter: 0.025, cCenter: 0, rb: 0.011, rc: 0.036, round: 0.6 },
+      { a: -0.115, bCenter: 0.025, cCenter: 0, rb: 0.012, rc: 0.056, round: 0.5 },
+      { a: -0.055, bCenter: 0.025, cCenter: 0, rb: 0.011, rc: 0.052, round: 0.5 },
+      { a: -0.015, bCenter: 0.028, cCenter: 0, rb: 0.009, rc: 0.048, round: 0.5 }, // recessed arch waist
+      { a: 0.05, bCenter: 0.025, cCenter: 0, rb: 0.011, rc: 0.068, round: 0.5 }, // wide ball
+      { a: 0.11, bCenter: 0.026, cCenter: 0, rb: 0.011, rc: 0.058, round: 0.65 },
+      { a: 0.14, bCenter: 0.028, cCenter: 0, rb: 0.009, rc: 0.03, round: 0.8 }
+    ],
+    18
+  )
+  // Deep beveled rubber lugs under heel and forefoot down to y = 0.
+  for (const x of [-0.118, -0.088, -0.062]) s.addBox(x, 0.008, 0, 0.018, 0.016, 0.092, 0, 0, 0, 0.78, 0.88)
+  for (const x of [0.025, 0.056, 0.088, 0.115]) {
+    const w = x > 0.1 ? 0.068 : x > 0.07 ? 0.104 : 0.118
+    s.addBox(x, 0.008, 0.028, 0.019, 0.016, w * 0.44, 0, 0.22, 0, 0.78, 0.85)
+    s.addBox(x, 0.008, -0.028, 0.019, 0.016, w * 0.44, 0, -0.22, 0, 0.78, 0.85)
+  }
+  // Toe bumper & heel counter rand.
+  s.addLoft(
+    [
+      { a: 0.095, bCenter: 0.04, cCenter: 0, rb: 0.016, rc: 0.06, round: 0.8 },
+      { a: 0.125, bCenter: 0.042, cCenter: 0, rb: 0.016, rc: 0.047, round: 0.9 },
+      { a: 0.144, bCenter: 0.04, cCenter: 0, rb: 0.012, rc: 0.026, round: 0.95 }
+    ],
+    16
+  )
+  s.addLoft(
+    [
+      { a: -0.146, bCenter: 0.044, cCenter: 0, rb: 0.018, rc: 0.038, round: 0.85 },
+      { a: -0.122, bCenter: 0.046, cCenter: 0, rb: 0.022, rc: 0.057, round: 0.8 },
+      { a: -0.092, bCenter: 0.044, cCenter: 0, rb: 0.02, rc: 0.054, round: 0.8 }
+    ],
+    16
+  )
+  const soleGeo = s.build(false)
+
+  // Sculpted leather vamp, ankle shaft and tongue.
+  const u = new PartBuilder()
+  u.addLoft(
+    [
+      { a: -0.136, bCenter: 0.068, cCenter: 0, rb: 0.04, rc: 0.044, round: 0.85 },
+      { a: -0.095, bCenter: 0.082, cCenter: 0, rb: 0.054, rc: 0.053, round: 0.82 },
+      { a: -0.03, bCenter: 0.086, cCenter: 0, rb: 0.058, rc: 0.051, round: 0.82 },
+      { a: 0.04, bCenter: 0.07, cCenter: 0, rb: 0.042, rc: 0.062, round: 0.85 },
+      { a: 0.095, bCenter: 0.056, cCenter: 0, rb: 0.028, rc: 0.056, round: 0.9 },
+      { a: 0.136, bCenter: 0.044, cCenter: 0, rb: 0.015, rc: 0.03, round: 0.95 }
+    ],
+    20
+  )
+  u.addLoft(
+    [
+      { a: 0.095, bCenter: -0.062, cCenter: 0, rb: 0.06, rc: 0.05, round: 0.86 },
+      { a: 0.155, bCenter: -0.056, cCenter: 0, rb: 0.058, rc: 0.048, round: 0.88 },
+      { a: 0.215, bCenter: -0.05, cCenter: 0, rb: 0.058, rc: 0.049, round: 0.9 }
+    ],
+    20,
+    true
+  )
+  // Padded tongue sitting in front of the shaft.
+  u.addBox(0.01, 0.16, 0, 0.024, 0.115, 0.05, 0, 0, -0.22, 0.85, 0.9)
+  const upperGeo = u.build(true)
+
+  // Plush shearling fleece collar cuff around top of boot shaft.
+  const c = new PartBuilder()
+  c.addLoft(
+    [
+      { a: 0.205, bCenter: -0.048, cCenter: 0, rb: 0.065, rc: 0.056, round: 0.92 },
+      { a: 0.225, bCenter: -0.048, cCenter: 0, rb: 0.069, rc: 0.06, round: 0.95 },
+      { a: 0.246, bCenter: -0.047, cCenter: 0, rb: 0.06, rc: 0.052, round: 0.92 }
+    ],
+    22,
+    true
+  )
+  const cuffGeo = c.build(true)
+
+  // Lace eyelets and criss-cross boot laces.
+  const h = new PartBuilder()
+  for (let i = 0; i < 4; i++) {
+    const y = 0.115 + i * 0.027
+    const x = 0.02 - i * 0.008
+    for (const side of [-1, 1]) h.addBox(x, y, side * 0.032, 0.01, 0.008, 0.01)
+    if (i < 3) {
+      const yn = y + 0.027
+      const xm = x - 0.004,
+        ym = (y + yn) / 2
+      h.addBox(xm, ym, 0, 0.007, 0.007, 0.062, 0.42, 0, 0)
+      h.addBox(xm, ym, 0, 0.007, 0.007, 0.062, -0.42, 0, 0)
+    }
+  }
+  // Heel pull loop tab.
+  h.addBox(-0.112, 0.215, 0, 0.012, 0.034, 0.022, 0, 0, 0.2)
+  const hardwareGeo = h.build(false)
+
+  // Procedural boot PBR materials with snow dusting on upward surfaces and welt ledges.
+  const bootSnow = smoothstep(0.55, 0.92, normalWorldGeometry.y).mul(
+    smoothstep(0.32, 0.72, mx_noise_float(positionLocal.mul(28)).mul(0.5).add(0.5))
+  )
+  const weltSnow = smoothstep(0.055, 0.025, positionLocal.y).mul(0.55)
+  const snowMix = clamp(bootSnow.mul(0.7).add(weltSnow), 0, 0.85)
+  const leatherGrain = mx_noise_float(positionLocal.mul(45)).mul(0.5).add(0.5)
+
+  const leatherMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.62, metalness: 0.02 })
+  leatherMat.colorNode = mix(
+    mix(vec3(0.11, 0.055, 0.032), vec3(0.2, 0.11, 0.065), leatherGrain),
+    vec3(0.9, 0.93, 0.97),
+    snowMix
+  )
+  leatherMat.roughnessNode = mix(float(0.58).add(leatherGrain.mul(0.14)), float(0.86), snowMix)
+
+  const soleMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.88, metalness: 0 })
+  const lugSnow = smoothstep(0.28, 0.72, mx_noise_float(positionLocal.mul(36)).mul(0.5).add(0.5)).mul(
+    smoothstep(0.03, 0.005, positionLocal.y).mul(0.55).add(bootSnow.mul(0.45))
+  )
+  soleMat.colorNode = mix(vec3(0.032, 0.033, 0.036), vec3(0.86, 0.9, 0.95), clamp(lugSnow, 0, 0.75))
+  soleMat.roughnessNode = float(0.88)
+
+  const cuffMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 })
+  const wool = mx_noise_float(positionLocal.mul(52)).mul(0.5).add(0.5)
+  cuffMat.colorNode = mix(
+    mix(vec3(0.28, 0.25, 0.22), vec3(0.46, 0.42, 0.37), wool),
+    vec3(0.91, 0.94, 0.98),
+    snowMix.mul(0.75)
+  )
+
+  const hardwareMat = new THREE.MeshStandardNodeMaterial({ color: '#6b5842', roughness: 0.4, metalness: 0.7 })
+
+  return {
+    parts: [
+      { geo: soleGeo, mat: soleMat },
+      { geo: upperGeo, mat: leatherMat },
+      { geo: cuffGeo, mat: cuffMat },
+      { geo: hardwareGeo, mat: hardwareMat }
+    ]
+  }
+}
+
+function createWheelAssets() {
+  // Tire carcass (radius 0.286 m + 14 mm tread lugs = 0.30 m outer radius, 0.20 m wide, axle along z).
+  const profile = [
+    new THREE.Vector2(0.174, -0.082),
+    new THREE.Vector2(0.238, -0.098),
+    new THREE.Vector2(0.276, -0.09),
+    new THREE.Vector2(0.286, -0.068),
+    new THREE.Vector2(0.287, 0),
+    new THREE.Vector2(0.286, 0.068),
+    new THREE.Vector2(0.276, 0.09),
+    new THREE.Vector2(0.238, 0.098),
+    new THREE.Vector2(0.174, 0.082),
+    new THREE.Vector2(0.174, -0.082)
+  ]
+  const carcassGeo = new THREE.LatheGeometry(profile, 44)
+  carcassGeo.rotateX(Math.PI / 2)
+
+  // 24 staggered chevron winter/all-terrain tread lugs around circumference (reaching r = 0.300 m).
+  const tread = new PartBuilder()
+  const lugs = 24
+  for (let i = 0; i < lugs; i++) {
+    const a = (i / lugs) * Math.PI * 2
+    // Outer shoulder chevron blocks (left and right, staggered by half pitch).
+    for (const side of [-1, 1]) {
+      const ang = a + (side > 0 ? Math.PI / lugs : 0)
+      tread.addRadialBox(0.292, side * 0.056, ang, 0.017, 0.04, 0.072, side * 0.28, 0, 0.78, 0.84)
+    }
+    // Center traction block.
+    tread.addRadialBox(0.292, (i % 2 ? 1 : -1) * 0.014, a, 0.016, 0.036, 0.034, 0, 0, 0.82, 0.85)
+  }
+  const treadGeo = tread.build(false)
+
+  // Alloy rim barrel + 6 sculpted spokes + central hub + 5 lug bolts.
+  const rim = new PartBuilder()
+  const barrel = new THREE.LatheGeometry(
+    [
+      new THREE.Vector2(0.16, -0.086),
+      new THREE.Vector2(0.177, -0.086),
+      new THREE.Vector2(0.177, 0.086),
+      new THREE.Vector2(0.16, 0.086),
+      new THREE.Vector2(0.16, -0.086)
+    ],
+    36
+  )
+  barrel.rotateX(Math.PI / 2)
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2
+    for (const side of [-1, 1]) {
+      rim.addRadialBox(0.106, side * 0.062, a, 0.125, 0.026, 0.016, 0, side * 0.14, 0.72, 0.85)
+    }
+  }
+  // Hub cap & lug bolts (visible on both faces).
+  for (const side of [-1, 1]) {
+    rim.addBox(0, 0, side * 0.052, 0.084, 0.084, 0.03, 0, 0, 0, 0.85, 0.85)
+    for (let b = 0; b < 5; b++) {
+      const a = (b / 5) * Math.PI * 2
+      rim.addBox(Math.cos(a) * 0.03, Math.sin(a) * 0.03, side * 0.068, 0.012, 0.012, 0.012)
+    }
+  }
+  const rimSpokesGeo = rim.build(false)
+
+  const rotorGeo = new THREE.CylinderGeometry(0.132, 0.132, 0.024, 28)
+  rotorGeo.rotateX(Math.PI / 2)
+
+  // Local tire snow-packing in tread grooves & shoulder, rotating faithfully with the wheel.
+  const rad = positionLocal.xy.length()
+  const groove = smoothstep(0.265, 0.292, rad).mul(
+    smoothstep(0.38, 0.75, mx_noise_float(positionLocal.mul(34)).mul(0.5).add(0.5))
+  )
+  const rubberMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.86, metalness: 0 })
+  rubberMat.colorNode = mix(vec3(0.024, 0.025, 0.028), vec3(0.86, 0.9, 0.95), groove.mul(0.78))
+  rubberMat.roughnessNode = mix(float(0.86), float(0.88), groove)
+
+  const rimMat = new THREE.MeshStandardNodeMaterial({ color: '#9ba2ab', roughness: 0.28, metalness: 0.86 })
+  const rotorMat = new THREE.MeshStandardNodeMaterial({ color: '#42464d', roughness: 0.45, metalness: 0.75 })
+
+  return {
+    parts: [
+      { geo: carcassGeo, mat: rubberMat },
+      { geo: treadGeo, mat: rubberMat },
+      { geo: barrel, mat: rimMat },
+      { geo: rimSpokesGeo, mat: rimMat },
+      { geo: rotorGeo, mat: rotorMat }
+    ]
+  }
+}
+
 // A boot sole as 4 capsules: [u0, v0, u1, v1, radius], u along the heading, v across, metres (26 cm × 16 cm).
 const SOLE: [number, number, number, number, number][] = [
   [0.075, -0.035, 0.075, 0.035, 0.045], // forefoot
@@ -490,8 +1310,8 @@ export class Walker {
   /** Footprint (or track) centres planted so far, world x, z. */
   readonly prints: [number, number][] = []
   active = false
-  private readonly boots: THREE.Mesh[]
-  private readonly wheels: THREE.Mesh[]
+  private readonly boots: THREE.Group[]
+  private readonly wheels: THREE.Group[]
   private readonly x0: number
   private readonly length: number
   private readonly z0: number
@@ -505,16 +1325,20 @@ export class Walker {
     this.x0 = o[0] - 1.5
     this.length = (spec.resolution[0] - 1) * dx + 3
     this.z0 = o[2] + ((spec.resolution[2] - 1) * dx) / 2
-    const leather = new THREE.MeshStandardNodeMaterial({ color: '#2b2420', roughness: 0.7 })
-    this.boots = [0, 1].map(() => new THREE.Mesh(new RoundedBoxGeometry(0.28, 0.13, 0.14, 3, 0.04), leather))
-    const rubber = new THREE.MeshStandardNodeMaterial({ color: '#1b1b1c', roughness: 0.85 })
-    const tyre = new THREE.CylinderGeometry(0.3, 0.3, 0.2, 32)
-    tyre.rotateX(Math.PI / 2)
-    this.wheels = [0, 1].map(() => new THREE.Mesh(tyre, rubber))
-    for (const m of [...this.boots, ...this.wheels]) {
-      m.castShadow = true
-      this.object.add(m)
+    const bootAssets = createBootAssets()
+    const wheelAssets = createWheelAssets()
+    const assemble = (parts: { geo: THREE.BufferGeometry; mat: THREE.Material }[]) => {
+      const g = new THREE.Group()
+      for (const { geo, mat } of parts) {
+        const m = new THREE.Mesh(geo, mat)
+        m.castShadow = m.receiveShadow = true
+        g.add(m)
+      }
+      return g
     }
+    this.boots = [0, 1].map(() => assemble(bootAssets.parts))
+    this.wheels = [0, 1].map(() => assemble(wheelAssets.parts))
+    for (const g of [...this.boots, ...this.wheels]) this.object.add(g)
   }
 
   private path(arc: number): { p: [number, number]; t: [number, number] } {
@@ -580,7 +1404,7 @@ export class Walker {
         // wall would push snow into the wall cells, where it freezes.
         const [tx, tz] = now.t
         const m = this.boots[k]
-        m.position.set(now.c[0], now.c[1] + 0.065, now.c[2])
+        m.position.set(now.c[0], now.c[1], now.c[2])
         m.rotation.set(0, -Math.atan2(tz, tx), 0)
         m.visible = true
         const o = this.spec.origin,
