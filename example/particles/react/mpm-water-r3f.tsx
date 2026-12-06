@@ -67,14 +67,20 @@ const lighting = new ParticleLighting()
 function Stage() {
   const { gl, scene } = useThree()
   useEffect(() => {
+    gl.shadowMap.enabled = true
+    gl.shadowMap.type = THREE.PCFShadowMap
     const { sun, skyAvg, remove } = waterStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene)
-    lighting.set(sun.position.toArray(), sun.color.clone().multiplyScalar(sun.intensity), skyAvg)
+    lighting.set(
+      sun.position.clone().sub(sun.target.position).toArray(),
+      sun.color.clone().multiplyScalar(sun.intensity),
+      skyAvg
+    )
     return remove
   }, [gl, scene])
   return (
     <>
-      {ground.meshes.map((m, i) => (
-        <primitive key={i} object={m} />
+      {ground.meshes.map((m) => (
+        <primitive key={m.uuid} object={m} />
       ))}
     </>
   )

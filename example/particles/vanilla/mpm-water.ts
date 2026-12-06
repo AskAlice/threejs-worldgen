@@ -28,11 +28,13 @@ import {
 // scene on the GPU and on the CPU reference and compares them (recorded as packages/particles/test/fixtures/).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true })
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
 renderer.toneMappingExposure = 1.1
+renderer.shadowMap.enabled = true
+renderer.shadowMap.type = THREE.PCFShadowMap
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
@@ -52,9 +54,13 @@ async function sandbox() {
   const mpm = new MPMSolver(renderer, { ...waterConfig(muddy), height })
   mpm.object.visible = false
   scene.add(mpm.object)
-  const fluid = new FluidSurface(mpm, { ...preset.surface, envMap: scene.environment })
+  const fluid = new FluidSurface(mpm, { ...preset.surface, envMap: scene.environment, sun })
   scene.add(fluid.object)
-  fluid.lighting.set(sun.position.toArray(), sun.color.clone().multiplyScalar(sun.intensity), skyAvg)
+  fluid.lighting.set(
+    sun.position.clone().sub(sun.target.position).toArray(),
+    sun.color.clone().multiplyScalar(sun.intensity),
+    skyAvg
+  )
 
   const splash = new SplashEmitter(mpm, splashOptions(view), { height, puddles })
   const soak = Number(params.get('soak') ?? 0)
