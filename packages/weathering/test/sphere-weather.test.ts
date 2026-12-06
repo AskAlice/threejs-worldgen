@@ -67,12 +67,23 @@ test('WeatherClouds and WeatherAtmosphere defaults and lifecycle work for spheri
   assert.ok(clouds.driftOffset > 0)
 
   const atmosphere = new WeatherAtmosphere({ weather, camera })
-  atmosphere.setSunDirection(new Vector3(1, 0.2, 0.4)).update()
+  atmosphere
+    .setSunDirection(new Vector3(1, 0.2, 0.4))
+    .setLightningFlash(0.5)
+    .setOrigin([0, 0, 60_000])
+    .update()
   assert.equal(atmosphere.options.height, DEFAULT_WEATHER_ATMOSPHERE.height)
+  assert.equal(atmosphere.uniforms.lightningFlash.value, 0.5)
+  assert.ok(atmosphere.object.getObjectByName('WeatherAtmosphereLimb'))
+  assert.ok(atmosphere.object.getObjectByName('WeatherAtmosphereAerial'))
   const sunsetTint = atmosphere.sunTint(0.02)
   const zenithTint = atmosphere.sunTint(0.95)
   assert.ok(sunsetTint.r > sunsetTint.b, 'low sun tint should warm toward amber')
   assert.ok(zenithTint.b > sunsetTint.b, 'high sun tint should have more blue than sunset')
+
+  const prevVersion = clouds.cloudMap.version
+  clouds.rebake(60)
+  assert.ok(clouds.cloudMap.version > prevVersion)
 
   clouds.dispose()
   atmosphere.dispose()

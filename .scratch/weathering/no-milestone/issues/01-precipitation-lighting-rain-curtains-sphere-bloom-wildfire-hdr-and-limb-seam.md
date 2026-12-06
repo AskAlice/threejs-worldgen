@@ -6,13 +6,13 @@
 **Photorealism Audit:** `threejs-weathering` (`weathering.ts`: 5.8/10 overall; ~5.0/10 ground, ~9.0/10 sphere) & `threejs-biomes` (`terrain.ts`: 9.0/10 orbit)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `weathering.ts` updates `rain.setLighting(color, intensity)` every frame in both plane and sphere modes, combining sun/sky irradiance with `lightning.flash` so rain/snow dim realistically at midnight and flash brightly on lightning strikes
-- [ ] Both `?surface=plane` and `?surface=sphere` render through the unified bloom `RenderPipeline` when bloom is active (so plasma lightning bolts glow HDR in orbit/sphere views), and GPU-compute wildfire passes degrade cleanly under `?webgl`
-- [ ] Heavy precipitation spawns 2–3 layered translucent scrolling rain/spindrift curtain shells beyond 40 m, and snowflakes use subtle noise edge erosion instead of round circular discs
-- [ ] Wildfire flame HDR intensity (`DEFAULT_WILDFIRE_LOOK.flames.intensity`) and multi-point fire-front lights illuminate nearby trunks/smoke cleanly under AgX
-- [ ] `WeatherAtmosphere` (`atmosphere.ts`) aligns `R_core` and `rSolid` crossfade radii/smoothsteps so orbital `aerialVeil` and `skyDome` show a single smooth Rayleigh limb with zero inner double-rim seam (plus check `clouds.ts` for any 9 km UV hairline); `threejs-weathering` tests pass
+- [x] `weathering.ts` updates `rain.setLighting(color, intensity)` every frame in both plane and sphere modes, combining sun/sky irradiance with `lightning.flash` so rain/snow dim realistically at midnight and flash brightly on lightning strikes
+- [x] Both `?surface=plane` and `?surface=sphere` render through the unified bloom `RenderPipeline` when bloom is active (so plasma lightning bolts glow HDR in orbit/sphere views), and GPU-compute wildfire passes degrade cleanly under `?webgl`
+- [x] Heavy precipitation spawns 2–3 layered translucent scrolling rain/spindrift curtain shells beyond 40 m, and snowflakes use subtle noise edge erosion instead of round circular discs
+- [x] Wildfire flame HDR intensity (`DEFAULT_WILDFIRE_LOOK.flames.intensity`) and multi-point fire-front lights illuminate nearby trunks/smoke cleanly under AgX
+- [x] `WeatherAtmosphere` (`atmosphere.ts`) aligns `R_core` and `rSolid` crossfade radii/smoothsteps so orbital `aerialVeil` and `skyDome` show a single smooth Rayleigh limb with zero inner double-rim seam (plus check `clouds.ts` for any 9 km UV hairline); `threejs-weathering` tests pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `weathering #01` + `weathering #03` + `packages/weathering/src/{atmosphere,clouds}.ts` orbital limb seam fixes from old `biomes #84`. Do not edit `states.ts`, `state-field.ts`, `weather.test.ts`, or `packages/weathering/src/index.ts` (parallel `weathering #02` runs concurrently).*

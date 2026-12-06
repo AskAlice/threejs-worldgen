@@ -11,6 +11,7 @@ import {
   vec4
 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { bloom as bloomNode } from 'three/addons/tsl/display/BloomNode.js'
 import {
   SurfaceControls,
   World,
@@ -48,10 +49,12 @@ const params = new URLSearchParams(location.search)
 const planet = params.get('surface') === 'sphere'
 const urlDistance = params.has('distance') ? Number(params.get('distance')) : NaN
 const hud = document.getElementById('hud')!
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
-  reversedDepthBuffer: planet,
-  forceWebGL: params.has('webgl')
+  reversedDepthBuffer: planet && hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
@@ -59,6 +62,7 @@ renderer.toneMapping = THREE.AgXToneMapping
 renderer.shadowMap.enabled = true
 document.body.appendChild(renderer.domElement)
 await renderer.init()
+const isWebGPU = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend?.isWebGPUBackend === true
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(planet ? 50 : 55, innerWidth / innerHeight, 0.5, planet ? 2_000_000 : 30_000)
@@ -167,7 +171,7 @@ const fire = new Wildfire({
   size: SIZE,
   cellSize: 8,
   startTime: clock.time,
-  look: { haze: { enabled: true }, bloom: { enabled: true } }
+  look: { haze: { enabled: isWebGPU }, bloom: { enabled: true } }
 })
 scene.add(fire.object)
 
@@ -276,10 +280,18 @@ lightning.onStrike((s) => {
 })
 scene.add(rain.object, lightning.object)
 
-// Post: the fire's optional bloom on the scene pass. Minimal on purpose, so a shared pipeline can replace it.
+// Post: unified HDR bloom on the scene pass for both plane and sphere views (keeps lightning bloom active if fire bloom is toggled off).
 const pipeline = new THREE.RenderPipeline(renderer)
+let lightningBloom: ReturnType<typeof bloomNode> | null = null
 const buildPipeline = () => {
-  pipeline.outputNode = fire.bloom(pass(scene, camera).getTextureNode('output'))
+  const color = pass(scene, camera).getTextureNode('output')
+  if (fire.look.bloom.enabled) {
+    lightningBloom = null
+    pipeline.outputNode = fire.bloom(color)
+  } else {
+    lightningBloom = bloomNode(color, 0, 0.35, 1.1)
+    pipeline.outputNode = color.add(lightningBloom)
+  }
   pipeline.needsUpdate = true
 }
 buildPipeline()
@@ -410,6 +422,28 @@ let skyHour = -1,
   slow = 0
 const tint: [number, number, number] = [1, 1, 1]
 const tintColor = new THREE.Color()
+const precipLight = new THREE.Color()
+const skyFillColor = new THREE.Color('#8cb5e8')
+const nightFillColor = new THREE.Color('#4a6494')
+const flashLightColor = new THREE.Color()
+const sunTintColor = new THREE.Color()
+const camUp = new THREE.Vector3()
+const applyPrecipLighting = (r: number, g: number, b: number) => {
+  let lr = r,
+    lg = g,
+    lb = b
+  if (lightning.flash > 0) {
+    flashLightColor.set(lightning.options.flash.color)
+    const f = lightning.flash * 2.2
+    lr += flashLightColor.r * f
+    lg += flashLightColor.g * f
+    lb += flashLightColor.b * f
+  }
+  const peak = Math.max(lr, lg, lb)
+  if (peak > 1e-5) precipLight.setRGB(lr / peak, lg / peak, lb / peak)
+  else precipLight.copy(nightFillColor)
+  rain.setLighting(precipLight, peak)
+}
 renderer.setAnimationLoop(() => {
   const now = performance.now()
   const dt = Math.min(0.1, (now - last) / 1000)
@@ -454,6 +488,23 @@ renderer.setAnimationLoop(() => {
     clouds.setSunDirection(sunDir).setLightningFlash(lightning.flash).update(clock.time)
     terrain.uniforms.cloudOffset.value = clouds.driftOffset
     atmosphere?.setSunDirection(sunDir).setLightningFlash(lightning.flash).update()
+    camUp
+      .set(
+        camera.position.x + sphereControls!.origin[0],
+        camera.position.y + sphereControls!.origin[1],
+        camera.position.z + sphereControls!.origin[2]
+      )
+      .normalize()
+    const ndotl = camUp.dot(sunDir)
+    const dayWeight = THREE.MathUtils.smoothstep(ndotl, -0.1, 0.25)
+    const dayTerm = dayWeight * (1 - 0.42 * w.cloudCover)
+    const nightTerm = (1 - dayWeight) * 0.32
+    atmosphere!.sunTint(ndotl, sunTintColor)
+    applyPrecipLighting(
+      sunTintColor.r * dayTerm * 0.78 + skyFillColor.r * dayWeight * 0.28 + nightFillColor.r * nightTerm,
+      sunTintColor.g * dayTerm * 0.78 + skyFillColor.g * dayWeight * 0.28 + nightFillColor.g * nightTerm,
+      sunTintColor.b * dayTerm * 0.78 + skyFillColor.b * dayWeight * 0.28 + nightFillColor.b * nightTerm
+    )
   } else if (sky) {
     if (Math.abs(hour - skyHour) > 0.01) {
       sky.setTimeOfDay(hour)
@@ -477,12 +528,25 @@ renderer.setAnimationLoop(() => {
     fire.update(clock.time, 8, dt)
     fire.sunTransmittance(orbitControls!.target.x, orbitControls!.target.z, tint)
     sky.sun.color.multiply(tintColor.setRGB(0.4 + 0.6 * tint[0], 0.4 + 0.6 * tint[1], 0.4 + 0.6 * tint[2]))
+    const sunFrac = Math.min(1, sky.sun.intensity / 3.4) * (1 - 0.42 * w.cloudCover)
+    const skyAmbient = (1 - sky.night) * 0.32 * (1 - 0.3 * w.cloudCover)
+    const moonFrac = (sky.moonLight.intensity / 0.35) * 0.28
+    const nightTerm = sky.night * 0.32
+    const fog = sky.lighting?.fogColor
+    const fogR = fog ? Math.min(1, fog[0] * 0.45) : skyFillColor.r
+    const fogG = fog ? Math.min(1, fog[1] * 0.45) : skyFillColor.g
+    const fogB = fog ? Math.min(1, fog[2] * 0.45) : skyFillColor.b
+    applyPrecipLighting(
+      sky.sun.color.r * sunFrac + fogR * skyAmbient + sky.moonLight.color.r * moonFrac + nightFillColor.r * nightTerm,
+      sky.sun.color.g * sunFrac + fogG * skyAmbient + sky.moonLight.color.g * moonFrac + nightFillColor.g * nightTerm,
+      sky.sun.color.b * sunFrac + fogB * skyAmbient + sky.moonLight.color.b * moonFrac + nightFillColor.b * nightTerm
+    )
     setTreeEnvironment?.({ sun: sky.sun, windStrength: Math.min(1.5, w.windSpeed / 12) })
   }
   if (planet) fire.update(clock.time, 8, dt)
 
-  if (planet) renderer.render(scene, camera)
-  else pipeline.render()
+  if (lightningBloom) lightningBloom.strength.value = lightning.flash > 0 ? 0.35 * Math.min(1, lightning.flash) : 0
+  pipeline.render()
 
   const s = fire.sim.stats
   const day = Math.floor(clock.time / 86400),

@@ -18,6 +18,7 @@ import {
   type Node
 } from 'three/webgpu'
 import {
+  abs,
   asin,
   atan,
   cameraPosition,
@@ -26,6 +27,7 @@ import {
   dFdy,
   dot,
   float,
+  fract,
   length,
   log2,
   max,
@@ -35,6 +37,7 @@ import {
   normalize,
   positionWorld,
   pow,
+  select,
   smoothstep,
   texture,
   uniform,
@@ -467,18 +470,23 @@ export class WeatherClouds {
     const dir = normalize(positionWorld.sub(u.planetCenter))
     const dDir = dFdx(dir).length().max(dFdy(dir).length())
     const lod = clamp(log2(max(dDir.mul(u.mapWidth).div(2 * Math.PI), 1e-4)), 0, 8)
-    const driftU = u.driftOffset.div(2 * Math.PI)
+    const driftU = fract(u.driftOffset.div(2 * Math.PI))
 
-    const equirect = (v: Node<'vec3'>) =>
-      vec2(
-        atan(v.x, v.z)
-          .div(2 * Math.PI)
-          .add(0.5)
-          .sub(driftU),
+    const equirect = (v: Node<'vec3'>) => {
+      const horiz = abs(v.x).add(abs(v.z))
+      const lon = select(horiz.greaterThan(1e-6), atan(v.x, v.z), float(0))
+      return vec2(
+        fract(
+          lon
+            .div(2 * Math.PI)
+            .add(0.5)
+            .sub(driftU)
+        ),
         asin(clamp(v.y, -1, 1))
           .div(Math.PI)
           .add(0.5)
       )
+    }
 
     const uvSphere = equirect(dir)
     const tex = u.cloudMap.sample(uvSphere).level(lod)
