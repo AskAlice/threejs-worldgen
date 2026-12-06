@@ -428,9 +428,9 @@ def colonial(P):
         dress_slab(p, foundation, 0.0, 0.075, out=0.018)
         # Real-scale 2.13 m paneled crimson door resting on brick stoop
         door(p, P, 0.0, 0.055, 0.29, 0.71, red)
-        # Glazed semicircular fanlight transom above door with radial muntins (h > w/2 keeps arch ring non-degenerate)
-        p.ring(shape("arch", 0.0, 0.755, 0.30, 0.17), shape("arch", 0.0, 0.765, 0.24, 0.135),
-               FACE - 0.028, FACE + 0.015, P["white"], bevel=False)
+        # Glazed semicircular fanlight transom above door with radial muntins
+        p.ring(shape("arch", 0.0, 0.755, 0.30, 0.15), shape("arch", 0.0, 0.765, 0.24, 0.12),
+               FACE - 0.028, FACE + 0.015, P["white"], bevel=True)
         p.box((-0.115, FACE + 0.002, 0.77), (0.115, FACE + 0.010, 0.865), P["glass"], bevel=False)
         for ang_deg in (45, 90, 135):
             a = math.radians(ang_deg)
@@ -814,11 +814,11 @@ def cape_cod(P):
             p.box((px - 0.015, FACE - 0.115, 0.692), (px + 0.015, FACE + 0.01, 0.735), P["white"], bevel=False)
             p.box((px - 0.014, FACE - 0.055, 0.642), (px + 0.014, FACE + 0.01, 0.692), P["white"], bevel=False)
             _tube(p, (px, FACE - 0.022, 0.635), (px, FACE - 0.185, 0.745), 0.014, P["white"], seg=6)
-        # Solid arched canopy hood (h > w/2 keeps arch ring non-degenerate: white molded arch + weathered shingle roof)
-        p.ring(shape("arch", 0.0, 0.73, 0.44, 0.24), shape("arch", 0.0, 0.73, 0.38, 0.205),
-               FACE - 0.21, FACE + 0.01, P["white"], bevel=False)
-        p.ring(shape("arch", 0.0, 0.735, 0.48, 0.26), shape("arch", 0.0, 0.73, 0.44, 0.24),
-               FACE - 0.225, FACE + 0.01, roof, bevel=False)
+        # Solid semicircular arched canopy hood (white molded arch + weathered shingle roof)
+        p.ring(shape("arch", 0.0, 0.73, 0.44, 0.22), shape("arch", 0.0, 0.735, 0.38, 0.19),
+               FACE - 0.21, FACE + 0.01, P["white"], bevel=True)
+        p.ring(shape("arch", 0.0, 0.725, 0.48, 0.24), shape("arch", 0.0, 0.73, 0.44, 0.22),
+               FACE - 0.225, FACE + 0.01, roof, bevel=True)
         # Stone stoop + step
         p.box((-0.26, FACE - 0.22, 0.0), (0.26, FACE + 0.01, 0.045), P["cream"], bevel=False)
         p.box((-0.24, FACE - 0.31, 0.0), (0.24, FACE - 0.22, 0.022), P["cream"], bevel=False)
@@ -1606,7 +1606,7 @@ TYPES = [
          footprints=("rect", "L", "T"), roofs=("gable",), pitch=0.9, rise=1.8),
     dict(name="Mid-Century", role="Single-family home", motif="glass walls, walnut slats, breeze blocks, flat roof",
          build=mid_century, cell=(3.6, 3.0), nx=(4, 6), ny=(3, 3), nz=(1, 1), setback=0.0, noise=0.0, weight=1,
-         footprints=("rect", "L"), roofs=("flat",)),
+         footprints=("rect", "L"), roofs=("flat",), clutter_density=0.0),
 ]
 SUPERMARKET = dict(name="Supermarket", role="Groceries", motif="tilt-up panels, storefront, entry tower with sign",
                    build=supermarket, cell=(5.0, 6.5), nx=(10, 12), ny=(8, 9), nz=(1, 1), setback=0.0, noise=0.0,

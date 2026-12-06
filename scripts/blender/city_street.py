@@ -114,32 +114,32 @@ def build_clutter(P, coll):
         p.box((-0.48, y0, 0.11), (0.48, y1, 0.18), galv, bevel=False)
         p.box((-0.48, y0, 0.65), (0.48, y1, 0.72), galv, bevel=False)
         # Angled louvered intake slats
-        for i in range(7):
-            lz = 0.21 + i * 0.062
-            _angled_box(p, (0.0, sy * 0.378, lz), (0.82, 0.036, 0.012), (sy * math.radians(32), 0.0, 0.0), galv_dark)
+        for i in range(5):
+            lz = 0.22 + i * 0.095
+            _angled_box(p, (0.0, sy * 0.378, lz), (0.82, 0.040, 0.014), (sy * math.radians(32), 0.0, 0.0), galv_dark)
     # Left (-X) louvered panel + right (+X) solid service access door with disconnect box & refrigerant lines
     p.box((-0.50, -0.36, 0.11), (-0.46, 0.36, 0.18), galv, bevel=False)
     p.box((-0.50, -0.36, 0.65), (-0.46, 0.36, 0.72), galv, bevel=False)
-    for i in range(7):
-        lz = 0.21 + i * 0.062
-        _angled_box(p, (-0.488, 0.0, lz), (0.036, 0.60, 0.012), (0.0, math.radians(-32), 0.0), galv_dark)
+    for i in range(5):
+        lz = 0.22 + i * 0.095
+        _angled_box(p, (-0.488, 0.0, lz), (0.040, 0.60, 0.014), (0.0, math.radians(-32), 0.0), galv_dark)
     # Service panel side (+X)
     p.box((0.46, -0.36, 0.11), (0.50, 0.36, 0.72), galv, bevel=False)
     p.box((0.495, -0.26, 0.17), (0.512, 0.16, 0.64), galv_dark, bevel=False)  # access hatch
     p.box((0.50, 0.20, 0.38), (0.57, 0.33, 0.58), galv_dark, bevel=True)  # electrical disconnect box
     # Insulated suction line + copper liquid line sweeping down to roof pitch pocket
-    p.cyl((0.64, -0.05, 0.0), 0.075, 0.06, galv_dark, seg=12, bevel=False)  # roof penetration boot
+    p.cyl((0.64, -0.05, 0.0), 0.075, 0.06, galv_dark, seg=8, bevel=False)  # roof penetration boot
     for ly, rad, lm in ((-0.10, 0.022, rubber), (-0.01, 0.012, copper)):
-        _tube(p, (0.50, ly, 0.26), (0.64, ly, 0.24), rad, lm, seg=8)
-        _tube(p, (0.64, ly, 0.24), (0.64, ly, 0.02), rad, lm, seg=8)
+        _tube(p, (0.50, ly, 0.26), (0.64, ly, 0.24), rad, lm, seg=5)
+        _tube(p, (0.64, ly, 0.24), (0.64, ly, 0.02), rad, lm, seg=5)
     # Top deck surrounding the recessed circular fan shroud (z = 0.56..0.72)
     r_well = 0.31
-    ring_seg = 24
+    ring_seg = 14
     # Build top deck as 4 perimeter slabs + circular shroud collar so the fan well is genuinely hollow
-    p.box((-0.51, -0.40, 0.68), (-0.31, 0.40, 0.73), galv, bevel=True)
-    p.box((0.31, -0.40, 0.68), (0.51, 0.40, 0.73), galv, bevel=True)
-    p.box((-0.32, -0.40, 0.68), (0.32, -0.31, 0.73), galv, bevel=True)
-    p.box((-0.32, 0.31, 0.68), (0.32, 0.40, 0.73), galv, bevel=True)
+    p.box((-0.51, -0.40, 0.68), (-0.31, 0.40, 0.73), galv, bevel=False)
+    p.box((0.31, -0.40, 0.68), (0.51, 0.40, 0.73), galv, bevel=False)
+    p.box((-0.32, -0.40, 0.68), (0.32, -0.31, 0.73), galv, bevel=False)
+    p.box((-0.32, 0.31, 0.68), (0.32, 0.40, 0.73), galv, bevel=False)
     # Circular recessed fan shroud cylinder ring (outer r=0.34, inner r=0.305)
     shroud_rings = []
     for rad, zz in ((0.305, 0.56), (0.305, 0.735), (0.345, 0.735), (0.345, 0.68)):
@@ -148,23 +148,26 @@ def build_clutter(P, coll):
     shroud_rings.append(shroud_rings[0])
     _loft(p, shroud_rings, galv_dark, cap_start=False, cap_end=False)
     # Central fan motor + 4 angled metal fan blades inside the well
-    p.cyl((0.0, 0.0, 0.56), 0.075, 0.11, dark, seg=14, bevel=False)
+    p.cyl((0.0, 0.0, 0.56), 0.075, 0.11, dark, seg=8, bevel=False)
     for k in range(4):
         ang = k * math.pi * 0.5 + 0.35
         cx, cy = 0.175 * math.cos(ang), 0.175 * math.sin(ang)
         _angled_box(p, (cx, cy, 0.64), (0.21, 0.095, 0.008), (math.radians(24), 0.0, ang), galv_dark)
-    # Concentric wire fan safety grille cage above well (z = 0.745)
+    # Concentric wire fan safety grille cage above well (z = 0.745): continuous 3-sided rings for low poly count
+    wire_r = 0.006
     for rad in (0.11, 0.21, 0.30):
-        n_g = 18
-        for i in range(n_g):
-            a0 = 2 * math.pi * i / n_g
-            a1 = 2 * math.pi * (i + 1) / n_g
-            _tube(p, (rad * math.cos(a0), rad * math.sin(a0), 0.748),
-                  (rad * math.cos(a1), rad * math.sin(a1), 0.748), 0.006, dark, seg=6)
+        n_g = 10
+        w_rings = []
+        for dr, dz in ((wire_r, 0.0), (-wire_r * 0.5, wire_r * 0.866), (-wire_r * 0.5, -wire_r * 0.866)):
+            rr = rad + dr
+            w_rings.append([(rr * math.cos(2 * math.pi * i / n_g), rr * math.sin(2 * math.pi * i / n_g), 0.748 + dz)
+                            for i in range(n_g)])
+        w_rings.append(w_rings[0])
+        _loft(p, w_rings, dark, cap_start=False, cap_end=False)
     for k in range(4):
         ang = k * math.pi * 0.5
-        _tube(p, (0.0, 0.0, 0.752), (0.34 * math.cos(ang), 0.34 * math.sin(ang), 0.740), 0.007, dark, seg=6)
-    p.obj("Clutter AC", coll, bevel=0.008, segments=2)
+        _tube(p, (0.0, 0.0, 0.752), (0.34 * math.cos(ang), 0.34 * math.sin(ang), 0.740), 0.007, dark, seg=4)
+    p.obj("Clutter AC", coll, bevel=0.008, segments=1)
 
     # 2. Clutter Vent: galvanized sheet-metal stack with flashing cone, crimped seam bands & 3 standoff struts to rain cap
     p = Part()

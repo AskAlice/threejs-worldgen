@@ -48,7 +48,7 @@ CELL_SIZES = {
     "Brownstone": (3.0, 3.1),
     "Diner": (3.2, 3.8),
     "Bakery": (3.0, 3.0),
-    "Fire Station": (4.2, 3.8),
+    "Fire Station": (4.2, 4.2),
     "Library": (3.6, 4.4),
     "Office Tower": (3.2, 3.4),
     "Apartments": (3.2, 3.0),
@@ -68,7 +68,7 @@ CELL_SIZES = {
     "Farmhouse": (3.4, 3.0),
     "Barn": (4.2, 4.0),
     "Machine Shed": (5.0, 5.0),
-    "Chicken Coop": (1.8, 1.9),
+    "Chicken Coop": (2.0, 2.15),
 }
 _CELL_PREFIXES = sorted(CELL_SIZES.keys(), key=len, reverse=True)
 
@@ -436,7 +436,13 @@ def mat(
     nt.links.new(mp.outputs["Vector"], tex_col.inputs["Vector"])
     nt.links.new(tex_col.outputs["Color"], bsdf.inputs["Base Color"])
 
-    # Packed ORM texture (Non-Color: R=Occlusion, G=Roughness, B=Metallic)
+    # Packed ORM texture (Non-Color: R=Occlusion, G=Roughness, B=Metallic).
+    # Note: Blender 5.3's glTF exporter (`io_scene_gltf2/blender/exp/material/texture.py:__gather_sampler`)
+    # logs "More than one shader node tex image used for a texture" whenever multiple PBR sockets
+    # (Occlusion, Roughness, Metallic) share one ORM image, because it checks `len(shader_nodes) > 1`
+    # without deduplicating identical `ShaderNodeTexImage` references. All 3 channels come from this
+    # single `ORMTex` node with identical sampler/UV settings, so the exported glTF ORM texture and
+    # sampler are exact and the warning is harmless.
     tex_orm = nt.nodes.new("ShaderNodeTexImage")
     tex_orm.name = "ORMTex"
     tex_orm.location = (-240, -20)
@@ -485,8 +491,15 @@ def mat(
         bsdf.inputs["Alpha"].default_value = eff_alpha
         if hasattr(m, "surface_render_method"):
             m.surface_render_method = "BLENDED"
-    if sheen > 0.0:
-        bsdf.inputs["Sheen Weight"].default_value = sheen
+    if sheen > 0.0 and "Sheen Weight" in bsdf.inputs:
+        # Canonical glTF KHR_materials_sheen: Weight=1.0 with Sheen Tint=(s, s, s, 1.0) so Blender's
+        # glTF exporter emits sheenColorFactor=[s, s, s] and round-trips identically (Weight=s with
+        # default white tint exports [1, 1, 1] and re-imports as full sheen).
+        if "Sheen Tint" in bsdf.inputs:
+            bsdf.inputs["Sheen Weight"].default_value = 1.0
+            bsdf.inputs["Sheen Tint"].default_value = (float(sheen), float(sheen), float(sheen), 1.0)
+        else:
+            bsdf.inputs["Sheen Weight"].default_value = float(sheen)
 
     # Emissive texture (only when active, R3)
     if baked["emissive"] and eff_emit > 0.0:
@@ -641,10 +654,10 @@ def interior_palette():
     """
     return {
         "walls": (
-            mat("Interior Wall Warm", (0.068, 0.058, 0.048), rough=0.90, archetype="stucco", weathering=0.15, tex_size=256),
-            mat("Interior Wall Cool", (0.052, 0.058, 0.068), rough=0.90, archetype="stucco", weathering=0.15, tex_size=256),
-            mat("Interior Wall Sage", (0.052, 0.064, 0.056), rough=0.90, archetype="stucco", weathering=0.15, tex_size=256),
-            mat("Interior Wall Brick", (0.072, 0.046, 0.038), rough=0.88, archetype="brick", weathering=0.20, tex_size=256),
+            mat("Interior Wall Warm", (0.095, 0.082, 0.068), rough=0.90, archetype="stucco", weathering=0.15, tex_size=256),
+            mat("Interior Wall Cool", (0.078, 0.086, 0.098), rough=0.90, archetype="stucco", weathering=0.15, tex_size=256),
+            mat("Interior Wall Sage", (0.076, 0.092, 0.082), rough=0.90, archetype="stucco", weathering=0.15, tex_size=256),
+            mat("Interior Wall Brick", (0.098, 0.064, 0.052), rough=0.88, archetype="brick", weathering=0.20, tex_size=256),
         ),
         "floor_wood": mat("Interior Floor Wood", (0.075, 0.048, 0.032), rough=0.74, archetype="wood", weathering=0.15, tex_size=256),
         "floor_tile": mat("Interior Floor Tile", (0.105, 0.100, 0.092), rough=0.64, archetype="concrete_panel", weathering=0.10, tex_size=256),
@@ -653,14 +666,14 @@ def interior_palette():
         "ceiling_light": mat("Interior Ceiling Panel", (0.42, 0.41, 0.38), rough=0.75, archetype="stucco", weathering=0.0, tex_size=256),
         "slab_dark": mat("Interior Dark Backing", (0.040, 0.044, 0.052), rough=0.86, archetype="stucco", weathering=0.05, tex_size=256),
         "blinds": (
-            mat("Interior Blinds Cream", (0.34, 0.32, 0.28), rough=0.58, archetype="lap_siding", weathering=0.05, tex_size=256),
-            mat("Interior Blinds Wood", (0.17, 0.105, 0.062), rough=0.62, archetype="wood", weathering=0.08, tex_size=256),
-            mat("Interior Blinds Slate", (0.20, 0.22, 0.24), rough=0.56, archetype="lap_siding", weathering=0.05, tex_size=256),
+            mat("Interior Blinds Cream", (0.38, 0.36, 0.31), rough=0.58, archetype="lap_siding", weathering=0.05, tex_size=256),
+            mat("Interior Blinds Wood", (0.24, 0.16, 0.10), rough=0.62, archetype="wood", weathering=0.08, tex_size=256),
+            mat("Interior Blinds Slate", (0.27, 0.29, 0.31), rough=0.56, archetype="lap_siding", weathering=0.05, tex_size=256),
         ),
         "curtains": (
-            mat("Interior Curtain Linen", (0.32, 0.29, 0.25), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
-            mat("Interior Curtain Slate", (0.10, 0.13, 0.17), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
-            mat("Interior Curtain Warm", (0.22, 0.11, 0.09), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
+            mat("Interior Curtain Linen", (0.36, 0.33, 0.29), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
+            mat("Interior Curtain Slate", (0.20, 0.23, 0.27), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
+            mat("Interior Curtain Warm", (0.28, 0.16, 0.13), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
         ),
         "shelf_wood": mat("Interior Shelf Wood", (0.18, 0.11, 0.062), rough=0.62, archetype="wood", weathering=0.10, tex_size=256),
         "shelf_metal": mat("Interior Shelf Metal", (0.34, 0.36, 0.38), rough=0.42, metal=0.65, archetype="metal", weathering=0.10, tex_size=256),
@@ -687,7 +700,9 @@ def shape(kind, cx, z0, w, h, n=14):
         r = w / 2
         spring = z0 + max(h - r, 0.0)
         top = [(cx + r * math.cos(math.pi * i / n), spring + r * math.sin(math.pi * i / n)) for i in range(n + 1)]
-        return [(cx - r, z0), (cx + r, z0)] + top[1:-1] + [(cx - r, spring)]
+        if spring > z0 + 1e-6:
+            return [(cx - r, z0), (cx + r, z0)] + top
+        return [(cx - r, z0), (cx + r, z0)] + top[1:-1]
     if kind == "round":
         return [(cx + w / 2 * math.cos(2 * math.pi * i / (2 * n)), z0 + h / 2 + h / 2 * math.sin(2 * math.pi * i / (2 * n)))
                 for i in range(2 * n)]
@@ -915,7 +930,7 @@ class Part:
         faces = []
         for i in range(m_n):
             j = (i + 1) % m_n
-            f = self.bm.faces.new((front[i], back[i], back[j], front[j]))
+            f = self.bm.faces.new((front[i], front[j], back[j], back[i]))
             f.material_index = mi
             f.smooth = False
             for e in f.edges:
@@ -979,10 +994,11 @@ class Part:
         bmesh.ops.translate(self.bm, vec=c, verts=verts)
         self._finish(verts, m, False)
 
-    def text(self, s, c, size, depth, m, facing="-Y"):
+    def text(self, s, c, size, depth, m, facing="-Y", resolution=3):
         """Extruded text centred at c, reading left to right when seen from `facing`."""
         cu = bpy.data.curves.new("txt", "FONT")
         cu.body, cu.size, cu.extrude = s, size, depth / 2
+        cu.resolution_u = resolution
         cu.align_x, cu.align_y = "CENTER", "CENTER"
         ob = bpy.data.objects.new("txt", cu)
         bpy.context.scene.collection.objects.link(ob)
@@ -1190,9 +1206,10 @@ def _build_window_interior(p, IP, cx, z0, w, h, y_glass, y_front, module_name, k
 
     pad_x = 0.015 if is_bay else 0.008
     pad_z = 0.015 if is_bay else 0.006
+    room_depth = 0.26 if is_bay else (0.12 if kind in ("arch", "round") else 0.16)
     rx0, rx1, ry0, ry1, rz0, rz1 = _build_room_box(
         p, cx - w * 0.5 - pad_x, cx + w * 0.5 + pad_x,
-        y_front, y_front + (0.26 if is_bay else 0.19),
+        y_front, y_front + room_depth,
         z0 - pad_z, z0 + h + pad_z, wall_m, floor_m, ceil_m,
     )
 
@@ -1209,14 +1226,15 @@ def _build_window_interior(p, IP, cx, z0, w, h, y_glass, y_front, module_name, k
     if tz1 - tz0 < 0.08 or tx1 - tx0 < 0.06:
         return
 
-    # Place treatment right behind the glass pane (inside reveal or bay throat)
-    y_treat = (FACE + 0.025) if is_bay else max(y_glass + 0.022, ry0 - 0.03)
+    # Place treatment directly behind the glass pane (even on arched windows, clear of the deeper reveal_liner
+    # tunnel and distinct from per-module window_backing at y_glass + 0.015 so slats/curtains stay visible).
+    y_treat = (FACE + 0.025) if is_bay else (y_glass + 0.020)
     y_treat = min(y_treat, ry1 - 0.04)
 
     variant = (seed >> 9) % 5
     if variant == 0:
-        # Half-drawn Venetian blinds (top 44%) — 10 tris
-        _add_blind_slats(p, tx0, tx1, y_treat, tz1 - (tz1 - tz0) * 0.44, tz1, 4, blind_m)
+        # Half-drawn Venetian blinds (top 46%) — 10 tris
+        _add_blind_slats(p, tx0, tx1, y_treat, tz1 - (tz1 - tz0) * 0.46, tz1, 4, blind_m)
     elif variant == 1:
         # Mostly-drawn Venetian blinds (top 68%) — 14 tris
         _add_blind_slats(p, tx0, tx1, y_treat, tz1 - (tz1 - tz0) * 0.68, tz1, 6, blind_m)
@@ -1227,16 +1245,16 @@ def _build_window_interior(p, IP, cx, z0, w, h, y_glass, y_front, module_name, k
         # One-side curtain + valance — 8 tris
         _add_curtains(p, tx0, tx1, y_treat, tz0, tz1, curtain_m, IP["frame_dark"], mode="single")
     else:
-        # Raised roller shade (top 22%) + subtle framed wall panel on back wall — 6 tris
-        zb = tz1 - (tz1 - tz0) * 0.22
+        # Lowered roller shade (top 38%) + subtle framed wall panel on back wall — 6 tris
+        zb = tz1 - (tz1 - tz0) * 0.38
         p.quad([(tx0, y_treat, zb), (tx1, y_treat, zb), (tx1, y_treat, tz1), (tx0, y_treat, tz1)], blind_m)
-        p.quad([(tx0, y_treat - 0.003, zb - 0.008), (tx1, y_treat - 0.003, zb - 0.008),
+        p.quad([(tx0, y_treat - 0.003, zb - 0.010), (tx1, y_treat - 0.003, zb - 0.010),
                 (tx1, y_treat - 0.003, zb), (tx0, y_treat - 0.003, zb)], IP["frame_dark"])
         # Back-wall framed artwork / room detail (2 tris)
-        pw = min((rx1 - rx0) * 0.42, 0.16)
-        ph = min((rz1 - rz0) * 0.34, 0.16)
+        pw = min((rx1 - rx0) * 0.48, 0.18)
+        ph = min((rz1 - rz0) * 0.36, 0.18)
         pmx = (rx0 + rx1) * 0.5
-        pmz = rz0 + (rz1 - rz0) * 0.56
+        pmz = rz0 + (rz1 - rz0) * 0.46
         p.quad([(pmx - pw * 0.5, ry1 - 0.005, pmz - ph * 0.5), (pmx + pw * 0.5, ry1 - 0.005, pmz - ph * 0.5),
                 (pmx + pw * 0.5, ry1 - 0.005, pmz + ph * 0.5), (pmx - pw * 0.5, ry1 - 0.005, pmz + ph * 0.5)],
                IP["shelf_wood"])
@@ -1456,16 +1474,18 @@ def band(p, m, z0, z1, out=0.03, x0=-0.52, x1=0.52):
 
 
 def window(p, P, cx, z0, w, h, kind="rect", frame=None, glass=None, sill=True, muntins=(1, 1), ft=0.035,
-           lintel=None, keystone=None, pediment=None, shutters=None, flowerbox=False):
+           lintel=None, keystone=None, pediment=None, shutters=None, flowerbox=False, frame_depth=0.035):
     """A framed, slightly recessed window with transmissive glass, mullion depth, interior room, and optional dressings."""
     frame, glass = frame or P["white"], glass or P["glass"]
     is_glass = _is_glass_mat(glass)
     inner = shape(kind, cx, z0, w, h)
     outer = shape(kind, cx, z0 - ft, w + 2 * ft, h + 2 * ft)
+    if kind == "arch" and len(outer) != len(inner):
+        outer = shape(kind, cx, z0 - ft * 0.25, w + 2 * ft, (w + 2 * ft) * 0.5)
     p.holes.append((kind, cx, z0 - ft, w + 2 * ft, h + 2 * ft))
     # Exterior frame stops right at the glass pane; dark interior room starts immediately behind the glass
     # (prevents bright white exterior trim tunnels from reflecting behind recessed windows at grazing angles).
-    p.ring(outer, inner, FACE - 0.035, FACE + REVEAL + 0.008, frame)
+    p.ring(outer, inner, FACE - frame_depth, FACE + REVEAL + 0.008, frame)
     if is_glass:
         p.sheet(inner, FACE + REVEAL, glass)
         if kind in ("arch", "round"):
@@ -1488,7 +1508,11 @@ def window(p, P, cx, z0, w, h, kind="rect", frame=None, glass=None, sill=True, m
         z = z0 + (top - z0) * i / (hz + 1)
         p.box((cx - w / 2, FACE + REVEAL - 0.02, z - 0.008), (cx + w / 2, my1, z + 0.008), frame)
     if sill:
-        p.box((cx - w / 2 - ft - 0.025, FACE - 0.075, z0 - ft - 0.03), (cx + w / 2 + ft + 0.025, FACE + 0.01, z0 - ft),
+        fd_scale = frame_depth / 0.035
+        sill_pad = 0.025 * fd_scale
+        sill_out = 0.075 * fd_scale
+        sill_h = 0.03 * fd_scale
+        p.box((cx - w / 2 - ft - sill_pad, FACE - sill_out, z0 - ft - sill_h), (cx + w / 2 + ft + sill_pad, FACE + 0.01, z0 - ft),
               sill if isinstance(sill, bpy.types.Material) else frame)
     if lintel:
         p.box((cx - w / 2 - ft - 0.03, FACE - 0.06, z0 + h + ft), (cx + w / 2 + ft + 0.03, FACE + 0.01, z0 + h + ft + 0.06), lintel)

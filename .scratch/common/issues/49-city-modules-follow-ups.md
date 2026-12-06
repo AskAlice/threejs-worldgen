@@ -45,3 +45,4 @@
 - 2026-12-06: Coordinator review: items 1–3 accepted. The merlons are gone; Town Hall windows read as glazed sashes
   with blinds; Apartments drop from 610k to 169k triangles with no visible change; the GLB round trip is identical.
   Item 4 moved to ticket 52 (shared kit fixes), so this ticket is resolved.
+- 2026-12-06: Deferred item 4 (`toon_kit.CELL_SIZES["Fire Station"] = (4.2, 4.2)`) plus the shared follow-ups (`Part.text` resolution, `_build_window_interior` arch/dark-frame fix, `Clutter AC` triangle budget) completed in ticket 52.

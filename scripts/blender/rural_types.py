@@ -665,7 +665,7 @@ def machine_shed(P):
         _dress_slab(p, -0.5, 0.5, curb_h, curb_h + 0.012, FACE - 0.022, FACE + 0.01, trim)
         slab(p, steel, z0=curb_h, z1=1.0)
         _ribs(p, z0=curb_h + 0.012, z1=1.0)
-        window(p, P, 0, 0.58, 0.34, 0.19, frame=trim, muntins=(2, 0), sill=trim, ft=0.020)
+        window(p, P, 0, 0.58, 0.34, 0.19, frame=trim, muntins=(2, 0), sill=trim, ft=0.020, frame_depth=0.015)
 
     def bay(p, has_door):
         _dress_slab(p, -0.5, 0.5, 0.0, curb_h, FACE - 0.018, FACE + 0.14, conc)

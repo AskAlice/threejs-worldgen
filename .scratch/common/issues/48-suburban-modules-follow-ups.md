@@ -56,3 +56,4 @@ edits `gd_building.py` or `toon_kit.py`.
 - 2026-12-06: Coordinator review: items 1–3 accepted from the close-up sheet. Dimensional channel letters on a precast
   fascia, cedar shingle courses, round logs with proud shutters. Logs are still a little orange and clean (weathering
   nit). Items 4–5 moved to ticket 52, so this ticket is resolved. The GLB size growth (25–28 MB) is tracked on 39.
+- 2026-12-06: Deferred items 4–5 (`gd_building.make_building()` per-type `clutter_density=0.0` on Mid-Century and `toon_kit.shape("arch")` fix + workaround removal in `suburban_types.py`) completed in ticket 52.

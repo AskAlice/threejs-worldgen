@@ -1059,7 +1059,8 @@ def make_building(name, kind, modules, clutter, seed, size, coll, form=None):
     w, h = kind["cell"]
     values = {"Seed": seed, "Size X": size[0], "Size Y": size[1], "Size Z": size[2], "Cell Width": w,
               "Floor Height": h, "Roof Height": kind.get("roof_z", 1.0), "Setback": kind["setback"],
-              "Height Noise": kind["noise"], "Clutter": clutter}
+              "Height Noise": kind["noise"], "Clutter": clutter,
+              "Clutter Density": kind.get("clutter_density", 0.3)}
     values.update({s: modules[s.lower().replace(" ", "_")] for s in MODULE_SOCKETS})
     rng = random.Random(seed * 7919 + 13)  # the form is part of the building's seed
     footprint = rng.choice(kind.get("footprints", ("rect",)))

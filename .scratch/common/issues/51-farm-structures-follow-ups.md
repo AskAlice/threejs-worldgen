@@ -61,3 +61,4 @@ agent edits or imports it mid-run (ticket 45).
   - Plant counts are now true (corn 288,978; wheat 78,588; density unchanged).
   - Nit: some straws in the bale normal map show notched, ladder-like edges (aliased bake).
   - Items 3–4 moved to 52, so this ticket is resolved.
+- 2026-12-06: Deferred items 3–4 (`toon_kit.CELL_SIZES["Chicken Coop"] = (2.0, 2.15)` and `toon_kit.window()` `frame_depth` parameterisation used by Machine Shed) completed in ticket 52.
