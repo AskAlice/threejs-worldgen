@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Frustum, Matrix4, PerspectiveCamera, Sphere } from 'three/webgpu'
 import { World } from 'threejs-biomes'
 import { isPlausible } from '../../worldgen/src/assets.ts'
-import { MeshBuilder, paint, rgb, type MeshData } from '../src/mesh.ts'
+import { FINISH, MeshBuilder, paint, rgb, type MeshData } from '../src/mesh.ts'
 import {
   buildVehicle,
   defaultParams,
@@ -1465,4 +1465,206 @@ test('every kind resolves missing parameters to its declared defaults', () => {
     )
     assert.equal(missing, JSON.stringify(buildVehicle(type, defaultParams(type))), `${type}: defaultParams matches`)
   }
+})
+
+test('photoreal cars and tractors: smooth sculpted bodies, glass lenses, cab interiors, plough and hay trailer', () => {
+  const smoothRatio = (b: MeshData) => {
+    const seen = new Map<string, number[]>()
+    for (let i = 0; i < b.position.length / 3; i++) {
+      const key = [0, 1, 2].map((k) => b.position[i * 3 + k].toFixed(4)).join()
+      const list = seen.get(key) ?? []
+      list.push(i)
+      seen.set(key, list)
+    }
+    let shared = 0,
+      smooth = 0
+    for (const list of seen.values())
+      for (let a = 1; a < list.length; a++) {
+        shared++
+        const i = list[0],
+          j = list[a]
+        if (
+          b.normal[i * 3] * b.normal[j * 3] +
+            b.normal[i * 3 + 1] * b.normal[j * 3 + 1] +
+            b.normal[i * 3 + 2] * b.normal[j * 3 + 2] >
+          0.999
+        )
+          smooth++
+      }
+    return shared ? smooth / shared : 0
+  }
+  const hasFinish = (b: MeshData, f: number) => {
+    for (let i = 2; i < b.style.length; i += 3) if (Math.round(b.style[i]) === f) return true
+    return false
+  }
+  const maxGlow = (b: MeshData) => {
+    let g = 0
+    for (let i = 1; i < b.style.length; i += 3) g = Math.max(g, b.style[i])
+    return g
+  }
+
+  for (const style of ['sedan', 'hatchback', 'suv', 'van'] as const) {
+    const m = buildVehicle('car', { style }, 5)
+    const bodyMesh = m.parts[0].mesh
+    const wheelMesh = m.parts.find((p) => p.name === 'wheel')!.mesh
+    assert.ok(bodyMesh.index.length / 3 > 10000, `${style}: sculpted body`)
+    assert.ok(wheelMesh.index.length / 3 > 1000, `${style}: smooth tyres and rims`)
+    assert.ok(smoothRatio(bodyMesh) > 0.6, `${style}: smooth normals`)
+    assert.ok(hasFinish(bodyMesh, FINISH.glass), `${style}: glass finish`)
+    assert.ok(hasFinish(bodyMesh, FINISH.chrome), `${style}: chrome reflectors/trim`)
+    assert.ok(hasFinish(wheelMesh, FINISH.rubber), `${style}: rubber tyres`)
+    assert.ok(maxGlow(bodyMesh) <= 0.5, `${style}: lenses use glass finish, not daytime glow`)
+    // Deterministic per seed, different seeds vary.
+    assert.deepEqual(bodyMesh.position, buildVehicle('car', { style }, 5).parts[0].mesh.position)
+    assert.notDeepEqual(bodyMesh.position, buildVehicle('car', { style }, 12).parts[0].mesh.position)
+  }
+
+  for (const style of ['compact', 'retroWagon', 'vintage'] as const) {
+    const m = buildVehicle('car', { style }, 6)
+    const bodyMesh = m.parts[0].mesh
+    assert.ok(hasFinish(bodyMesh, FINISH.glass), `${style}: glass finish`)
+    assert.ok(maxGlow(bodyMesh) <= 0.5, `${style}: non-glowing daytime lenses`)
+  }
+
+  // Tractor: cab has interior geometry inside the cabin, plough adds substantial multi-bottom geometry, hay trailer loads hay.
+  const cab = buildVehicle('tractor', { cab: 'cab', implement: 'none' }, 3)
+  const ploughT = buildVehicle('tractor', { cab: 'cab', implement: 'plough' }, 7)
+  const hayTrailer = buildVehicle('tractor', { piece: 'trailer', load: 'hay' } as VehicleParams, 11)
+  const emptyTrailer = buildVehicle('tractor', { piece: 'trailer', load: 'none' } as VehicleParams, 11)
+  assert.ok(hasFinish(cab.parts[0].mesh, FINISH.glass), 'tractor cab glass finish')
+  assert.ok(maxGlow(cab.parts[0].mesh) <= 0.5, 'tractor lenses use glass finish')
+  assert.ok(
+    ploughT.parts[0].mesh.index.length / 3 - cab.parts[0].mesh.index.length / 3 > 2500,
+    'multi-bottom mouldboard plough geometry'
+  )
+  assert.ok(hayTrailer.hitch?.kingpin !== undefined && hayTrailer.hitch.kingpin > 0, 'hay trailer kingpin')
+  assert.ok(
+    hayTrailer.parts[0].mesh.index.length / 3 > emptyTrailer.parts[0].mesh.index.length / 3,
+    'hay trailer carries hay bales'
+  )
+})
+
+test('car silhouettes and proportions: distinct envelopes, sedan trunk step, tall raised SUV, short hatch and compact', () => {
+  type Envelope = {
+    length: [number, number]
+    height: [number, number]
+    roof: [number, number]
+    ride: [number, number]
+    maxOverhang?: number
+    minWheelRadius?: number
+  }
+  const envelopes: Record<'sedan' | 'hatchback' | 'suv' | 'van' | 'compact', Envelope> = {
+    sedan: { length: [4.5, 4.82], height: [1.4, 1.49], roof: [1.4, 1.49], ride: [0.13, 0.18] },
+    hatchback: { length: [3.85, 4.12], height: [1.44, 1.54], roof: [1.44, 1.54], ride: [0.13, 0.18] },
+    suv: {
+      length: [4.55, 4.92],
+      height: [1.74, 1.88],
+      roof: [1.72, 1.82],
+      ride: [0.2, 0.28],
+      minWheelRadius: 0.38
+    },
+    van: { length: [5.15, 5.55], height: [2.25, 2.42], roof: [2.25, 2.42], ride: [0.18, 0.25] },
+    compact: {
+      length: [3.65, 3.92],
+      height: [1.38, 1.49],
+      roof: [1.38, 1.49],
+      ride: [0.13, 0.18],
+      maxOverhang: 0.72
+    }
+  }
+  const probe = (style: keyof typeof envelopes, seed: number) => {
+    const m = buildVehicle('car', { style }, seed)
+    const bm = m.parts[0].mesh
+    const wm = m.parts.find((p) => p.name === 'wheel')!
+    const wheelRadius = (wm.mesh.bounds[4] - wm.mesh.bounds[1]) / 2
+    const wheelWidth = wm.mesh.bounds[3] - wm.mesh.bounds[0]
+    const zf = Math.max(...wm.mounts.map((mt) => mt.position[2]))
+    const zr = Math.min(...wm.mounts.map((mt) => mt.position[2]))
+    const zMin = bm.bounds[2],
+      zMax = bm.bounds[5],
+      L = zMax - zMin
+    let ride = Infinity,
+      roof = -Infinity,
+      rearDeck = -Infinity
+    for (let i = 0; i < bm.position.length; i += 3) {
+      const x = bm.position[i],
+        y = bm.position[i + 1],
+        z = bm.position[i + 2]
+      if (z > zr + wheelRadius * 1.25 && z < zf - wheelRadius * 1.25) ride = Math.min(ride, y)
+      if (Math.abs(x) < 0.2) roof = Math.max(roof, y)
+      const u = (z - zMin) / L
+      if (u > 0.05 && u < 0.16 && Math.abs(x) < 0.4) rearDeck = Math.max(rearDeck, y)
+    }
+    return {
+      model: m,
+      length: m.size[2],
+      height: m.size[1],
+      roof,
+      ride,
+      trunkStep: roof - rearDeck,
+      frontOverhang: zMax - zf,
+      rearOverhang: zr - zMin,
+      wheelRadius,
+      wheelWidth
+    }
+  }
+
+  const seeds = [1, 3, 5, 8, 12, 19]
+  const inRange = (val: number, [lo, hi]: [number, number], label: string) =>
+    assert.ok(val >= lo && val <= hi, `${label}: ${val.toFixed(3)} not in ${lo}..${hi}`)
+
+  let maxSedanRoof = -Infinity,
+    maxSedanRide = -Infinity,
+    minSuvRoof = Infinity,
+    minSuvRide = Infinity
+  for (const [style, env] of Object.entries(envelopes) as [keyof typeof envelopes, Envelope][]) {
+    for (const seed of seeds) {
+      const p = probe(style, seed)
+      inRange(p.length, env.length, `${style} seed ${seed} length`)
+      inRange(p.height, env.height, `${style} seed ${seed} height`)
+      inRange(p.roof, env.roof, `${style} seed ${seed} roof`)
+      inRange(p.ride, env.ride, `${style} seed ${seed} ride`)
+      if (env.maxOverhang !== undefined) {
+        assert.ok(p.frontOverhang <= env.maxOverhang, `${style} front overhang ${p.frontOverhang.toFixed(2)}`)
+        assert.ok(p.rearOverhang <= env.maxOverhang, `${style} rear overhang ${p.rearOverhang.toFixed(2)}`)
+      }
+      if (env.minWheelRadius !== undefined)
+        assert.ok(p.wheelRadius >= env.minWheelRadius, `${style} wheel radius ${p.wheelRadius.toFixed(3)}`)
+      if (style === 'sedan') {
+        assert.ok(p.trunkStep >= 0.38, `sedan seed ${seed} visible trunk step ${p.trunkStep.toFixed(3)}`)
+        maxSedanRoof = Math.max(maxSedanRoof, p.roof)
+        maxSedanRide = Math.max(maxSedanRide, p.ride)
+      }
+      if (style === 'hatchback') {
+        assert.ok(p.trunkStep <= 0.12, `hatchback seed ${seed} steep tailgate (step ${p.trunkStep.toFixed(3)})`)
+      }
+      if (style === 'suv') {
+        minSuvRoof = Math.min(minSuvRoof, p.roof)
+        minSuvRide = Math.min(minSuvRide, p.ride)
+      }
+    }
+    // Deterministic per seed.
+    assert.deepEqual(
+      buildVehicle('car', { style }, 7).parts[0].mesh.position,
+      buildVehicle('car', { style }, 7).parts[0].mesh.position,
+      `${style} deterministic`
+    )
+  }
+  // SUV roofline sits at least 0.25 m above sedan's across all seeds, with higher ground clearance and chunkier tyres.
+  assert.ok(
+    minSuvRoof - maxSedanRoof >= 0.25,
+    `SUV roof (${minSuvRoof.toFixed(3)}) must be >= 0.25 m above sedan (${maxSedanRoof.toFixed(3)})`
+  )
+  assert.ok(
+    minSuvRide - maxSedanRide >= 0.06,
+    `SUV ride (${minSuvRide.toFixed(3)}) must be clearly higher than sedan (${maxSedanRide.toFixed(3)})`
+  )
+  assert.ok(probe('suv', 5).wheelWidth > probe('sedan', 3).wheelWidth + 0.03, 'SUV tyres wider than sedan tyres')
+  // Hatchback is clearly shorter than sedan; compact overhangs are shorter than sedan overhangs.
+  assert.ok(probe('sedan', 3).length - probe('hatchback', 8).length >= 0.45, 'hatchback clearly shorter than sedan')
+  assert.ok(
+    probe('compact', 6).frontOverhang < probe('sedan', 3).frontOverhang - 0.15 &&
+      probe('compact', 6).rearOverhang < probe('sedan', 3).rearOverhang - 0.2,
+    'compact has shorter overhangs than sedan'
+  )
 })

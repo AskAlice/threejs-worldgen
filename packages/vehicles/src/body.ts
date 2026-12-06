@@ -3,7 +3,22 @@
 // lofted through superellipse cross-sections along the length and smooth-shaded, plus helpers that put
 // lamps, grilles and trim onto the surface. Shared by the car lookalikes, pickups and truck cabs.
 import type { MeshBuilder, Paint, Vec3 } from './mesh.ts'
-import { BODY, DARK, GLASS, PLASTIC, curve } from './kit.ts'
+import {
+  AMBER_LENS,
+  BODY,
+  CAR_GLASS,
+  CHROME,
+  DARK,
+  GLASS,
+  HEAD_LENS,
+  INTERIOR,
+  PLATE_WHITE,
+  PLASTIC,
+  SEAT_DARK,
+  TAIL_LENS,
+  TRIM,
+  curve
+} from './kit.ts'
 
 /** A lofted body, in metres; profile keys are `[u, value]` with u = 0 at the rear bumper, 1 at the front. */
 export interface BodyProfile {
@@ -54,6 +69,8 @@ export interface BodyProfile {
   /** u range of an open cockpit: the top of the lower body there is interior. */
   cockpit?: [number, number]
   interior?: Paint
+  /** Number of seat rows inside a closed glasshouse (0 = none, 1 = front only/van, 2 = front + rear). Default 2. */
+  seatRows?: 0 | 1 | 2
 }
 
 /** A built body: the profile functions, for placing details on it. */
@@ -206,6 +223,8 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
   })
   const paintBody = P.paint ?? BODY
   const cockpit = P.cockpit
+  const glassSpan: [number, number] | null =
+    P.roof && P.roof.length >= 2 ? [P.roof[0][0] + 0.015, P.roof[P.roof.length - 1][0] - 0.015] : null
   m.surface(
     rows,
     (i, j) => {
@@ -221,15 +240,20 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
         const u = uOf(z)
         if (u > cockpit[0] && u < cockpit[1]) return P.interior ?? DARK
       }
+      if (glassSpan && sMid > 0.45 && x < sec.w * 0.84) {
+        const u = uOf(z)
+        if (u > glassSpan[0] && u < glassSpan[1]) return P.interior ?? INTERIOR
+      }
       return paintBody
     },
     true,
     [paintBody, paintBody]
   )
-  // Wheel wells: the inner walls behind the arches, kept under the bonnet and boot lid.
+  // Wheel wells: the inner walls behind the arches, kept under the bonnet and boot lid and above the sill.
   for (const zc of P.axles) {
     const top = Math.min(r + R, Math.min(section(zc - R).top, section(zc + R).top, section(zc).top) - 0.08)
-    m.box([0, (r * 0.4 + top) / 2, zc], [W * 0.62, top - r * 0.4, R * 2], PLASTIC)
+    const floor = Math.max(r * 0.45, bottom(uOf(zc)) + 0.01)
+    if (top > floor + 0.04) m.box([0, (floor + top) / 2, zc], [W * 0.62, top - floor, R * 2], PLASTIC)
   }
 
   // Glasshouse.
@@ -264,16 +288,110 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
         const s = Math.sin(((j + 0.5) / RING) * Math.PI * 2)
         if (s < 0) return DARK
         const inRoof = u > span[0] && u < span[1]
-        if (s >= 0.7) return inRoof ? roofPaint : GLASS
+        if (s >= 0.7) return inRoof ? roofPaint : CAR_GLASS
         if (s >= 0.55) return inRoof || u < span[0] || (P.cPillar !== undefined && u < P.cPillar) ? roofPaint : pillar
         if (P.cPillar !== undefined && u < P.cPillar) return roofPaint
         if (P.aPillar !== undefined && u > P.aPillar) return roofPaint
         if ((P.pillars ?? []).some((p) => Math.abs(u - p) < 0.012)) return pillar
-        return GLASS
+        if (s < 0.08) return TRIM
+        return CAR_GLASS
       },
       true,
       [DARK, DARK]
     )
+
+    // Simple cabin interior visible through transmissive glass: dash, steering wheel, seats, headrests, console, mirror.
+    const seatRows = P.seatRows ?? (P.cockpit ? 0 : 2)
+    if (seatRows > 0 && u3 - u0 > 0.16) {
+      const innerHalf = (u: number) => (W / 2) * plan(u) * glassW * topW * 0.84
+      const headH = (u: number) => roofLine(u) - belt(u)
+      const dashU = u3 - Math.min(0.06, (u3 - u0) * 0.14)
+      const dashZ = zOf(dashU)
+      const dashY = belt(dashU)
+      const dashHW = Math.max(0.28, innerHalf(dashU))
+      if (headH(dashU) > 0.12) {
+        // Dashboard + instrument binnacle.
+        m.rounded([0, dashY + 0.03, dashZ], [dashHW * 1.9, 0.15, 0.26], INTERIOR, 3.5, 14, 6)
+        const drvX = -dashHW * 0.46
+        m.rounded([drvX, dashY + 0.11, dashZ + 0.02], [0.36, 0.09, 0.18], DARK, 3, 12, 4)
+        // Steering wheel and column.
+        const swZ = dashZ - 0.18
+        const swY = Math.min(dashY + 0.18, roofLine(uOf(swZ)) - 0.16)
+        if (swY > dashY + 0.04) {
+          m.group([drvX, swY, swZ], [0.32, 0, 0], () => {
+            m.lathe(
+              'z',
+              [0, 0, 0],
+              [
+                [0.165, -0.016],
+                [0.165, 0.016],
+                [0.135, 0.016],
+                [0.135, -0.016]
+              ],
+              DARK,
+              18
+            )
+            m.rounded([0, 0, 0.01], [0.1, 0.09, 0.04], INTERIOR, 3, 10, 4)
+          })
+          m.beam([drvX, swY, swZ + 0.02], [drvX, dashY + 0.04, dashZ + 0.04], 0.04, DARK)
+        }
+        // Center console.
+        const frontU = Math.max(u0 + 0.08, span[1] - (span[1] - span[0]) * 0.28)
+        m.rounded([0, dashY + 0.01, (dashZ + zOf(frontU)) / 2], [0.22, 0.14, Math.abs(dashZ - zOf(frontU)) + 0.2], INTERIOR, 4, 10, 4)
+        // Front bucket seats (cushion + reclined backrest + headrest).
+        const seatU = Math.min(dashU - 0.09, frontU)
+        const seatZ = zOf(seatU)
+        const seatHW = Math.max(0.28, innerHalf(seatU))
+        const seatTop = Math.min(belt(seatU) + 0.36, roofLine(seatU) - 0.12)
+        const seatY = belt(seatU)
+        if (seatTop - seatY > 0.12) {
+          const seatPaint = P.interior ?? SEAT_DARK
+          const sx = Math.min(seatHW * 0.5, 0.42)
+          const sw = Math.min(seatHW * 0.78, 0.46)
+          const backH = Math.max(0.18, (seatTop - seatY) * 0.78)
+          for (const side of [-1, 1]) {
+            m.rounded([side * sx, seatY + 0.02, seatZ + 0.12], [sw, 0.12, 0.42], seatPaint, 3.5, 12, 5)
+            m.group([side * sx, seatY + backH * 0.52, seatZ - 0.08], [-0.22, 0, 0], () =>
+              m.rounded([0, 0, 0], [sw * 0.96, backH, 0.12], seatPaint, 3.5, 12, 5)
+            )
+            const hrY = Math.min(seatTop + 0.02, roofLine(seatU) - 0.08)
+            if (hrY > seatY + backH * 0.85)
+              m.rounded([side * sx, hrY, seatZ - 0.13], [sw * 0.48, 0.13, 0.09], seatPaint, 3, 10, 4)
+          }
+        }
+        // Rear bench seat (when cabin is long enough and 2 rows requested).
+        const rearU = span[0] + (span[1] - span[0]) * 0.25
+        if (seatRows >= 2 && seatU - rearU > 0.13 && rearU > u0 + 0.05) {
+          const rz = zOf(rearU)
+          const rHW = Math.max(0.26, innerHalf(rearU))
+          const rTop = Math.min(belt(rearU) + 0.34, roofLine(rearU) - 0.12)
+          const rY = belt(rearU)
+          if (rTop - rY > 0.12) {
+            const seatPaint = P.interior ?? SEAT_DARK
+            const backH = Math.max(0.16, (rTop - rY) * 0.76)
+            m.rounded([0, rY + 0.02, rz + 0.1], [rHW * 1.85, 0.12, 0.4], seatPaint, 4, 12, 5)
+            m.group([0, rY + backH * 0.5, rz - 0.08], [-0.2, 0, 0], () =>
+              m.rounded([0, 0, 0], [rHW * 1.8, backH, 0.12], seatPaint, 4, 12, 5)
+            )
+            const hrY = Math.min(rTop + 0.02, roofLine(rearU) - 0.08)
+            for (const side of [-1, 1])
+              if (hrY > rY + backH * 0.85)
+                m.rounded([side * rHW * 0.52, hrY, rz - 0.12], [0.22, 0.12, 0.08], seatPaint, 3, 10, 4)
+          }
+        } else if (seatRows === 1 && seatU - u0 > 0.08) {
+          // Cargo van / single-cab bulkhead partition behind the front seats.
+          const bz = seatZ - 0.26
+          const bu = uOf(bz)
+          const bHW = Math.max(0.3, innerHalf(bu))
+          const bH = Math.max(0.2, roofLine(bu) - belt(bu) - 0.08)
+          m.rounded([0, belt(bu) + bH / 2, bz], [bHW * 1.9, bH, 0.06], INTERIOR, 6, 10, 4)
+        }
+        // Interior rearview mirror near top center of windscreen.
+        const mirU = Math.min(u3 - 0.02, span[1] + (u3 - span[1]) * 0.18)
+        const mirY = roofLine(mirU) - 0.09
+        if (mirY > dashY + 0.15) m.rounded([0, mirY, zOf(mirU)], [0.18, 0.055, 0.04], DARK, 4, 10, 4)
+      }
+    }
   }
 
   const roofAt = (z: number) => {
@@ -282,15 +400,29 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     return Math.max(belt(u), roofLine(u))
   }
   const end = (x: number, y: number, dir: 1 | -1) => {
-    let found = NaN
-    for (let k = 0; k <= 400; k++) {
-      const z = dir * (L / 2 - (k / 400) * L * 0.4)
-      if (half(z, y) >= Math.abs(x)) {
-        found = z
-        break
+    const endZ = (ax: number): number | null => {
+      const target = Math.max(0, ax)
+      let prevZ = dir * (L / 2)
+      if (half(prevZ, y) >= target) return prevZ
+      const steps = 40
+      for (let k = 1; k <= steps; k++) {
+        const z = dir * (L / 2 - (k / steps) * L * 0.4)
+        if (half(z, y) >= target) {
+          let lo = prevZ,
+            hi = z
+          for (let b = 0; b < 8; b++) {
+            const mid = (lo + hi) / 2
+            if (half(mid, y) >= target) hi = mid
+            else lo = mid
+          }
+          return hi
+        }
+        prevZ = z
       }
+      return null
     }
-    if (found !== found) return null
+    const found = endZ(Math.abs(x))
+    if (found === null) return null
     const d = 0.03
     const za = endZ(Math.abs(x) - d),
       zb = endZ(Math.abs(x) + d)
@@ -299,13 +431,6 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     const sx = Math.sign(x) || 1
     const yaw = dir > 0 ? Math.atan2(-slope * sx, 1) : Math.atan2(slope * sx, -1)
     return { z: found, yaw }
-    function endZ(ax: number): number | null {
-      for (let k = 0; k <= 400; k++) {
-        const z = dir * (L / 2 - (k / 400) * L * 0.4)
-        if (half(z, y) >= Math.max(0, ax)) return z
-      }
-      return null
-    }
   }
   return { z: zOf, section, half, top: (z) => belt(uOf(z)), roof: roofAt, end }
 }
@@ -365,12 +490,266 @@ export function onSide(
   )
 }
 
-/** Side mirrors at the windscreen base. */
+/** Side mirrors anchored to the door shoulder / A-pillar corner with a sculpted stalk and sail plate. */
 export function mirrors(m: MeshBuilder, b: Body, z: number, y: number, s: Paint, size: Vec3 = [0.2, 0.13, 0.1]): void {
+  const topY = b.top(z)
+  const anchorY = Math.min(y - 0.03, topY - 0.045)
+  const headY = Math.min(y, topY + 0.15)
   for (const side of [-1, 1]) {
-    const x = Math.max(0.3, b.half(z, b.top(z) - 0.06))
-    m.rounded([side * (x + size[0] * 0.45), y, z], size, s, 3.5, 14, 6)
-    m.box([side * (x + 0.02), y - 0.04, z + 0.01], [0.06, 0.04, 0.05], s)
-    m.box([side * (x + size[0] * 0.45), y, z - size[2] * 0.42], [size[0] * 0.8, size[1] * 0.75, 0.01], GLASS)
+    const xDoor = Math.max(0.3, b.half(z, anchorY))
+    const xHead = xDoor + size[0] * 0.44
+    // Mounting sail rooted into the door shoulder so there is never a gap.
+    m.rounded([side * (xDoor - 0.015), anchorY + 0.025, z + 0.02], [0.065, 0.075, 0.1], PLASTIC, 4, 10, 4)
+    // Angled mirror stalk from inside the door shoulder directly into the mirror housing.
+    m.beam(
+      [side * (xDoor - 0.025), anchorY + 0.015, z + 0.015],
+      [side * (xHead - size[0] * 0.18), headY - size[1] * 0.1, z],
+      0.036,
+      PLASTIC
+    )
+    // Sculpted mirror housing cap and rear reflective glass.
+    m.rounded([side * xHead, headY, z], size, s, 3.2, 14, 6)
+    m.box([side * xHead, headY, z - size[2] * 0.44], [size[0] * 0.8, size[1] * 0.72, 0.012], GLASS)
+  }
+}
+
+/**
+ * Recessed multi-part headlight pair on the front face: dark bezel housing, bright chrome reflector
+ * dish, dark inner projector ring, and clear glass lens (`FINISH.glass`, non-glowing in daytime).
+ */
+export function headlampPair(
+  m: MeshBuilder,
+  b: Body,
+  x: number,
+  y: number,
+  size: Vec3,
+  sink = 0.68,
+  e = 4.5
+): void {
+  for (const side of [-1, 1]) {
+    let yy = y
+    let at = b.end(side * x, yy, 1)
+    for (let k = 0; k < 20 && at && Math.abs(at.z - b.z(1)) > 0.45; k++) at = b.end(side * x, (yy -= 0.02), 1)
+    if (!at) continue
+    const nx = Math.sin(at.yaw),
+      nz = Math.cos(at.yaw)
+    const d = size[2] * (0.5 - sink)
+    m.group([side * x + nx * d, yy, at.z + nz * d], [0, at.yaw, 0], () => {
+      // Dark housing bezel
+      m.rounded([0, 0, -size[2] * 0.12], [size[0] * 1.06, size[1] * 1.12, size[2] * 0.9], DARK, e, 14, 6)
+      // Chrome reflector bowl recessed inside
+      m.rounded([0, 0, -size[2] * 0.02], [size[0] * 0.9, size[1] * 0.82, size[2] * 0.62], CHROME, 3.5, 12, 5)
+      // Outer clear glass lens flush with the body
+      m.rounded([0, 0, size[2] * 0.16], [size[0] * 0.98, size[1] * 0.96, size[2] * 0.56], HEAD_LENS, e, 14, 6)
+    })
+  }
+}
+
+/**
+ * Recessed multi-part taillight pair on the rear face: dark housing, ruby glass cover (`FINISH.glass`),
+ * and optional amber indicator accent.
+ */
+export function taillampPair(
+  m: MeshBuilder,
+  b: Body,
+  x: number,
+  y: number,
+  size: Vec3,
+  sink = 0.68,
+  e = 4.5,
+  amber = true
+): void {
+  for (const side of [-1, 1]) {
+    let yy = y
+    let at = b.end(side * x, yy, -1)
+    for (let k = 0; k < 20 && at && Math.abs(at.z - b.z(0)) > 0.45; k++) at = b.end(side * x, (yy -= 0.02), -1)
+    if (!at) continue
+    const nx = Math.sin(at.yaw),
+      nz = Math.cos(at.yaw)
+    const d = size[2] * (0.5 - sink)
+    m.group([side * x + nx * d, yy, at.z + nz * d], [0, at.yaw, 0], () => {
+      m.rounded([0, 0, -size[2] * 0.12], [size[0] * 1.06, size[1] * 1.1, size[2] * 0.9], DARK, e, 14, 6)
+      m.rounded([0, 0, size[2] * 0.14], [size[0] * 0.98, size[1] * 0.96, size[2] * 0.56], TAIL_LENS, e, 14, 6)
+      if (amber)
+        m.rounded(
+          [side * size[0] * 0.24, -size[1] * 0.22, size[2] * 0.22],
+          [size[0] * 0.34, size[1] * 0.24, size[2] * 0.36],
+          AMBER_LENS,
+          4,
+          10,
+          4
+        )
+    })
+  }
+}
+
+/** Recessed front grille with surround trim, dark mesh backing, and horizontal slats. */
+export function grille(
+  m: MeshBuilder,
+  b: Body,
+  y: number,
+  width: number,
+  height: number,
+  bars = 3,
+  surround: Paint = CHROME,
+  barPaint: Paint = TRIM
+): void {
+  onEnd(m, b, 0, y, 1, [width + 0.05, height + 0.04, 0.07], surround, 0.66, 5)
+  onEnd(m, b, 0, y, 1, [width, height, 0.08], DARK, 0.58, 5)
+  for (let i = 0; i < bars; i++) {
+    const t = bars === 1 ? 0 : (i / (bars - 1) - 0.5) * 0.68
+    onEnd(m, b, 0, y + height * t, 1, [width * 0.94, Math.min(0.022, height * 0.12), 0.095], barPaint, 0.48, 6)
+  }
+}
+
+/** License plate seated cleanly on the front (`dir` 1) or rear (−1) end. */
+export function licensePlate(m: MeshBuilder, b: Body, y: number, dir: 1 | -1, width = 0.44, height = 0.11): void {
+  onEnd(m, b, 0, y, dir, [width + 0.025, height + 0.02, 0.03], PLASTIC, 0.6, 8)
+  onEnd(m, b, 0, y, dir, [width, height, 0.036], PLATE_WHITE, 0.45, 8)
+}
+
+/** Vertical door shut lines and lower sill crease hugging both flanks of `b`. */
+export function doorSeams(m: MeshBuilder, b: Body, zs: number[], sillRatio = 0.16): void {
+  const steps = 8
+  for (const side of [-1, 1]) {
+    for (const z of zs) {
+      const s = b.section(z)
+      const y0 = Math.max(s.low, s.cut) + (s.top - Math.max(s.low, s.cut)) * sillRatio
+      const y1 = s.top - 0.035
+      if (y1 - y0 < 0.15) continue
+      let prev: Vec3 | null = null
+      for (let i = 0; i <= steps; i++) {
+        const y = y0 + ((y1 - y0) * i) / steps
+        const x = b.half(z, y)
+        if (x <= 0.1) continue
+        const cur: Vec3 = [side * (x + 0.002), y, z]
+        if (prev) m.beam(prev, cur, 0.009, DARK)
+        prev = cur
+      }
+    }
+    // Lower door shut line connecting the bottom of the first and last vertical seam.
+    if (zs.length >= 2) {
+      const zMin = Math.min(...zs),
+        zMax = Math.max(...zs)
+      const n = 10
+      let prev: Vec3 | null = null
+      for (let i = 0; i <= n; i++) {
+        const z = zMin + ((zMax - zMin) * i) / n
+        const s = b.section(z)
+        const y = Math.max(s.low, s.cut) + (s.top - Math.max(s.low, s.cut)) * sillRatio
+        const x = b.half(z, y)
+        if (x <= 0.1) continue
+        const cur: Vec3 = [side * (x + 0.002), y, z]
+        if (prev) m.beam(prev, cur, 0.009, DARK)
+        prev = cur
+      }
+    }
+  }
+}
+
+/** Pair of dark windscreen wipers resting at the base of the windscreen. */
+export function wipers(m: MeshBuilder, b: Body, u: number, width: number): void {
+  const z = b.z(u)
+  const y = b.top(z) + 0.015
+  for (const ox of [-width * 0.28, width * 0.08]) {
+    m.beam([ox, y, z + 0.02], [ox + width * 0.34, y + 0.04, z - 0.04], 0.014, DARK)
+  }
+}
+
+/** Smooth chrome exhaust tailpipe tips at the rear valence. */
+export function exhaustTips(m: MeshBuilder, xs: number[], y: number, z: number, radius = 0.038): void {
+  for (const x of xs) {
+    m.lathe(
+      'z',
+      [x, y, z],
+      [
+        [radius, -0.06],
+        [radius, 0.06],
+        [radius * 0.82, 0.06],
+        [radius * 0.82, -0.02]
+      ],
+      CHROME,
+      14
+    )
+    m.lathe(
+      'z',
+      [x, y, z - 0.01],
+      [
+        [0.001, -0.01],
+        [radius * 0.78, -0.01],
+        [radius * 0.78, 0.02]
+      ],
+      DARK,
+      12
+    )
+  }
+}
+
+/** Smooth protective fender-flare cladding hugging each wheel arch (SUVs and off-road trims). */
+export function archFlares(
+  m: MeshBuilder,
+  b: Body,
+  axles: number[],
+  r: number,
+  arch = 1.16,
+  thickness = 0.058,
+  out = 0.026,
+  s: Paint = PLASTIC
+): void {
+  const R = r * arch + 0.02
+  const segs = 16
+  const cross = 8
+  for (const side of [-1, 1]) {
+    for (const zc of axles) {
+      const sillY = Math.max(b.section(zc - R - 0.04).low, b.section(zc + R + 0.04).low)
+      const sinMin = Math.max(-0.45, Math.min(0.4, (sillY + 0.02 - r) / R))
+      const a0 = Math.asin(sinMin)
+      const a1 = Math.PI - a0
+      const rows: Vec3[][] = []
+      for (let i = 0; i <= segs; i++) {
+        const a = a0 + ((a1 - a0) * i) / segs
+        const ca = Math.cos(a),
+          sa = Math.sin(a)
+        const rMid = R + thickness * 0.45
+        const z = zc + rMid * ca
+        const y = r + rMid * sa
+        const hx = b.half(z, Math.min(b.top(z) - 0.03, y + thickness * 0.35))
+        const xBase = hx > 0.2 ? hx : b.section(z).w * 0.95
+        const ringPts: Vec3[] = []
+        for (let j = 0; j < cross; j++) {
+          const ph = (j / cross) * Math.PI * 2
+          const dr = Math.cos(ph) * (thickness * 0.55)
+          const dx = Math.sin(ph) * out
+          ringPts.push([side * (xBase + out * 0.25 + dx), y + dr * sa, z + dr * ca])
+        }
+        rows.push(ringPts)
+      }
+      m.surface(rows, () => s, true, [s, s])
+    }
+  }
+}
+
+/** Horizontal panel shut lines on the bonnet or trunk deck (`u0..u1` along the vehicle). */
+export function deckSeams(m: MeshBuilder, b: Body, u0: number, u1: number, widthFrac = 0.78): void {
+  const steps = 8
+  for (const side of [-1, 1]) {
+    let prev: Vec3 | null = null
+    for (let i = 0; i <= steps; i++) {
+      const u = u0 + ((u1 - u0) * i) / steps
+      const z = b.z(u)
+      const s = b.section(z)
+      const y = s.top + 0.001
+      const x = side * s.w * widthFrac
+      const cur: Vec3 = [x, y, z]
+      if (prev) m.beam(prev, cur, 0.0045, DARK)
+      prev = cur
+    }
+  }
+  // Transverse shut line at u0 and u1.
+  for (const u of [u0, u1]) {
+    const z = b.z(u)
+    const s = b.section(z)
+    const hw = s.w * widthFrac
+    m.beam([-hw, s.top + 0.001, z], [hw, s.top + 0.001, z], 0.0045, DARK)
   }
 }
