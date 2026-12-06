@@ -1,6 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cloudDensity, cloudPhase, cloudShape, coverageThreshold, sunTransmittance } from '../src/clouds.ts'
+import {
+  Clouds,
+  bakeCloudNoiseVolume,
+  beerPowder,
+  cloudDensity,
+  cloudPhase,
+  cloudShape,
+  coverageThreshold,
+  dualCloudPhase,
+  sunTransmittance
+} from '../src/clouds.ts'
 
 test('cloud shape: flat base that thins into a rounded top', () => {
   assert.equal(cloudShape(0), 0)
@@ -52,3 +62,54 @@ test('the sun march spans the whole slab above the sample', () => {
 function shadow(f: number, o: { density: (h: number) => number; elevation: number }): number {
   return sunTransmittance(f, o.density, { depth: 1200, extinction: 0.004, sunUp: o.elevation, taps: 4 })
 }
+
+test('3D Perlin–Worley cloud volume is deterministic, seeded and toroidally tileable', () => {
+  const N = 32
+  const a = bakeCloudNoiseVolume(N, 7)
+  const b = bakeCloudNoiseVolume(N, 7)
+  const c = bakeCloudNoiseVolume(N, 99)
+  assert.equal(a.length, N * N * N * 4)
+  assert.deepEqual(a, b)
+  assert.notDeepEqual(a, c)
+  const idx = (x: number, y: number, z: number) => (((z % N) * N + (y % N)) * N + (x % N)) * 4
+  let maxEdgeJump = 0
+  let maxInteriorJump = 0
+  for (let i = 0; i < N; i++) {
+    for (let j = 0; j < N; j++) {
+      maxEdgeJump = Math.max(
+        maxEdgeJump,
+        Math.abs(a[idx(N - 1, i, j)] - a[idx(0, i, j)]),
+        Math.abs(a[idx(i, N - 1, j)] - a[idx(i, 0, j)]),
+        Math.abs(a[idx(i, j, N - 1)] - a[idx(i, j, 0)])
+      )
+      maxInteriorJump = Math.max(
+        maxInteriorJump,
+        Math.abs(a[idx(8, i, j)] - a[idx(9, i, j)]),
+        Math.abs(a[idx(i, 8, j)] - a[idx(i, 9, j)]),
+        Math.abs(a[idx(i, j, 8)] - a[idx(i, j, 9)])
+      )
+    }
+  }
+  assert.ok(maxEdgeJump <= maxInteriorJump + 8, `boundary jump ${maxEdgeJump} vs interior ${maxInteriorJump}`)
+})
+
+test('dual-lobe HG phase and Beer–Powder multiple-scattering curves behave physically', () => {
+  const fwd = dualCloudPhase(1, 0.78, -0.25)
+  const side = dualCloudPhase(0, 0.78, -0.25)
+  const back = dualCloudPhase(-1, 0.78, -0.25)
+  assert.ok(fwd > side * 10, `strong forward silver lining ${fwd} vs ${side}`)
+  assert.ok(back > side, `secondary backscatter lobe ${back} > ${side}`)
+  // Beer–Powder starts at 0, peaks at intermediate optical depth (~0.55 / extinction), then decays.
+  assert.equal(beerPowder(0, 1), 0)
+  assert.ok(beerPowder(0.55, 1) > beerPowder(0.05, 1))
+  assert.ok(beerPowder(0.55, 1) > beerPowder(5, 1))
+})
+
+test('Clouds constructs cleanly in Node and exposes 3D noise texture & transmittance', () => {
+  const clouds = new Clouds({ coverage: 0.99, seed: 3 })
+  assert.ok(clouds.noiseTexture.isData3DTexture)
+  assert.ok(clouds.transmittanceAt(0, 0, 0, 1) < 1, 'high coverage dims direct sunlight')
+  clouds.set({ enabled: false })
+  assert.equal(clouds.transmittanceAt(0, 0, 0, 1), 1)
+  clouds.dispose()
+})

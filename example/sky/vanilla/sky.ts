@@ -2,7 +2,10 @@ import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { Sky, SolarSystem, Stars, moonPhaseName } from 'threejs-sky'
+import { World, WorldTerrain } from 'threejs-biomes'
+import TerrainWorker from 'threejs-biomes/worker?worker'
+import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
+import { Ocean } from 'threejs-water'
 import { classOf, createPanel } from '../../shared/panel'
 
 // threejs-sky sandbox: day/night, moon phases, stars, meteors, clouds and labelled altitude shells over
@@ -24,32 +27,32 @@ renderer.shadowMap.enabled = true
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
-// ---- Ground scene: rolling hills under the sky ----
+// ---- Ground scene: streaming WorldTerrain hills & coastal Ocean under the sky ----
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 20000)
-camera.position.set(0, 12, 40)
+const world = new World({ seed: 1 })
+const origin: [number, number, number] = [-5500, 0, 6700]
+const heightAt = (x: number, z: number) => world.height(x + origin[0], z + origin[2])
+const surfaceAt = (x: number, z: number) => Math.max(world.options.seaLevel, heightAt(x, z))
+
+const groundCamPos: [number, number, number] = [70, surfaceAt(70, 55) + 22, 55]
+const groundTarget: [number, number, number] = [-90, surfaceAt(-90, -15) + 10, -15]
+camera.position.set(...groundCamPos)
 const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(0, 18, 0)
+controls.target.set(...groundTarget)
 controls.enableDamping = true
 controls.minDistance = 0.02 // ant scale
 controls.maxDistance = 2e9 // past the moon's apogee
 
-const height = (x: number, z: number) =>
-  Math.sin(x * 0.01) * 12 + Math.cos(z * 0.013) * 9 + Math.sin((x + z) * 0.004) * 30 - 20
-const ground = new THREE.PlaneGeometry(6000, 6000, 300, 300).rotateX(-Math.PI / 2)
-const pos = ground.attributes.position
-for (let i = 0; i < pos.count; i++) pos.setY(i, height(pos.getX(i), pos.getZ(i)))
-ground.computeVertexNormals()
-const terrain = new THREE.Mesh(ground, new THREE.MeshStandardNodeMaterial({ color: '#4d6b3a', roughness: 0.95 }))
-terrain.receiveShadow = true
-scene.add(terrain)
-const monolith = new THREE.Mesh(
-  new THREE.BoxGeometry(4, 18, 1),
-  new THREE.MeshStandardNodeMaterial({ color: '#d8d4cc', roughness: 0.4 })
-)
-monolith.position.set(0, height(0, 0) + 8, 0)
-monolith.castShadow = true
-scene.add(monolith)
+const terrain = await WorldTerrain.create({
+  world,
+  camera,
+  scene,
+  createWorker: () => new TerrainWorker(),
+  origin,
+  castShadow: true,
+  receiveShadow: true
+})
 
 const sky = await Sky.create({
   renderer,
@@ -62,6 +65,15 @@ const sky = await Sky.create({
   shells: { enabled: true }
 })
 sky.follow(controls.target)
+
+const ocean = await Ocean.create({
+  camera,
+  scene,
+  renderer,
+  world,
+  sun: sky.sun,
+  origin
+})
 
 // ---- System scene: the same star system from afar ----
 const systemScene = new THREE.Scene()
@@ -157,15 +169,18 @@ sandbox
 function setView(view: typeof ui.view) {
   controls.enabled = view !== 'system'
   systemControls.enabled = view === 'system'
-  terrain.visible = monolith.visible = view === 'ground'
+  terrain.object.visible = ocean.object.visible = view === 'ground'
   // From orbit the sky's average is mostly black space: use a fixed exposure there.
   sky.set({ lighting: { autoExposure: view === 'ground' || view === 'tenk' } })
   if (view !== 'ground' && view !== 'tenk') renderer.toneMappingExposure = 0.6
-  // Ground: the hills. 10 km / 100 km: level flight, to grade the sky from blue to space. Orbit: 400 km
-  // up, the planet, its limb and the shells. Moon: looking down from past the apogee shell (in the local
-  // frame the planet is always right under the camera).
+  // Ground: coastal WorldTerrain + Ocean. 10 km / 100 km: level flight, to grade the sky from blue to space.
+  // Orbit: 400 km up, the planet, its limb and the shells. Moon: looking down from past the apogee shell.
+  if (view === 'ground') {
+    camera.position.set(...groundCamPos)
+    controls.target.set(...groundTarget)
+    return
+  }
   const at = {
-    ground: [0, 12, 40, 18],
     tenk: [0, 10_000, 40, 10_000],
     karman: [0, 100_000, 40, 100_000],
     orbit: [0, 400_000, 900_000, 0],
@@ -195,6 +210,9 @@ Object.assign(window, {
     scene,
     camera,
     renderer,
+    terrain,
+    ocean,
+    world,
     setView: (v: typeof ui.view) => {
       ui.view = v
       setView(v)
@@ -212,12 +230,20 @@ renderer.setAnimationLoop(() => {
     pipelines.system.render()
   } else {
     controls.update()
-    // Ant to apogee: clip planes from the height above the hills under the camera.
+    // Ant to apogee: clip planes from the height above the terrain/water under the camera.
     const above =
-      ui.view === 'ground' ? camera.position.y - height(camera.position.x, camera.position.z) : sky.state.altitude
+      ui.view === 'ground' ? camera.position.y - surfaceAt(camera.position.x, camera.position.z) : sky.state.altitude
     ;[camera.near, camera.far] = sky.clipPlanes(above)
     camera.updateProjectionMatrix()
     sky.update()
+    if (ui.view === 'ground' && sky.lighting) {
+      const s = sky.state
+      const day = Math.max(0.15, THREE.MathUtils.smoothstep(s.sunDirection[1], -0.12, 0.35) * 0.85 + 0.15)
+      const zen = skyRadiance(sky.atmosphere, s.planetRadius, s.cameraToPlanet, s.up, s.sunDirection)
+      const fog = sky.lighting.fogColor
+      ocean.uniforms.skyColor.value.setRGB(zen[0] / day, zen[1] / day, zen[2] / day)
+      ocean.uniforms.horizonColor.value.setRGB(fog[0] / day, fog[1] / day, fog[2] / day)
+    }
     pipelines.ground.render()
   }
   if (performance.now() - hudTimer > 250) {

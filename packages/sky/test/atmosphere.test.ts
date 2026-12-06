@@ -5,11 +5,14 @@ import {
   DEFAULT_ATMOSPHERE,
   densityAt,
   luminance,
+  multipleScattering,
+  multipleScatteringFactor,
   skyRadiance,
   sunDisc,
   transmittance,
   type AtmosphereOptions
 } from '../src/scattering.ts'
+import { LUNAR_RADIANCE_SCALE, lunarCraterProfile, lunarLommelSeeliger } from '../src/moon.ts'
 
 const R = 6.371e6
 const SUN_RADIUS = 0.00465 // the sun's angular radius, radians (≈ 0.27°)
@@ -96,4 +99,38 @@ test('sun disc is visible from the ground but blocked through the planet', () =>
   const throughPlanet = transmittance(a, R, o, sunAt(-40))
   assert.ok(Math.min(...toSun) > 0.5, `sunlight reaches the ground: ${toSun}`)
   assert.deepEqual(throughPlanet, [0, 0, 0])
+})
+
+test('Hillaire multiple scattering adds blue zenith fill by day, warm glow at twilight, and zero at night', () => {
+  const a = DEFAULT_ATMOSPHERE
+  const fms = multipleScatteringFactor(a, 0)
+  assert.ok(fms[2] > fms[1] && fms[1] > fms[0], `Rayleigh dominates f_ms: ${fms}`)
+  assert.ok(fms.every((v) => v >= 0 && v <= 0.85))
+  const noon = multipleScattering(a, 0, Math.sin(45 * DEGREE))
+  assert.ok(noon[2] > noon[0], `noon multiple scattering is blue: ${noon}`)
+  const twilight = multipleScattering(a, 0, Math.sin(-4 * DEGREE))
+  assert.ok(twilight[0] > twilight[2] && twilight[0] > 1e-4, `twilight multiple scattering is warm: ${twilight}`)
+  const deepNight = multipleScattering(a, 0, Math.sin(-15 * DEGREE))
+  assert.deepEqual(deepNight, [0, 0, 0])
+  // Twilight horizon sky retains warm multi-scattered radiance even after direct sun dips below horizon.
+  const horizonTwilight = skyRadiance(a, R, [0, R + 2, 0], [0, Math.sin(5 * DEGREE), Math.cos(5 * DEGREE)], sunAt(-3))
+  assert.ok(luminance(horizonTwilight) > 1e-3, `twilight horizon luminance ${luminance(horizonTwilight)}`)
+})
+
+test('lunar crater profile has flat floor and raised rim, and sunlit luminance stays below daylight white clip', () => {
+  const depth = 0.024
+  const rim = 0.012
+  // Flat floor near the crater centre: zero slope inside r <= 0.35.
+  assert.equal(lunarCraterProfile(0, depth, rim), -depth)
+  assert.equal(lunarCraterProfile(0.3, depth, rim), -depth)
+  // Raised rim peaking at r = 1, fading smoothly back to 0 on outer plains.
+  assert.ok(Math.abs(lunarCraterProfile(1.0, depth, rim) - rim) < 1e-12)
+  assert.equal(lunarCraterProfile(1.4, depth, rim), 0)
+  // Lommel–Seeliger is 0 on the terminator and bounded at grazing limbs.
+  assert.equal(lunarLommelSeeliger(0, 0.5), 0)
+  assert.ok(lunarLommelSeeliger(0.95, 0.01) <= 1.35)
+  // Even bright ray ejecta crests stay well below daylight white clip / bloom threshold (2.5).
+  const peakMoon =
+    (0.24 * lunarLommelSeeliger(0.95, 0.2) * DEFAULT_ATMOSPHERE.sunIntensity * LUNAR_RADIANCE_SCALE) / Math.PI
+  assert.ok(peakMoon < 1.0, `peak lunar radiance ${peakMoon} should stay below 1.0`)
 })
