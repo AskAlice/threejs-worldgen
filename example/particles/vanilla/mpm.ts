@@ -21,7 +21,14 @@ import {
 // the drop height, `?particles` starts in debug sphere view, `?check` runs the GPU vs CPU reference check.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -36,17 +43,11 @@ async function sandbox() {
   const { world, DX, RES, span, origin, config, dropAt } = jellyScene()
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000)
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 350_000)
   const cx0 = origin[0] + span / 2
   const cz0 = origin[2] + span / 2
-  const stage = jellyStage(renderer, scene, [cx0, world.height(cx0, cz0), cz0], camera)
+  const stage = jellyStage(renderer, scene, [cx0, world.height(cx0, cz0), cz0], camera, world)
   scene.add(buildTerrain(world, origin, DX, RES[0], 60))
-  // Backdrop: coarse terrain out to the fog, a little lower so the exact patch above always wins.
-  const far = buildTerrain(world, [origin[0] - 300, origin[1], origin[2] - 300], 3, 200 + Math.round(span / 3), 0, {
-    castShadow: false
-  })
-  far.position.y = -0.3
-  scene.add(far)
 
   const view = {
     block: Number(params.get('block') ?? 24),
@@ -84,6 +85,7 @@ async function sandbox() {
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.target.set(c0[0], c0[1] - view.dropHeight - edge * 0.25, c0[2])
   controls.enableDamping = true
+  controls.maxDistance = 350_000
   controls.update()
 
   const gui = createPanel(

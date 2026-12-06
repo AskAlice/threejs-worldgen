@@ -5,28 +5,23 @@ import { Canvas, extend, useFrame, useThree, type ThreeToJSXElements } from '@re
 import { OrbitControls } from '@react-three/drei'
 import { button, folder, useControls } from 'leva'
 import { Grass, GrassMap, presets, type GrassImpl, type GrassLOD, type PresetName } from 'threejs-grass/react'
-import {
-  createEnvironment,
-  createGroundMaterial,
-  createMinimap,
-  hills,
-  hillsGeometry,
-  keepAboveGround,
-  paintPath
-} from '../../shared/shared'
+import { createGlobePatchGeometry, createGlobeWorld } from '../../shared/globe'
+import { createEnvironment, createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
 
 declare module '@react-three/fiber' {
   interface ThreeElements extends ThreeToJSXElements<typeof THREE> {}
 }
 extend(THREE as any)
 
+const globeWorld = createGlobeWorld()
+const globeHeight = globeWorld.height
 const grassMap = new GrassMap({ size: 300, resolution: 1024 })
 paintPath(grassMap)
 
 /** Sky, sun + shadows, IBL, haze and bloom. Takes over rendering (useFrame priority 1). */
 function Environment() {
   const { gl, scene, camera, controls } = useThree() as any
-  const env = useMemo(() => createEnvironment(gl, scene, camera), [gl, scene, camera])
+  const env = useMemo(() => createEnvironment(gl, scene, camera, { world: globeWorld }), [gl, scene, camera])
   useEffect(() => () => env.dispose(), [env])
 
   const light = useControls('Lighting', {
@@ -42,7 +37,7 @@ function Environment() {
   })
 
   useFrame(() => {
-    keepAboveGround(camera, hills)
+    keepAboveGround(camera, globeHeight)
     if (controls) env.follow(controls.target)
     env.render()
   }, 1)
@@ -56,7 +51,7 @@ function Balls({ refs }: { refs: React.RefObject<THREE.Mesh | null>[] }) {
       const r = 4 + i * 2.5
       const x = 2 + Math.cos(a) * r
       const z = -6 + Math.sin(a) * r
-      ref.current?.position.set(x, hills(x, z) + 0.45, z)
+      ref.current?.position.set(x, globeHeight(x, z) + 0.45, z)
     })
   })
   return refs.map((ref, i) => (
@@ -70,7 +65,10 @@ function Balls({ refs }: { refs: React.RefObject<THREE.Mesh | null>[] }) {
 function Scene() {
   const terrain = useRef<THREE.Mesh>(null)
   const balls = [useRef<THREE.Mesh>(null), useRef<THREE.Mesh>(null)]
-  const geometry = useMemo(() => hillsGeometry(), [])
+  const geometry = useMemo(
+    () => createGlobePatchGeometry(500, 160, globeHeight, { lift: 0.08, edgeDrop: 0.9, taperStart: 0.36 }),
+    []
+  )
   const [grass, setGrass] = useState<GrassImpl | null>(null)
 
   const look = useControls('Grass', {
@@ -170,7 +168,7 @@ function Scene() {
       <Balls refs={balls} />
       <Grass
         ref={setGrass}
-        terrain={terrain}
+        terrain={globeHeight}
         preset={look.preset as PresetName}
         {...style}
         type={look.type as 'blades' | 'billboards'}
@@ -189,7 +187,13 @@ function Scene() {
         interactors={balls.map((object) => ({ object, radius: 1.1 }))}
         interactionStrength={look.interaction}
       />
-      <OrbitControls makeDefault enabled={!brush.paint} target={[2, hills(2, -6) + 0.6, -6]} enableDamping />
+      <OrbitControls
+        makeDefault
+        enabled={!brush.paint}
+        maxDistance={350_000}
+        target={[2, globeHeight(2, -6) + 0.6, -6]}
+        enableDamping
+      />
     </>
   )
 }
@@ -224,14 +228,16 @@ function loadMap(map: GrassMap) {
 createRoot(document.getElementById('root')!).render(
   <Canvas
     dpr={[1, 1.5]}
-    camera={{ position: [-4, hills(-4, 10) + 1.7, 10], fov: 50, near: 0.1, far: 5000 }}
+    camera={{ position: [-4, globeHeight(-4, 10) + 1.7, 10], fov: 50, near: 0.2, far: 350_000 }}
     onCreated={({ camera }) => Object.assign(window, { __camera: camera })}
     gl={async (props) => {
+      const webgpu = !location.search.includes('webgl')
       const renderer = new THREE.WebGPURenderer({
         ...(props as any),
         antialias: true,
         alpha: false,
-        forceWebGL: location.search.includes('webgl')
+        reversedDepthBuffer: webgpu,
+        forceWebGL: !webgpu
       })
       await renderer.init()
       return renderer

@@ -20,6 +20,7 @@ import { Weather, WeatherAtmosphere, WeatherClouds } from 'threejs-weathering'
 import { Lakes, Ocean, Rivers, WaterPrepass, computeHydrology } from 'threejs-water'
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel } from '../../shared/panel'
+import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 
 // threejs-biomes sandbox: every World and terrain option live, flat world or planet, ant to orbit.
 // `?embed`: chrome-less live hero mode for the landing page (no UI, slow deterministic orbit, play/pause via postMessage).
@@ -55,12 +56,12 @@ const camera = new THREE.PerspectiveCamera(embed ? 48 : 52, innerWidth / innerHe
 const originLat = Number.isFinite(urlLat) ? urlLat : 16
 const originLon = Number.isFinite(urlLon) ? urlLon : -14
 const worldInput: WorldInput = planet
-  ? earthLike({ seed: 7, radius: 60_000, origin: [originLat, originLon] })
+  ? earthLike({ seed: 7, radius: DEMO_GLOBE_RADIUS, origin: [originLat, originLon] })
   : { seed: 7 }
 const world = new World(worldInput)
 
 const initialDistance =
-  Number.isFinite(urlDistance) && urlDistance > 0 ? urlDistance : planet ? (embed ? 130_000 : 132_000) : 2500
+  Number.isFinite(urlDistance) && urlDistance > 0 ? urlDistance : planet ? (embed ? 264_000 : 550) : 2500
 
 const controls = new SurfaceControls(camera, renderer.domElement, world, {
   distance: initialDistance,
@@ -102,7 +103,7 @@ const weather = new Weather({ seed: world.options.seed, fronts: { coverage: -0.1
 const atmosphere = new WeatherAtmosphere({
   weather,
   camera,
-  height: planet ? 2200 : 12_000,
+  height: planet ? 4400 : 12_000,
   stars: planet ? 0.85 : 0.4,
   aerialStrength: planet ? 0.45 : 0.6
 })
@@ -112,8 +113,8 @@ const clouds = planet
   ? new WeatherClouds({
       weather,
       camera,
-      altitude: 1800,
-      coverage: -0.16,
+      altitude: 2400,
+      coverage: -0.06,
       opacity: 0.8,
       mapWidth: 2048,
       mapHeight: 1024
@@ -184,13 +185,13 @@ const jumpView = (name: string) => {
   }
   switch (name) {
     case 'orbit':
-      controls.lookAt(world.frameAt(16, -14).origin, 148_000)
+      controls.lookAt(world.frameAt(16, -14).origin, 270_000)
       break
     case 'terminator':
       sunState.azimuth = -50
       sunState.elevation = -8
       updateSunDir()
-      controls.lookAt(world.frameAt(14, -4).origin, 148_000)
+      controls.lookAt(world.frameAt(14, -4).origin, 270_000)
       break
     case 'aerial': {
       const [cLat, cLon] = findCoast()
@@ -199,18 +200,19 @@ const jumpView = (name: string) => {
     }
     case 'coast': {
       const [cLat, cLon] = findCoast()
-      controls.lookAt(world.frameAt(cLat, cLon).origin, 450)
+      controls.lookAt(world.frameAt(cLat, cLon).origin, 550)
       break
     }
     case 'night':
       sunState.azimuth = 215
       updateSunDir()
-      controls.lookAt(world.frameAt(18, -14).origin, 142_000)
+      controls.lookAt(world.frameAt(18, -14).origin, 260_000)
       break
   }
 }
 
 if (urlView) jumpView(urlView)
+else if (!embed && planet && !Number.isFinite(urlDistance)) jumpView('coast')
 controls.update()
 
 // Create streaming terrain after initial view selection so coast/aerial URLs stream the target bay immediately.
@@ -413,7 +415,7 @@ const ui = {
   map: 'biomes' as MapMode,
   mapSize: 40_000,
   fog: true,
-  view: planet ? (urlView && validViews.includes(urlView) ? urlView : 'orbit') : 'aerial'
+  view: planet ? (urlView && validViews.includes(urlView) ? urlView : embed ? 'orbit' : 'coast') : 'aerial'
 }
 let mapDirty = true
 

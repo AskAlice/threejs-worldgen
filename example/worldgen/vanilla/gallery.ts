@@ -18,6 +18,17 @@ import {
   type SpawnPlan
 } from 'threejs-worldgen'
 import { addOptions, type Choices, type Ranges } from '../../shared/options-gui'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeWorld,
+  globeDrop,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
 
 // threejs-worldgen gallery: every registered asset (props and vehicles) in a fuzzy-searchable list,
@@ -76,16 +87,16 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.25, 25_000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.25, 350_000)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 controls.minDistance = 0.8
-controls.maxDistance = 6000
+controls.maxDistance = 350_000
 
-const world = new World({ seed })
+const world = createGlobeWorld({ seed })
 const frame = world.frame
-const C: [number, number] = [-3000, 2000]
-const surfaceHeight = (x: number, z: number) => Math.max(world.height(x, z), world.options.seaLevel)
+const C: [number, number] = [0, 0]
+const surfaceHeight = (x: number, z: number) => Math.max(world.height(x, z), world.options.seaLevel - globeDrop(x, z))
 const cHeight = surfaceHeight(C[0], C[1])
 camera.position.set(C[0] + 75, cHeight + 24, C[1] - 75)
 controls.target.set(C[0], cHeight + 6, C[1])
@@ -94,6 +105,8 @@ controls.update()
 const terrain = await WorldTerrain.create({
   world,
   camera,
+  origin: world.frame.origin,
+  viewDistance: 240_000,
   createWorker: () => new TerrainWorker(),
   receiveShadow: true,
   castShadow: true,
@@ -113,8 +126,14 @@ const sky = await Sky.create({
   scene,
   camera,
   world,
-  clock: { date: '2026-07-20T15:30:00Z', dayLength: 1200, paused: true },
-  observer: { latitude: 44, longitude: 0 },
+  clock: { date: '2026-06-21T12:00:00Z', dayLength: 1200, paused: true },
+  observer: {
+    frame: 'planet',
+    planetCenter: DEMO_GLOBE_PLANET_CENTER,
+    latitude: 90,
+    longitude: 0
+  },
+  atmosphere: DEMO_GLOBE_ATMOSPHERE,
   lighting: {
     autoExposure: true,
     exposureKey: 0.38,
@@ -125,14 +144,15 @@ const sky = await Sky.create({
     environmentIntensity: 0.62,
     sunIntensity: 3.5
   },
-  clouds: { enabled: true, coverage: 0.25 }
+  clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 }
 })
-sky.setTimeOfDay(15.2)
+setGlobeSkySun(sky, 34, 225)
 
 let shadowRange = 110
 configureSunShadows(sky.sun, shadowRange)
 sky.follow(controls.target)
 sky.update(0)
+syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
 const sunDirVec = new THREE.Vector3()
 const camXVec = new THREE.Vector3()
@@ -147,6 +167,7 @@ const ocean = await Ocean.create({
   renderer,
   world,
   sun: sky.sun,
+  origin: world.frame.origin,
   environment: scene.environment,
   skyColor: '#8ab7de',
   horizonColor: '#d8e6f2',
@@ -158,6 +179,7 @@ const rivers = await Rivers.create({
   renderer,
   world,
   sun: sky.sun,
+  origin: world.frame.origin,
   environment: scene.environment,
   resolution: 64,
   maxDistance: 2400
@@ -740,7 +762,10 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const hit = raycaster.intersectObject(terrain.object, true)[0]
   if (raycaster.ray.intersectPlane(seaPlane, seaHit)) {
     const seaDist = raycaster.ray.origin.distanceTo(seaHit)
-    if (world.height(seaHit.x, seaHit.z) < world.options.seaLevel && (!hit || seaDist < hit.distance)) {
+    if (
+      world.height(seaHit.x, seaHit.z) < world.options.seaLevel - globeDrop(seaHit.x, seaHit.z) &&
+      (!hit || seaDist < hit.distance)
+    ) {
       void place(seaHit.x, seaHit.z)
       return
     }
@@ -798,11 +823,17 @@ renderer.setAnimationLoop(() => {
 
   controls.update()
   keepAboveGround(camera, surfaceHeight, 1.2)
+  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.25)
   syncShadowRange(sky.sun, camera.position.distanceTo(controls.target))
 
   sky.follow(controls.target)
   sky.update(0)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
   snapSunShadow(sky.sun, controls.target, sky.state.sunDirection, LIGHT_DISTANCE)
+
+  const alt = Math.max(0, sky.state.altitude)
+  ocean.object.visible = alt < 20_000
+  rivers.object.visible = alt < 8_000
 
   if (scene.environment && scene.environment !== syncedEnv) {
     syncedEnv = scene.environment

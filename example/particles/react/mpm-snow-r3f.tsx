@@ -53,10 +53,18 @@ const reload =
 /** The static scenery: sky, environment light, fog, the sun with soft shadows, the bed, the snow ring, the mountains. */
 function Stage() {
   const { gl, scene, camera } = useThree()
-  useEffect(
-    () => snowStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, spec, camera),
-    [gl, scene, camera]
-  )
+  const stageRef = useRef<ReturnType<typeof snowStage> | null>(null)
+  useEffect(() => {
+    const s = snowStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, spec, camera)
+    stageRef.current = s
+    return () => {
+      stageRef.current = null
+      s.dispose()
+    }
+  }, [gl, scene, camera])
+  useFrame((_, dt) => {
+    stageRef.current?.update(Math.min(0.1, dt))
+  })
   return null
 }
 
@@ -207,6 +215,6 @@ function Check() {
 
 mount(
   params.has('check') ? <Check /> : <Scene />,
-  { fov: 50, near: 0.05, far: 6000 },
+  { fov: 50, near: 0.05, far: 350_000 },
   { toneMapping: THREE.AgXToneMapping, toneMappingExposure: spec.exposure }
 )

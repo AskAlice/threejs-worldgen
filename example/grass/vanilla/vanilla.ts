@@ -2,23 +2,18 @@ import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { Grass, GrassMap, TerrainPainter, presets, type BrushMode, type PresetName } from 'threejs-grass'
-import {
-  createEnvironment,
-  createGroundMaterial,
-  createMinimap,
-  hills,
-  hillsGeometry,
-  keepAboveGround,
-  paintPath
-} from '../../shared/shared'
+import { createGlobePatchGeometry } from '../../shared/globe'
+import { createEnvironment, createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
 
 // `?embed`: chrome-less background mode used by the landing page (no UI, slow camera drift).
 const embed = new URLSearchParams(location.search).has('embed')
+const webgpu = !location.search.includes('webgl')
 
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
-  forceWebGL: location.search.includes('webgl')
+  reversedDepthBuffer: webgpu,
+  forceWebGL: !webgpu
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
 renderer.setSize(innerWidth, innerHeight)
@@ -26,15 +21,19 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 5000)
-camera.position.set(-4, hills(-4, 10) + 1.7, 10)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(2, hills(2, -6) + 0.6, -6)
-controls.enableDamping = true
-
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
 const env = createEnvironment(renderer, scene, camera)
+const height = env.world.height
+camera.position.set(-4, height(-4, 10) + 1.7, 10)
+const controls = new OrbitControls(camera, renderer.domElement)
+controls.target.set(2, height(2, -6) + 0.6, -6)
+controls.enableDamping = true
+controls.maxDistance = 350_000
 
-const terrain = new THREE.Mesh(hillsGeometry(), new THREE.MeshStandardNodeMaterial())
+const terrain = new THREE.Mesh(
+  createGlobePatchGeometry(500, 160, height, { lift: 0.08, edgeDrop: 0.9, taperStart: 0.36 }),
+  new THREE.MeshStandardNodeMaterial()
+)
 terrain.receiveShadow = true
 scene.add(terrain)
 
@@ -56,7 +55,7 @@ const grass = await Grass.create({
   camera,
   scene,
   renderer,
-  terrain,
+  terrain: height,
   tileSize: 25,
   maxDistance: 200,
   grassMap,
@@ -186,12 +185,12 @@ const loop = (t: number) => {
     const a = t * 0.00035 * (i ? -1 : 1) + i * 2
     const r = 4 + i * 2.5
     ball.position.set(2 + Math.cos(a) * r, 0, -6 + Math.sin(a) * r)
-    ball.position.y = hills(ball.position.x, ball.position.z) + 0.45
+    ball.position.y = height(ball.position.x, ball.position.z) + 0.45
   })
   controls.update()
   // In embed mode, ride over the hills at a steady eye height while auto-rotating.
-  if (embed) camera.position.y += (hills(camera.position.x, camera.position.z) + 2 - camera.position.y) * 0.08
-  keepAboveGround(camera, hills)
+  if (embed) camera.position.y += (height(camera.position.x, camera.position.z) + 2 - camera.position.y) * 0.08
+  keepAboveGround(camera, height)
   env.follow(controls.target)
   env.render() // grass updates itself via scene.onBeforeRender
   minimap.update(camera.position)

@@ -27,15 +27,15 @@ import {
   waterAt
 } from 'threejs-water'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
+import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { panels } from './water.panel'
 
 type PresetName = 'calm' | 'breeze' | 'storm'
 
-// Sandbox for threejs-water: flat coastal river mouth (with Sky + PMREM + WorldTerrain + bounded
-// hydrology) or `?planet` (120 km-scale earthLike globe with WeatherAtmosphere + WeatherClouds +
-// baked planet bathymetry).
+// Sandbox for threejs-water: spherical earthLike globe (default, zoomed on a coastal river mouth with
+// WeatherAtmosphere + WeatherClouds + baked planet bathymetry) or `?surface=plane` (flat coastal mouth).
 const params = new URLSearchParams(location.search)
-const planet = params.has('planet')
+const planet = params.get('surface') !== 'plane'
 const urlView = params.get('view')
 const urlPreset = params.get('preset')
 const hud = document.getElementById('hud') as HTMLElement
@@ -65,7 +65,7 @@ const originLat = 12
 const originLon = -125
 const world = new World(
   planet
-    ? earthLike({ seed: 7, radius: 60_000, origin: [originLat, originLon] })
+    ? earthLike({ seed: 7, radius: DEMO_GLOBE_RADIUS, origin: [originLat, originLon] })
     : {
         seed: 1,
         ground: {
@@ -134,13 +134,14 @@ const findCoast = (): [number, number] => {
 }
 
 if (planet) {
+  const startOrbit = urlView === 'orbit'
   surfaceControls = new SurfaceControls(camera, renderer.domElement, world, {
-    distance: urlView === 'coast' ? 450 : 132_000,
+    distance: startOrbit ? 264_000 : 260,
     minElevation: 0.05
   })
-  if (urlView === 'coast') {
+  if (!startOrbit) {
     const [cLat, cLon] = findCoast()
-    surfaceControls.lookAt(world.frameAt(cLat, cLon).origin, 450)
+    surfaceControls.lookAt(world.frameAt(cLat, cLon).origin, 260)
   }
   surfaceControls.update()
 } else {
@@ -193,13 +194,13 @@ if (planet) {
   scene.add(sun, hemi)
 
   weather = new Weather({ seed: world.options.seed, fronts: { coverage: -0.18 } }, world)
-  atmosphere = new WeatherAtmosphere({ weather, camera, height: 2200, stars: 0.85, aerialStrength: 0.45 })
+  atmosphere = new WeatherAtmosphere({ weather, camera, height: 4400, stars: 0.85, aerialStrength: 0.45 })
   clouds = new WeatherClouds({
     weather,
     camera,
-    altitude: 1650,
-    coverage: -0.22,
-    opacity: 0.72,
+    altitude: 2200,
+    coverage: -0.08,
+    opacity: 0.78,
     mapWidth: 2048,
     mapHeight: 1024
   })
@@ -356,7 +357,7 @@ const initialPreset: PresetName =
   urlPreset === 'storm' || urlPreset === 'calm' || urlPreset === 'breeze' ? urlPreset : 'breeze'
 const ui = {
   preset: initialPreset,
-  view: urlView === 'coast' ? 'coast' : 'orbit',
+  view: urlView === 'orbit' ? 'orbit' : 'coast',
   prepass: true,
   measure: false
 }
@@ -612,9 +613,9 @@ if (planet && surfaceControls) {
       if (!surfaceControls) return
       if (v === 'coast') {
         const [cLat, cLon] = findCoast()
-        surfaceControls.lookAt(world.frameAt(cLat, cLon).origin, 450)
+        surfaceControls.lookAt(world.frameAt(cLat, cLon).origin, 260)
       } else {
-        surfaceControls.lookAt(world.frameAt(originLat, originLon).origin, 132_000)
+        surfaceControls.lookAt(world.frameAt(originLat, originLon).origin, 264_000)
       }
     })
 }

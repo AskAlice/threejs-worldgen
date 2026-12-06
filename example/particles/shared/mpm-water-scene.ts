@@ -49,7 +49,17 @@ import {
   type ParticleSystem
 } from 'threejs-particles'
 import { Sky } from 'threejs-sky'
-import { EQUINOX_DATE, equinoxSunLongitude, setSkySunDirection } from '../../shared/shared'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 
 // The scene of the MPM water sandboxes (mpm-water.ts and mpm-water-r3f.tsx): the terrain (a ledge with a channel and a
 // plunge pool, hollows that fill with puddles), the overcast sky, the ground shader, the dam break, the waterfall, the
@@ -149,19 +159,28 @@ export const splashOptions = (view: WaterView) => ({
  */
 export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera?: THREE.Camera) {
   const targetVec = new THREE.Vector3(0.15, 0.1, -0.25)
-  const sunDir = new THREE.Vector3(-3.2, 7.2, -3.2).sub(targetVec).normalize()
+  const world = createGlobeWorld({ flatPad: { radius: 24, falloff: 65, elevation: -0.45 } })
+  const activeCamera = camera ?? new THREE.PerspectiveCamera(50, 1, 0.03, 350_000)
+  const terrain = createGlobeTerrain(world, activeCamera, scene, { castShadow: false })
   const sky = new Sky({
     renderer,
     scene,
-    camera,
-    clock: { date: EQUINOX_DATE, paused: true },
-    observer: { latitude: 0, longitude: 0 },
+    camera: activeCamera,
+    world,
+    clock: { date: '2026-06-21T12:00:00Z', paused: true },
+    observer: {
+      frame: 'planet',
+      planetCenter: DEMO_GLOBE_PLANET_CENTER,
+      latitude: 90,
+      longitude: 0
+    },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
     clouds: {
-      enabled: true,
-      coverage: 0.84,
+      ...DEMO_GLOBE_CLOUDS,
+      coverage: 0.82,
       density: 1.1,
-      stratus: { amount: 1.2, altitude: [650, 1450], size: [2500, 5000] },
-      cumulus: { amount: 0.6, altitude: [1000, 2100], size: [700, 2200] },
+      stratus: { amount: 1.2, altitude: [950, 1650], size: [2500, 5000] },
+      cumulus: { amount: 0.65, altitude: [1200, 2100], size: [700, 2200] },
       depth: 1800
     },
     lighting: {
@@ -174,8 +193,7 @@ export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
       autoExposure: false
     }
   })
-  const sunLon = equinoxSunLongitude(sky)
-  setSkySunDirection(sky, sunDir, sunLon)
+  setGlobeSkySun(sky, 58, 225)
 
   const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
@@ -186,15 +204,28 @@ export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   sun.shadow.camera.updateProjectionMatrix()
   sky.follow(targetVec)
   sky.update(0)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
-  scene.fog = new THREE.Fog('#c9cfd3', 18, 120)
+  const localFog = new THREE.Fog('#c9cfd3', 18, 120)
+  scene.fog = localFog
 
   const skyAvg = new THREE.Color('#aeb8c0').multiplyScalar(1.32)
+  const update = (dt = 0) => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.03)
+    }
+    const camAlt = Math.max(0, sky.state.altitude)
+    scene.fog = camAlt > 400 ? null : localFog
+    sky.update(dt)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    terrain.update()
+  }
   const remove = () => {
+    terrain.dispose()
     sky.dispose()
     scene.environment = scene.fog = null
   }
-  return { sun, sky, skyAvg, remove }
+  return { sun, sky, terrain, skyAvg, update, remove }
 }
 
 /**
@@ -270,7 +301,7 @@ export function waterGround(puddles: PuddleField, view: WaterView) {
   const nearTerrain = terrainMesh(-6, 6, 0.05, ground, 0)
   nearTerrain.castShadow = true
   nearTerrain.receiveShadow = true
-  const farTerrain = terrainMesh(-90, 90, 1, ground, -0.03)
+  const farTerrain = terrainMesh(-28, 28, 0.5, ground, -0.03, 16)
   farTerrain.receiveShadow = true
   const props = bankProps(puddleTex, origin, span, rainAmount, outsideWet)
   const meshes: THREE.Object3D[] = [nearTerrain, farTerrain, ...props]
@@ -566,19 +597,32 @@ function groundMaterial(
 }
 
 // A terrain grid from `lo` to `hi` (both axes, world metres) at `step`, from the height function, lowered by `drop`.
-function terrainMesh(lo: number, hi: number, step: number, material: THREE.Material, drop: number) {
+function terrainMesh(
+  lo: number,
+  hi: number,
+  step: number,
+  material: THREE.Material,
+  drop: number,
+  taperStart = Infinity
+) {
   const n = Math.round((hi - lo) / step) + 1
   const pos = new Float32Array(n * n * 3),
     nrm = new Float32Array(n * n * 3)
+  const sampleY = (x: number, z: number) => {
+    const r = Math.max(Math.abs(x), Math.abs(z))
+    const edgeDrop =
+      Number.isFinite(taperStart) && r > taperStart ? 0.55 * smooth((r - taperStart) / (hi - taperStart)) : 0
+    return height(x, z) + drop - edgeDrop
+  }
   for (let k = 0; k < n; k++)
     for (let i = 0; i < n; i++) {
       const x = lo + i * step,
         z = lo + k * step,
         e = Math.min(step, 0.05)
-      const hx = (height(x + e, z) - height(x - e, z)) / (2 * e),
-        hz = (height(x, z + e) - height(x, z - e)) / (2 * e)
+      const hx = (sampleY(x + e, z) - sampleY(x - e, z)) / (2 * e),
+        hz = (sampleY(x, z + e) - sampleY(x, z - e)) / (2 * e)
       const l = Math.hypot(hx, 1, hz)
-      pos.set([x, height(x, z) + drop, z], (k * n + i) * 3)
+      pos.set([x, sampleY(x, z), z], (k * n + i) * 3)
       nrm.set([-hx / l, 1 / l, -hz / l], (k * n + i) * 3)
     }
   const index = new Uint32Array((n - 1) * (n - 1) * 6)

@@ -77,10 +77,18 @@ type SandboxAssets = ReturnType<typeof createSandboxAssets>
 
 function Stage() {
   const { gl, scene, camera } = useThree()
-  useEffect(
-    () => createHeightfieldEnvironment(gl as unknown as THREE.WebGPURenderer, scene, camera).dispose,
-    [gl, scene, camera]
-  )
+  const envRef = useRef<ReturnType<typeof createHeightfieldEnvironment> | null>(null)
+  useEffect(() => {
+    const env = createHeightfieldEnvironment(gl as unknown as THREE.WebGPURenderer, scene, camera)
+    envRef.current = env
+    return () => {
+      envRef.current = null
+      env.dispose()
+    }
+  }, [gl, scene, camera])
+  useFrame(() => {
+    envRef.current?.update(0)
+  })
   return null
 }
 
@@ -231,6 +239,6 @@ function Scene() {
 
 mount(
   <Scene />,
-  { fov: 50, near: 0.5, far: 5000 },
+  { fov: 50, near: 0.5, far: 350_000 },
   { toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.54 }
 )

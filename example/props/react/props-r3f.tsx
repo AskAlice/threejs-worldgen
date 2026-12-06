@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { button, useControls } from 'leva'
 import { World } from 'threejs-biomes'
 import { applyDamage } from 'threejs-weathering'
+import { createGlobeWorld } from '../../shared/globe'
 import {
   PROP_KIND_IDS,
   PROP_KINDS,
@@ -23,7 +24,7 @@ import { Daylight, Ground, View, mount, useHud, useSpec, type V3 } from '../../s
 // road with mailboxes and a power line, and a pylon line. Every control is a component prop, from the same
 // panel manifest as props.ts (props.panel.ts lists the few options left out, and why).
 const spec = panels['threejs-props']
-const world = new World({ seed: 7 })
+const world = createGlobeWorld({ seed: 7 })
 const C: [number, number] = [-3000, 2000]
 const H = (x: number, z: number) => world.height(x, z)
 
@@ -249,8 +250,8 @@ function Scene() {
   const [position, target] = spots[view]
   return (
     <>
-      <Daylight night={night} target={target} extent={160} fog={[400, 2200]} />
-      <Ground world={world} center={[C[0], C[1] + 150]} size={1400} segments={200} />
+      <Daylight world={world} night={night} target={target} extent={160} />
+      <Ground world={world} night={night} center={[C[0], C[1] + 150]} size={1400} segments={200} />
       <Props ref={setProps} placements={placements} {...settings} states={states} night={night} />
       {town.map((road, i) => (
         <RoadPath key={i} height={H} {...road} surface={{ ...road.surface, ...avenueLook, states }} />

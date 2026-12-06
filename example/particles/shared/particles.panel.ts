@@ -239,11 +239,14 @@ export const BONFIRE_VIEW = {
   target: [0.8, 1.7, 0] as [number, number, number]
 }
 
+/** Flat spherical stage pad under the bonfire ground patch so it blends cleanly into WorldTerrain. */
+export const BONFIRE_FLAT_PAD = { radius: 18, falloff: 55, elevation: -0.1 } as const
+
 /** Golden-hour / dusk sky settings shared between vanilla and R3F sandboxes. */
 export const BONFIRE_SKY: SkyInput = {
   clock: { date: '2026-07-20T12:00:00Z', paused: true },
   observer: { latitude: 45, longitude: 0 },
-  clouds: { enabled: true, coverage: 0.35 },
+  clouds: { enabled: true, coverage: 0.38 },
   lighting: {
     autoExposure: true,
     exposureRange: [0.65, 1.35],
@@ -261,7 +264,7 @@ export const BONFIRE_SOLAR_TIME = 19.05
 
 /** Configures a `threejs-sky` instance for golden-hour dusk with crisp local shadows over the fire pit. */
 export function configureBonfireSky(sky: Sky, followTarget?: THREE.Vector3 | null): void {
-  sky.setTimeOfDay(BONFIRE_SOLAR_TIME)
+  if (sky.settings.observer.frame !== 'planet') sky.setTimeOfDay(BONFIRE_SOLAR_TIME)
   sky.sun.shadow.mapSize.set(2048, 2048)
   sky.sun.shadow.bias = -0.0004
   sky.sun.shadow.normalBias = 0.025
@@ -434,21 +437,20 @@ export function createBonfireScene(
   const materials: THREE.Material[] = []
   const rand = createSeededRng(4021)
 
-  // 1. Scorched PBR ground (flat clearing around the fire pit, gentle forest-floor relief beyond).
-  const groundGeo = new THREE.PlaneGeometry(400, 400, 160, 160).rotateX(-Math.PI / 2)
+  // 1. Scorched PBR ground (flat clearing around the fire pit, gentle forest-floor relief tapering under WorldTerrain).
+  const groundGeo = new THREE.PlaneGeometry(52, 52, 96, 96).rotateX(-Math.PI / 2)
   const gPos = groundGeo.attributes.position
   for (let i = 0; i < gPos.count; i++) {
     const x = gPos.getX(i),
       z = gPos.getZ(i)
     const r = Math.hypot(x, z)
-    if (r > 5.5) {
-      const k = smoothstepJS(5.5, 28, r)
-      const hills =
-        0.75 * Math.sin(x * 0.08 + 0.4) * Math.cos(z * 0.07 - 0.3) +
-        0.35 * Math.sin((x - z) * 0.14) +
-        1.8 * smoothstepJS(25, 110, r) * (0.5 + 0.5 * Math.sin(x * 0.025) * Math.cos(z * 0.022))
-      gPos.setY(i, k * hills)
-    }
+    const hill =
+      r <= 5.5
+        ? 0
+        : smoothstepJS(5.5, 18, r) *
+          (0.55 * Math.sin(x * 0.08 + 0.4) * Math.cos(z * 0.07 - 0.3) + 0.25 * Math.sin((x - z) * 0.14))
+    const taper = smoothstepJS(17.7, 26, Math.max(Math.abs(x), Math.abs(z)))
+    gPos.setY(i, hill - 0.5 * taper)
   }
   groundGeo.computeVertexNormals()
   const pXZ = positionWorld.xz

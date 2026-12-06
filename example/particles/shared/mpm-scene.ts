@@ -38,9 +38,19 @@ import {
   viewZToReversedOrthographicDepth,
   viewZToReversedPerspectiveDepth
 } from 'three/tsl'
-import { World, createSample } from 'threejs-biomes'
+import { type World, createSample } from 'threejs-biomes'
 import { Sky } from 'threejs-sky'
-import { EQUINOX_DATE, equinoxSunLongitude, setSkySunDirection } from '../../shared/shared'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import {
   MPMReference,
   MPMSolver,
@@ -80,7 +90,7 @@ export const JELLY_SURFACE: FluidSurfaceInput = {
  * per edge starts, `dropHeight` m above the ground.
  */
 export function jellyScene() {
-  const world = new World({ seed: 7 })
+  const world = createGlobeWorld({ seed: 7 })
   const DX = 0.3,
     RES: [number, number, number] = [96, 64, 96]
   const span = RES[0] * DX
@@ -192,19 +202,31 @@ export function jellyStage(
   renderer: THREE.WebGPURenderer,
   scene: THREE.Scene,
   center: [number, number, number],
-  camera?: THREE.Camera
+  camera?: THREE.Camera,
+  world?: World
 ) {
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
-  const sunDir = new THREE.Vector3(-0.62, 0.65, 0.44).normalize()
+  const stageWorld = world ?? createGlobeWorld({ seed: 7 })
+  const activeCamera = camera ?? new THREE.PerspectiveCamera(50, 1, 0.1, 350_000)
+  const terrain = createGlobeTerrain(stageWorld, activeCamera, scene, { castShadow: false })
+  terrain.object.position.y = -0.04
+
   const sky = new Sky({
     renderer,
     scene,
-    camera,
-    clock: { date: EQUINOX_DATE, paused: true },
-    observer: { latitude: 0, longitude: 0 },
-    clouds: { enabled: true, coverage: 0.32 },
+    camera: activeCamera,
+    world: stageWorld,
+    clock: { date: '2026-06-21T12:00:00Z', paused: true },
+    observer: {
+      frame: 'planet',
+      planetCenter: DEMO_GLOBE_PLANET_CENTER,
+      latitude: 90,
+      longitude: 0
+    },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
+    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.32 },
     lighting: {
       shadows: true,
       lightDistance: 60,
@@ -215,10 +237,10 @@ export function jellyStage(
       autoExposure: false
     }
   })
-  const sunLon = equinoxSunLongitude(sky)
-  setSkySunDirection(sky, sunDir, sunLon)
+  setGlobeSkySun(sky, 40, 235)
 
-  scene.fog = new THREE.Fog('#bfd1e3', 80, 280)
+  const localFog = new THREE.Fog('#bfd1e3', 80, 280)
+  scene.fog = localFog
 
   const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
@@ -237,16 +259,24 @@ export function jellyStage(
     const texel = (reach * 2) / sun.shadow.mapSize.x
     targetVec.set(Math.round(cx / texel) * texel, cy, Math.round(cz / texel) * texel)
     sky.follow(targetVec)
+    if (camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.1)
+    }
+    const camAlt = Math.max(0, sky.state.altitude)
+    scene.fog = camAlt > 600 ? null : localFog
     sky.update(0)
+    syncGlobeTerrain(terrain, stageWorld, sky.state.sunDirection)
+    terrain.update()
   }
   follow(center[0], center[1], center[2])
 
   const remove = () => {
+    terrain.dispose()
     sky.dispose()
     scene.environment = scene.fog = null
   }
 
-  return { sun, sky, env: scene.environment, follow, remove }
+  return { sun, sky, terrain, env: scene.environment, follow, remove }
 }
 
 function createTerrainMaterial() {

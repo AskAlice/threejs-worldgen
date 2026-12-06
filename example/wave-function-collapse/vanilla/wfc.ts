@@ -1,6 +1,5 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import {
   WFCModel,
   createSyntheticBuildingTileset,
@@ -8,6 +7,8 @@ import {
   type Vec3,
   type WFCModelOptions
 } from 'threejs-wave-function-collapse'
+import { createGlobePatchGeometry } from '../../shared/globe'
+import { createEnvironment } from '../../shared/shared'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
 
@@ -15,9 +16,12 @@ import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset }
 // Blender tileset when available (via `?tileset=<url>`, `/assets/wfc/tileset.json`, or Vite dev `/@fs/`),
 // falling back automatically to the built-in synthetic contract-compliant tileset (`?synthetic` forces synthetic).
 const params = new URLSearchParams(location.search)
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
-  forceWebGL: params.has('webgl')
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
@@ -27,38 +31,32 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#a7cbe8')
-scene.fog = new THREE.Fog('#a7cbe8', 90, 260)
-
-const pmrem = new THREE.PMREMGenerator(renderer)
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-scene.environmentIntensity = 0.5
-
-const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.2, 600)
+const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.2, 350_000)
 camera.position.set(28, 22, 30)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 controls.target.set(0, 6, 0)
+controls.maxDistance = 350_000
 controls.update()
 
-const sun = new THREE.DirectionalLight('#fff2dc', 3.0)
-sun.position.set(35, 52, 28)
-sun.castShadow = true
-sun.shadow.mapSize.set(2048, 2048)
-Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 160 })
-const hemi = new THREE.HemisphereLight('#d4e6ff', '#6a6156', 1.1)
-scene.add(sun, hemi)
+const env = createEnvironment(renderer, scene, camera, {
+  flatPad: { radius: 42, falloff: 110, elevation: -0.06 },
+  sunElevation: 34,
+  sunAzimuth: 220
+})
+Object.assign(env.sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 160 })
+env.sun.shadow.camera.updateProjectionMatrix()
 
-// Clean paved lot ground plane + subtle grid helper at y = 0.
+// Clean paved lot pad transitioning into the spherical globe terrain + subtle grid helper at y = 0.
+const groundMat = new THREE.MeshStandardNodeMaterial({ color: '#7a7f78', roughness: 0.94 })
 const ground = new THREE.Mesh(
-  new THREE.PlaneGeometry(180, 180),
-  new THREE.MeshStandardNodeMaterial({ color: '#7a7f78', roughness: 0.94 })
+  createGlobePatchGeometry(54, 32, () => 0, { lift: 0, edgeDrop: 0.45, taperStart: 0.4 }),
+  groundMat
 )
-ground.rotation.x = -Math.PI / 2
 ground.receiveShadow = true
 scene.add(ground)
 
-const gridHelper = new THREE.GridHelper(90, 30, '#444b48', '#606662')
+const gridHelper = new THREE.GridHelper(45, 15, '#444b48', '#606662')
 gridHelper.position.y = 0.01
 scene.add(gridHelper)
 
@@ -173,11 +171,15 @@ addEventListener('resize', () => {
 
 addEventListener('beforeunload', () => {
   model.dispose()
+  ground.geometry.dispose()
+  groundMat.dispose()
+  env.dispose()
   gui.destroy()
 })
 
 renderer.setAnimationLoop(() => {
   controls.update()
   model.update()
-  renderer.render(scene, camera)
+  env.follow(controls.target)
+  env.render()
 })

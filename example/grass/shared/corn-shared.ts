@@ -5,16 +5,14 @@ import * as THREE from 'three/webgpu'
 import { GrassMap, pointInPolygon, type Corn, type CornField, type CornInput } from 'threejs-grass'
 import { Vehicle } from 'threejs-vehicles'
 
-/** Gently rolling farmland. */
-export const farm = (x: number, z: number) =>
-  Math.sin(x * 0.006) * 3 + Math.cos(z * 0.0045) * 2.5 + Math.sin((x - z) * 0.013) * 0.8
+import { createGlobePatchGeometry, globeDrop } from '../../shared/globe'
 
-export function farmGeometry(size = 1400, segments = 280) {
-  const geo = new THREE.PlaneGeometry(size, size, segments, segments).rotateX(-Math.PI / 2)
-  const pos = geo.attributes.position
-  for (let i = 0; i < pos.count; i++) pos.setY(i, farm(pos.getX(i), pos.getZ(i)))
-  geo.computeVertexNormals()
-  return geo
+/** Gently rolling farmland sitting on the spherical globe surface. */
+export const farm = (x: number, z: number) =>
+  Math.sin(x * 0.006) * 3 + Math.cos(z * 0.0045) * 2.5 + Math.sin((x - z) * 0.013) * 0.8 - globeDrop(x, z)
+
+export function farmGeometry(size = 900, segments = 220) {
+  return createGlobePatchGeometry(size, segments, farm, { lift: 0.05, edgeDrop: 1.5, taperStart: 0.4 })
 }
 
 const field = (polygon: [number, number][], rowSpacing = 0.76, rowDirection?: number): CornField => {

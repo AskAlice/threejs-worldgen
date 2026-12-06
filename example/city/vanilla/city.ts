@@ -19,6 +19,15 @@ import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
 import { applyMaterialStatesTo, createMaterialStateUniforms, setMaterialStateUniforms } from 'threejs-weathering'
 import { classOf, createPanel, specOptions, type PanelClass } from '../../shared/panel'
 import {
+  createGlobeWorld,
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
+import {
   DEFAULT_PLANNER_MAP,
   drawPlannerMap,
   demoSites,
@@ -54,14 +63,15 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 45_000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 350_000)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 controls.maxPolarAngle = Math.PI * 0.495
 controls.minDistance = 4
-controls.maxDistance = 12_000
+controls.maxDistance = 350_000
 
-const world = new World({ seed: 11 })
+const world = createGlobeWorld({ seed: 11 })
+const origin = world.frame.origin
 const best = demoSites(world)
 const planner = plannerPopulation(world)
 let site = best('town')
@@ -86,8 +96,9 @@ const sky = await Sky.create({
   scene,
   camera,
   world,
-  clock: { date: '2026-06-21T15:30:00Z', timeScale: 0 },
-  observer: { latitude: 47, longitude: 8 },
+  clock: { date: '2026-06-21T15:30:00Z', paused: true },
+  observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
+  atmosphere: DEMO_GLOBE_ATMOSPHERE,
   lighting: {
     fog: true,
     fogDensity: 0.00028,
@@ -98,9 +109,16 @@ const sky = await Sky.create({
     autoExposure: false,
     nightAmbient: 0.18
   },
-  clouds: { coverage: 0.42 }
+  clouds: DEMO_GLOBE_CLOUDS
 })
-sky.setTimeOfDay(15.5)
+function syncGlobeSun(hour: number, nightBlend = 0) {
+  const dayPhase = Math.sin(((hour - 6) / 12) * Math.PI)
+  const dayElev = hour >= 6 && hour <= 18 ? 4 + 44 * Math.max(0, dayPhase) : -14
+  const elev = THREE.MathUtils.lerp(dayElev, -14, nightBlend)
+  const az = ((hour - 6) * 15 + 90) % 360
+  setGlobeSkySun(sky, elev, az)
+}
+syncGlobeSun(15.5, 0)
 sky.follow(controls.target)
 sky.sun.shadow.mapSize.set(webgpu ? 4096 : 2048, webgpu ? 4096 : 2048)
 sky.sun.shadow.bias = -0.0004
@@ -118,9 +136,11 @@ const terrain = await WorldTerrain.create({
   world,
   camera,
   scene,
+  origin,
   createWorker: () => new TerrainWorker(),
-  minChunkSize: 1,
-  viewDistance: 24_000,
+  minChunkSize: 4,
+  lodFactor: 1.8,
+  viewDistance: 240_000,
   receiveShadow: true,
   castShadow: false,
   material: { detail: 1, detailScale: 1.2, detailDistance: 240, bump: 1.1 }
@@ -137,12 +157,13 @@ applyMaterialStatesTo(terrain.material, terrainWeather, { cutout: false })
 
 // Ocean and flowing rivers from threejs-water.
 const prepass = webgpu ? new WaterPrepass({ camera, resolutionScale: 0.5 }) : null
-const ocean = await Ocean.create({ camera, scene, renderer, world, sun: sky.sun, prepass })
+const ocean = await Ocean.create({ camera, scene, renderer, world, origin, sun: sky.sun, prepass })
 const rivers = await Rivers.create({
   camera,
   scene,
   renderer,
   world,
+  origin,
   sun: sky.sun,
   maxDistance: 2500,
   buildBudget: 4,
@@ -199,7 +220,7 @@ const warmCam = new THREE.PerspectiveCamera(50, 1, 1, 100)
 // Only ever called from `queue` (or before it exists), so regenerations never overlap.
 async function place() {
   city?.dispose()
-  city = await City.create({ world, camera, scene, size: 'town', ...mergeOptions(siteInput(site), input) })
+  city = await City.create({ world, origin, camera, scene, size: 'town', ...mergeOptions(siteInput(site), input) })
   const r = city.plan?.radius ?? 500
   const y = world.height(site.x, site.z)
   controls.target.set(site.x, y, site.z)
@@ -472,7 +493,7 @@ const sandbox = gui.addFolder('sandbox')
 sandbox
   .add(ui, 'timeOfDay', 0, 24, 0.1)
   .name('time of day')
-  .onChange((h: number) => sky.setTimeOfDay(h))
+  .onChange((h: number) => syncGlobeSun(h, city.options.facade.night))
 sandbox.add(ui, 'trees').onChange((v: boolean) => (treesGroup.visible = v))
 sandbox.add(ui, 'traffic').onChange((v: boolean) => (traffic.object.visible = v))
 sandbox.add(ui, 'water').onChange((v: boolean) => {
@@ -570,7 +591,7 @@ renderer.setAnimationLoop(() => {
   if (Math.abs(panelNight - lastSkySync) > 0.015) {
     lastSkySync = panelNight
     ui.timeOfDay = THREE.MathUtils.lerp(15.5, 22.0, panelNight)
-    sky.setTimeOfDay(ui.timeOfDay)
+    syncGlobeSun(ui.timeOfDay, panelNight)
   }
 
   // Adapt directional shadow frustum to camera distance so street level gets crisp shadows and overview covers the city.
@@ -582,7 +603,9 @@ renderer.setAnimationLoop(() => {
     sky.sun.shadow.camera.updateProjectionMatrix()
   }
 
+  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER)
   sky.update(0)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection, origin)
 
   const nightLevel = Math.max(panelNight, sky.night)
   city.uniforms.night.value = nightLevel
@@ -635,7 +658,7 @@ renderer.setAnimationLoop(() => {
     : null
   if (hud) {
     hud.textContent = `threejs-city — ${city.options.size} (${city.plan?.architecture ?? '…'}, ${city.plan?.style ?? '…'})
-${s.buildings} buildings · ${s.roadKm.toFixed(1)} km roads · ${s.bridges} bridges · pop ≈ ${s.population.toLocaleString()}
+${s.buildings} buildings (${s.wfcBuildings} WFC) · ${s.roadKm.toFixed(1)} km roads · ${s.bridges} bridges · pop ≈ ${s.population.toLocaleString()}
 ${
   crops
     ? `${Object.entries(crops)

@@ -34,8 +34,20 @@ import {
   vec3
 } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { Sky } from 'threejs-sky'
+import type { TerrainInput, World, WorldTerrain } from 'threejs-biomes'
+import { Sky, type CloudOptions } from 'threejs-sky'
 import type { Grass, GrassMap } from 'threejs-grass'
+import {
+  createGlobeTerrain,
+  createGlobeWorld,
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_RADIUS,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes,
+  type GlobeFlatPadOptions
+} from './globe'
 
 /** Rolling hills shared by both demos. */
 export const hills = (x: number, z: number) =>
@@ -103,21 +115,67 @@ export function setSkySunAngles(sky: Sky, elevationDeg: number, azimuthDeg: numb
  * a shadow-casting sun with wide soft-edge coverage that follows the camera, sun-aware aerial
  * perspective haze, ACES tone mapping and bloom.
  */
-export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera) {
+export interface EnvironmentOptions {
+  /** Reuse an existing spherical (or flat) World instead of creating the default 120 km north-pole globe. */
+  world?: World
+  /** Flatten a circular pad at the north-pole origin when auto-creating the globe world. */
+  flatPad?: GlobeFlatPadOptions
+  /** Use full earthLike planetary climate belts when auto-creating the globe world. */
+  planetScale?: boolean
+  /** Mount streaming spherical `WorldTerrain` automatically (default `true`). */
+  terrain?: boolean
+  /** Overrides passed to `createGlobeTerrain`. */
+  terrainOptions?: TerrainInput
+  /** Cloud overrides merged on top of `DEMO_GLOBE_CLOUDS`. */
+  clouds?: Partial<CloudOptions>
+  /** Initial sun elevation, degrees (default `28`). */
+  sunElevation?: number
+  /** Initial sun azimuth, degrees (default `50`). */
+  sunAzimuth?: number
+  /** Cast shadows from `Sky`'s sun (default `true`). */
+  shadows?: boolean
+}
+
+/**
+ * Photoreal-ish spherical-globe outdoor setup for a WebGPURenderer: a `threejs-biomes` globe world
+ * (`R = 120 km`) + streaming `WorldTerrain`, `threejs-sky` atmosphere + volumetric clouds + IBL,
+ * shadow-casting sun with wide soft-edge coverage, altitude-aware aerial perspective haze,
+ * ACES tone mapping and bloom.
+ */
+export function createEnvironment(
+  renderer: THREE.WebGPURenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+  options: EnvironmentOptions = {}
+) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 0.86
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
+  const ownsWorld = !options.world
+  const world =
+    options.world ??
+    createGlobeWorld({
+      flatPad: options.flatPad,
+      planetScale: options.planetScale
+    })
+  const sphere = world.options.surface === 'sphere'
+  const origin = world.frame.origin
+  const planetCenter: [number, number, number] = sphere ? [-origin[0], -origin[1], -origin[2]] : [0, -6.371e6, 0]
+  const radius = sphere ? world.options.radius || DEMO_GLOBE_RADIUS : 6.371e6
+
   const sky = new Sky({
     renderer,
     scene,
     camera,
+    world,
     clock: { date: EQUINOX_DATE, paused: true },
-    observer: { latitude: 0, longitude: 0 },
-    clouds: { enabled: true, coverage: 0.35 },
+    observer: sphere ? { frame: 'planet', planetCenter } : { latitude: 0, longitude: 0 },
+    atmosphere: sphere ? DEMO_GLOBE_ATMOSPHERE : undefined,
+    clouds: { ...DEMO_GLOBE_CLOUDS, ...options.clouds },
     lighting: {
-      shadows: true,
+      shadows: options.shadows ?? true,
       lightDistance: SHADOW_DISTANCE,
       sunIntensity: 3.2,
       environmentIntensity: 0.52,
@@ -126,7 +184,7 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
       autoExposure: false
     }
   })
-  const sunLon = equinoxSunLongitude(sky)
+  const sunLon = sphere ? 0 : equinoxSunLongitude(sky)
 
   const sun = sky.sun
   sun.shadow.mapSize.set(4096, 4096)
@@ -163,8 +221,8 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   }
 
   // Keep a FogExp2 instance on `scene.fog` so callers like `corn.ts` (`scene.fog.density = ...`)
-  // drive the density of the sun-aware aerial perspective node below.
-  const sceneFog = new THREE.FogExp2(HAZE, 0.002)
+  // drive the density of the sun-aware aerial perspective node below, fading out gently cleanly into space.
+  const sceneFog = new THREE.FogExp2(HAZE, 0.0014)
   scene.fog = sceneFog
   const uSunDir = uniform(new THREE.Vector3(0.4, 0.5, 0.3).normalize())
   const fogDensity = uniform(sceneFog.density)
@@ -175,14 +233,24 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   const viewDir = toFrag.div(max(dist, 1e-4))
   const mu = dot(viewDir, uSunDir)
 
-  // Altitude attenuation: exact 1D exponential height integral across a 200 m aerosol scale height.
+  // Altitude attenuation: exact 1D exponential height integral across a 200 m aerosol scale height,
+  // tapering off above ~2 km so orbital zooms reveal clean atmospheric limb scattering.
   const scaleHeight = 200
-  const camY = clamp(cameraPosition.y, -40, 2000)
-  const dy = positionWorld.y.sub(cameraPosition.y).div(scaleHeight)
+  const camAlt = sphere
+    ? max(float(0), length(cameraPosition.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius))
+    : max(float(0), cameraPosition.y)
+  const fragAlt = sphere
+    ? length(positionWorld.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius)
+    : positionWorld.y
+  const camY = clamp(camAlt, -40, 2000)
+  const dy = fragAlt.sub(camAlt).div(scaleHeight)
   const startDens = exp(camY.div(scaleHeight).negate())
   const heightFactor = select(abs(dy).lessThan(1e-3), float(1).sub(dy.mul(0.5)), float(1).sub(exp(dy.negate())).div(dy))
   const opticalDepth = fogDensity.mul(dist).mul(startDens).mul(heightFactor)
-  const fogFactor = float(1).sub(exp(opticalDepth.mul(opticalDepth).negate()))
+  const orbitFade = float(1).sub(smoothstep(1800, 9500, camAlt))
+  const fogFactor = float(1)
+    .sub(exp(opticalDepth.mul(opticalDepth).negate()))
+    .mul(orbitFade)
 
   // Sun-aware scattering: warm forward Mie glow toward the sun, balanced Rayleigh blue away.
   const sunElev = clamp(uSunDir.y, 0, 1)
@@ -196,6 +264,9 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   const horizonLift = smoothstep(-0.35, 0.15, viewDir.y).mul(0.22).add(0.84)
   const aerialColor = mix(rayleighCool, mieWarm, mieWeight).mul(horizonLift).mul(daylight)
   ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = fog(aerialColor, fogFactor)
+
+  const terrain = options.terrain === false ? null : createGlobeTerrain(world, camera, scene, options.terrainOptions)
+  terrain?.update(24)
 
   const sunDir = new THREE.Vector3()
   const lastTarget = new THREE.Vector3()
@@ -221,14 +292,17 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   }
 
   function setSun(elevationDeg: number, azimuthDeg: number) {
-    const d = setSkySunAngles(sky, elevationDeg, azimuthDeg, sunLon)
+    const d = sphere
+      ? setGlobeSkySun(sky, elevationDeg, azimuthDeg)
+      : setSkySunAngles(sky, elevationDeg, azimuthDeg, sunLon)
     sunDir.copy(d)
     uSunDir.value.copy(d)
     const low = 1 - THREE.MathUtils.smoothstep(d.y, 0.02, 0.35)
     sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
+    if (terrain && sphere) syncGlobeTerrain(terrain, world, d)
     placeSun(lastTarget)
   }
-  setSun(28, 50)
+  setSun(options.sunElevation ?? 28, options.sunAzimuth ?? 50)
 
   const pipeline = new THREE.RenderPipeline(renderer)
   const scenePass = pass(scene, camera)
@@ -238,14 +312,20 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
 
   function follow(target: THREE.Vector3) {
     lastTarget.copy(target)
+    if (sphere && camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, planetCenter, radius)
+    }
     sky.follow(target)
     sky.update(0)
+    if (terrain && sphere) syncGlobeTerrain(terrain, world, sky.state.sunDirection)
     placeSun(target)
   }
 
   return {
     sky,
     sun,
+    world,
+    terrain,
     pipeline,
     bloomPass,
     setSun,
@@ -254,6 +334,10 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
     dispose() {
       pipeline.dispose()
       bloomPass.dispose()
+      terrain?.dispose()
+      if (ownsWorld) {
+        // World has no GPU resources, release references cleanly.
+      }
       ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = null
       scene.fog = null
       scene.environment = null

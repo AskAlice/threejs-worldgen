@@ -28,7 +28,14 @@ import {
 // scene on the GPU and on the CPU reference and compares them (recorded as packages/particles/test/fixtures/).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -44,8 +51,9 @@ async function sandbox() {
   const view = waterView(params)
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.03, 1500)
-  const { sun, skyAvg } = waterStage(renderer, scene, camera)
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.03, 350_000)
+  const stage = waterStage(renderer, scene, camera)
+  const { sun, skyAvg } = stage
   // Puddles over the domain, feeding the ground shader through a texture.
   const puddles = new PuddleField(puddleOptions, height)
   const ground = waterGround(puddles, view)
@@ -79,6 +87,7 @@ async function sandbox() {
 
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
+  controls.maxDistance = 350_000
   const setView = (name: string) => {
     const [p, t] = VIEWS[name] ?? VIEWS.overview
     camera.position.fromArray(p)
@@ -143,6 +152,7 @@ async function sandbox() {
     last = now
     fps = fps * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
     controls.update()
+    stage.update(dt)
     frame(dt, camera, controls.target, { near: rainNear, far: rainFar })
     rainNear.update(renderer, dt, camera)
     rainFar.update(renderer, dt, camera)

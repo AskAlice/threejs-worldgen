@@ -36,6 +36,15 @@ import { Sky } from 'threejs-sky'
 import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/fauna.panel'
+import {
+  createGlobeWorld,
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 
 // Sandbox for threejs-fauna. Default: every fish species swimming in place underwater with PMREM IBL,
 // vertical Beer-Lambert depth fog, animated caustics and marine snow. `?world`: coastal river-mouth
@@ -56,9 +65,10 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, isWorld ? 0.06 : 0.03, isWorld ? 30_000 : 80)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, isWorld ? 0.2 : 0.03, isWorld ? 350_000 : 80)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
+if (isWorld) controls.maxDistance = 350_000
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
@@ -356,17 +366,20 @@ async function gallery() {
 }
 
 async function worldMode() {
-  const world = new World({ seed: 1 })
+  const world = createGlobeWorld({ seed: 26 })
   const frame = world.frame
-  const center: [number, number] = [-10400, 6200] // a river mouth in seed 1 (see water.ts)
-  const origin: [number, number, number] = [center[0], 0, center[1]]
+  const center: [number, number] = [0, 0]
+  const origin = world.frame.origin
 
   const sky = await Sky.create({
     renderer,
     scene,
     camera,
-    clock: { date: '2026-08-12T15:30:00Z', dayLength: 0 },
-    observer: { latitude: 47, longitude: 8 },
+    world,
+    clock: { date: '2026-08-12T15:30:00Z', paused: true },
+    observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
+    clouds: DEMO_GLOBE_CLOUDS,
     lighting: {
       shadows: true,
       lightDistance: 120,
@@ -377,6 +390,7 @@ async function worldMode() {
       autoExposure: false
     }
   })
+  setGlobeSkySun(sky, 36, 145)
   sky.sun.shadow.mapSize.set(2048, 2048)
   sky.sun.shadow.bias = -0.0004
   sky.sun.shadow.normalBias = 0.04
@@ -400,9 +414,9 @@ async function worldMode() {
     scene,
     createWorker: () => new TerrainWorker(),
     origin,
-    minChunkSize: 1,
-    lodFactor: 2.5,
-    viewDistance: 12_000,
+    minChunkSize: 4,
+    lodFactor: 1.8,
+    viewDistance: 240_000,
     buildBudget: 12,
     jobsPerWorker: 4,
     castShadow: true,
@@ -472,7 +486,7 @@ async function worldMode() {
 
   camera.position.set(-28, 20, 48)
   controls.target.set(25, 0.4, 0)
-  controls.maxDistance = 4000
+  controls.maxDistance = 350_000
 
   const fauna = await Fauna.create({
     camera,
@@ -555,7 +569,9 @@ async function worldMode() {
     const depthBelow = Math.max(0, waterLevelAtCam - camera.position.y)
     const submersion = THREE.MathUtils.smoothstep(waterLevelAtCam - camera.position.y, -0.05, 0.18)
 
+    updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, undefined, 0.1)
     sky.update(dt)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection, origin)
     if (scene.environment && scene.environment !== underwaterEnv.texture) {
       skyEnvTex = scene.environment
       ocean.set({ environment: skyEnvTex })

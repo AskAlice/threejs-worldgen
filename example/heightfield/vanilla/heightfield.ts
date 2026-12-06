@@ -39,6 +39,7 @@ const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.reques
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
+  reversedDepthBuffer: hasWebGPU,
   forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
@@ -47,12 +48,12 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 5000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 350_000)
 camera.position.set(...CAMERA_POSITION)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 controls.target.set(...CAMERA_TARGET)
-controls.maxDistance = 600
+controls.maxDistance = 350_000
 controls.update()
 
 const env = createHeightfieldEnvironment(renderer, scene, camera)
@@ -265,6 +266,7 @@ addEventListener('resize', onResize)
 
 renderer.setAnimationLoop(() => {
   controls.update()
+  env.update(0)
   renderer.render(scene, camera)
 })
 

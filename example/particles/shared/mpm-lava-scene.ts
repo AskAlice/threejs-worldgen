@@ -22,8 +22,9 @@ import {
   vec2,
   vec3
 } from 'three/tsl'
-import { World, createSample } from 'threejs-biomes'
+import { type World, createSample } from 'threejs-biomes'
 import { DEFAULT_LIGHTING } from 'threejs-sky'
+import { createGlobeWorld } from '../../shared/globe'
 import {
   LAVA_GLOW_1400,
   LAVA_PRESETS,
@@ -62,11 +63,11 @@ export interface Vent {
  * 3 m from the flow, beside the toe a metre and a half below the vent).
  */
 export function lavaScene(close: boolean) {
-  const world = new World({ seed: 7, volcanoes: { chance: 1 } } as any)
+  const world = createGlobeWorld({ seed: 6, volcanoes: { chance: 1 } } as any)
   const DX = 0.125,
     NXZ = 128
   const span = NXZ * DX
-  const site = findFlank(world, span, [-4000, 31250])
+  const site = findFlank(world, span, [-2217, 918])
   const ground = Array.from({ length: 33 * 33 }, (_, k) =>
     world.height(site[0] + ((k % 33) / 32 - 0.5) * span, site[1] + (Math.floor(k / 33) / 32 - 0.5) * span)
   )
@@ -617,7 +618,7 @@ export function findFlank(world: World, span: number, near: [number, number]): [
   const s = createSample(8)
   let best: [number, number] = near,
     bestScore = Infinity
-  for (let r = 300; r <= 1500; r += 150)
+  for (let r = 0; r <= 1500; r += 150)
     for (let a = 0; a < 24; a++) {
       const x = near[0] + r * Math.cos((a * Math.PI) / 12),
         z = near[1] + r * Math.sin((a * Math.PI) / 12)

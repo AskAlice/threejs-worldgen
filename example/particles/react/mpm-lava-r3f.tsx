@@ -4,7 +4,16 @@ import { useFrame, useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
 import { WorldTerrain, type WorldTerrainImpl } from 'threejs-biomes/react'
 import TerrainWorker from 'threejs-biomes/worker?worker'
-import { Sky, type SkyImpl } from 'threejs-sky/react'
+import { Sky as SkyImpl } from 'threejs-sky'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import {
   type LAVA_PRESETS,
   MPM,
@@ -117,8 +126,11 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
     if (sparks.current) sparks.current.object.renderOrder = 1002
     if (haze.current) haze.current.object.renderOrder = 1003
   }, [mpm])
-  // Day: late morning; night: a moonless hour before midnight (the lava is the light).
-  useEffect(() => void sky.setTimeOfDay(demo.night ? 22.5 : 10.5), [sky, demo.night])
+  // Day: late morning; night: a low sun below the horizon (the lava is the light).
+  useEffect(() => {
+    setGlobeSkySun(sky, demo.night ? -14 : 32, 135)
+    if (terrain.current) syncGlobeTerrain(terrain.current, world, sky.state.sunDirection)
+  }, [sky, demo.night, terrain])
   const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3 } | null
   useEffect(() => {
     if (controls) sky.follow(controls.target)
@@ -202,20 +214,66 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
   )
 }
 
+function LavaSky({ terrain, onSky }: { terrain: Ref<WorldTerrainImpl>; onSky: (sky: SkyImpl | null) => void }) {
+  const { gl, scene, camera } = useThree()
+  const skyRef = useRef<SkyImpl | null>(null)
+  useEffect(() => {
+    const renderer = gl as unknown as THREE.WebGPURenderer
+    const sky = new SkyImpl({
+      renderer,
+      scene,
+      camera,
+      world,
+      clock: { date: '2026-06-21T12:00:00Z', paused: true },
+      observer: {
+        frame: 'planet',
+        planetCenter: DEMO_GLOBE_PLANET_CENTER,
+        latitude: 90,
+        longitude: 0
+      },
+      atmosphere: DEMO_GLOBE_ATMOSPHERE,
+      clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.34 },
+      lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }
+    })
+    setGlobeSkySun(sky, params.has('night') ? -14 : 32, 135)
+    if (terrain.current) syncGlobeTerrain(terrain.current, world, sky.state.sunDirection)
+    skyRef.current = sky
+    onSky(sky)
+    return () => {
+      skyRef.current = null
+      onSky(null)
+      sky.dispose()
+      scene.environment = null
+      scene.fog = null
+    }
+  }, [gl, scene, camera, terrain, onSky])
+  useFrame(() => {
+    const sky = skyRef.current
+    if (!sky) return
+    if (camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.05)
+    }
+    sky.update()
+    if (terrain.current) syncGlobeTerrain(terrain.current, world, sky.state.sunDirection)
+  })
+  return null
+}
+
 function Scene() {
   const [sky, setSky] = useState<SkyImpl | null>(null)
   const terrain = useRef<WorldTerrainImpl>(null)
   return (
     <>
       {/* Ground: the biomes terrain (its LOD reaches centimetres at the camera, on the same heights the solver collides with). */}
-      <WorldTerrain ref={terrain} world={world} createWorker={createWorker} castShadow />
-      {/* Sky over Kīlauea, a day after full moon (a moonlit night); exposure capped like a camera at an eruption: at night it exposes for the lava. */}
-      <Sky
-        ref={setSky}
-        observer={{ latitude: 19.4, longitude: -155.3 }}
-        clock={{ date: '2026-03-04T12:00:00Z', paused: true }}
-        lighting={{ autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }}
+      <WorldTerrain
+        ref={terrain}
+        world={world}
+        origin={world.frame.origin}
+        viewDistance={240_000}
+        createWorker={createWorker}
+        castShadow
       />
+      <LavaSky terrain={terrain} onSky={setSky} />
       {sky && <Eruption sky={sky} terrain={terrain} />}
       {/* Bloom + scoped saturation lift: keeps HDR lava incandescence orange into AgX without oversaturating sky or basalt. */}
       <Post output={lavaPost} />
@@ -233,6 +291,6 @@ function Check() {
 
 mount(
   params.has('check') ? <Check /> : <Scene />,
-  { fov: 45, near: 0.05, far: 30000 },
+  { fov: 45, near: 0.05, far: 350_000 },
   { toneMapping: THREE.AgXToneMapping }
 )

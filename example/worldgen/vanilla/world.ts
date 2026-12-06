@@ -31,6 +31,16 @@ import {
   applyMaterialStatesTo
 } from 'threejs-weathering'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeWorld,
+  globeDrop,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
 
 type ViewPreset = 'coastal' | 'forest' | 'river' | 'orbit'
@@ -219,10 +229,11 @@ function lineClear(
   return true
 }
 
-/** Finds deterministic coastal cove, forested valley, and river bank showcase views on a flat world. */
+/** Finds deterministic coastal cove, forested valley, and river bank showcase views on a globe surface. */
 function findSurfaceSites(world: World): SurfaceSites {
   const s = createSample(8)
   const ns = createSample(8)
+  const seaAt = (x: number, z: number) => world.options.seaLevel - globeDrop(x, z)
 
   let bestCoast: {
     x: number
@@ -247,31 +258,30 @@ function findSurfaceSites(world: World): SurfaceSites {
   } | null = null
 
   const step = 160
-  for (let x = -7200; x <= 7200; x += step) {
-    for (let z = -7200; z <= 7200; z += step) {
+  for (let x = -4800; x <= 4800; x += step) {
+    for (let z = -4800; z <= 4800; z += step) {
       world.sample(x, z, s)
+      const sea = seaAt(x, z)
+      const relElev = s.elevation - sea
       const biomeId = world.options.biomes[s.biomes[0]].id
       const distPenalty = Math.hypot(x, z) * 0.00008
 
-      if (
-        s.elevation > 2 &&
-        s.elevation < 11 &&
-        s.continentalness > -0.05 &&
-        s.continentalness < 0.08 &&
-        s.temperature > 7
-      ) {
+      if (relElev > 2 && relElev < 11 && s.continentalness > -0.05 && s.continentalness < 0.08 && s.temperature > 7) {
         let seaA = 0
         let bestSea = Infinity
         let maxLand = -Infinity
         let riverBonus = 0
         for (let a = 0; a < 8; a++) {
           const ang = (a / 8) * Math.PI * 2
-          world.sample(x + Math.cos(ang) * 220, z + Math.sin(ang) * 220, ns)
-          if (ns.elevation < bestSea) {
-            bestSea = ns.elevation
+          const nx = x + Math.cos(ang) * 220
+          const nz = z + Math.sin(ang) * 220
+          world.sample(nx, nz, ns)
+          const nRel = ns.elevation - seaAt(nx, nz)
+          if (nRel < bestSea) {
+            bestSea = nRel
             seaA = ang
           }
-          if (ns.elevation > maxLand) maxLand = ns.elevation
+          if (nRel > maxLand) maxLand = nRel
           if (ns.river > 0.08) riverBonus += 3
         }
         const camX = x - Math.cos(seaA) * 75
@@ -282,7 +292,7 @@ function findSurfaceSites(world: World): SurfaceSites {
         const tgtZ = z + Math.sin(seaA) * 140
         const tgt: [number, number, number] = [
           tgtX,
-          Math.max(world.options.seaLevel + 1, world.height(tgtX, tgtZ) + 1),
+          Math.max(seaAt(tgtX, tgtZ) + 1, world.height(tgtX, tgtZ) + 1),
           tgtZ
         ]
         if (
@@ -303,8 +313,8 @@ function findSurfaceSites(world: World): SurfaceSites {
 
       if (
         FOREST_BIOMES.has(biomeId) &&
-        s.elevation > 14 &&
-        s.elevation < 85 &&
+        relElev > 14 &&
+        relElev < 85 &&
         s.temperature > 7 &&
         s.temperature < 19 &&
         s.river < 0.04
@@ -383,7 +393,7 @@ function findSurfaceSites(world: World): SurfaceSites {
       ? { position: bestCoast.cam, target: bestCoast.tgt, label: 'Coastal vista' }
       : {
           position: [-80, world.height(-80, 0) + 16, 0],
-          target: [120, Math.max(world.options.seaLevel + 1.5, world.height(120, 0)), 0],
+          target: [120, Math.max(seaAt(120, 0) + 1.5, world.height(120, 0)), 0],
           label: 'Coastal vista'
         },
     forest: bestForest
@@ -429,14 +439,14 @@ function findOrbitCoast(world: World, sunDir: THREE.Vector3): [number, number] {
 /** Creates the surface world runtime composing terrain, sky, clouds, water, vegetation, grass, fauna, and weather. */
 async function createSurfaceRuntime(seed: number | string, weatherPreset: WeatherPreset): Promise<SurfaceRuntime> {
   setHudText('generating temperate region & terrain…')
-  const world = new World({ seed })
+  const world = createGlobeWorld({ seed })
   const sites = findSurfaceSites(world)
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 60_000)
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 500_000)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
-  controls.maxDistance = 12_000
+  controls.maxDistance = 350_000
 
   const startFraming = sites[initialView === 'orbit' ? 'coastal' : initialView]
   camera.position.set(...startFraming.position)
@@ -447,6 +457,8 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     world,
     camera,
     createWorker: () => new TerrainWorker(),
+    origin: world.frame.origin,
+    viewDistance: 240_000,
     receiveShadow: true,
     keepAlive: 120
   })
@@ -460,6 +472,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     clock: { date: '2026-07-20T15:30:00Z', dayLength: 600, paused: false },
     observer: { latitude: 44, longitude: 0 },
     shootingStars: { rate: 25, shower: 60 },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
     lighting: {
       autoExposure: true,
       exposureKey: 0.38,
@@ -470,12 +483,13 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
       environmentIntensity: 0.58,
       sunIntensity: 3.6
     },
-    clouds: { enabled: false }
+    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 }
   })
   Object.assign(sky.sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 600 })
   sky.sun.shadow.camera.updateProjectionMatrix()
   sky.follow(controls.target)
   sky.update(0)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
   const weather = new Weather({ seed, ...WEATHER_CONFIGS[weatherPreset] }, world)
   const clouds = new WeatherClouds({
@@ -505,6 +519,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     renderer,
     world,
     sun: sky.sun,
+    origin: world.frame.origin,
     environment: scene.environment,
     skyColor: '#8ab7de',
     horizonColor: '#d8e6f2',
@@ -517,6 +532,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     renderer,
     world,
     sun: sky.sun,
+    origin: world.frame.origin,
     environment: scene.environment,
     resolution: 64,
     maxDistance: 2400
@@ -587,7 +603,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   const grassTerrain = (x: number, z: number): number => {
     world.sample(x, z, grassSample)
     if (!Number.isNaN(grassSample.waterLevel) && grassSample.waterLevel >= grassSample.elevation - 0.15) return NaN
-    if (grassSample.elevation < world.options.seaLevel + 0.65) return NaN
+    if (grassSample.elevation < world.options.seaLevel - globeDrop(x, z) + 0.65) return NaN
     const topBiome = world.options.biomes[grassSample.biomes[0]]
     if (!topBiome.grass.preset) return NaN
     return grassSample.elevation
@@ -609,7 +625,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     camera,
     renderer,
     world,
-    origin: [0, 0, 0],
+    origin: world.frame.origin,
     seed,
     predators: [{ object: camera, radius: 3 }],
     fish: { density: 180, maxDistance: 260 },
@@ -663,7 +679,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
 /** Creates the spherical earthLike orbital panorama runtime on the same deterministic shared seed. */
 async function createOrbitRuntime(seed: number | string, weatherPreset: WeatherPreset): Promise<OrbitRuntime> {
   setHudText('baking planetary globe & atmosphere…')
-  const world = new World(earthLike({ seed, radius: 60_000 }))
+  const world = new World(earthLike({ seed, radius: DEMO_GLOBE_RADIUS }))
   const sunDir = new THREE.Vector3(
     -Math.sin(Math.PI / 4),
     Math.sin((-5 * Math.PI) / 180),
@@ -678,7 +694,7 @@ async function createOrbitRuntime(seed: number | string, weatherPreset: WeatherP
 
   const savedState = {
     focus: [...world.frameAt(cLat, cLon).origin] as [number, number, number],
-    distance: 138_000,
+    distance: 265_000,
     azimuth: 0.6,
     elevation: 0.45
   }
@@ -706,7 +722,7 @@ async function createOrbitRuntime(seed: number | string, weatherPreset: WeatherP
   const atmosphere = new WeatherAtmosphere({
     weather,
     camera,
-    height: 2200,
+    height: 4400,
     stars: 0.85,
     aerialStrength: 0.45
   })
@@ -717,7 +733,7 @@ async function createOrbitRuntime(seed: number | string, weatherPreset: WeatherP
   const clouds = new WeatherClouds({
     weather,
     camera,
-    altitude: 1650,
+    altitude: 2200,
     coverage: -0.12,
     opacity: 0.84,
     mapWidth: mapW,
@@ -1215,6 +1231,7 @@ const loop = () => {
   const s = surface
   s.controls.update()
   keepAboveGround(s.camera, s.world.height, 1.5)
+  updateGlobeClipPlanes(s.camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.5)
   s.shaderTime.value = weatherTime % 3600
 
   // Keep the 1 km StateField centred near the active camera focus.
@@ -1226,6 +1243,10 @@ const loop = () => {
 
   s.sky.follow(s.controls.target)
   s.sky.update(ui.paused ? 0 : dt)
+  syncGlobeTerrain(s.terrain, s.world, s.sky.state.sunDirection)
+  const alt = Math.max(0, s.sky.state.altitude)
+  s.ocean.object.visible = alt < 20_000
+  s.rivers.object.visible = alt < 8_000
   if (s.scene.environment && s.scene.environment !== surfaceEnvSynced) {
     surfaceEnvSynced = s.scene.environment
     s.ocean.set({ environment: surfaceEnvSynced })

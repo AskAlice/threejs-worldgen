@@ -13,7 +13,7 @@ import {
   type VolumeController,
   type VolumePickMode
 } from 'threejs-wave-function-collapse/react'
-import { Backdrop, Daylight, View, mount, useHud } from '../../shared/r3f-shared'
+import { GlobeBackdrop, View, mount, useHud } from '../../shared/r3f-shared'
 
 const NEIGHBOR_LOT: readonly (readonly [number, number])[] = [
   [0, 0],
@@ -90,15 +90,20 @@ function Scene() {
 
   return (
     <>
-      <Daylight target={[4, 7, 0]} extent={55} />
-      <Backdrop color="#c7d5e2" fog={[95, 260]} />
+      <GlobeBackdrop
+        flatPad={{ radius: 48, falloff: 120, elevation: -0.06 }}
+        target={[4, 7, 0]}
+        extent={55}
+        sunElevation={34}
+        sunAzimuth={220}
+      />
       <View position={[38, 28, 42]} target={[6, 7.5, 0]} />
 
       <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[240, 240]} />
+        <planeGeometry args={[88, 88]} />
         <meshStandardMaterial color="#8d908d" roughness={0.94} metalness={0.02} />
       </mesh>
-      <gridHelper args={[120, 40, '#5a5f63', '#73787c']} position={[0, 0.015, 0]} />
+      <gridHelper args={[72, 24, '#5a5f63', '#73787c']} position={[6, 0.015, 0]} />
 
       <Suspense fallback={null}>
         <ConfigSet src={configSetUrl}>
@@ -150,4 +155,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 44, near: 0.2, far: 500, position: [38, 28, 42] })
+mount(<Scene />, { fov: 44, near: 0.2, far: 350_000, position: [38, 28, 42] })

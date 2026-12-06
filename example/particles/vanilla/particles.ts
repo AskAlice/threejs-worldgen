@@ -7,6 +7,18 @@ import { Sky } from 'threejs-sky'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { createGroundMaterial } from '../../shared/shared'
 import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
+import {
+  BONFIRE_FLAT_PAD,
   BONFIRE_SKY,
   BONFIRE_VIEW,
   FLAMES,
@@ -27,7 +39,14 @@ import {
 // system is in the panel (particles.panel.ts lists the few left out, and why), with share-by-URL.
 const hud = document.getElementById('hud')
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -38,14 +57,34 @@ await renderer.init()
 const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 350_000)
 camera.position.set(...BONFIRE_VIEW.position)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.target.set(...BONFIRE_VIEW.target)
 controls.enableDamping = true
+controls.maxDistance = 350_000
 
-const sky = await Sky.create({ renderer, scene, camera, ...BONFIRE_SKY })
+const world = createGlobeWorld({ flatPad: BONFIRE_FLAT_PAD })
+const terrain = createGlobeTerrain(world, camera, scene)
+const sky = await Sky.create({
+  renderer,
+  scene,
+  camera,
+  world,
+  ...BONFIRE_SKY,
+  clock: { date: '2026-06-21T12:00:00Z', paused: true },
+  observer: {
+    frame: 'planet',
+    planetCenter: DEMO_GLOBE_PLANET_CENTER,
+    latitude: 90,
+    longitude: 0
+  },
+  atmosphere: DEMO_GLOBE_ATMOSPHERE,
+  clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.38 }
+})
+setGlobeSkySun(sky, 3.8, 255)
 configureBonfireSky(sky, controls.target)
+syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
 const bonfire = createBonfireScene(createGroundMaterial)
 scene.add(bonfire.object)
@@ -114,7 +153,10 @@ renderer.setAnimationLoop(() => {
   controls.update()
   bonfire.time.value = t % 1000
   updateFireLight(fireLight, t)
+  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.1)
   sky.update(dt)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+  terrain.update()
   lighting.fromScene(scene)
   // One batched submission: emit + update for each system, the splats (P2G), then the grid resolve.
   const nodes = [

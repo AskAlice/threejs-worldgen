@@ -7,6 +7,13 @@ import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
 import { Ocean } from 'threejs-water'
 import { classOf, createPanel } from '../../shared/panel'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  createGlobeWorld,
+  globeDrop,
+  syncGlobeTerrain
+} from '../../shared/globe'
 
 // threejs-sky sandbox: day/night, moon phases, stars, meteors, clouds and labelled altitude shells over
 // hills, zoomable from ant scale out past the moon's apogee; plus the same star system from afar.
@@ -26,13 +33,13 @@ renderer.shadowMap.enabled = true
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
-// ---- Ground scene: streaming WorldTerrain hills & coastal Ocean under the sky ----
+// ---- Ground scene: streaming spherical WorldTerrain hills & coastal Ocean under the sky ----
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 20000)
-const world = new World({ seed: 1 })
-const origin: [number, number, number] = [-5500, 0, 6700]
-const heightAt = (x: number, z: number) => world.height(x + origin[0], z + origin[2])
-const surfaceAt = (x: number, z: number) => Math.max(world.options.seaLevel, heightAt(x, z))
+const world = createGlobeWorld({ seed: 7 })
+const origin = world.frame.origin
+const heightAt = (x: number, z: number) => world.height(x, z)
+const surfaceAt = (x: number, z: number) => Math.max(world.options.seaLevel - globeDrop(x, z), heightAt(x, z))
 
 const groundCamPos: [number, number, number] = [70, surfaceAt(70, 55) + 28, 55]
 const groundTarget: [number, number, number] = [-90, surfaceAt(-90, -15) + 6, -15]
@@ -49,6 +56,7 @@ const terrain = await WorldTerrain.create({
   scene,
   createWorker: () => new TerrainWorker(),
   origin,
+  viewDistance: 240_000,
   castShadow: true,
   receiveShadow: true,
   material: { detail: 1.65, detailScale: 1.8, detailDistance: 320, bump: 1.6, brightness: 1.15 }
@@ -58,15 +66,18 @@ const sky = await Sky.create({
   renderer,
   scene,
   camera,
+  world,
   clock: { date: '2026-08-12T08:30:00Z', dayLength: 240 },
   observer: { latitude: 47, longitude: 8 },
   shootingStars: { rate: 40, shower: 120 },
+  atmosphere: DEMO_GLOBE_ATMOSPHERE,
   lighting: { fogDensity: 0.00022, autoExposure: true, environmentIntensity: 0.65 },
-  clouds: { coverage: 0.35 },
+  clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.35 },
   shells: { enabled: true }
 })
 sky.follow(controls.target)
 sky.update(0)
+syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
 const skyFill = new THREE.HemisphereLight('#c4dcff', '#584e3e', 0.28)
 scene.add(skyFill)
@@ -182,21 +193,22 @@ sandbox
 function setView(view: typeof ui.view) {
   controls.enabled = view !== 'system'
   systemControls.enabled = view === 'system'
-  terrain.object.visible = ocean.object.visible = view === 'ground'
+  terrain.object.visible = view !== 'system' && view !== 'moon'
+  ocean.object.visible = view === 'ground'
   // From orbit the sky's average is mostly black space: use a fixed exposure there.
   sky.set({ lighting: { autoExposure: view === 'ground' || view === 'tenk' } })
   if (view !== 'ground' && view !== 'tenk') renderer.toneMappingExposure = 0.6
-  // Ground: coastal WorldTerrain + Ocean. 10 km / 100 km: level flight, to grade the sky from blue to space.
-  // Orbit: 400 km up, the planet, its limb and the shells. Moon: looking down from past the apogee shell.
+  // Ground: coastal WorldTerrain + Ocean. 4 km / 12 km: level flight to grade the atmosphere into space.
+  // Orbit: 220 km up, the 120 km-radius planet, its limb and the shells. Moon: looking down from past the apogee shell.
   if (view === 'ground') {
     camera.position.set(...groundCamPos)
     controls.target.set(...groundTarget)
     return
   }
   const at = {
-    tenk: [0, 10_000, 40, 10_000],
-    karman: [0, 100_000, 40, 100_000],
-    orbit: [0, 400_000, 900_000, 0],
+    tenk: [0, 4_000, 40, 4_000],
+    karman: [0, 12_000, 40, 12_000],
+    orbit: [0, 220_000, 100, 0],
     moon: [0, 1.4e9, 1e7, 0],
     system: null
   }[view]
@@ -249,6 +261,8 @@ renderer.setAnimationLoop(() => {
     ;[camera.near, camera.far] = sky.clipPlanes(above)
     camera.updateProjectionMatrix()
     sky.update()
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    terrain.update()
     skyFill.intensity = 0.28 * (1 - sky.state.night * 0.9)
     const env = scene.environment ?? null
     if (env !== lastOceanEnv) {

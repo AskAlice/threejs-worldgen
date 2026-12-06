@@ -26,7 +26,14 @@ import {
 // simulated domain. `?check` instead runs a tiny snow scene on the GPU and the CPU reference and compares them.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -40,10 +47,10 @@ async function sandbox(name: SceneName) {
   const { spec, config, surface: surfaceOptions, reset: lay, release: letGo, stats } = snowScene(name, preset)
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 6000)
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 350_000)
   camera.position.fromArray(spec.camera)
   renderer.toneMappingExposure = spec.exposure
-  snowStage(renderer, scene, spec, camera)
+  const stage = snowStage(renderer, scene, spec, camera)
 
   // The solver: snow only, a terrain collider, hidden particles drawn as a snow surface.
   const mpm = new MPMSolver(renderer, { ...config, height: spec.ground })
@@ -91,6 +98,7 @@ async function sandbox(name: SceneName) {
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.target.fromArray(spec.target)
   controls.enableDamping = true
+  controls.maxDistance = 350_000
   // Subtle HDR bloom: keeps diffuse sunlit snow below threshold while catching specular ice-grain glints.
   const pipeline = new THREE.RenderPipeline(renderer)
   const color = pass(scene, camera).getTextureNode('output')
@@ -172,6 +180,7 @@ async function sandbox(name: SceneName) {
     last = now
     fps = fps * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
     controls.update()
+    stage.update(dt)
     const t = mpm.time - walkStart
     mpm.setColliders(name === 'footprints' && t >= 0 ? walker.colliders(t, view.walker, view.walkSpeed, view.sink) : [])
     walker.object.visible = view.showWalker && t >= 0 && walker.active

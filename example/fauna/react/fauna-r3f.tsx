@@ -4,7 +4,8 @@ import { useControls } from 'leva'
 import { World, createSample } from 'threejs-biomes'
 import { FISH_SPECIES, Fauna, Fish, FishImpl, type FaunaImpl } from 'threejs-fauna/react'
 import { panels } from '../shared/fauna.panel'
-import { Daylight, Ground, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { createGlobeWorld } from '../../shared/globe'
+import { Daylight, GlobeBackdrop, Ground, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-fauna in React Three Fiber. Gallery: a <Fish> per species swimming in place, each species
 // editable. River mouth: one <Fauna> (fish schools and bird flocks) streaming around the camera on a
@@ -45,7 +46,7 @@ function Gallery() {
   useHud(() => `threejs-fauna · <Fish> × ${IDS.length} species, each shown ~0.6 m long\none InstancedMesh each`)
   return (
     <>
-      <Daylight target={[0, 0.7, 0]} extent={4} />
+      <GlobeBackdrop flatPad={{ radius: 30, falloff: 80, elevation: -0.6 }} target={[0, 0.7, 0]} extent={10} />
       {IDS.map((id, i) => (
         <GalleryFish key={id} id={id} i={i} all={all} />
       ))}
@@ -54,10 +55,10 @@ function Gallery() {
   )
 }
 
-// A river mouth in seed 1 (as in the three.js demo); render space is centred on it.
-const world = new World({ seed: 1 })
-const CENTER: [number, number] = [-10400, 6200]
-const ORIGIN: [number, number, number] = [CENTER[0], 0, CENTER[1]]
+// A river mouth in seed 26 on the north-pole globe; render space is centred on the local tangent origin.
+const world = createGlobeWorld({ seed: 26 })
+const CENTER: [number, number] = [0, 0]
+const ORIGIN = world.frame.origin
 const s = createSample(8)
 
 function RiverMouth() {
@@ -88,10 +89,8 @@ function RiverMouth() {
   })
   return (
     <>
-      <Daylight target={[0, 0, 0]} extent={300} fog={[600, 2500]} />
-      <group position={[-CENTER[0], 0, -CENTER[1]]}>
-        <Ground world={world} center={CENTER} size={700} segments={220} waterOpacity={0.35} />
-      </group>
+      <Daylight world={world} target={[0, 0, 0]} extent={300} />
+      <Ground world={world} center={CENTER} size={700} segments={220} waterOpacity={0.35} />
       <Fauna
         ref={setFauna}
         world={world}
@@ -110,4 +109,4 @@ function Scene() {
   return view === 'gallery' ? <Gallery /> : <RiverMouth />
 }
 
-mount(<Scene />, { fov: 50, near: 0.01, far: 20_000 })
+mount(<Scene />, { fov: 50, near: 0.1, far: 350_000 })

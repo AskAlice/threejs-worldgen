@@ -21,15 +21,16 @@ import {
   siteInput,
   type PlannerMapOptions
 } from '../shared/city.panel'
+import { createGlobeWorld } from '../../shared/globe'
 import { changed } from '../../shared/leva-options'
 import { Daylight, Ground, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
-// threejs-city in React Three Fiber: one <City> on a threejs-biomes world, placed by the settlement planner
+// threejs-city in React Three Fiber: one <City> on a spherical threejs-biomes world, placed by the settlement planner
 // (generatePopulation, then planCities). The `size` control is the class picker: it moves to a settlement of that
 // class, farmstead to metropolis; a farm's hay bales and fences are a threejs-props <Props> in the city's frame.
 // Every City option is a control (the same panel manifest as city.ts: city.panel.ts lists the few left out, and why),
 // and every control is a <City> prop: looks and weather update instantly, layout changes regenerate in place.
-const world = new World({ seed: 11 })
+const world = createGlobeWorld({ seed: 11 })
 const best = demoSites(world)
 const population = plannerPopulation(world)
 
@@ -72,24 +73,36 @@ function Scene() {
     const crops = farm
       ? `\n${farm.fields.length} fields (${[...new Set(farm.fields.map((f) => f.crop))].join(', ')}) · tractor ${farm.vehicleSpots[0]?.working ? 'working' : 'parked'}`
       : ''
-    return `threejs-city · <City> (${impl!.plan?.architecture}, ${impl!.plan?.style})\n${s.buildings} buildings · ${s.roadKm.toFixed(1)} km roads · ${s.bridges} bridges · pop ≈ ${s.population.toLocaleString()}${crops}\n${s.detailed} at full detail · generated in ${s.generationMs.toFixed(0)} ms`
+    return `threejs-city · <City> (${impl!.plan?.architecture}, ${impl!.plan?.style})\n${s.buildings} buildings (${s.wfcBuildings} WFC) · ${s.roadKm.toFixed(1)} km roads · ${s.bridges} bridges · pop ≈ ${s.population.toLocaleString()}${crops}\n${s.detailed} at full detail · generated in ${s.generationMs.toFixed(0)} ms`
   })
 
   return (
     <>
       <Daylight
+        world={world}
         night={options.facade?.night ?? 0}
         target={[site.x, y, site.z]}
         extent={Math.max(300, r * 1.2)}
-        fog={[1500, 9000]}
       />
-      <Ground world={world} center={[site.x, site.z]} size={r * 3.2} segments={256} />
+      <Ground
+        world={world}
+        night={options.facade?.night ?? 0}
+        center={[site.x, site.z]}
+        size={r * 3.2}
+        segments={256}
+      />
       {/* The site's centre, radius and farm road; radius 0 (the default) = the site's own radius, as in city.ts */}
-      <City ref={setImpl} world={world} {...mergeOptions(options, siteInput(site))} radius={options.radius || r} />
+      <City
+        ref={setImpl}
+        world={world}
+        origin={world.frame.origin}
+        {...mergeOptions(options, siteInput(site))}
+        radius={options.radius || r}
+      />
       {impl && <FarmProps city={impl} />}
       <View position={[site.x + r * 0.9, y + r * 0.7, site.z + r * 1.1]} target={[site.x, y, site.z]} />
     </>
   )
 }
 
-mount(<Scene />, { fov: 50, near: 1, far: 30000 })
+mount(<Scene />, { fov: 50, near: 0.5, far: 350_000 })

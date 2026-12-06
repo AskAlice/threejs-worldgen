@@ -13,7 +13,7 @@ import {
   type WFCModelImpl
 } from 'threejs-wave-function-collapse/react'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
-import { Daylight, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { GlobeBackdrop, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 const spec = panels['threejs-wave-function-collapse']
 
@@ -112,13 +112,19 @@ function Scene() {
 
   return (
     <>
-      <Daylight target={[0, 6, 0]} extent={45} />
+      <GlobeBackdrop
+        flatPad={{ radius: 42, falloff: 110, elevation: -0.06 }}
+        target={[0, 6, 0]}
+        extent={45}
+        sunElevation={34}
+        sunAzimuth={220}
+      />
       <View position={[28, 22, 30]} target={[0, 6, 0]} />
       <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[180, 180]} />
+        <planeGeometry args={[52, 52]} />
         <meshStandardMaterial color="#7a7f78" roughness={0.94} />
       </mesh>
-      <gridHelper args={[90, 30, '#444b48', '#606662']} position={[0, 0.01, 0]} />
+      <gridHelper args={[45, 15, '#444b48', '#606662']} position={[0, 0.01, 0]} />
       {bundle && (
         <WFCBuilding
           ref={modelRef}
@@ -133,4 +139,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 48, near: 0.2, far: 600, position: [28, 22, 30] })
+mount(<Scene />, { fov: 48, near: 0.2, far: 350_000, position: [28, 22, 30] })

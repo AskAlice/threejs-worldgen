@@ -19,7 +19,17 @@ import {
   vec3
 } from 'three/tsl'
 import { Sky } from 'threejs-sky'
-import { EQUINOX_DATE, equinoxSunLongitude, setSkySunAngles } from '../../shared/shared'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import {
   MPMReference,
   type MPMSnowSurface,
@@ -509,7 +519,7 @@ export function snowStage(
   scene: THREE.Scene,
   spec: SceneSpec,
   camera?: THREE.Camera
-): () => void {
+): { update: (dt?: number) => void; dispose: () => void } {
   const { cellSize: DX, resolution: RES, origin } = spec
   const span = [(RES[0] - 1) * DX, (RES[2] - 1) * DX]
   const center = [origin[0] + span[0] / 2, origin[2] + span[1] / 2]
@@ -519,13 +529,27 @@ export function snowStage(
     added.push(...objects)
     scene.add(...objects)
   }
+  const cy = spec.ground(center[0], center[1])
+  const world = createGlobeWorld({
+    flatPad: { radius: Math.max(85, spec.ring + 55), falloff: 160, elevation: cy - 6 },
+    climate: { poleTemperature: -10, equatorTemperature: 8, hadleyBelts: 0 }
+  })
+  const activeCamera = camera ?? new THREE.PerspectiveCamera(50, 1, 0.05, 350_000)
+  const terrain = createGlobeTerrain(world, activeCamera, scene, { castShadow: false })
   const sky = new Sky({
     renderer,
     scene,
-    camera,
-    clock: { date: EQUINOX_DATE, paused: true },
-    observer: { latitude: 0, longitude: 0 },
-    clouds: { enabled: true, coverage: 0.18 },
+    camera: activeCamera,
+    world,
+    clock: { date: '2026-06-21T12:00:00Z', paused: true },
+    observer: {
+      frame: 'planet',
+      planetCenter: DEMO_GLOBE_PLANET_CENTER,
+      latitude: 90,
+      longitude: 0
+    },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
+    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.24 },
     lighting: {
       shadows: true,
       lightDistance: 80,
@@ -536,8 +560,7 @@ export function snowStage(
       autoExposure: false
     }
   })
-  const sunLon = equinoxSunLongitude(sky)
-  setSkySunAngles(sky, spec.sun[0], spec.sun[1], sunLon)
+  setGlobeSkySun(sky, spec.sun[0], spec.sun[1])
 
   const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
@@ -547,9 +570,9 @@ export function snowStage(
   sun.shadow.bias = -0.0015
   sun.shadow.normalBias = 0.06
   sun.shadow.radius = 3
-  const cy = spec.ground(center[0], center[1])
   sky.follow(new THREE.Vector3(center[0], cy, center[1]))
   sky.update(0)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
   // Static snow and ground around and under the simulated patch.
   const textures = getAlpineTextures()
@@ -645,10 +668,14 @@ export function snowStage(
     land,
     true
   )
+  const farGroundTapered = (x: number, z: number) => {
+    const r = Math.hypot(x - center[0], z - center[1])
+    return farGround(x, z) - (r > 110 ? 8 * smooth(110, 160, r) : 0)
+  }
   const farRange = terrainMesh(
-    farGround,
-    [center[0] - 1500, center[0] + 1500, center[1] - 1500, center[1] + 1500],
-    6,
+    farGroundTapered,
+    [center[0] - 160, center[0] + 160, center[1] - 160, center[1] + 160],
+    3,
     [domainRect[0] - 1, domainRect[1] + 1, domainRect[2] - 1, domainRect[3] + 1],
     (x, z) => spec.edgeDepth * cover(x, z) ** 2 - 0.03,
     cover,
@@ -658,11 +685,24 @@ export function snowStage(
   disposables.push(land, nearRing.geometry, farRange.geometry)
   add(nearRing, farRange)
 
-  return () => {
-    sky.dispose()
-    scene.remove(...added)
-    scene.environment = scene.fog = null
-    for (const d of disposables) d.dispose()
+  const update = (dt = 0) => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.05)
+    }
+    sky.update(dt)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    terrain.update()
+  }
+
+  return {
+    update,
+    dispose() {
+      terrain.dispose()
+      sky.dispose()
+      scene.remove(...added)
+      scene.environment = scene.fog = null
+      for (const d of disposables) d.dispose()
+    }
   }
 }
 

@@ -22,27 +22,42 @@ import {
 } from 'threejs-trees'
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
-import { createEnvironment, createGroundMaterial, hills, hillsGeometry, keepAboveGround } from '../../shared/shared'
+import { createGlobePatchGeometry } from '../../shared/globe'
+import { createEnvironment, createGroundMaterial, keepAboveGround } from '../../shared/shared'
 
 const params = new URLSearchParams(location.search)
 const lineup = params.has('lineup')
 const hud = document.getElementById('hud')!
+const webgpu = !params.has('webgl')
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: webgpu,
+  forceWebGL: !webgpu
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 5000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
-const env = createEnvironment(renderer, scene, camera)
-const height = lineup ? () => 0 : hills
+controls.maxDistance = 350_000
+const env = createEnvironment(
+  renderer,
+  scene,
+  camera,
+  lineup ? { flatPad: { radius: 220, falloff: 220, elevation: -0.06 } } : {}
+)
+const height = lineup ? () => 0 : env.world.height
 
 const ground = new THREE.Mesh(
-  lineup ? new THREE.PlaneGeometry(1200, 1200).rotateX(-Math.PI / 2) : hillsGeometry(2400, 480),
+  lineup
+    ? new THREE.PlaneGeometry(360, 360).rotateX(-Math.PI / 2)
+    : createGlobePatchGeometry(1200, 240, height, { lift: 0.08, edgeDrop: 1.2, taperStart: 0.36 }),
   createGroundMaterial(undefined, treeUniforms)
 )
 ground.receiveShadow = true
@@ -119,14 +134,14 @@ if (lineup) {
     return layers
   }
   let layers: ScatterLayer[] = await build()
-  scatter = Scatter.create({ camera, scene, terrain: hills, layers, seed: 3, maxDistance: 900 })
+  scatter = Scatter.create({ camera, scene, terrain: height, layers, seed: 3, maxDistance: 900 })
   const dirX = -Math.SQRT1_2
   const dirZ = Math.SQRT1_2
   const { x: camX, z: camZ } = findClearOverlook(scatter, 87, 21, dirX, dirZ)
   const targetX = camX + dirX * 110
   const targetZ = camZ + dirZ * 110
-  camera.position.set(camX, hills(camX, camZ) + 12, camZ)
-  controls.target.set(targetX, hills(targetX, targetZ) + 4, targetZ)
+  camera.position.set(camX, height(camX, camZ) + 12, camZ)
+  controls.target.set(targetX, height(targetX, targetZ) + 4, targetZ)
   let queue = Promise.resolve()
   let pending: ReturnType<typeof setTimeout> | undefined
   const rebuild = () => {

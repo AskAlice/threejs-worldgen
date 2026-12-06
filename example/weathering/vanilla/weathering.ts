@@ -39,14 +39,15 @@ import {
   applyMaterialStatesTo
 } from 'threejs-weathering'
 import { classOf, createPanel } from '../../shared/panel'
+import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
 
 // threejs-weathering sandbox: seeded weather, clouds, atmosphere, wet/snowy/burnt states, rain, lightning,
-// wildfire, and forests — works on both a flat world (`?surface=plane`) and a spherical planet (`?surface=sphere`).
+// wildfire, and forests — defaults to a spherical globe (`?surface=plane` selects flat plane).
 // ?webgl forces WebGL 2 (no GPU particles there); ?notrees skips the forest, ?noimpostors skips baking
 // far-tree impostors, ?nowater skips the rivers and sea.
 const params = new URLSearchParams(location.search)
-const planet = params.get('surface') === 'sphere'
+const planet = params.get('surface') !== 'plane'
 const urlDistance = params.has('distance') ? Number(params.get('distance')) : NaN
 const hud = document.getElementById('hud')!
 const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
@@ -66,8 +67,8 @@ await renderer.init()
 const isWebGPU = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend?.isWebGPUBackend === true
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(planet ? 50 : 55, innerWidth / innerHeight, 0.5, planet ? 2_000_000 : 30_000)
-const world = new World(planet ? earthLike({ seed: 7, radius: 60_000 }) : { seed: 7 })
+const camera = new THREE.PerspectiveCamera(planet ? 50 : 55, innerWidth / innerHeight, 0.5, planet ? 3_000_000 : 30_000)
+const world = new World(planet ? earthLike({ seed: 7, radius: DEMO_GLOBE_RADIUS, origin: [-30, -35] }) : { seed: 7 })
 const height = (x: number, z: number) => world.height(x, z)
 
 // A dry summer: the centre is wet deciduous forest, which at default cover is rarely dry enough to burn.
@@ -81,7 +82,7 @@ const shaderTime = uniform(0) // scrubbable animation time for drips and embers
 let orbitControls: OrbitControls | null = null
 let sphereControls: SurfaceControls | null = null
 if (planet) {
-  const dist = Number.isFinite(urlDistance) && urlDistance > 0 ? urlDistance : 132_000
+  const dist = Number.isFinite(urlDistance) && urlDistance > 0 ? urlDistance : 550
   sphereControls = new SurfaceControls(camera, renderer.domElement, world, { distance: dist, minElevation: 0.05 })
   sphereControls.update()
 } else {
@@ -128,7 +129,7 @@ if (planet) {
     nightLightsIntensity: 3.4
   })
 
-  atmosphere = new WeatherAtmosphere({ weather, camera, height: 2200, stars: 0.85, aerialStrength: 0.45 })
+  atmosphere = new WeatherAtmosphere({ weather, camera, height: 4400, stars: 0.85, aerialStrength: 0.45 })
   scene.add(atmosphere.object)
 } else {
   sky = await Sky.create({
@@ -147,8 +148,8 @@ if (planet) {
 const clouds = new WeatherClouds({
   weather,
   camera,
-  altitude: planet ? 1650 : 1400,
-  coverage: -0.12,
+  altitude: planet ? 2200 : 1400,
+  coverage: -0.06,
   opacity: 0.85,
   mapWidth: planet ? 2048 : 512,
   mapHeight: planet ? 1024 : 256

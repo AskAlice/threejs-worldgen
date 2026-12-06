@@ -29,8 +29,19 @@ import {
   vec3
 } from 'three/tsl'
 import { Sky } from 'threejs-sky'
+import type { World, WorldTerrain } from 'threejs-biomes'
 import { slopeAt, type HeightFn } from 'threejs-heightfield'
-import { EQUINOX_DATE, equinoxSunLongitude, setSkySunAngles } from '../../shared/shared'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 
 // Shared highland valley scene for the threejs-heightfield sandboxes (heightfield.ts and heightfield-r3f.tsx):
 // ridged-fBm hills + steep cliff crest at x = 30, surrounding horizon terrain skirt, threejs-sky + PMREM IBL + shadows,
@@ -334,10 +345,20 @@ function buildRadialHorizonGeometry(
     let v = 0
     const write = (x: number, z: number) => {
       const idx = (rowBase + v) * 3
+      const edgeFade = smoothstepJS(innerHalf + 20, outerHalf, Math.max(Math.abs(x), Math.abs(z)))
+      const y = skirtHeight(x, z) - 7 * edgeFade
       pos[idx] = x
-      pos[idx + 1] = skirtHeight(x, z)
+      pos[idx + 1] = y
       pos[idx + 2] = z
-      writeGradientNormal(nrm, idx, skirtHeight, x, z, Math.max(0.25, h * 0.004))
+      writeGradientNormal(
+        nrm,
+        idx,
+        (sx, sz) =>
+          skirtHeight(sx, sz) - 7 * smoothstepJS(innerHalf + 20, outerHalf, Math.max(Math.abs(sx), Math.abs(sz))),
+        x,
+        z,
+        Math.max(0.25, h * 0.004)
+      )
       v++
     }
     for (let i = 0; i < sideSegs; i++) write(-h + (2 * h * i) / sideSegs, -h)
@@ -381,7 +402,7 @@ export function createHorizonSkirt(): {
   dispose: () => void
 } {
   const mat = createTerrainMaterial()
-  const outerGeo = buildRadialHorizonGeometry(SIZE / 2, 2200, 160, 44)
+  const outerGeo = buildRadialHorizonGeometry(SIZE / 2, 195, 160, 14)
   const apronGeo = buildCollarGeometry(SIZE / 2, PATCH_SIZE / 2, 1.25)
 
   const outerSkirt = new THREE.Mesh(outerGeo, mat)
@@ -408,15 +429,19 @@ export function createHorizonSkirt(): {
 // ---------- threejs-sky, PMREM IBL, Directional Sun Shadows, Aerial Haze ----------
 
 export interface HeightfieldEnvironment {
+  world: World
+  terrain: WorldTerrain
   sky: Sky
   sun: THREE.DirectionalLight
   hemi: THREE.HemisphereLight
+  update: (dt?: number) => void
   dispose: () => void
 }
 
 /**
- * Physical outdoor atmosphere for WebGPURenderer (WebGPU + `?webgl` compatible):
- * `threejs-sky` atmosphere + clouds, PMREM sky-lit environment IBL, directional shadow-casting sun, and aerial haze.
+ * Physical outdoor atmosphere + spherical globe terrain for WebGPURenderer (WebGPU + `?webgl` compatible):
+ * `threejs-sky` atmosphere + clouds in `planet` frame, streaming spherical `WorldTerrain`, PMREM sky-lit environment IBL,
+ * directional shadow-casting sun, and aerial haze.
  */
 export function createHeightfieldEnvironment(
   renderer: THREE.WebGPURenderer,
@@ -428,13 +453,24 @@ export function createHeightfieldEnvironment(
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
+  const world = createGlobeWorld({ flatPad: { radius: 135, falloff: 190, elevation: -4.5 } })
+  const activeCamera = camera ?? new THREE.PerspectiveCamera(50, 1, 0.5, 350_000)
+  const terrain = createGlobeTerrain(world, activeCamera, scene, { castShadow: false })
+
   const sky = new Sky({
     renderer,
     scene,
-    camera,
-    clock: { date: EQUINOX_DATE, paused: true },
-    observer: { latitude: 0, longitude: 0 },
-    clouds: { enabled: true, coverage: 0.42 },
+    camera: activeCamera,
+    world,
+    clock: { date: '2026-06-21T12:00:00Z', paused: true },
+    observer: {
+      frame: 'planet',
+      planetCenter: DEMO_GLOBE_PLANET_CENTER,
+      latitude: 90,
+      longitude: 0
+    },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
+    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.42 },
     lighting: {
       shadows: true,
       lightDistance: 260,
@@ -445,8 +481,7 @@ export function createHeightfieldEnvironment(
       autoExposure: false
     }
   })
-  const sunLon = equinoxSunLongitude(sky)
-  setSkySunAngles(sky, 19, 56, sunLon)
+  setGlobeSkySun(sky, 19, 56)
 
   const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
@@ -464,12 +499,26 @@ export function createHeightfieldEnvironment(
   sun.shadow.radius = 2.5
   sky.follow(new THREE.Vector3(0, 4, -8))
   sky.update(0)
+  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+
+  const update = (dt = 0) => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.5)
+    }
+    sky.update(dt)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    terrain.update()
+  }
 
   return {
+    world,
+    terrain,
     sky,
     sun,
     hemi: sky.dayNight.fill,
+    update,
     dispose() {
+      terrain.dispose()
       sky.dispose()
       scene.environment = null
       scene.fog = null

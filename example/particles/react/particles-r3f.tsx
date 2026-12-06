@@ -2,7 +2,18 @@ import * as THREE from 'three/webgpu'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
-import { Sky, type SkyImpl } from 'threejs-sky/react'
+import { Sky as SkyImpl } from 'threejs-sky'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import {
   ParticleGrid,
   ParticleLighting,
@@ -13,6 +24,7 @@ import {
   type ParticleSystemImpl
 } from 'threejs-particles/react'
 import {
+  BONFIRE_FLAT_PAD,
   BONFIRE_SKY,
   BONFIRE_VIEW,
   configureBonfireSky,
@@ -85,6 +97,62 @@ function StageSync({ sky, bonfire, fireLight }: { sky: SkyImpl; bonfire: Bonfire
   return null
 }
 
+function BonfireStage({ onSky }: { onSky: (sky: SkyImpl | null) => void }) {
+  const { gl, scene, camera } = useThree()
+  const world = useMemo(() => createGlobeWorld({ flatPad: BONFIRE_FLAT_PAD }), [])
+  const stageRef = useRef<{
+    sky: SkyImpl
+    terrain: ReturnType<typeof createGlobeTerrain>
+  } | null>(null)
+
+  useEffect(() => {
+    const renderer = gl as unknown as THREE.WebGPURenderer
+    const terrain = createGlobeTerrain(world, camera, scene)
+    const sky = new SkyImpl({
+      renderer,
+      scene,
+      camera,
+      world,
+      ...BONFIRE_SKY,
+      clock: { date: '2026-06-21T12:00:00Z', paused: true },
+      observer: {
+        frame: 'planet',
+        planetCenter: DEMO_GLOBE_PLANET_CENTER,
+        latitude: 90,
+        longitude: 0
+      },
+      atmosphere: DEMO_GLOBE_ATMOSPHERE,
+      clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.38 }
+    })
+    setGlobeSkySun(sky, 3.8, 255)
+    configureBonfireSky(sky)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    stageRef.current = { sky, terrain }
+    onSky(sky)
+    return () => {
+      stageRef.current = null
+      onSky(null)
+      terrain.dispose()
+      sky.dispose()
+      scene.environment = null
+      scene.fog = null
+    }
+  }, [gl, scene, camera, world, onSky])
+
+  useFrame((_, dt) => {
+    const s = stageRef.current
+    if (!s) return
+    if (camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.1)
+    }
+    s.sky.update(Math.min(0.1, dt))
+    syncGlobeTerrain(s.terrain, world, s.sky.state.sunDirection)
+    s.terrain.update()
+  })
+
+  return null
+}
+
 function Fire({ sky }: { sky: SkyImpl }) {
   const options = {
     flames: useSpec('flames', spec.flames),
@@ -142,7 +210,7 @@ function Scene() {
   const [sky, setSky] = useState<SkyImpl | null>(null)
   return (
     <>
-      <Sky ref={setSky} {...BONFIRE_SKY} />
+      <BonfireStage onSky={setSky} />
       {sky && <Fire sky={sky} />}
       <Post output={(color) => color.add(bloom(color, 0.22, 0.35, 1.35))} />
       <View position={BONFIRE_VIEW.position} target={BONFIRE_VIEW.target} />
@@ -150,4 +218,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 50, near: 0.1, far: 2000 }, { toneMapping: THREE.AgXToneMapping })
+mount(<Scene />, { fov: 50, near: 0.1, far: 350_000 }, { toneMapping: THREE.AgXToneMapping })

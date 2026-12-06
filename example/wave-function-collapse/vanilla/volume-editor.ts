@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
+import { createEnvironment } from '../../shared/shared'
 import {
   DEFAULT_SPOT_SIZE,
   VolumeBuildingModel,
@@ -27,9 +27,12 @@ const VOLUME_DIMS: Vec3 = [16, 10, 16]
 const CELL_SIZE: Vec3 = DEFAULT_SPOT_SIZE
 
 const params = new URLSearchParams(location.search)
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
-  forceWebGL: params.has('webgl')
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
@@ -40,31 +43,24 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#c7d5e2')
-scene.fog = new THREE.Fog('#c7d5e2', 85, 240)
-
-const pmrem = new THREE.PMREMGenerator(renderer)
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-scene.environmentIntensity = 0.45
-
-const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 500)
+const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 350_000)
 camera.position.set(36, 28, 38)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 controls.target.set(0, 7.5, 0)
+controls.maxDistance = 350_000
 controls.update()
 
-const sun = new THREE.DirectionalLight('#fff5e6', 2.8)
-sun.position.set(38, 56, 30)
-sun.castShadow = true
-sun.shadow.mapSize.set(2048, 2048)
-sun.shadow.bias = -0.0005
-Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 2, far: 160 })
-const hemi = new THREE.HemisphereLight('#dce7f2', '#706d67', 1.15)
-scene.add(sun, hemi)
+const env = createEnvironment(renderer, scene, camera, {
+  flatPad: { radius: 45, falloff: 120, elevation: -0.06 },
+  sunElevation: 34,
+  sunAzimuth: 220
+})
+Object.assign(env.sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 2, far: 160 })
+env.sun.shadow.camera.updateProjectionMatrix()
 
 // Architectural concrete plaza ground plane + subtle structural grid.
-const groundGeo = new THREE.PlaneGeometry(220, 220)
+const groundGeo = new THREE.PlaneGeometry(54, 54)
 const groundMat = new THREE.MeshStandardNodeMaterial({ color: '#8d908d', roughness: 0.94, metalness: 0.02 })
 const ground = new THREE.Mesh(groundGeo, groundMat)
 ground.rotation.x = -Math.PI / 2
@@ -467,11 +463,13 @@ addEventListener('beforeunload', () => {
   cursorMat.dispose()
   groundGeo.dispose()
   groundMat.dispose()
+  env.dispose()
   gui.destroy()
 })
 
 renderer.setAnimationLoop(() => {
   controls.update()
   model.update()
-  renderer.render(scene, camera)
+  env.follow(controls.target)
+  env.render()
 })

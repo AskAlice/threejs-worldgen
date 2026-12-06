@@ -27,11 +27,6 @@ const { world, DX, RES, span, origin, config, dropAt } = jellyScene()
 // The panel starts at the sandbox's solver settings (its origin is the site jellyScene found), as mpm.ts's does.
 const spec = { ...panels['threejs-particles'].MPMSolver, target: resolveMPMOptions(config) }
 const terrain = buildTerrain(world, origin, DX, RES[0], 60)
-// Backdrop: coarse terrain out to the fog, a little lower so the exact patch above always wins.
-const backdrop = buildTerrain(world, [origin[0] - 300, origin[1], origin[2] - 300], 3, 200 + Math.round(span / 3), 0, {
-  castShadow: false
-})
-backdrop.position.y = -0.3
 const domainCenter: [number, number, number] = [
   origin[0] + span / 2,
   world.height(origin[0] + span / 2, origin[2] + span / 2),
@@ -51,7 +46,13 @@ type StageHandle = ReturnType<typeof jellyStage>
 function Stage({ stageRef }: { stageRef: { current: StageHandle | null } }) {
   const { gl, scene, camera } = useThree()
   useEffect(() => {
-    const s = jellyStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, domainCenter, camera)
+    const s = jellyStage(
+      gl as unknown as THREE.WebGPURenderer,
+      scene as unknown as THREE.Scene,
+      domainCenter,
+      camera,
+      world
+    )
     stageRef.current = s
     return () => {
       stageRef.current = null
@@ -168,7 +169,6 @@ function Scene() {
     <>
       <Stage stageRef={stageRef} />
       <primitive object={terrain} />
-      <primitive object={backdrop} />
       <Jelly stageRef={stageRef} />
       <View
         position={[c0[0] + 2.1 * edge, c0[1] + 0.4 * edge, c0[2] + 2.4 * edge]}
@@ -187,6 +187,6 @@ function Check() {
 
 mount(
   params.has('check') ? <Check /> : <Scene />,
-  { fov: 50, near: 0.1, far: 2000 },
+  { fov: 50, near: 0.1, far: 350_000 },
   { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 0.95 }
 )

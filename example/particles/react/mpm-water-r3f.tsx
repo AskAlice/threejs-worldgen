@@ -66,21 +66,25 @@ const lighting = new ParticleLighting()
 /** The overcast sky (dome and environment), fog, the sun and the ground. */
 function Stage() {
   const { gl, scene, camera } = useThree()
+  const stageRef = useRef<ReturnType<typeof waterStage> | null>(null)
   useEffect(() => {
     gl.shadowMap.enabled = true
     gl.shadowMap.type = THREE.PCFShadowMap
-    const { sun, skyAvg, remove } = waterStage(
-      gl as unknown as THREE.WebGPURenderer,
-      scene as unknown as THREE.Scene,
-      camera
-    )
+    const s = waterStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, camera)
+    stageRef.current = s
     lighting.set(
-      sun.position.clone().sub(sun.target.position).toArray(),
-      sun.color.clone().multiplyScalar(sun.intensity),
-      skyAvg
+      s.sun.position.clone().sub(s.sun.target.position).toArray(),
+      s.sun.color.clone().multiplyScalar(s.sun.intensity),
+      s.skyAvg
     )
-    return remove
+    return () => {
+      stageRef.current = null
+      s.remove()
+    }
   }, [gl, scene, camera])
+  useFrame((_, dt) => {
+    stageRef.current?.update(Math.min(0.1, dt))
+  })
   return (
     <>
       {ground.meshes.map((m) => (
@@ -190,6 +194,6 @@ mount(
       <Water />
     </>
   ),
-  { fov: 50, near: 0.03, far: 1500 },
+  { fov: 50, near: 0.03, far: 350_000 },
   { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1.1 }
 )

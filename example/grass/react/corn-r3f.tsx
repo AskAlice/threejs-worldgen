@@ -30,7 +30,9 @@ const grassMap = farmGrassMap()
 function Environment() {
   const { gl, scene, camera, controls } = useThree() as any
   const env = useMemo(() => {
-    const e = createEnvironment(gl, scene, camera)
+    const e = createEnvironment(gl, scene, camera, {
+      flatPad: { radius: 460, falloff: 260, elevation: -4 }
+    })
     scene.fog.density = 0.0011 // clear farmland air, as in the three.js sandbox
     e.setSun(...SUN)
     return e
@@ -109,4 +111,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { position: start.position, fov: 50, near: 0.1, far: 5000 })
+mount(<Scene />, { position: start.position, fov: 50, near: 0.2, far: 350_000 })

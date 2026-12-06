@@ -8,7 +8,19 @@ import { StrictMode, useEffect, useLayoutEffect, useMemo, useRef, useState, type
 import { Canvas, extend, useFrame, useThree, type CameraProps, type ThreeToJSXElements } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import { folder, levaStore, useControls } from 'leva'
-import type { World } from 'threejs-biomes'
+import { WorldTerrain as WorldTerrainImpl, type TerrainInput, type World } from 'threejs-biomes'
+import TerrainWorker from 'threejs-biomes/worker?worker'
+import { Sky as SkyImpl, type CloudOptions } from 'threejs-sky'
+import {
+  createGlobeWorld,
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_RADIUS,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes,
+  type GlobeFlatPadOptions
+} from './globe'
 import { levaSchema, nest, specSchema, type SchemaOptions } from './leva-options'
 import type { PanelClassSpec } from './panel'
 import { worldGround } from './world-ground'
@@ -36,16 +48,22 @@ export function mount(
       dpr={[1, 1.5]}
       shadows="percentage"
       camera={camera}
-      onCreated={({ gl }) => void Object.assign(gl, renderer)}
+      onCreated={({ gl }) => {
+        gl.toneMapping = renderer.toneMapping ?? THREE.ACESFilmicToneMapping
+        gl.toneMappingExposure = renderer.toneMappingExposure ?? 0.86
+      }}
       gl={async (props) => {
-        const renderer = new THREE.WebGPURenderer({
+        const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+        const webgpu = !location.search.includes('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
+        const instance = new THREE.WebGPURenderer({
           ...(props as any),
           antialias: true,
           alpha: false,
-          forceWebGL: location.search.includes('webgl')
+          reversedDepthBuffer: webgpu,
+          forceWebGL: !webgpu
         })
-        await renderer.init()
-        return renderer
+        await instance.init()
+        return instance
       }}
     >
       {scene}
@@ -126,64 +144,246 @@ export function useHud(text: () => string) {
   })
 }
 
-const DAY = new THREE.Color('#9cc4e4'),
-  NIGHT = new THREE.Color('#0b1020')
+const _followTarget = new THREE.Vector3()
 
-/** Sky colour, fog, a shadow-casting sun over `target` (shadows cover ±`extent` m) and sky light; `night` 0…1 dims it all. */
+/**
+ * Physical `threejs-sky` atmosphere, volumetric clouds, IBL and shadow-casting sun on a spherical globe (`R = 120 km`).
+ */
+export function GlobeSky({
+  world,
+  night = 0,
+  target = [0, 0, 0],
+  extent = 220,
+  sunElevation = 28,
+  sunAzimuth = 50,
+  clouds
+}: {
+  world?: World
+  night?: number
+  target?: V3
+  extent?: number
+  sunElevation?: number
+  sunAzimuth?: number
+  clouds?: Partial<CloudOptions>
+}) {
+  const { gl, scene, camera } = useThree()
+  const activeWorld = useMemo(() => world ?? createGlobeWorld(), [world])
+  const sphere = activeWorld.options.surface === 'sphere'
+  const origin = activeWorld.frame.origin
+  const planetCenter = useMemo<[number, number, number]>(
+    () => (sphere ? [-origin[0], -origin[1], -origin[2]] : [0, -6.371e6, 0]),
+    [sphere, origin[0], origin[1], origin[2]]
+  )
+  const radius = sphere ? activeWorld.options.radius || DEMO_GLOBE_RADIUS : 6.371e6
+  const [sky, setSky] = useState<SkyImpl | null>(null)
+  const cloudsKey = JSON.stringify(clouds ?? {})
+
+  useEffect(() => {
+    let disposed = false
+    const instance = new SkyImpl({
+      renderer: gl as unknown as THREE.WebGPURenderer,
+      scene: scene as unknown as THREE.Scene,
+      camera,
+      world: activeWorld,
+      clock: { date: '2026-06-21T08:40:00Z', paused: true },
+      observer: sphere ? { frame: 'planet', planetCenter } : { latitude: 45, longitude: 0 },
+      atmosphere: sphere ? DEMO_GLOBE_ATMOSPHERE : undefined,
+      clouds: { ...DEMO_GLOBE_CLOUDS, ...clouds },
+      lighting: {
+        shadows: true,
+        lightDistance: Math.max(400, extent * 3),
+        sunIntensity: 3.1,
+        environmentIntensity: 0.55,
+        environmentFacesPerFrame: 6,
+        fog: true,
+        fogDensity: 0.00028,
+        autoExposure: false,
+        nightAmbient: 0.16
+      }
+    })
+    instance.sun.shadow.mapSize.set(2048, 2048)
+    instance.sun.shadow.bias = -0.0004
+    instance.sun.shadow.normalBias = 0.04
+    instance.update(0)
+    if (!disposed) setSky(instance)
+    return () => {
+      disposed = true
+      instance.dispose()
+      setSky(null)
+    }
+  }, [gl, scene, activeWorld, sphere, planetCenter[0], planetCenter[1], planetCenter[2], cloudsKey])
+
+  useLayoutEffect(() => {
+    if (!sky) return
+    const cam = sky.sun.shadow.camera
+    const d = Math.max(80, extent)
+    Object.assign(cam, { left: -d, right: d, top: d, bottom: -d, near: 1, far: d * 8 })
+    cam.updateProjectionMatrix()
+    sky.set({ lighting: { lightDistance: Math.max(400, d * 3) } })
+  }, [sky, extent])
+
+  useEffect(() => {
+    if (!sky) return
+    const effElev = night > 0.01 ? THREE.MathUtils.lerp(sunElevation, -14, Math.min(1, night)) : sunElevation
+    if (sphere) setGlobeSkySun(sky, effElev, sunAzimuth)
+  }, [sky, sphere, night, sunElevation, sunAzimuth])
+
+  useFrame(() => {
+    if (!sky) return
+    sky.camera = camera
+    _followTarget.set(target[0], target[1], target[2])
+    sky.follow(_followTarget)
+    if (sphere && camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, planetCenter, radius)
+    }
+    sky.update(0)
+  })
+
+  return null
+}
+
+/**
+ * Streaming spherical `WorldTerrain` for React Three Fiber synced to the active camera and globe lighting.
+ */
+export function GlobeTerrain({
+  world,
+  night = 0,
+  sunElevation = 28,
+  sunAzimuth = 50,
+  ...terrainOptions
+}: {
+  world: World
+  night?: number
+  sunElevation?: number
+  sunAzimuth?: number
+} & TerrainInput) {
+  const { camera } = useThree()
+  const [terrain, setTerrain] = useState<WorldTerrainImpl | null>(null)
+  const effElev = night > 0.01 ? THREE.MathUtils.lerp(sunElevation, -14, Math.min(1, night)) : sunElevation
+  const sunVec = useMemo(() => {
+    const phi = THREE.MathUtils.degToRad(90 - effElev)
+    const theta = THREE.MathUtils.degToRad(sunAzimuth)
+    return new THREE.Vector3().setFromSphericalCoords(1, phi, theta)
+  }, [effElev, sunAzimuth])
+
+  useEffect(() => {
+    const canWorker = typeof Worker !== 'undefined'
+    const t = new WorldTerrainImpl({
+      world,
+      camera,
+      origin: world.frame.origin,
+      lodFactor: 1.8,
+      minChunkSize: 4,
+      viewDistance: 240_000,
+      receiveShadow: true,
+      castShadow: false,
+      buildBudget: 6,
+      createWorker: canWorker ? () => new TerrainWorker() : undefined,
+      material: { detail: 1, detailScale: 1.2, detailDistance: 240, bump: 1.0, ...terrainOptions.material },
+      ...terrainOptions
+    })
+    t.update(24)
+    setTerrain(t)
+    return () => {
+      t.dispose()
+      setTerrain(null)
+    }
+  }, [world, camera])
+
+  useFrame(() => {
+    if (!terrain) return
+    terrain.camera = camera
+    if (world.options.surface === 'sphere') {
+      syncGlobeTerrain(terrain, world, sunVec)
+    }
+    terrain.update()
+  })
+
+  return terrain ? <primitive object={terrain.object} /> : null
+}
+
+/**
+ * Combined spherical-globe sky, atmosphere, volumetric clouds, lighting, and streaming `WorldTerrain`.
+ */
+export function GlobeBackdrop({
+  world: providedWorld,
+  flatPad,
+  night = 0,
+  target = [0, 0, 0],
+  extent = 220,
+  sunElevation = 28,
+  sunAzimuth = 50,
+  clouds,
+  terrain = true
+}: {
+  world?: World
+  flatPad?: GlobeFlatPadOptions
+  night?: number
+  target?: V3
+  extent?: number
+  sunElevation?: number
+  sunAzimuth?: number
+  clouds?: Partial<CloudOptions>
+  terrain?: boolean
+}) {
+  const padKey = JSON.stringify(flatPad ?? null)
+  const world = useMemo(() => providedWorld ?? createGlobeWorld({ flatPad }), [providedWorld, padKey])
+  return (
+    <>
+      <GlobeSky
+        world={world}
+        night={night}
+        target={target}
+        extent={extent}
+        sunElevation={sunElevation}
+        sunAzimuth={sunAzimuth}
+        clouds={clouds}
+      />
+      {terrain && <GlobeTerrain world={world} night={night} sunElevation={sunElevation} sunAzimuth={sunAzimuth} />}
+    </>
+  )
+}
+
+/** Sky atmosphere, clouds, fog, and a shadow-casting sun over `target`; `night` 0…1 dims it cleanly. */
 export function Daylight({
   night = 0,
   target = [0, 0, 0],
   extent = 200,
-  fog
+  world,
+  clouds,
+  sunElevation = 28,
+  sunAzimuth = 50
 }: {
   night?: number
   target?: V3
   extent?: number
   fog?: [near: number, far: number]
+  world?: World
+  clouds?: Partial<CloudOptions>
+  sunElevation?: number
+  sunAzimuth?: number
 }) {
-  const scene = useThree((s) => s.scene)
-  const sun = useRef<THREE.DirectionalLight>(null)
-  const [aim] = useState(() => new THREE.Object3D())
-  const background = useMemo(() => DAY.clone().lerp(NIGHT, night), [night])
-  useEffect(() => {
-    scene.background = background
-    scene.fog = fog ? new THREE.Fog(background, fog[0], fog[1]) : null
-  }, [scene, background, fog?.[0], fog?.[1]])
-  useLayoutEffect(() => {
-    const cam = sun.current!.shadow.camera
-    Object.assign(cam, { left: -extent, right: extent, top: extent, bottom: -extent, near: 1, far: extent * 6 })
-    cam.updateProjectionMatrix()
-  }, [extent])
-  const [x, y, z] = target
   return (
-    <>
-      <primitive object={aim} position={target} />
-      <directionalLight
-        ref={sun}
-        target={aim}
-        position={[x - extent * 0.8, y + extent * 2, z - extent * 0.6]}
-        color="#fff1dc"
-        intensity={3 * (1 - night) + 0.05}
-        castShadow
-        shadow-mapSize={[2048, 2048]}
-      />
-      <hemisphereLight color="#cfe3ff" groundColor="#5a5040" intensity={1.2 * (1 - night * 0.85)} />
-    </>
+    <GlobeSky
+      world={world}
+      night={night}
+      target={target}
+      extent={extent}
+      clouds={clouds}
+      sunElevation={sunElevation}
+      sunAzimuth={sunAzimuth}
+    />
   )
 }
 
-/** Orbit controls around `target`; the camera jumps to `position` whenever either changes. */
-export function View({ position, target }: { position: V3; target: V3 }) {
+/** Orbit controls around `target`; the camera jumps to `position` whenever either changes, supporting orbital zoom-out. */
+export function View({ position, target, maxDistance = 350_000 }: { position: V3; target: V3; maxDistance?: number }) {
   const camera = useThree((s) => s.camera)
   useEffect(() => void camera.position.set(...position), [camera, ...position, ...target])
-  return <OrbitControls makeDefault enableDamping target={target} />
+  return <OrbitControls makeDefault enableDamping maxDistance={maxDistance} target={target} />
 }
 
-/**
- * Terrain and water over a `size` m square around `center` (frame-local [x, z]), coloured by the world's
- * ground mix like the three.js demos. Rebuilt when the world changes (e.g. a city flattening its site).
- */
-export function Ground({
+function FlatGround({
   world,
   center,
   size,
@@ -227,4 +427,21 @@ export function Ground({
       </mesh>
     </>
   )
+}
+
+/**
+ * Streaming spherical `WorldTerrain` for planet worlds, or a square terrain patch on flat worlds.
+ */
+export function Ground(props: {
+  world: World
+  center: [number, number]
+  size: number
+  segments?: number
+  waterOpacity?: number
+  night?: number
+}) {
+  if (props.world.options.surface === 'sphere') {
+    return <GlobeTerrain world={props.world} night={props.night} />
+  }
+  return <FlatGround {...props} />
 }

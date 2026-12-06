@@ -16,7 +16,8 @@ import {
   vec3
 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { World, createSample } from 'threejs-biomes'
+import { World, WorldTerrain, createSample } from 'threejs-biomes'
+import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Grass, GrassMap } from 'threejs-grass'
 import { Scatter, disposeLayers } from 'threejs-scatter'
 import { Sky } from 'threejs-sky'
@@ -43,6 +44,15 @@ import {
 } from 'threejs-props'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/props.panel'
+import {
+  createGlobeWorld,
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import { worldGround } from '../../shared/world-ground'
 
 // threejs-props sandbox: a gallery of every prop and variant with seed variation, a decorated town
@@ -65,12 +75,14 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 12000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 350_000)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
+controls.maxDistance = 350_000
 
-// Countryside hills + lush meadow world wrapper over seed 7 (flat pockets at urban junction, gallery, and close rural foreground).
-const world = new World({ seed: 7 })
+// Countryside hills + lush meadow world wrapper over seed 7 on a spherical globe (flat pockets at urban junction, gallery, and close rural foreground).
+const world = createGlobeWorld({ seed: 7 })
+const worldOrigin = world.frame.origin
 const C: [number, number] = [-3000, 2000]
 const G: [number, number] = [C[0] - 130, C[1] - 260]
 const inGallery = (x: number, z: number) => x >= G[0] - 6 && x <= G[0] + 110 && z >= G[1] - 6 && z <= G[1] + 106
@@ -239,14 +251,9 @@ const sky = await Sky.create({
   camera,
   world,
   clock: { date: '2026-07-20T15:30:00Z', paused: true },
-  observer: { latitude: 44, longitude: 0 },
-  clouds: {
-    enabled: true,
-    coverage: 0.32,
-    featureSize: 9500,
-    stratus: { amount: 0.15, altitude: [1100, 1800] },
-    depth: 1600
-  },
+  observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
+  atmosphere: DEMO_GLOBE_ATMOSPHERE,
+  clouds: DEMO_GLOBE_CLOUDS,
   lighting: {
     shadows: true,
     lightDistance: 220,
@@ -256,12 +263,26 @@ const sky = await Sky.create({
     autoExposure: false
   }
 })
+setGlobeSkySun(sky, 34, 140)
 Object.assign(sky.sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 600 })
 sky.sun.shadow.camera.updateProjectionMatrix()
 sky.follow(controls.target)
 
+const worldTerrain = await WorldTerrain.create({
+  world,
+  camera,
+  scene,
+  origin: worldOrigin,
+  createWorker: () => new TerrainWorker(),
+  lodFactor: 1.8,
+  minChunkSize: 4,
+  viewDistance: 240_000,
+  receiveShadow: true,
+  castShadow: false
+})
+
 // Terrain and water around everything: rolling meadow greens + soil/pebble micro-texture & bump,
-// weathered in sync with props and roads via threejs-weathering.
+// stitched smoothly at its outer border under streaming spherical WorldTerrain.
 const ground = worldGround(
   {
     sample: (x, z, out) => {
@@ -275,6 +296,19 @@ const ground = worldGround(
   3600,
   320
 )
+{
+  const gPos = ground.terrain.attributes.position
+  const cx = C[0] + 100
+  const cz = C[1] + 80
+  for (let i = 0; i < gPos.count; i++) {
+    const r = Math.hypot(gPos.getX(i) - cx, gPos.getZ(i) - cz)
+    if (r > 1350) {
+      gPos.setY(i, gPos.getY(i) - smooth01(1350, 1780, r) * 3.5)
+    }
+  }
+  gPos.needsUpdate = true
+  ground.terrain.computeVertexNormals()
+}
 const terrainStates = createMaterialStateUniforms()
 const terrainMat = new THREE.MeshStandardNodeMaterial({ vertexColors: false, roughness: 0.94 })
 const wp = positionWorld
@@ -1235,7 +1269,9 @@ let frames = 0,
   last = performance.now()
 renderer.setAnimationLoop(() => {
   controls.update()
+  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER)
   sky.update()
+  syncGlobeTerrain(worldTerrain, world, sky.state.sunDirection, worldOrigin)
   setTreeEnvironment({ sun: sky.sun })
   updateLightPools()
   renderer.render(scene, camera)

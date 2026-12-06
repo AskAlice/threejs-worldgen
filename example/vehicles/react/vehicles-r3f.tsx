@@ -20,7 +20,7 @@ import {
   type VehicleType
 } from 'threejs-vehicles/react'
 import type { Choices, Ranges } from '../../shared/leva-options'
-import { Daylight, View, mount, useHud, useOptions, type V3 } from '../../shared/r3f-shared'
+import { Daylight, GlobeBackdrop, View, mount, useHud, useOptions, type V3 } from '../../shared/r3f-shared'
 import {
   FIELD,
   GALLERY_ROWS,
@@ -209,8 +209,12 @@ function Gallery({ night }: { night: number }) {
   )
   return (
     <>
-      <Daylight night={night} target={[0, 0, 30]} extent={90} />
-      <gridHelper args={[120, 60, '#6d8aa0', '#86a3b8']} />
+      <GlobeBackdrop
+        flatPad={{ radius: 340, falloff: 220, elevation: -0.15 }}
+        night={night}
+        target={[0, 0, 30]}
+        extent={140}
+      />
       <SkyEnvironment />
       {/* A road train on a loop through a large-radius junction: trailers off-track inside the kerb, not over it. */}
       <primitive object={junction.mesh} />
@@ -335,11 +339,12 @@ function Traffic({ night }: { night: number }) {
   )
   return (
     <>
-      <Daylight night={night} target={center} extent={600} fog={[1500, 9000]} />
-      <mesh rotation-x={-Math.PI / 2} receiveShadow>
-        <planeGeometry args={[8000, 8000]} />
-        <meshStandardNodeMaterial color="#6b8f45" roughness={0.95} />
-      </mesh>
+      <GlobeBackdrop
+        flatPad={{ radius: 850, falloff: 350, elevation: -0.05 }}
+        night={night}
+        target={center}
+        extent={600}
+      />
       <mesh geometry={ground} receiveShadow>
         <meshStandardNodeMaterial color="#3a3b3e" roughness={0.9} />
       </mesh>
@@ -382,4 +387,4 @@ function Scene() {
   return view === 'gallery' ? <Gallery night={night} /> : <Traffic night={night} />
 }
 
-mount(<Scene />, { fov: 50, near: 0.1, far: 30_000 })
+mount(<Scene />, { fov: 50, near: 0.2, far: 350_000 })

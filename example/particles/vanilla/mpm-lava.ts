@@ -6,6 +6,15 @@ import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky } from 'threejs-sky'
 import { LAVA_PRESETS, MPMLava, MPMSolver, ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_PLANET_CENTER,
+  DEMO_GLOBE_RADIUS,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes
+} from '../../shared/globe'
 import { panels } from '../shared/mpm-lava.panel'
 import {
   FUME,
@@ -29,7 +38,14 @@ import {
 // URL: `?preset=aa` (default pahoehoe), `?night`, `?check` (GPU vs CPU reference, recorded as a test fixture).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false })
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -44,22 +60,32 @@ async function sandbox() {
   const { world, DX, RES, origin, vent: v, camera: view0 } = lavaScene(params.has('close'))
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 30000)
+  const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 350_000)
   // Ground: the biomes terrain (its LOD reaches centimetres at the camera, on the same heights the solver collides with).
   const terrain = await WorldTerrain.create({
     world,
     camera,
     scene,
+    origin: world.frame.origin,
+    viewDistance: 240_000,
     createWorker: () => new TerrainWorker(),
     castShadow: true
   })
-  // Sky over Kīlauea: atmosphere, sun or moon light with shadows, environment light and exposure.
+  // Sky over the volcano on our spherical globe: planet-frame atmosphere, clouds, sun/moon light, environment and exposure.
   const sky = await Sky.create({
     renderer,
     scene,
     camera,
-    observer: { latitude: 19.4, longitude: -155.3 },
-    clock: { date: '2026-03-04T12:00:00Z', paused: true }, // a day after full moon: a moonlit night
+    world,
+    clock: { date: '2026-06-21T12:00:00Z', paused: true },
+    observer: {
+      frame: 'planet',
+      planetCenter: DEMO_GLOBE_PLANET_CENTER,
+      latitude: 90,
+      longitude: 0
+    },
+    atmosphere: DEMO_GLOBE_ATMOSPHERE,
+    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.34 },
     // Exposure capped like a camera at an eruption: at night it exposes for the lava, not for the dark land around it.
     lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }
   })
@@ -110,10 +136,12 @@ async function sandbox() {
   pipeline.outputNode = lavaPost(color)
   controls.target.set(...view0.target)
   controls.enableDamping = true
+  controls.maxDistance = 350_000
 
-  // Day: late morning; night: a moonless hour before midnight (the lava is the light).
+  // Day: late morning; night: a low sun below the horizon (the lava is the light).
   const setDayNight = () => {
-    sky.setTimeOfDay(view.night ? 22.5 : 10.5)
+    setGlobeSkySun(sky, view.night ? -14 : 32, 135)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
   }
   sky.update(0)
   setDayNight()
@@ -196,7 +224,9 @@ async function sandbox() {
         layerClock -= DX / 2
       } // one particle layer per spacing of outflow
     }
+    updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.05)
     sky.update()
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
     // The terrain's aerial perspective (when its material has one) follows the sky's sun and horizon colour.
     const aerial = terrain.uniforms as { sunDirection?: { value: THREE.Vector3 }; hazeColor?: { value: THREE.Color } }
     aerial.sunDirection?.value.set(...sky.state.sunDirection)

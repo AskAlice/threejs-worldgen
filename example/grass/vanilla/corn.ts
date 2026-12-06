@@ -23,20 +23,29 @@ import { createEnvironment, createGroundMaterial, keepAboveGround } from '../../
 const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+const webgpu = !params.has('webgl')
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  reversedDepthBuffer: webgpu,
+  forceWebGL: !webgpu
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 5000)
+const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
 const start = view(params.get('view') ?? '20')
 camera.position.set(...start.position)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.target.set(...start.target)
 controls.enableDamping = true
-const env = createEnvironment(renderer, scene, camera)
+controls.maxDistance = 350_000
+const env = createEnvironment(renderer, scene, camera, {
+  flatPad: { radius: 460, falloff: 260, elevation: -4 }
+})
 ;(scene.fog as THREE.FogExp2).density = 0.0011 // clear farmland air, so the fields read from 200 m up
 env.setSun(...SUN)
 
