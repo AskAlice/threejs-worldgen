@@ -72,3 +72,11 @@ Files: `scripts/blender/world.py` (entry), `suburbs.py`, `suburban_types.py`, `r
   detail WFC → R3F). Filed 45–47. Committed in 11 semantic commits and pushed branch
   `t3/blender-gradient-descent-building-nodes`. Coordination handed off to a new T3 Code thread on alice-linux.
 
+- 2026-12-06: Coordination moved to a Linux machine (Blender 5.3.0, Node 24). Setup: `npm ci` failed because
+  `package-lock.json` lacked the new `threejs-wave-function-collapse` workspace; `npm install` fixed the lock
+  (committed). CC0 PBR fetch 17/17, TS asset export OK, `world.py --seed 3 --no-rural --check` → `check: ok` (44 s).
+  WFC baseline 16/16 tests, root typecheck clean. Dispatched wave 3 in parallel (Gemini 4 Neon, thought_level high,
+  disjoint files): 45 (`scripts/blender/cfg_*.py`), 46 (`packages/wave-function-collapse/src/volume/**`, tests,
+  `example/wave-function-collapse/**`), 33 (`building_types.py`), 34 (`suburban_types.py`), 35 (`rural_types.py` +
+  `silo`/`trough`/`hay_bale` in `rural.py`). 36 waits on 35. Render review of 31, 32, 37, 38, 40, 41, 42 is still
+  owed by the coordinator; their Mac /tmp renders are not here, so they get re-rendered after this wave lands.
