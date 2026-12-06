@@ -75,7 +75,7 @@ export const DEFAULT_PROPS: PropsOptions = {
   lampIntensity: 6,
   trafficCycle: 24,
   lean: 0.38,
-  cables: { sag: 0.025, iceSag: 0.6, segments: 10, thickness: 0.03, color: '#1c1c1c' },
+  cables: { sag: 0.025, iceSag: 0.6, segments: 16, thickness: 0.03, color: '#1c1c1c' },
   castShadow: true,
   receiveShadow: true
 }
@@ -249,8 +249,8 @@ export class Props {
       this.layoutKey = key
       this.layout()
     }
-    for (const mesh of this.meshes.values()) {
-      mesh.castShadow = o.castShadow
+    for (const [key, mesh] of this.meshes.entries()) {
+      mesh.castShadow = key === 'cables' ? false : o.castShadow
       mesh.receiveShadow = o.receiveShadow
     }
     _c.set(o.cables.color)
@@ -372,7 +372,7 @@ export class Props {
     const mesh = new InstancedMesh(g, this.material(material), count)
     mesh.name = `props/${name}`
     mesh.instanceMatrix.setUsage(DynamicDrawUsage)
-    mesh.castShadow = this.options.castShadow
+    mesh.castShadow = name === 'cables' ? false : this.options.castShadow
     mesh.receiveShadow = this.options.receiveShadow
     this.object.add(mesh)
     return mesh
