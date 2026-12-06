@@ -26,7 +26,7 @@ import {
 // simulated domain. `?check` instead runs a tiny snow scene on the GPU and the CPU reference and compares them.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -40,8 +40,10 @@ async function sandbox(name: SceneName) {
   const { spec, config, surface: surfaceOptions, reset: lay, release: letGo, stats } = snowScene(name, preset)
 
   const scene = new THREE.Scene()
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 6000)
+  camera.position.fromArray(spec.camera)
   renderer.toneMappingExposure = spec.exposure
-  snowStage(renderer, scene, spec)
+  snowStage(renderer, scene, spec, camera)
 
   // The solver: snow only, a terrain collider, hidden particles drawn as a snow surface.
   const mpm = new MPMSolver(renderer, { ...config, height: spec.ground })
@@ -86,8 +88,6 @@ async function sandbox(name: SceneName) {
   const release = () => letGo(mpm, view.releaseFriction)
   reset()
 
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 6000)
-  camera.position.fromArray(spec.camera)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.target.fromArray(spec.target)
   controls.enableDamping = true

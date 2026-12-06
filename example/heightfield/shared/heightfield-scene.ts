@@ -28,11 +28,12 @@ import {
   vec2,
   vec3
 } from 'three/tsl'
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
+import { Sky } from 'threejs-sky'
 import { slopeAt, type HeightFn } from 'threejs-heightfield'
+import { EQUINOX_DATE, equinoxSunLongitude, setSkySunAngles } from '../../shared/shared'
 
 // Shared highland valley scene for the threejs-heightfield sandboxes (heightfield.ts and heightfield-r3f.tsx):
-// ridged-fBm hills + steep cliff crest at x = 30, surrounding horizon terrain skirt, SkyMesh + PMREM IBL + shadows,
+// ridged-fBm hills + steep cliff crest at x = 30, surrounding horizon terrain skirt, threejs-sky + PMREM IBL + shadows,
 // TSL slope-driven triplanar PBR terrain, a weathered stone masonry arch bridge, a stratified rock outcrop,
 // and terrain-projected elevation contours + slope heatmap + surface-aligned ray-hit reticle.
 
@@ -404,10 +405,10 @@ export function createHorizonSkirt(): {
   }
 }
 
-// ---------- SkyMesh, PMREM IBL, Directional Sun Shadows, Aerial Haze ----------
+// ---------- threejs-sky, PMREM IBL, Directional Sun Shadows, Aerial Haze ----------
 
 export interface HeightfieldEnvironment {
-  sky: SkyMesh
+  sky: Sky
   sun: THREE.DirectionalLight
   hemi: THREE.HemisphereLight
   dispose: () => void
@@ -415,48 +416,39 @@ export interface HeightfieldEnvironment {
 
 /**
  * Physical outdoor atmosphere for WebGPURenderer (WebGPU + `?webgl` compatible):
- * `SkyMesh`, PMREM sky-lit environment IBL, directional shadow-casting sun, hemisphere fill, and aerial haze.
+ * `threejs-sky` atmosphere + clouds, PMREM sky-lit environment IBL, directional shadow-casting sun, and aerial haze.
  */
 export function createHeightfieldEnvironment(
   renderer: THREE.WebGPURenderer,
-  scene: THREE.Scene
+  scene: THREE.Scene,
+  camera?: THREE.Camera
 ): HeightfieldEnvironment {
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = 0.54
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
-  const sky = new SkyMesh()
-  sky.scale.setScalar(4500)
-  sky.turbidity.value = 2.2
-  sky.rayleigh.value = 2.6
-  sky.mieCoefficient.value = 0.0035
-  sky.mieDirectionalG.value = 0.85
-  sky.cloudCoverage.value = 0.42
-  sky.cloudDensity.value = 0.55
-  sky.cloudElevation.value = 0.52
+  const sky = new Sky({
+    renderer,
+    scene,
+    camera,
+    clock: { date: EQUINOX_DATE, paused: true },
+    observer: { latitude: 0, longitude: 0 },
+    clouds: { enabled: true, coverage: 0.42 },
+    lighting: {
+      shadows: true,
+      lightDistance: 260,
+      sunIntensity: 3.8,
+      environmentIntensity: 0.36,
+      environmentFacesPerFrame: 6,
+      fogDensity: 0.00085,
+      autoExposure: false
+    }
+  })
+  const sunLon = equinoxSunLongitude(sky)
+  setSkySunAngles(sky, 19, 56, sunLon)
 
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(
-    1,
-    THREE.MathUtils.degToRad(90 - 19),
-    THREE.MathUtils.degToRad(56)
-  )
-  sky.sunPosition.value.copy(sunDir)
-
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const envScene = new THREE.Scene()
-  sky.showSunDisc.value = 0
-  envScene.add(sky)
-  const envTarget = pmrem.fromScene(envScene, 0.02)
-  sky.showSunDisc.value = 1
-
-  scene.add(sky)
-  scene.environment = envTarget.texture
-  scene.environmentIntensity = 0.25
-  scene.fog = new THREE.FogExp2('#9fb8d0', 0.00085)
-
-  const sun = new THREE.DirectionalLight('#ffead0', 3.8)
-  sun.castShadow = true
+  const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
   Object.assign(sun.shadow.camera, {
     left: -135,
@@ -466,29 +458,21 @@ export function createHeightfieldEnvironment(
     near: 10,
     far: 650
   })
+  sun.shadow.camera.updateProjectionMatrix()
   sun.shadow.bias = -0.0005
   sun.shadow.normalBias = 0.06
   sun.shadow.radius = 2.5
-  sun.target.position.set(0, 4, -8)
-  sun.position.copy(sun.target.position).addScaledVector(sunDir, 260)
-
-  const hemi = new THREE.HemisphereLight('#b8d6ff', '#4b4030', 0.42)
-  scene.add(sun, sun.target, hemi)
+  sky.follow(new THREE.Vector3(0, 4, -8))
+  sky.update(0)
 
   return {
     sky,
     sun,
-    hemi,
+    hemi: sky.dayNight.fill,
     dispose() {
-      scene.remove(sky, sun, sun.target, hemi)
-      if (scene.environment === envTarget.texture) scene.environment = null
+      sky.dispose()
+      scene.environment = null
       scene.fog = null
-      envTarget.dispose()
-      pmrem.dispose()
-      sky.geometry.dispose()
-      if (Array.isArray(sky.material)) {
-        for (const m of sky.material) m.dispose()
-      } else sky.material.dispose()
     }
   }
 }

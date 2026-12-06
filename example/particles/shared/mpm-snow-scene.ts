@@ -18,7 +18,8 @@ import {
   vec2,
   vec3
 } from 'three/tsl'
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
+import { Sky } from 'threejs-sky'
+import { EQUINOX_DATE, equinoxSunLongitude, setSkySunAngles } from '../../shared/shared'
 import {
   MPMReference,
   type MPMSnowSurface,
@@ -503,7 +504,12 @@ function createAlpineBedMaterial(textures: AlpineTextures): THREE.MeshStandardNo
  * over the domain, the bed under the simulated snow, the static snow ring round it and the far mountains. Added to
  * `scene`; returns a function that removes it.
  */
-export function snowStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, spec: SceneSpec): () => void {
+export function snowStage(
+  renderer: THREE.WebGPURenderer,
+  scene: THREE.Scene,
+  spec: SceneSpec,
+  camera?: THREE.Camera
+): () => void {
   const { cellSize: DX, resolution: RES, origin } = spec
   const span = [(RES[0] - 1) * DX, (RES[2] - 1) * DX]
   const center = [origin[0] + span[0] / 2, origin[2] + span[1] / 2]
@@ -513,38 +519,37 @@ export function snowStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, sp
     added.push(...objects)
     scene.add(...objects)
   }
-  const sunDir = new THREE.Vector3().setFromSphericalCoords(1, (90 - spec.sun[0]) * DEG, spec.sun[1] * DEG)
-  const sky = new SkyMesh()
-  sky.scale.setScalar(4500)
-  sky.turbidity.value = 2
-  sky.rayleigh.value = 2.4
-  sky.mieCoefficient.value = 0.003
-  sky.mieDirectionalG.value = 0.85
-  sky.cloudCoverage.value = 0.15
-  sky.sunPosition.value.copy(sunDir)
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const envScene = new THREE.Scene()
-  sky.showSunDisc.value = false
-  envScene.add(sky)
-  const envTarget = pmrem.fromScene(envScene as any, 0.02)
-  sky.showSunDisc.value = true
-  scene.environment = envTarget.texture
-  scene.environmentIntensity = 0.38
-  add(sky)
-  scene.fog = new THREE.FogExp2('#c5d3e2', 0.0016)
+  const sky = new Sky({
+    renderer,
+    scene,
+    camera,
+    clock: { date: EQUINOX_DATE, paused: true },
+    observer: { latitude: 0, longitude: 0 },
+    clouds: { enabled: true, coverage: 0.18 },
+    lighting: {
+      shadows: true,
+      lightDistance: 80,
+      sunIntensity: 6.2,
+      environmentIntensity: 0.38,
+      environmentFacesPerFrame: 6,
+      fogDensity: 0.0016,
+      autoExposure: false
+    }
+  })
+  const sunLon = equinoxSunLongitude(sky)
+  setSkySunAngles(sky, spec.sun[0], spec.sun[1], sunLon)
 
-  const sun = new THREE.DirectionalLight('#fff4e6', 7)
-  sun.castShadow = true
+  const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
   const reach = Math.max(span[0], span[1]) / 2 + 2
   Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 200 })
+  sun.shadow.camera.updateProjectionMatrix()
   sun.shadow.bias = -0.0015
   sun.shadow.normalBias = 0.06
   sun.shadow.radius = 3
   const cy = spec.ground(center[0], center[1])
-  sun.target.position.set(center[0], cy, center[1])
-  sun.position.copy(sun.target.position).addScaledVector(sunDir, 80)
-  add(sun, sun.target)
+  sky.follow(new THREE.Vector3(center[0], cy, center[1]))
+  sky.update(0)
 
   // Static snow and ground around and under the simulated patch.
   const textures = getAlpineTextures()
@@ -654,13 +659,9 @@ export function snowStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, sp
   add(nearRing, farRange)
 
   return () => {
+    sky.dispose()
     scene.remove(...added)
     scene.environment = scene.fog = null
-    envTarget.dispose()
-    pmrem.dispose()
-    sun.shadow.map?.dispose()
-    sky.geometry.dispose()
-    sky.material.dispose()
     for (const d of disposables) d.dispose()
   }
 }

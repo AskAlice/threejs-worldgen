@@ -28,7 +28,7 @@ import {
 // scene on the GPU and on the CPU reference and compares them (recorded as packages/particles/test/fixtures/).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -44,7 +44,8 @@ async function sandbox() {
   const view = waterView(params)
 
   const scene = new THREE.Scene()
-  const { sun, skyAvg } = waterStage(renderer, scene)
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.03, 1500)
+  const { sun, skyAvg } = waterStage(renderer, scene, camera)
   // Puddles over the domain, feeding the ground shader through a texture.
   const puddles = new PuddleField(puddleOptions, height)
   const ground = waterGround(puddles, view)
@@ -76,7 +77,6 @@ async function sandbox() {
   const damBreak = () => releaseDam(mpm, view)
   damBreak()
 
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.03, 1500)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true
   const setView = (name: string) => {

@@ -27,7 +27,7 @@ import {
 // system is in the panel (particles.panel.ts lists the few left out, and why), with share-by-URL.
 const hud = document.getElementById('hud')
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping

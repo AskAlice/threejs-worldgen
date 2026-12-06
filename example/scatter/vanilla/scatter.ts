@@ -28,7 +28,7 @@ const params = new URLSearchParams(location.search)
 const lineup = params.has('lineup')
 const hud = document.getElementById('hud')!
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)

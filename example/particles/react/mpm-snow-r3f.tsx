@@ -52,8 +52,11 @@ const reload =
 
 /** The static scenery: sky, environment light, fog, the sun with soft shadows, the bed, the snow ring, the mountains. */
 function Stage() {
-  const { gl, scene } = useThree()
-  useEffect(() => snowStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, spec), [gl, scene])
+  const { gl, scene, camera } = useThree()
+  useEffect(
+    () => snowStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, spec, camera),
+    [gl, scene, camera]
+  )
   return null
 }
 

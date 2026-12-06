@@ -53,6 +53,7 @@ const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown
 const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
+  alpha: false,
   reversedDepthBuffer: planet && hasWebGPU,
   forceWebGL: params.has('webgl') || !hasWebGPU
 })

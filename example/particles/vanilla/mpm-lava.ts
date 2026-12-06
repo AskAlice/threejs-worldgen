@@ -29,7 +29,7 @@ import {
 // URL: `?preset=aa` (default pahoehoe), `?night`, `?check` (GPU vs CPU reference, recorded as a test fixture).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping

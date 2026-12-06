@@ -17,7 +17,7 @@ import {
 import { View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-particles MPM in React Three Fiber: the jelly sandbox of mpm.ts with <MPM> and <FluidSurface>.
-// Drawn by default as a glossy refractive crimson gelatin surface with SkyMesh IBL, PCF shadows, soft contact
+// Drawn by default as a glossy refractive crimson gelatin surface with threejs-sky IBL, PCF shadows, soft contact
 // shadow and procedural PBR terrain (`showParticles` toggles raw lit sphere impostors). Every solver option is a
 // control from the same panel manifest (mpm.panel.ts); the demo folder re-drops the block. `?block=46` drops 97k
 // particles, `?drop=` sets the drop height, `?particles` starts in debug sphere view, `?check` runs GPU vs CPU.
@@ -47,17 +47,17 @@ const c0 = dropAt(start.block, start.dropHeight),
 
 type StageHandle = ReturnType<typeof jellyStage>
 
-/** Physical SkyMesh + clouds, PMREM IBL, fog and shadow-casting sun. */
+/** Physical `threejs-sky` atmosphere + clouds, PMREM IBL, fog and shadow-casting sun. */
 function Stage({ stageRef }: { stageRef: { current: StageHandle | null } }) {
-  const { gl, scene } = useThree()
+  const { gl, scene, camera } = useThree()
   useEffect(() => {
-    const s = jellyStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, domainCenter)
+    const s = jellyStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, domainCenter, camera)
     stageRef.current = s
     return () => {
       stageRef.current = null
       s.remove()
     }
-  }, [gl, scene, stageRef])
+  }, [gl, scene, camera, stageRef])
   return null
 }
 

@@ -35,6 +35,7 @@ const urlView = params.get('view')
 
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
+  alpha: false,
   reversedDepthBuffer: true,
   forceWebGL: params.has('webgl')
 })

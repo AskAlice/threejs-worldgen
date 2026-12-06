@@ -112,12 +112,12 @@ export const DEFAULT_CLOUDS: CloudOptions = {
   seed: 1,
   coverage: 0.35,
   density: 1,
-  featureSize: 18_000,
-  cumulus: { amount: 1, altitude: [1200, 2200], size: [700, 2200] },
-  stratus: { amount: 0.5, altitude: [700, 1500], size: [2500, 5000] },
+  featureSize: 12_000,
+  cumulus: { amount: 1, altitude: [1200, 2400], size: [700, 2200] },
+  stratus: { amount: 0.25, altitude: [950, 1700], size: [2500, 5000] },
   cirrus: { amount: 0.6, altitude: [7000, 10_000], size: [3000, 8000] },
   wind: [6, 1.5],
-  depth: 2800,
+  depth: 2000,
   steps: 32,
   lightSteps: 4,
   color: '#ffffff',
@@ -568,18 +568,18 @@ export function cloudColorNode(
       )
     // Low deck: coverage from the Perlin–Worley field, eroded at edges into cauliflower lobes.
     const lowDeck = (hb: any, n: any, bump: any) => {
-      const cover = smoothstep(u.threshold, u.threshold.add(0.2), n)
-      const erode = hb.pow(1.45).add(bump.sub(0.5).mul(0.24))
+      const cover = smoothstep(u.threshold, u.threshold.add(0.16), n)
+      const erode = hb.pow(1.45).add(bump.sub(0.5).mul(0.34))
       return min(max(cover.sub(erode), 0).mul(3), float(1)).mul(shape(hb))
     }
-    const sampleMacro = (q: any) => texture3D(noiseTex, q.mul(0.24))
-    const sampleDetail = (q: any) => texture3D(noiseTex, q.mul(1.85).add(vec3(0.37, 0.19, 0.61)))
+    const sampleMacro = (q: any) => texture3D(noiseTex, q.mul(0.42))
+    const sampleDetail = (q: any) => texture3D(noiseTex, q.mul(3.1).add(vec3(0.37, 0.19, 0.61)))
     // Cirrus: wind-aligned streaks from the same tileable volume.
     const cirrusField = (pos: any) => {
       const q = u.rotation.mul(vec3(pos)).div(u.cirrusFeature)
       const c = u.cirrusOrientation.x,
         s = u.cirrusOrientation.y
-      const cq = vec3(q.x.mul(c).add(q.z.mul(s)).mul(0.28), q.y.mul(1.6), q.z.mul(c).sub(q.x.mul(s)).mul(2.2))
+      const cq = vec3(q.x.mul(c).add(q.z.mul(s)).mul(0.55), q.y.mul(1.6), q.z.mul(c).sub(q.x.mul(s)).mul(1.35))
         .add(u.offset)
         .add(u.cirrusWind)
         .add(vec3(0.17, 0.43, 0.71))

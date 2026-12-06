@@ -8,6 +8,7 @@ import {
   length,
   max,
   mix,
+  mx_fractal_noise_float,
   mx_noise_float,
   normalView,
   positionWorld,
@@ -53,6 +54,7 @@ const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown
 const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
+  alpha: false,
   forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
@@ -67,10 +69,169 @@ const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 12
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
 
-// A flat, dry stretch of coastal grassland on seed 7.
+// Countryside hills + lush meadow world wrapper over seed 7 (flat pockets at urban junction, gallery, and close rural foreground).
 const world = new World({ seed: 7 })
 const C: [number, number] = [-3000, 2000]
-const H = (x: number, z: number) => world.height(x, z)
+const G: [number, number] = [C[0] - 130, C[1] - 260]
+const inGallery = (x: number, z: number) => x >= G[0] - 6 && x <= G[0] + 110 && z >= G[1] - 6 && z <= G[1] + 106
+const smooth01 = (a: number, b: number, x: number) => {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+const R = 140
+const avenue = { width: 10, sidewalk: 3 },
+  street = { width: 7, sidewalk: 2 }
+const jx = street.width / 2 + street.sidewalk,
+  jz = avenue.width / 2 + avenue.sidewalk
+const smoothCurve = (pts: [number, number][], segs = 4): [number, number][] => {
+  const out: [number, number][] = [pts[0], pts[1]]
+  for (let i = 1; i < pts.length - 1; i++) {
+    const p0 = pts[i - 1],
+      p1 = pts[i],
+      p2 = pts[i + 1],
+      p3 = pts[Math.min(pts.length - 1, i + 2)]
+    for (let s = 1; s <= segs; s++) {
+      const t = s / segs,
+        t2 = t * t,
+        t3 = t2 * t
+      out.push([
+        0.5 *
+          (2 * p1[0] +
+            (-p0[0] + p2[0]) * t +
+            (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
+            (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3),
+        0.5 *
+          (2 * p1[1] +
+            (-p0[1] + p2[1]) * t +
+            (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
+            (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3)
+      ])
+    }
+  }
+  return out
+}
+const westCtrl: [number, number][] = [
+  [C[0] - jx, C[1]],
+  [C[0] - 78, C[1]],
+  [C[0] - 145, C[1] - 12],
+  [C[0] - 235, C[1] - 38],
+  [C[0] - 335, C[1] - 58],
+  [C[0] - 450, C[1] - 52]
+]
+const northCtrl: [number, number][] = [
+  [C[0], C[1] - jz],
+  [C[0], C[1] - 75],
+  [C[0] - 14, C[1] - 150],
+  [C[0] - 46, C[1] - 240],
+  [C[0] - 96, C[1] - 340],
+  [C[0] - 170, C[1] - 450]
+]
+const southCtrl: [number, number][] = [
+  [C[0], C[1] + jz],
+  [C[0], C[1] + 75],
+  [C[0] + 15, C[1] + 150],
+  [C[0] + 48, C[1] + 240],
+  [C[0] + 72, C[1] + 340],
+  [C[0] + 62, C[1] + 450]
+]
+const eastCtrl: [number, number][] = [
+  [C[0] + jx, C[1]],
+  [C[0] + R, C[1]]
+]
+const westPts = smoothCurve(westCtrl, 4)
+const northPts = smoothCurve(northCtrl, 4)
+const southPts = smoothCurve(southCtrl, 4)
+const rural = smoothCurve(
+  [
+    [C[0] + R, C[1]],
+    [C[0] + 230, C[1] + 25],
+    [C[0] + 330, C[1] + 10],
+    [C[0] + 440, C[1] + 60],
+    [C[0] + 560, C[1] + 40],
+    [C[0] + 720, C[1] + 5],
+    [C[0] + 900, C[1] - 60],
+    [C[0] + 1080, C[1] - 120]
+  ],
+  3
+)
+const hillOffset = (x: number, z: number) => {
+  const dCity = smooth01(65, 195, Math.hypot(x - C[0], z - C[1]))
+  const gx = Math.max(0, G[0] - 6 - x, x - (G[0] + 110))
+  const gz = Math.max(0, G[1] - 6 - z, z - (G[1] + 106))
+  const dGal = smooth01(12, 75, Math.hypot(gx, gz))
+  const dRural = smooth01(46, 135, Math.hypot(x - (C[0] + 325), z - (C[1] + 15)))
+  const dFar = smooth01(180, 900, Math.hypot(x - (C[0] + 100), z - (C[1] + 80)))
+  const n1 = Math.sin(x * 0.0055 + 0.4) * Math.cos(z * 0.0048 - 0.6) * 0.5 + 0.5
+  const n2 = Math.sin(x * 0.013 - z * 0.011 + 1.1) * 0.5 + 0.5
+  const mid = (3.5 + n1 * 9.5 + n2 * 4.5) * dCity * dGal * dRural
+  const ridge =
+    (12 + (Math.sin(x * 0.0021 + 0.3) * Math.cos(z * 0.0019 + 0.8) * 0.5 + 0.5) * 26 + n1 * 10) * dFar * dGal * dCity
+  return mid + ridge
+}
+const rawH = (x: number, z: number) => world.height(x, z) + hillOffset(x, z)
+let juncGround = -Infinity
+for (let ix = -2; ix <= 2; ix++) {
+  for (let iz = -2; iz <= 2; iz++) {
+    juncGround = Math.max(juncGround, rawH(C[0] + (ix / 2) * (jx + 1), C[1] + (iz / 2) * (jz + 1)))
+  }
+}
+const urbanH = (x: number, z: number) => {
+  const r = rawH(x, z)
+  const ex = Math.max(0, Math.abs(x - C[0]) - (jx + 1))
+  const ez = Math.max(0, Math.abs(z - C[1]) - (jz + 1))
+  const t = smooth01(0, 8, Math.hypot(ex, ez))
+  return Math.max(r, juncGround * (1 - t) + r * t)
+}
+const urbanSegs: { ax: number; az: number; dx: number; dz: number; invL2: number; hw: number }[] = []
+for (const [pts, hw] of [
+  [
+    [
+      [C[0] - jx, C[1]],
+      [C[0] + R, C[1]]
+    ],
+    jz
+  ],
+  [westPts, jz],
+  [northPts, jx],
+  [southPts, jx]
+] as [[number, number][], number][]) {
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, az] = pts[i - 1],
+      dx = pts[i][0] - ax,
+      dz = pts[i][1] - az
+    urbanSegs.push({ ax, az, dx, dz, invL2: 1 / (dx * dx + dz * dz || 1), hw })
+  }
+}
+const urbanSidewalkDist = (x: number, z: number) => {
+  let d = Math.max(Math.abs(x - C[0]) - jx, Math.abs(z - C[1]) - jz)
+  if (Math.abs(x - C[0]) < 480 && Math.abs(z - C[1]) < 480) {
+    for (const s of urbanSegs) {
+      const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (z - s.az) * s.dz) * s.invL2))
+      const ds = Math.hypot(s.ax + s.dx * t - x, s.az + s.dz * t - z) - s.hw
+      if (ds < d) d = ds
+    }
+  }
+  return d
+}
+const lawnBerm = (x: number, z: number) => {
+  if (Math.abs(x - C[0]) > 490 || Math.abs(z - C[1]) > 490) return 0
+  const d = urbanSidewalkDist(x, z)
+  if (d <= -0.35 || d >= 9.0) return 0
+  return 0.16 * smooth01(-0.35, 0.12, d) * (1 - smooth01(2.2, 9.0, d))
+}
+const H = (x: number, z: number) => urbanH(x, z) + lawnBerm(x, z)
+const hillyFrame = Object.create(world.frame) as typeof world.frame
+hillyFrame.height = H
+hillyFrame.sample = (x, z, out) => {
+  const s = world.frame.sample(x, z, out)
+  s.elevation = H(x, z)
+  return s
+}
+
+// Position camera on the initial street view before Sky/Grass/Scatter build initial LODs/tiles.
+camera.position.set(C[0] + 18, H(C[0], C[1]) + 9.5, C[1] + 22)
+controls.target.set(C[0] + 2, H(C[0], C[1]) + 2.2, C[1] - 2)
+controls.update()
 
 const sky = await Sky.create({
   renderer,
@@ -79,12 +240,19 @@ const sky = await Sky.create({
   world,
   clock: { date: '2026-07-20T15:30:00Z', paused: true },
   observer: { latitude: 44, longitude: 0 },
-  clouds: { enabled: true, coverage: 0.35 },
+  clouds: {
+    enabled: true,
+    coverage: 0.32,
+    featureSize: 9500,
+    stratus: { amount: 0.15, altitude: [1100, 1800] },
+    depth: 1600
+  },
   lighting: {
     shadows: true,
     lightDistance: 220,
     environmentIntensity: 0.4,
-    fogDensity: 0.00065,
+    environmentFacesPerFrame: 6,
+    fogDensity: 0.00045,
     autoExposure: false
   }
 })
@@ -92,32 +260,52 @@ Object.assign(sky.sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -9
 sky.sun.shadow.camera.updateProjectionMatrix()
 sky.follow(controls.target)
 
-// Terrain and water around everything: biome vertex colours + procedural soil/grass/pebble micro-texture & bump,
+// Terrain and water around everything: rolling meadow greens + soil/pebble micro-texture & bump,
 // weathered in sync with props and roads via threejs-weathering.
-const ground = worldGround(world, [C[0] + 100, C[1] + 80], 3600, 256)
-const terrainStates = createMaterialStateUniforms()
-const terrainMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.94 })
-const wp = positionWorld
-const pPatch = mx_noise_float(wp.mul(0.08))
-const pMid = mx_noise_float(wp.mul(0.55))
-const pSoil = mx_noise_float(wp.mul(3.6))
-const pPebble = mx_noise_float(wp.mul(16.0))
-const pxFoot = max(length(fwidth(wp)), 1e-5)
-const nearFade = smoothstep(200, 25, distance(wp, cameraPosition))
-const microFade = smoothstep(0.16, 0.02, pxFoot)
-const pebbleMask = smoothstep(0.32, 0.65, pPebble).mul(microFade)
-const soilTint = mix(
-  vec3(0.84, 0.88, 0.8),
-  vec3(1.14, 1.08, 0.96),
-  pPatch.mul(0.35).add(pMid.mul(0.3)).add(0.5).clamp(0, 1)
+const ground = worldGround(
+  {
+    sample: (x, z, out) => {
+      const s = world.sample(x, z, out)
+      s.elevation = H(x, z)
+      return s
+    },
+    ground: (s, sl, w, rgb) => world.ground(s, sl, w, rgb)
+  },
+  [C[0] + 100, C[1] + 80],
+  3600,
+  320
 )
-terrainMat.colorNode = soilTint
-  .mul(float(1).add(pSoil.mul(0.14).mul(nearFade)))
-  .mul(mix(float(1), vec3(0.85, 0.83, 0.8), pebbleMask.mul(0.45)))
-terrainMat.roughnessNode = clamp(float(0.95).sub(pSoil.mul(0.05)).sub(pebbleMask.mul(0.08)), 0.72, 1)
+const terrainStates = createMaterialStateUniforms()
+const terrainMat = new THREE.MeshStandardNodeMaterial({ vertexColors: false, roughness: 0.94 })
+const wp = positionWorld
+const pMacro = mx_fractal_noise_float(wp.mul(0.016), 4, 2.1, 0.52)
+const pPatch = mx_fractal_noise_float(wp.mul(0.095), 4, 2.0, 0.52)
+const pMid = mx_fractal_noise_float(wp.mul(0.55), 3, 2.1, 0.52)
+const pSoil = mx_noise_float(wp.mul(3.4))
+const pPebble = mx_noise_float(wp.mul(14.0))
+const pxFoot = max(length(fwidth(wp)), 1e-5)
+const midFade = smoothstep(950, 50, distance(wp, cameraPosition))
+const nearFade = smoothstep(280, 22, distance(wp, cameraPosition))
+const microFade = smoothstep(0.18, 0.02, pxFoot)
+const pebbleMask = smoothstep(0.35, 0.68, pPebble).mul(microFade)
+const meadowDeep = mix(
+  vec3(0.044, 0.082, 0.018),
+  vec3(0.095, 0.16, 0.036),
+  smoothstep(-0.4, 0.5, pMacro.mul(0.65).add(pPatch.mul(0.35)))
+)
+const meadowSun = mix(
+  meadowDeep,
+  vec3(0.13, 0.2, 0.048),
+  smoothstep(-0.2, 0.55, pPatch.mul(0.55).add(pMid.mul(0.45))).mul(0.6)
+)
+const loamCol = mix(meadowSun, vec3(0.145, 0.125, 0.062), smoothstep(0.45, 0.88, pMid).mul(0.18))
+terrainMat.colorNode = loamCol
+  .mul(float(1).add(pPatch.mul(0.08)).add(pMid.mul(0.16).mul(midFade)).add(pSoil.mul(0.16).mul(nearFade)))
+  .mul(mix(float(1), vec3(0.84, 0.82, 0.78), pebbleMask.mul(0.35)))
+terrainMat.roughnessNode = clamp(float(0.95).sub(pSoil.mul(0.05)).sub(pebbleMask.mul(0.07)), 0.74, 1)
 terrainMat.normalNode = bump(
   normalView,
-  pMid.mul(0.024).add(pSoil.mul(0.014).mul(nearFade)).add(pPebble.mul(0.0045).mul(microFade))
+  pMid.mul(0.035).mul(midFade).add(pSoil.mul(0.016).mul(nearFade)).add(pPebble.mul(0.005).mul(microFade))
 )
 applyMaterialStatesTo(terrainMat, terrainStates, { streaks: false, puddles: true })
 const terrain = new THREE.Mesh(ground.terrain, terrainMat)
@@ -136,7 +324,6 @@ scene.add(terrain, water)
 
 // 1. Gallery: every kind (rows) × variants × three seeds (columns), north of the town.
 const gallery: PropPlacement[] = []
-const G: [number, number] = [C[0] - 130, C[1] - 260]
 PROP_KIND_IDS.forEach((kind, row) => {
   if (kind === 'pylon' || kind === 'power-pole') return
   const step = kind === 'bus-stop' ? 6 : kind === 'fence' ? 3.5 : 3
@@ -161,41 +348,29 @@ for (let k = 0; k < 2; k++) {
   gallery.push({ kind: 'pylon', seed: k, x, y: H(x, z), z, yaw: 0, line: 902 })
 }
 
-// 2. A town junction: primary avenue (x) × minor street (z), plus a gravel road leaving east.
-const R = 140
-const avenue = { width: 10, sidewalk: 3 },
-  street = { width: 7, sidewalk: 2 }
-const rural: [number, number][] = [
-  [C[0] + R, C[1]],
-  [C[0] + 230, C[1] + 25],
-  [C[0] + 330, C[1] + 10],
-  [C[0] + 440, C[1] + 60],
-  [C[0] + 560, C[1] + 40]
-]
-const net: RoadNetworkLike = {
-  nodes: [
-    { x: C[0], z: C[1] },
-    { x: C[0] - R, z: C[1] },
-    { x: C[0] + R, z: C[1] },
-    { x: C[0], z: C[1] - R },
-    { x: C[0], z: C[1] + R },
-    ...rural.slice(1).map(([x, z]) => ({ x, z }))
-  ],
-  edges: [
-    { a: 0, b: 1, type: 'primary', ...avenue, surface: 'asphalt' },
-    { a: 0, b: 2, type: 'primary', ...avenue, surface: 'asphalt' },
-    { a: 0, b: 3, type: 'minor', ...street, surface: 'asphalt' },
-    { a: 0, b: 4, type: 'minor', ...street, surface: 'asphalt' },
-    ...rural.slice(1).map((_, i) => ({
-      a: i === 0 ? 2 : 4 + i,
-      b: 5 + i,
-      type: 'minor' as const,
-      width: 5,
-      sidewalk: 0,
-      surface: 'gravel'
-    }))
-  ]
+// 2. A town junction: primary avenue (x) × minor street (z), curving out into the countryside hills + gravel road leaving east.
+const nodes: { x: number; y?: number; z: number }[] = [{ x: C[0], y: urbanH(C[0], C[1]) + 0.06, z: C[1] }]
+const edges: RoadNetworkLike['edges'][number][] = []
+const addChain = (
+  pts: [number, number][],
+  startIdx: number,
+  edgeSpec: Omit<RoadNetworkLike['edges'][number], 'a' | 'b'>
+) => {
+  let prev = startIdx
+  for (let i = 1; i < pts.length; i++) {
+    const idx = nodes.length
+    nodes.push({ x: pts[i][0], z: pts[i][1] })
+    edges.push({ a: prev, b: idx, ...edgeSpec })
+    prev = idx
+  }
+  return prev
 }
+addChain(westPts, 0, { type: 'primary', ...avenue, surface: 'asphalt' })
+const eastNode = addChain(eastCtrl, 0, { type: 'primary', ...avenue, surface: 'asphalt' })
+addChain(northPts, 0, { type: 'minor', ...street, surface: 'asphalt' })
+addChain(southPts, 0, { type: 'minor', ...street, surface: 'asphalt' })
+addChain(rural, eastNode, { type: 'minor', width: 5, sidewalk: 0, surface: 'gravel' })
+const net: RoadNetworkLike = { nodes, edges }
 // Mailboxes go to lot frontages along the gravel road.
 const lots = [
   [200, 30],
@@ -215,7 +390,8 @@ const pylons = planPowerLine(
     [C[0] + 550, C[1] + 420]
   ],
   world,
-  { seed: 3, spacing: 260 }
+  { seed: 3, spacing: 260 },
+  hillyFrame
 )
 
 const spec = panels['threejs-props']
@@ -229,31 +405,17 @@ const ruralWell: PropPlacement = {
   z: C[1] + 22.5,
   yaw: 0.45
 }
-const placementsFor = () => [...gallery, ruralWell, ...decorateRoads(net, world, decorate, { lots }), ...pylons]
+const placementsFor = () => [
+  ...gallery,
+  ruralWell,
+  ...decorateRoads(net, world, decorate, { lots, frame: hillyFrame }),
+  ...pylons
+]
 
 const props = await Props.create({ scene, placements: placementsFor() })
 
-// Road ribbons: the junction square (no road paint), the four arms with sidewalks & crosswalks,
-// the gravel road, and the dirt lane joined via a flared bell-mouth T-junction apron.
-const jx = street.width / 2 + street.sidewalk,
-  jz = avenue.width / 2 + avenue.sidewalk
-const smooth01 = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
-  return t * t * (3 - 2 * t)
-}
-// Shared level pad under the 4-way junction blended smoothly back into terrain so arms never separate at the square edge.
-let juncGround = -Infinity
-for (let ix = -2; ix <= 2; ix++) {
-  for (let iz = -2; iz <= 2; iz++) {
-    juncGround = Math.max(juncGround, H(C[0] + (ix / 2) * (jx + 1), C[1] + (iz / 2) * (jz + 1)))
-  }
-}
-const urbanH = (x: number, z: number) => {
-  const ex = Math.max(0, Math.abs(x - C[0]) - (jx + 1))
-  const ez = Math.max(0, Math.abs(z - C[1]) - (jz + 1))
-  const t = smooth01(0, 7, Math.hypot(ex, ez))
-  return Math.max(H(x, z), juncGround * (1 - t) + H(x, z) * t)
-}
+// Road ribbons: the junction square, all 4 continuous filleted corner sidewalk pads,
+// the curving urban arms with sidewalks & crosswalks, the gravel road, and the dirt lane.
 const dirtP0: [number, number] = [C[0] + 330, C[1] + 10]
 const dirtP1: [number, number] = [C[0] + 345, C[1] - 60]
 const dirtLen01 = Math.hypot(dirtP1[0] - dirtP0[0], dirtP1[1] - dirtP0[1])
@@ -263,6 +425,17 @@ const dirtLx = -dirtUz,
   dirtLz = dirtUx
 const dirtApronEnd = 7.5
 const dirtStart: [number, number] = [dirtP0[0] + dirtUx * dirtApronEnd, dirtP0[1] + dirtUz * dirtApronEnd]
+const dirtPts = smoothCurve(
+  [
+    dirtStart,
+    dirtP1,
+    [C[0] + 330, C[1] - 160],
+    [C[0] + 310, C[1] - 260],
+    [C[0] + 275, C[1] - 375],
+    [C[0] + 245, C[1] - 490]
+  ],
+  3
+)
 const roads = [
   new RoadPath({
     scene,
@@ -280,46 +453,36 @@ const roads = [
   new RoadPath({
     scene,
     height: urbanH,
-    points: [
-      [C[0] - jx, C[1]],
-      [C[0] - R, C[1]]
-    ],
+    points: westPts,
     ...avenue,
     surface: { lanes: 2, centreLine: 'double', crosswalk: true, stopBar: true }
   }),
   new RoadPath({
     scene,
     height: urbanH,
-    points: [
-      [C[0] + jx, C[1]],
-      [C[0] + R, C[1]]
-    ],
+    points: eastCtrl,
     ...avenue,
     surface: { lanes: 2, centreLine: 'double', crosswalk: true, stopBar: true }
   }),
   new RoadPath({
     scene,
     height: urbanH,
-    points: [
-      [C[0], C[1] - jz],
-      [C[0], C[1] - R]
-    ],
+    points: northPts,
     ...street,
     surface: { centreLine: 'dashed', crosswalk: true, stopBar: true }
   }),
   new RoadPath({
     scene,
     height: urbanH,
-    points: [
-      [C[0], C[1] + jz],
-      [C[0], C[1] + R]
-    ],
+    points: southPts,
     ...street,
     surface: { centreLine: 'dashed', wear: 0.8, cracks: 0.7, crosswalk: true, stopBar: true }
   }),
   new RoadPath({
     scene,
     height: H,
+    offset: 0.09,
+    verge: 1.5,
     points: rural,
     width: 5,
     surface: { surface: 'gravel', centreLine: 'none', edgeLines: false }
@@ -327,7 +490,9 @@ const roads = [
   new RoadPath({
     scene,
     height: H,
-    points: [dirtStart, dirtP1, [C[0] + 330, C[1] - 160]],
+    offset: 0.09,
+    verge: 1.4,
+    points: dirtPts,
     width: 3.2,
     surface: { surface: 'dirt', width: 3.2, centreLine: 'none', edgeLines: false }
   })
@@ -335,13 +500,109 @@ const roads = [
 const asphalt = roads[1].surface,
   dirt = roads[6].surface
 
+// Continuous filleted corner sidewalk pads + curb faces filling all 4 intersection quadrants cleanly.
+{
+  const ix = street.width / 2,
+    ox = jx,
+    iz = avenue.width / 2,
+    oz = jz,
+    rc = 1.2
+  const yTop = juncGround + 0.21,
+    yBot = juncGround + 0.055
+  const pos: number[] = [],
+    uvs: number[] = [],
+    parts: number[] = [],
+    idx: number[] = []
+  const pushV = (x: number, y: number, z: number, u: number, v: number, part: number) => {
+    const k = pos.length / 3
+    pos.push(x, y, z)
+    uvs.push(u, v)
+    parts.push(part)
+    return k
+  }
+  const pushTriUp = (a: number, b: number, c: number) => {
+    const ux = pos[b * 3] - pos[a * 3],
+      uz = pos[b * 3 + 2] - pos[a * 3 + 2]
+    const vx = pos[c * 3] - pos[a * 3],
+      vz = pos[c * 3 + 2] - pos[a * 3 + 2]
+    if (uz * vx - ux * vz >= 0) idx.push(a, b, c)
+    else idx.push(a, c, b)
+  }
+  const pushQuadFace = (a: number, b: number, c: number, d: number, nx: number, nz: number) => {
+    const e1x = pos[b * 3] - pos[a * 3],
+      e1y = pos[b * 3 + 1] - pos[a * 3 + 1],
+      e1z = pos[b * 3 + 2] - pos[a * 3 + 2]
+    const e2x = pos[c * 3] - pos[a * 3],
+      e2y = pos[c * 3 + 1] - pos[a * 3 + 1],
+      e2z = pos[c * 3 + 2] - pos[a * 3 + 2]
+    const tx = e1y * e2z - e1z * e2y,
+      tz = e1x * e2y - e1y * e2x
+    if (tx * nx + tz * nz >= 0) idx.push(a, b, c, a, c, d)
+    else idx.push(a, c, b, a, d, c)
+  }
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const curve: [number, number][] = [
+        [sx * ox, sz * iz],
+        [sx * (ix + rc), sz * iz]
+      ]
+      for (let stepIdx = 1; stepIdx <= 8; stepIdx++) {
+        const th = (stepIdx / 8) * (Math.PI / 2)
+        curve.push([sx * (ix + rc * (1 - Math.sin(th))), sz * (iz + rc * (1 - Math.cos(th)))])
+      }
+      curve.push([sx * ix, sz * oz])
+      const oIdx = pushV(C[0] + sx * ox, yTop, C[1] + sz * oz, sx * ox, sz * oz, ROAD_PART.sidewalk)
+      const topIds = curve.map(([dx, dz]) => pushV(C[0] + dx, yTop, C[1] + dz, dx, dz, ROAD_PART.sidewalk))
+      for (let k = 0; k < topIds.length - 1; k++) pushTriUp(oIdx, topIds[k], topIds[k + 1])
+      let sAcc = 0
+      for (let k = 0; k < curve.length - 1; k++) {
+        const [ax, az] = curve[k],
+          [bx, bz] = curve[k + 1]
+        const segLen = Math.hypot(bx - ax, bz - az) || 1
+        const c0t = pushV(C[0] + ax, yTop, C[1] + az, 0.15, sAcc, ROAD_PART.curb)
+        const c0b = pushV(C[0] + ax, yBot, C[1] + az, 0, sAcc, ROAD_PART.curb)
+        const c1b = pushV(C[0] + bx, yBot, C[1] + bz, 0, sAcc + segLen, ROAD_PART.curb)
+        const c1t = pushV(C[0] + bx, yTop, C[1] + bz, 0.15, sAcc + segLen, ROAD_PART.curb)
+        pushQuadFace(c0t, c0b, c1b, c1t, -sx, -sz)
+        sAcc += segLen
+      }
+      const yOuterBot = juncGround - 0.1
+      const outerEdges: [[number, number], [number, number], number, number][] = [
+        [[sx * ox, sz * iz], [sx * ox, sz * oz], sx, 0],
+        [[sx * ox, sz * oz], [sx * ix, sz * oz], 0, sz]
+      ]
+      for (const [[ax, az], [bx, bz], nx, nz] of outerEdges) {
+        const len = Math.hypot(bx - ax, bz - az) || 1
+        const c0t = pushV(C[0] + ax, yTop, C[1] + az, 0.15, 0, ROAD_PART.curb)
+        const c0b = pushV(C[0] + ax, yOuterBot, C[1] + az, 0, 0, ROAD_PART.curb)
+        const c1b = pushV(C[0] + bx, yOuterBot, C[1] + bz, 0, len, ROAD_PART.curb)
+        const c1t = pushV(C[0] + bx, yTop, C[1] + bz, 0.15, len, ROAD_PART.curb)
+        pushQuadFace(c0t, c0b, c1b, c1t, nx, nz)
+      }
+    }
+  }
+  const cPos = new Float32Array(pos),
+    cIdx = new Uint32Array(idx)
+  const cornerGeo = new THREE.BufferGeometry()
+  cornerGeo.setIndex(new THREE.BufferAttribute(cIdx, 1))
+  cornerGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3))
+  cornerGeo.setAttribute('normal', new THREE.BufferAttribute(computeNormals(cPos, cIdx), 3))
+  cornerGeo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2))
+  cornerGeo.setAttribute('roadPart', new THREE.BufferAttribute(new Float32Array(parts), 1))
+  cornerGeo.computeBoundingSphere()
+  const corners = new THREE.Mesh(cornerGeo, asphalt.material)
+  corners.name = 'JunctionCornerSidewalks'
+  corners.receiveShadow = true
+  scene.add(corners)
+}
+
 // Flared bell-mouth apron joining the dirt lane smoothly into the gravel road shoulder without Z-fighting.
 {
   const gPos = roads[5].object.geometry.attributes.position
   const gPart = roads[5].object.geometry.attributes.roadPart
   const gUv = roads[5].object.geometry.attributes.uv
   const nearestGravel = (qx: number, qz: number) => {
-    let bestY = H(qx, qz) + 0.06,
+    let bestY = H(qx, qz) + 0.09,
       bestD = Infinity
     for (let i = 0; i < gPos.count; i++) {
       if (gPart.getX(i) !== 0 || Math.abs(gUv.getX(i)) > 2.51) continue
@@ -376,7 +637,7 @@ const asphalt = roads[1].surface,
       yCnt++
     }
   }
-  const yDirtStart = yCnt ? ySum / yCnt : H(dirtStart[0], dirtStart[1]) + 0.06
+  const yDirtStart = yCnt ? ySum / yCnt : H(dirtStart[0], dirtStart[1]) + 0.09
   const stations = 14,
     d0 = 1.4,
     vergeW = 1.1
@@ -399,7 +660,7 @@ const asphalt = roads[1].surface,
       const u = (s - 2.6) / (dirtApronEnd - 2.6)
       const sm = u * u * (3 - 2 * u)
       y = yG + 0.003 + (yDirtStart - (yG + 0.003)) * sm
-      if (k < stations) y = Math.max(y, H(cx, cz) + 0.04)
+      if (k < stations) y = Math.max(y, H(cx, cz) + 0.07)
     }
     if (k === stations) y = yDirtStart
     rows.push({ x: cx, z: cz, y, hw, s })
@@ -444,14 +705,14 @@ const asphalt = roads[1].surface,
       rz = r.z + dirtLz * (r.hw + vergeW)
     return [
       [r.hw, apronYAt(r, r.hw), 0],
-      [r.hw + vergeW, H(rx, rz) - 0.15, 0]
+      [r.hw + vergeW, H(rx, rz) - 0.24, 0]
     ]
   })
   addStrip((r) => {
     const lx = r.x - dirtLx * (r.hw + vergeW),
       lz = r.z - dirtLz * (r.hw + vergeW)
     return [
-      [-(r.hw + vergeW), H(lx, lz) - 0.15, 0],
+      [-(r.hw + vergeW), H(lx, lz) - 0.24, 0],
       [-r.hw, apronYAt(r, -r.hw), 0]
     ]
   })
@@ -470,33 +731,58 @@ const asphalt = roads[1].surface,
   scene.add(apron)
 }
 
-// Road clearance helper used by grass and roadside tree scattering.
-const roadSegments: { ax: number; az: number; bx: number; bz: number; hw: number; urban: boolean }[] = [
-  { ax: C[0] - R, az: C[1], bx: C[0] + R, bz: C[1], hw: jz + 0.4, urban: true },
-  { ax: C[0], az: C[1] - R, bx: C[0], bz: C[1] + R, hw: jx + 0.4, urban: true },
-  ...rural.slice(1).map((b, i) => ({
-    ax: rural[i][0],
-    az: rural[i][1],
-    bx: b[0],
-    bz: b[1],
-    hw: 3.3,
-    urban: false
-  })),
-  { ax: dirtP0[0], az: dirtP0[1], bx: dirtP1[0], bz: dirtP1[1], hw: 2.5, urban: false },
-  { ax: dirtP1[0], az: dirtP1[1], bx: C[0] + 330, bz: C[1] - 160, hw: 2.5, urban: false }
+// Road clearance helper (with branch bounding boxes) used by grass, roadside trees, and roadbed terrain seating.
+type RoadSeg = { ax: number; az: number; dx: number; dz: number; invL2: number; hw: number; urban: boolean }
+type RoadBranch = { minX: number; maxX: number; minZ: number; maxZ: number; segs: RoadSeg[] }
+const makeBranch = (pts: [number, number][], hw: number, urban: boolean): RoadBranch => {
+  const segs: RoadSeg[] = []
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity
+  for (let i = 0; i < pts.length; i++) {
+    const [x, z] = pts[i]
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
+    if (i > 0) {
+      const [ax, az] = pts[i - 1]
+      const dx = x - ax,
+        dz = z - az
+      segs.push({ ax, az, dx, dz, invL2: 1 / (dx * dx + dz * dz || 1), hw, urban })
+    }
+  }
+  const pad = hw + 32
+  return { minX: minX - pad, maxX: maxX + pad, minZ: minZ - pad, maxZ: maxZ + pad, segs }
+}
+const roadBranches: RoadBranch[] = [
+  makeBranch(
+    [
+      [C[0] - jx, C[1]],
+      [C[0] + R, C[1]]
+    ],
+    jz + 0.4,
+    true
+  ),
+  makeBranch(westPts, jz + 0.4, true),
+  makeBranch(northPts, jx + 0.4, true),
+  makeBranch(southPts, jx + 0.4, true),
+  makeBranch(rural, 3.3, false),
+  makeBranch([dirtP0, ...dirtPts], 2.5, false)
 ]
 const roadClearance = (x: number, z: number) => {
   let minD = Infinity
   let isUrban = false
-  for (const s of roadSegments) {
-    const dx = s.bx - s.ax,
-      dz = s.bz - s.az
-    const l2 = dx * dx + dz * dz || 1
-    const t = Math.max(0, Math.min(1, ((x - s.ax) * dx + (z - s.az) * dz) / l2))
-    const d = Math.hypot(s.ax + dx * t - x, s.az + dz * t - z) - s.hw
-    if (d < minD) {
-      minD = d
-      isUrban = s.urban
+  for (const br of roadBranches) {
+    if (x < br.minX || x > br.maxX || z < br.minZ || z > br.maxZ) continue
+    for (const s of br.segs) {
+      const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (z - s.az) * s.dz) * s.invL2))
+      const d = Math.hypot(s.ax + s.dx * t - x, s.az + s.dz * t - z) - s.hw
+      if (d < minD) {
+        minD = d
+        isUrban = s.urban
+      }
     }
   }
   const dApron = Math.hypot(x - dirtP0[0], z - dirtP0[1]) - 5.2
@@ -506,11 +792,26 @@ const roadClearance = (x: number, z: number) => {
   }
   return { distFromEdge: minD, isUrban }
 }
-const inGallery = (x: number, z: number) => x >= G[0] - 6 && x <= G[0] + 110 && z >= G[1] - 6 && z <= G[1] + 106
+
+// Subtly seat terrain triangles under road beds (only inside urban carriageways, leaving sidewalk lawns flush).
+{
+  const gPosAttr = ground.terrain.attributes.position as THREE.BufferAttribute
+  for (let i = 0; i < gPosAttr.count; i++) {
+    const vx = gPosAttr.getX(i),
+      vz = gPosAttr.getZ(i)
+    const { distFromEdge, isUrban } = roadClearance(vx, vz)
+    const drop = isUrban
+      ? 0.12 * (1 - smooth01(-3.4, -2.0, distFromEdge))
+      : 0.26 * (1 - smooth01(0.0, 8.0, distFromEdge))
+    if (drop > 0.001) gPosAttr.setY(i, gPosAttr.getY(i) - drop)
+  }
+  gPosAttr.needsUpdate = true
+  ground.terrain.computeVertexNormals()
+}
 
 // Roadside verge & meadow grass (GrassMap excludes carriageways, sidewalks, and water).
 const mapCenter: [number, number] = [C[0] + 30, C[1] + 60]
-const mapSize = 1100
+const mapSize = 1400
 const grassMap = new GrassMap({ center: mapCenter, size: mapSize, resolution: 1024, coverage: 0, height: 1 })
 {
   const gridN = 128
@@ -541,18 +842,25 @@ const grassMap = new GrassMap({ center: mapCenter, size: mapSize, resolution: 10
       const { distFromEdge, isUrban } = roadClearance(x, z)
       let cov = 0
       let h = 1.0
-      if (distFromEdge >= 0.25) {
-        const patch = 0.5 + 0.3 * Math.sin(x * 0.047 + z * 0.031) * Math.cos(x * 0.023 - z * 0.041)
+      const minClear = isUrban ? -0.35 : 0.25
+      if (distFromEdge >= minClear) {
+        const patch = 0.5 + 0.35 * Math.sin(x * 0.047 + z * 0.031) * Math.cos(x * 0.023 - z * 0.041)
         if (distFromEdge < 6.5) {
-          const verge = Math.min(1, (distFromEdge - 0.25) / 1.2)
-          cov = verge * (isUrban ? 0.8 : 0.95) * (0.75 + 0.25 * patch)
-          h = isUrban ? 0.72 : 1.1
+          const verge = Math.min(1, (distFromEdge - minClear) / 0.9)
+          cov = verge * (isUrban ? 0.96 : 0.98) * (0.86 + 0.14 * patch)
+          h = isUrban ? 0.8 : 1.1
         } else if (inGallery(x, z)) {
-          cov = 0.42
-          h = 0.42
+          cov = 0.96
+          h = 0.72
         } else {
-          cov = 0.4 + 0.45 * patch
-          h = 0.75 + 0.35 * patch
+          cov = 0.9 + 0.1 * patch
+          h = 0.95 + 0.28 * patch
+        }
+        const dWell = Math.hypot(x - ruralWell.x, z - ruralWell.z)
+        if (dWell < 2.2) {
+          const wt = Math.max(0, (dWell - 1.0) / 1.2)
+          cov = cov * (0.1 + 0.9 * wt)
+          h = Math.min(h, 0.18 + h * wt)
         }
       }
       grassMap.data[k] = Math.round(Math.max(0, Math.min(1, cov)) * 255)
@@ -570,18 +878,21 @@ const grass = await Grass.create({
   renderer,
   terrain: H,
   grassMap,
-  maxDistance: 95,
+  maxDistance: 155,
   lods: [
-    { distance: 8, density: 0.9, segments: 4 },
-    { distance: 24, density: 0.25, segments: 3 },
-    { distance: 55, density: 0.06, segments: 2 },
-    { distance: 95, density: 0.02, segments: 1 }
+    { distance: 12, density: 1.0, segments: 3 },
+    { distance: 28, density: 0.38, segments: 2 },
+    { distance: 65, density: 0.09, segments: 1 },
+    { distance: 155, density: 0.02, segments: 1 }
   ],
-  preset: 'tallFescue',
-  baseColor: '#2c3d16',
-  tipColor: '#7e993f',
-  bladeHeight: 0.38,
-  patchiness: 0.2,
+  preset: 'kentuckyBluegrass',
+  density: 120,
+  clumping: 0.12,
+  bladeWidth: 0.056,
+  baseColor: '#2a4514',
+  tipColor: '#82ae3b',
+  bladeHeight: 0.48,
+  patchiness: 0.15,
   castShadow: false,
   receiveShadow: true,
   sun: sky.sun
@@ -780,6 +1091,7 @@ const applyWeather = () => {
   for (const r of roads) r.surface.set({ states })
   setMaterialStateUniforms(terrainStates, states)
   const n = weather.night
+  sky.set({ lighting: { environmentIntensity: 0.06 + 0.34 * (1 - n) } })
   sky.setTimeOfDay(n <= 0 ? 15.5 : 18.6 + n * 2.8)
   sky.update(0)
   setTreeEnvironment({ sun: sky.sun, ...states })
@@ -901,6 +1213,8 @@ const go = (name: string) => {
   controls.target.set(t[0], t[1], t[2])
   controls.update()
   sky.update(0)
+  grass.update(Infinity)
+  scatter.update(Infinity)
   setTreeEnvironment({ sun: sky.sun })
   updateLightPools(true)
 }
@@ -923,7 +1237,6 @@ renderer.setAnimationLoop(() => {
   controls.update()
   sky.update()
   setTreeEnvironment({ sun: sky.sun })
-  scatter.update()
   updateLightPools()
   renderer.render(scene, camera)
   frames++

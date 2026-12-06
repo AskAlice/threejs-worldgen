@@ -38,6 +38,7 @@ const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.reques
 
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
+  alpha: false,
   forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
@@ -54,7 +55,7 @@ controls.target.set(...CAMERA_TARGET)
 controls.maxDistance = 600
 controls.update()
 
-const env = createHeightfieldEnvironment(renderer, scene)
+const env = createHeightfieldEnvironment(renderer, scene, camera)
 const survey = createSurveyState()
 const terrainMat = createTerrainMaterial(survey)
 const skirt = createHorizonSkirt()

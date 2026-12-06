@@ -15,7 +15,11 @@ import {
 // `?embed`: chrome-less background mode used by the landing page (no UI, slow camera drift).
 const embed = new URLSearchParams(location.search).has('embed')
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: location.search.includes('webgl') })
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  alpha: false,
+  forceWebGL: location.search.includes('webgl')
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
 renderer.setSize(innerWidth, innerHeight)
 document.body.appendChild(renderer.domElement)

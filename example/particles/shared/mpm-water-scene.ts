@@ -48,6 +48,8 @@ import {
   type ParticleInput,
   type ParticleSystem
 } from 'threejs-particles'
+import { Sky } from 'threejs-sky'
+import { EQUINOX_DATE, equinoxSunLongitude, setSkySunDirection } from '../../shared/shared'
 
 // The scene of the MPM water sandboxes (mpm-water.ts and mpm-water-r3f.tsx): the terrain (a ledge with a channel and a
 // plunge pool, hollows that fill with puddles), the overcast sky, the ground shader, the dam break, the waterfall, the
@@ -141,119 +143,58 @@ export const splashOptions = (view: WaterView) => ({
 })
 
 /**
- * Overcast sky with layered cloud strata and a distant forest treeline silhouette: a dome (background) prefiltered into
- * the environment everything reflects, fog, and a soft shadow-casting sun behind thin overcast. Added to `scene`;
- * `skyAvg` is the sky's mean colour (the fluid surface's ambient light).
+ * Overcast rain-storm stage: `threejs-sky` physical atmosphere + low stratus/cumulus overcast cloud deck,
+ * prefiltered PMREM environment IBL, fog, and a soft shadow-casting sun. Added to `scene`; `skyAvg` is
+ * the sky's mean colour (the fluid surface's ambient light).
  */
-export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene) {
-  const skyUniforms = {
-    zenith: uniform(new THREE.Color('#8391a0')),
-    horizon: uniform(new THREE.Color('#cfd5da')),
-    below: uniform(new THREE.Color('#535a54')),
-    intensity: uniform(1.32)
-  }
-  const sun = new THREE.DirectionalLight('#f4f1ea', 1.25) // the sun behind thin overcast: soft, casting bank & lip shadows
-  sun.position.set(-3.2, 7.2, -3.2)
-  sun.target.position.set(0.15, 0.1, -0.25)
-  sun.castShadow = true
+export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera?: THREE.Camera) {
+  const targetVec = new THREE.Vector3(0.15, 0.1, -0.25)
+  const sunDir = new THREE.Vector3(-3.2, 7.2, -3.2).sub(targetVec).normalize()
+  const sky = new Sky({
+    renderer,
+    scene,
+    camera,
+    clock: { date: EQUINOX_DATE, paused: true },
+    observer: { latitude: 0, longitude: 0 },
+    clouds: {
+      enabled: true,
+      coverage: 0.84,
+      density: 1.1,
+      stratus: { amount: 1.2, altitude: [650, 1450], size: [2500, 5000] },
+      cumulus: { amount: 0.6, altitude: [1000, 2100], size: [700, 2200] },
+      depth: 1800
+    },
+    lighting: {
+      shadows: true,
+      lightDistance: 12,
+      sunIntensity: 1.6,
+      environmentIntensity: 0.6,
+      environmentFacesPerFrame: 6,
+      fog: false,
+      autoExposure: false
+    }
+  })
+  const sunLon = equinoxSunLongitude(sky)
+  setSkySunDirection(sky, sunDir, sunLon)
+
+  const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
   sun.shadow.radius = 3
   sun.shadow.bias = -0.0005
   sun.shadow.normalBias = 0.015
   Object.assign(sun.shadow.camera, { left: -4.2, right: 4.2, top: 4.2, bottom: -4.2, near: 1, far: 24 })
   sun.shadow.camera.updateProjectionMatrix()
-  const sunDirVec = sun.position.clone().sub(sun.target.position).normalize()
-  const sunDir = uniform(sunDirVec)
+  sky.follow(targetVec)
+  sky.update(0)
 
-  const dome = new THREE.Mesh(
-    new THREE.SphereGeometry(500, 48, 24),
-    new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false })
-  )
-  {
-    const m = dome.material as THREE.MeshBasicNodeMaterial
-    const dir = normalize(positionLocal)
-    const skyGrad = mix(
-      mix(skyUniforms.horizon, skyUniforms.below, smoothstep(0, -0.25, dir.y)),
-      skyUniforms.zenith,
-      pow(max(smoothstep(0.02, 0.9, dir.y), 1e-4), 0.8)
-    )
-    // Perspective-projected overcast stratus deck with darker rain-cloud bellies and sunward silver scatter.
-    const cloudP = dir.xz.div(max(dir.y, 0.08))
-    const cBase = mx_fractal_noise_float(vec3(cloudP.x.mul(0.42), cloudP.y.mul(0.75), 0.3), 4, 2.0, 0.54)
-      .mul(0.5)
-      .add(0.5)
-    const cDetail = mx_noise_float(vec3(cloudP.x.mul(1.35).add(11.7), cloudP.y.mul(2.1).sub(4.3), 2.1))
-      .mul(0.5)
-      .add(0.5)
-    const cloudDensity = clamp(cBase.mul(0.72).add(cDetail.mul(0.28)), 0, 1)
-    const mu = max(dot(dir, sunDir), 0)
-    const sunGlow = pow(max(mu, 1e-4), 3)
-      .mul(0.16)
-      .add(pow(max(mu, 1e-4), 12).mul(0.12))
-    const cloudCol = mix(vec3(0.44, 0.49, 0.54), vec3(0.86, 0.89, 0.91), smoothstep(0.26, 0.78, cloudDensity)).add(
-      vec3(0.98, 0.95, 0.88).mul(sunGlow)
-    )
-    const withClouds = mix(skyGrad, cloudCol, smoothstep(0.015, 0.22, dir.y).mul(0.88))
-
-    // Seamless 360° distant forested ridge + conifer treeline silhouette around the horizon (sampled on unit circle).
-    const hXZ = dir.xz.div(max(length(dir.xz), 1e-4))
-    const farRidgeH = float(0.055).add(mx_fractal_noise_float(vec3(hXZ.mul(2.8), 1.4), 3, 2.0, 0.5).mul(0.032))
-    const farTrees = pow(max(abs(mx_noise_float(vec3(hXZ.mul(36), 5.2))), 1e-4), 0.7).mul(0.016)
-    const farLine = farRidgeH.add(farTrees)
-    const farCov = float(1).sub(smoothstep(farLine.sub(0.012), farLine.add(0.008), dir.y))
-    const farCol = mix(vec3(0.42, 0.48, 0.47), skyUniforms.horizon.mul(0.92), 0.45)
-
-    const nearRidgeH = float(0.028).add(mx_noise_float(vec3(hXZ.mul(4.2), 7.8)).mul(0.022))
-    const spireA = pow(
-      max(
-        mx_noise_float(vec3(hXZ.mul(38), 11.3))
-          .mul(0.5)
-          .add(0.5),
-        1e-4
-      ),
-      1.5
-    )
-    const spireB = pow(
-      max(
-        mx_noise_float(vec3(hXZ.mul(86), 19.1))
-          .mul(0.5)
-          .add(0.5),
-        1e-4
-      ),
-      1.8
-    )
-    const nearLine = nearRidgeH.add(spireA.mul(0.038)).add(spireB.mul(0.022))
-    const aa = max(fwidth(dir.y), 0.0025)
-    const nearCov = float(1).sub(smoothstep(nearLine.sub(aa), nearLine.add(aa), dir.y))
-    const canopyShade = mix(vec3(0.09, 0.13, 0.09), vec3(0.18, 0.23, 0.18), smoothstep(0.0, 0.09, dir.y))
-    const nearCol = mix(canopyShade, skyUniforms.horizon.mul(0.78), 0.32)
-
-    const withFar = mix(withClouds, farCol, farCov.mul(0.85))
-    const withTrees = mix(withFar, nearCol, nearCov)
-    const groundFade = smoothstep(0.01, -0.08, dir.y)
-    m.colorNode = mix(withTrees, skyUniforms.below, groundFade).mul(skyUniforms.intensity)
-    m.fog = false
-  }
-  const skyScene = new THREE.Scene()
-  skyScene.add(dome)
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const env = pmrem.fromScene(skyScene, 0, 0.1, 1000)
-  pmrem.dispose()
-  skyScene.remove(dome)
-  scene.add(dome, sun, sun.target)
-  scene.environment = env.texture
   scene.fog = new THREE.Fog('#c9cfd3', 18, 120)
 
-  const skyAvg = new THREE.Color('#aeb8c0').multiplyScalar(skyUniforms.intensity.value)
+  const skyAvg = new THREE.Color('#aeb8c0').multiplyScalar(1.32)
   const remove = () => {
-    scene.remove(dome, sun, sun.target)
+    sky.dispose()
     scene.environment = scene.fog = null
-    dome.geometry.dispose()
-    ;(dome.material as THREE.Material).dispose()
-    sun.shadow.map?.dispose()
-    env.dispose()
   }
-  return { sun, skyAvg, remove }
+  return { sun, sky, skyAvg, remove }
 }
 
 /**

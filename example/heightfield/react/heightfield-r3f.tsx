@@ -76,8 +76,11 @@ function createSandboxAssets() {
 type SandboxAssets = ReturnType<typeof createSandboxAssets>
 
 function Stage() {
-  const { gl, scene } = useThree()
-  useEffect(() => createHeightfieldEnvironment(gl as unknown as THREE.WebGPURenderer, scene).dispose, [gl, scene])
+  const { gl, scene, camera } = useThree()
+  useEffect(
+    () => createHeightfieldEnvironment(gl as unknown as THREE.WebGPURenderer, scene, camera).dispose,
+    [gl, scene, camera]
+  )
   return null
 }
 

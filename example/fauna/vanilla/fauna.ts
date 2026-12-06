@@ -45,7 +45,7 @@ const params = new URLSearchParams(location.search)
 const isWorld = params.has('world')
 const hud = document.getElementById('hud')
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.toneMapping = THREE.AgXToneMapping
 renderer.toneMappingExposure = 1.05
 renderer.shadowMap.enabled = true

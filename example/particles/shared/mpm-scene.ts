@@ -38,8 +38,9 @@ import {
   viewZToReversedOrthographicDepth,
   viewZToReversedPerspectiveDepth
 } from 'three/tsl'
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
 import { World, createSample } from 'threejs-biomes'
+import { Sky } from 'threejs-sky'
+import { EQUINOX_DATE, equinoxSunLongitude, setSkySunDirection } from '../../shared/shared'
 import {
   MPMReference,
   MPMSolver,
@@ -184,41 +185,42 @@ export function findSite(world: World, span: number): [number, number] {
 }
 
 /**
- * Outdoor stage for the MPM jelly sandbox: physical `SkyMesh` + clouds, PMREM IBL reflections, horizon fog,
- * hemisphere sky fill, and a soft `PCFShadowMap` directional sun covering the domain (including layer-1 shadow casters).
+ * Outdoor stage for the MPM jelly sandbox: `threejs-sky` atmosphere + clouds, PMREM IBL reflections, horizon fog,
+ * and a soft `PCFShadowMap` directional sun covering the domain (including layer-1 shadow casters).
  */
-export function jellyStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, center: [number, number, number]) {
+export function jellyStage(
+  renderer: THREE.WebGPURenderer,
+  scene: THREE.Scene,
+  center: [number, number, number],
+  camera?: THREE.Camera
+) {
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
   const sunDir = new THREE.Vector3(-0.62, 0.65, 0.44).normalize()
-  const sky = new SkyMesh()
-  sky.scale.setScalar(20000)
-  sky.frustumCulled = false
-  sky.turbidity.value = 2.2
-  sky.rayleigh.value = 2.0
-  sky.mieCoefficient.value = 0.004
-  sky.mieDirectionalG.value = 0.85
-  sky.cloudCoverage.value = 0.32
-  sky.cloudDensity.value = 0.45
-  sky.sunPosition.value.copy(sunDir)
+  const sky = new Sky({
+    renderer,
+    scene,
+    camera,
+    clock: { date: EQUINOX_DATE, paused: true },
+    observer: { latitude: 0, longitude: 0 },
+    clouds: { enabled: true, coverage: 0.32 },
+    lighting: {
+      shadows: true,
+      lightDistance: 60,
+      sunIntensity: 3.4,
+      environmentIntensity: 0.45,
+      environmentFacesPerFrame: 6,
+      fog: false,
+      autoExposure: false
+    }
+  })
+  const sunLon = equinoxSunLongitude(sky)
+  setSkySunDirection(sky, sunDir, sunLon)
 
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const envScene = new THREE.Scene()
-  sky.showSunDisc.value = false
-  envScene.add(sky)
-  const env = pmrem.fromScene(envScene as unknown as THREE.Scene, 0.02, 0.1, 10000)
-  sky.showSunDisc.value = true
-  envScene.remove(sky)
-
-  sky.position.set(center[0], center[1], center[2])
-  scene.add(sky)
-  scene.environment = env.texture
-  scene.environmentIntensity = 0.42
   scene.fog = new THREE.Fog('#bfd1e3', 80, 280)
 
-  const sun = new THREE.DirectionalLight('#fff2de', 3.4)
-  sun.castShadow = true
+  const sun = sky.sun
   sun.shadow.mapSize.set(2048, 2048)
   sun.shadow.radius = 4.5
   sun.shadow.bias = -0.0008
@@ -226,32 +228,25 @@ export function jellyStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
   sun.shadow.intensity = 0.78
   const reach = 20
   Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 140 })
+  sun.shadow.camera.updateProjectionMatrix()
   // Layer 1 renders shadow-only proxies (e.g. jellyShadowCaster while FluidSurface hides mpm.object).
   sun.shadow.camera.layers.enable(1)
 
+  const targetVec = new THREE.Vector3()
   const follow = (cx: number, cy: number, cz: number) => {
     const texel = (reach * 2) / sun.shadow.mapSize.x
-    const sx = Math.round(cx / texel) * texel
-    const sz = Math.round(cz / texel) * texel
-    sun.target.position.set(sx, cy, sz)
-    sun.position.copy(sun.target.position).addScaledVector(sunDir, 60)
-    sky.position.set(cx, cy, cz)
+    targetVec.set(Math.round(cx / texel) * texel, cy, Math.round(cz / texel) * texel)
+    sky.follow(targetVec)
+    sky.update(0)
   }
   follow(center[0], center[1], center[2])
 
-  const hemi = new THREE.HemisphereLight('#bfd8ff', '#5d5243', 0.65)
-  scene.add(sun, sun.target, hemi)
-
   const remove = () => {
-    scene.remove(sky, sun, sun.target, hemi)
+    sky.dispose()
     scene.environment = scene.fog = null
-    env.dispose()
-    pmrem.dispose()
-    sky.geometry.dispose()
-    ;(sky.material as THREE.Material).dispose()
   }
 
-  return { sun, sky, env, follow, remove }
+  return { sun, sky, env: scene.environment, follow, remove }
 }
 
 function createTerrainMaterial() {

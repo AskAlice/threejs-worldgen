@@ -230,6 +230,7 @@ createRoot(document.getElementById('root')!).render(
       const renderer = new THREE.WebGPURenderer({
         ...(props as any),
         antialias: true,
+        alpha: false,
         forceWebGL: location.search.includes('webgl')
       })
       await renderer.init()

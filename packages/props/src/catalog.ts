@@ -653,11 +653,11 @@ const BUILDERS: Record<PropKind, BuildFn> = {
         'steel',
         pole,
         [0, h - 0.4, 0],
-        [-reach, h - 0.2, 0],
+        [reach, h - 0.2, 0],
         0.14
       )
-      head(-reach + 0.3, h - 0.95, 0, 0)
-      head(-reach * 0.45, h - 0.85, 0, 0)
+      head(reach - 0.3, h - 0.95, 0, 0)
+      head(reach * 0.45, h - 0.85, 0, 0)
       return
     }
     k.add('cylinder', 'paint', pole, [0, 0, 0], [0.14, 2.9, 0.14])

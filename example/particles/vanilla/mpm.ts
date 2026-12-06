@@ -15,13 +15,13 @@ import {
 } from '../shared/mpm-scene'
 
 // threejs-particles MPM sandbox: an MLS-MPM jelly block dropped onto biomes terrain, bouncing and settling.
-// Drawn by default as a glossy, refractive crimson gelatin FluidSurface with SkyMesh IBL, PCF shadows, soft contact
+// Drawn by default as a glossy, refractive crimson gelatin FluidSurface with threejs-sky IBL, PCF shadows, soft contact
 // shadow and procedural PBR terrain (`showParticles` switches to raw lit sphere impostors). Every solver option is in
 // the shared panel (mpm.panel.ts); the demo folder re-drops the block. `?block=46` drops 97k particles, `?drop=` sets
 // the drop height, `?particles` starts in debug sphere view, `?check` runs the GPU vs CPU reference check.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -36,9 +36,10 @@ async function sandbox() {
   const { world, DX, RES, span, origin, config, dropAt } = jellyScene()
 
   const scene = new THREE.Scene()
+  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000)
   const cx0 = origin[0] + span / 2
   const cz0 = origin[2] + span / 2
-  const stage = jellyStage(renderer, scene, [cx0, world.height(cx0, cz0), cz0])
+  const stage = jellyStage(renderer, scene, [cx0, world.height(cx0, cz0), cz0], camera)
   scene.add(buildTerrain(world, origin, DX, RES[0], 60))
   // Backdrop: coarse terrain out to the fog, a little lower so the exact patch above always wins.
   const far = buildTerrain(world, [origin[0] - 300, origin[1], origin[2] - 300], 3, 200 + Math.round(span / 3), 0, {
@@ -77,7 +78,6 @@ async function sandbox() {
   }
   drop()
 
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000)
   const c0 = center(),
     edge = (view.block * DX) / 2
   camera.position.set(c0[0] + 2.1 * edge, c0[1] + 0.4 * edge, c0[2] + 2.4 * edge)

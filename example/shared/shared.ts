@@ -34,7 +34,7 @@ import {
   vec3
 } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
+import { Sky } from 'threejs-sky'
 import type { Grass, GrassMap } from 'threejs-grass'
 
 /** Rolling hills shared by both demos. */
@@ -68,9 +68,38 @@ export interface GroundWeather {
 
 const SHADOW_RANGE = 110
 const SHADOW_DISTANCE = 250
+export const EQUINOX_DATE = '2026-03-20T14:46:00Z'
+
+/** Returns the reference solar longitude at the March equinox so observer coordinates can aim `Sky`'s sun. */
+export function equinoxSunLongitude(sky: Sky): number {
+  sky.update(0)
+  return (12 - sky.state.solarTime) * 15
+}
+
+/** Orients a `Sky` built on `EQUINOX_DATE` to match a world-space unit sun direction vector. */
+export function setSkySunDirection(sky: Sky, dir: THREE.Vector3, sunLon: number): THREE.Vector3 {
+  const unit = dir.clone().normalize()
+  const delta = Math.asin(THREE.MathUtils.clamp(-unit.x, -1, 1))
+  const lat = Math.atan2(unit.z, unit.y)
+  sky.set({
+    observer: { latitude: THREE.MathUtils.radToDeg(lat), longitude: sunLon + THREE.MathUtils.radToDeg(delta) }
+  })
+  sky.update(0)
+  return unit
+}
+
+/** Orients a `Sky` built on `EQUINOX_DATE` to `(elevationDeg, azimuthDeg)` in Three.js spherical coordinates. */
+export function setSkySunAngles(sky: Sky, elevationDeg: number, azimuthDeg: number, sunLon: number): THREE.Vector3 {
+  const dir = new THREE.Vector3().setFromSphericalCoords(
+    1,
+    THREE.MathUtils.degToRad(90 - elevationDeg),
+    THREE.MathUtils.degToRad(azimuthDeg)
+  )
+  return setSkySunDirection(sky, dir, sunLon)
+}
 
 /**
- * Photoreal-ish outdoor setup for a WebGPURenderer: physical sky + clouds, sky-lit IBL,
+ * Photoreal-ish outdoor setup for a WebGPURenderer: `threejs-sky` atmosphere + volumetric clouds + IBL,
  * a shadow-casting sun with wide soft-edge coverage that follows the camera, sun-aware aerial
  * perspective haze, ACES tone mapping and bloom.
  */
@@ -80,17 +109,26 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
-  const sky = new SkyMesh()
-  sky.scale.setScalar(4500)
-  sky.turbidity.value = 3.2
-  sky.rayleigh.value = 0.75
-  sky.mieCoefficient.value = 0.0075
-  sky.mieDirectionalG.value = 0.84
-  sky.cloudCoverage.value = 0.35
-  sky.cloudDensity.value = 0.5
+  const sky = new Sky({
+    renderer,
+    scene,
+    camera,
+    clock: { date: EQUINOX_DATE, paused: true },
+    observer: { latitude: 0, longitude: 0 },
+    clouds: { enabled: true, coverage: 0.35 },
+    lighting: {
+      shadows: true,
+      lightDistance: SHADOW_DISTANCE,
+      sunIntensity: 3.2,
+      environmentIntensity: 0.52,
+      environmentFacesPerFrame: 6,
+      fog: false,
+      autoExposure: false
+    }
+  })
+  const sunLon = equinoxSunLongitude(sky)
 
-  const sun = new THREE.DirectionalLight('#fff2dc', 3.0)
-  sun.castShadow = true
+  const sun = sky.sun
   sun.shadow.mapSize.set(4096, 4096)
   sun.shadow.radius = 2
   sun.shadow.bias = -0.00035
@@ -103,6 +141,7 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
     near: 1,
     far: 600
   })
+  sun.shadow.camera.updateProjectionMatrix()
 
   // Fade shadows smoothly over the outer 12% of the shadow box so no diagonal rectangle seams appear.
   const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => THREE.Node<'float'>
@@ -122,7 +161,6 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
     const edgeFade = smoothstep(0.0, 0.12, min(edgeX, edgeY))
     return mix(float(1), pcf, edgeFade)
   }
-  scene.add(sun, sun.target)
 
   // Keep a FogExp2 instance on `scene.fog` so callers like `corn.ts` (`scene.fog.density = ...`)
   // drive the density of the sun-aware aerial perspective node below.
@@ -159,10 +197,6 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   const aerialColor = mix(rayleighCool, mieWarm, mieWeight).mul(horizonLift).mul(daylight)
   ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = fog(aerialColor, fogFactor)
 
-  // Image-based lighting from the sky itself, so ambient light matches what you see.
-  const pmrem = new THREE.PMREMGenerator(renderer)
-  const envScene = new THREE.Scene()
-  let envTarget: THREE.RenderTarget | null = null
   const sunDir = new THREE.Vector3()
   const lastTarget = new THREE.Vector3()
   const camX = new THREE.Vector3()
@@ -187,22 +221,11 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
   }
 
   function setSun(elevationDeg: number, azimuthDeg: number) {
-    sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elevationDeg), THREE.MathUtils.degToRad(azimuthDeg))
-    sky.sunPosition.value.copy(sunDir)
-    uSunDir.value.copy(sunDir)
-    const low = 1 - THREE.MathUtils.smoothstep(sunDir.y, 0.02, 0.35)
-    sun.color.setRGB(1, 0.95 - 0.24 * low, 0.86 - 0.46 * low)
-    sun.intensity = 1.6 + 1.5 * THREE.MathUtils.smoothstep(sunDir.y, 0, 0.35)
+    const d = setSkySunAngles(sky, elevationDeg, azimuthDeg, sunLon)
+    sunDir.copy(d)
+    uSunDir.value.copy(d)
+    const low = 1 - THREE.MathUtils.smoothstep(d.y, 0.02, 0.35)
     sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
-
-    sky.showSunDisc.value = 0
-    envScene.add(sky)
-    envTarget?.dispose()
-    envTarget = pmrem.fromScene(envScene as unknown as THREE.Scene, 0.02)
-    sky.showSunDisc.value = 1
-    scene.add(sky)
-    scene.environment = envTarget.texture
-    scene.environmentIntensity = 0.58
     placeSun(lastTarget)
   }
   setSun(28, 50)
@@ -215,6 +238,8 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
 
   function follow(target: THREE.Vector3) {
     lastTarget.copy(target)
+    sky.follow(target)
+    sky.update(0)
     placeSun(target)
   }
 
@@ -228,13 +253,11 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
     render: () => pipeline.render(),
     dispose() {
       pipeline.dispose()
-      envTarget?.dispose()
-      pmrem.dispose()
-      sun.shadow.map?.dispose()
+      bloomPass.dispose()
       ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = null
       scene.fog = null
       scene.environment = null
-      scene.remove(sky, sun, sun.target)
+      sky.dispose()
     }
   }
 }
