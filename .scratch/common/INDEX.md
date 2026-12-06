@@ -23,6 +23,6 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [19: Rule: no jaggies or sparkle — procedural AA (fwidth), smooth state fields, anisotropic filtering, Earth-like palettes](issues/19-rule-no-jaggies-or-sparkle-procedural-aa-fwidth-smooth-state.md)
 - [20: threejs-photoreal: shared render pipeline with the three.js equivalents of Blender's realism settings](issues/20-threejs-photoreal-shared-render-pipeline-with-the-three-js-e.md)
 - [21: React component nits found while building the R3F sandboxes (#65)](issues/21-react-component-nits-found-while-building-the-r3f-sandboxes.md)
-- [28: Rebalance shared outdoor IBL, exposure, shadow range, sun-aware aerial haze & ground in example/shared](issues/28-shared-outdoor-environment-ibl-exposure-shadows-aerial-haze-and-ground.md) — P0 · Wave 1
+- [28: Rebalance shared outdoor IBL, exposure, shadow range, sun-aware aerial haze & ground in example/shared](issues/28-shared-outdoor-environment-ibl-exposure-shadows-aerial-haze-and-ground.md) — P0 · Wave 1 · done
 - [29: Complete demo index with particles & MPM sandboxes, activate world.html card & lighten OG scrim](issues/29-complete-demo-index-with-particles-mpm-demos-and-refresh-og-mosaic.md) — P0 · Wave 2
 - [30: Recapture clean chrome-free landing & OG screenshots across all upgraded demos](issues/30-recapture-chrome-free-landing-media-across-all-upgraded-demos.md) — P2 · Wave 3

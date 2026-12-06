@@ -6,12 +6,12 @@
 **Photorealism Audit:** Shared by `threejs-grass`, `threejs-grass · corn`, and `threejs-scatter + trees` (3.5–5.2/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `createEnvironment()` raises `scene.environmentIntensity` (`0.22 -> ~0.55–0.7`) and tunes `toneMappingExposure` (`0.6 -> ~0.85–0.95`) + sky turbidity so foreground roots keep bounce detail while skies don't clip flat white
-- [ ] Directional shadow coverage extends seamlessly beyond `±40 m` (cascaded shadow maps or `±90–120 m` with `4096²` texels and soft edge falloff), eliminating sharp diagonal shadow-box cutoffs (`scatter/placement.jpg`)
-- [ ] Uniform `FogExp2` upgrades to sun-aware aerial perspective (warm forward Mie glow toward sun, cool Rayleigh blue away, altitude attenuation)
-- [ ] `createGroundMaterial(grass?, weather?)` replaces near-black `under` grass soil (`0.65 * baseColor`) with warm dry thatch/soil and micro-bumped gravel dirt paths/distant hills in grass mode, while non-grass mode accepts an optional weather uniform bundle (backward-compatible) and renders procedural PBR soil, moss, fallen pine needles/leaf litter, world-space normal bump, and live `wetness`/`snow`/`burn` response (replacing constant `vec3(0.05, 0.09, 0.02)`)
+- [x] `createEnvironment()` raises `scene.environmentIntensity` (`0.22 -> ~0.55–0.7`) and tunes `toneMappingExposure` (`0.6 -> ~0.85–0.95`) + sky turbidity so foreground roots keep bounce detail while skies don't clip flat white
+- [x] Directional shadow coverage extends seamlessly beyond `±40 m` (cascaded shadow maps or `±90–120 m` with `4096²` texels and soft edge falloff), eliminating sharp diagonal shadow-box cutoffs (`scatter/placement.jpg`)
+- [x] Uniform `FogExp2` upgrades to sun-aware aerial perspective (warm forward Mie glow toward sun, cool Rayleigh blue away, altitude attenuation)
+- [x] `createGroundMaterial(grass?, weather?)` replaces near-black `under` grass soil (`0.65 * baseColor`) with warm dry thatch/soil and micro-bumped gravel dirt paths/distant hills in grass mode, while non-grass mode accepts an optional weather uniform bundle (backward-compatible) and renders procedural PBR soil, moss, fallen pine needles/leaf litter, world-space normal bump, and live `wetness`/`snow`/`burn` response (replacing constant `vec3(0.05, 0.09, 0.02)`)
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `common #28` + `example/shared/shared.ts` fixes from old `grass #01` (`scatter.ts` consumer wiring moved to Wave 2 `scatter #81`).*

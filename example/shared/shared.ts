@@ -1,5 +1,38 @@
 import * as THREE from 'three/webgpu'
-import { cameraPosition, distance, float, mix, mx_noise_float, pass, positionWorld, smoothstep, vec3 } from 'three/tsl'
+import {
+  PCFShadowFilter,
+  abs,
+  cameraPosition,
+  clamp,
+  dFdx,
+  dFdy,
+  distance,
+  dot,
+  exp,
+  float,
+  fog,
+  fwidth,
+  length,
+  max,
+  min,
+  mix,
+  mx_fractal_noise_float,
+  mx_noise_float,
+  mx_worley_noise_vec2,
+  normalView,
+  normalWorld,
+  normalize,
+  pass,
+  positionView,
+  positionWorld,
+  pow,
+  renderGroup,
+  select,
+  smoothstep,
+  uniform,
+  vec2,
+  vec3
+} from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
 import type { Grass, GrassMap } from 'threejs-grass'
@@ -25,66 +58,164 @@ export function hillsGeometry(size = 1000, segments = 320) {
 
 export const HAZE = new THREE.Color('#aebfcc')
 
+/** Optional live weather inputs (matches `treeUniforms` / `WeatherInputs`). */
+export interface GroundWeather {
+  wetness?: THREE.Node | number
+  snow?: THREE.Node | number
+  burn?: THREE.Node | number
+  damage?: THREE.Node | number
+}
+
+const SHADOW_RANGE = 110
+const SHADOW_DISTANCE = 250
+
 /**
  * Photoreal-ish outdoor setup for a WebGPURenderer: physical sky + clouds, sky-lit IBL,
- * a shadow-casting sun that follows the camera, haze, ACES tone mapping and bloom.
+ * a shadow-casting sun with wide soft-edge coverage that follows the camera, sun-aware aerial
+ * perspective haze, ACES tone mapping and bloom.
  */
 export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping
-  renderer.toneMappingExposure = 0.6
+  renderer.toneMappingExposure = 0.86
   renderer.shadowMap.enabled = true
   renderer.shadowMap.type = THREE.PCFShadowMap
 
   const sky = new SkyMesh()
   sky.scale.setScalar(4500)
-  sky.turbidity.value = 2.4
-  sky.rayleigh.value = 2.2
-  sky.mieCoefficient.value = 0.004
-  sky.mieDirectionalG.value = 0.85
+  sky.turbidity.value = 3.2
+  sky.rayleigh.value = 0.75
+  sky.mieCoefficient.value = 0.0075
+  sky.mieDirectionalG.value = 0.84
   sky.cloudCoverage.value = 0.35
   sky.cloudDensity.value = 0.5
 
-  const sun = new THREE.DirectionalLight('#fff0d8', 3.4)
+  const sun = new THREE.DirectionalLight('#fff2dc', 3.0)
   sun.castShadow = true
   sun.shadow.mapSize.set(4096, 4096)
-  Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 400 })
-  sun.shadow.bias = -0.0004
-  sun.shadow.normalBias = 0.03
+  sun.shadow.radius = 2
+  sun.shadow.bias = -0.00035
+  sun.shadow.normalBias = 0.04
+  Object.assign(sun.shadow.camera, {
+    left: -SHADOW_RANGE,
+    right: SHADOW_RANGE,
+    top: SHADOW_RANGE,
+    bottom: -SHADOW_RANGE,
+    near: 1,
+    far: 600
+  })
+
+  // Fade shadows smoothly over the outer 12% of the shadow box so no diagonal rectangle seams appear.
+  const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => THREE.Node<'float'>
+  ;(sun.shadow as THREE.DirectionalLightShadow & { filterNode?: unknown }).filterNode = (inputs: {
+    depthTexture: THREE.DepthTexture
+    shadowCoord: THREE.Node
+    shadow: THREE.DirectionalLightShadow
+    depthLayer: number
+  }) => {
+    const pcf = pcfFilter(inputs)
+    const coord = inputs.shadowCoord as unknown as {
+      x: THREE.Node<'float'>
+      y: THREE.Node<'float'>
+    }
+    const edgeX = min(coord.x, float(1).sub(coord.x))
+    const edgeY = min(coord.y, float(1).sub(coord.y))
+    const edgeFade = smoothstep(0.0, 0.12, min(edgeX, edgeY))
+    return mix(float(1), pcf, edgeFade)
+  }
   scene.add(sun, sun.target)
 
-  scene.fog = new THREE.FogExp2(HAZE, 0.0032)
+  // Keep a FogExp2 instance on `scene.fog` so callers like `corn.ts` (`scene.fog.density = ...`)
+  // drive the density of the sun-aware aerial perspective node below.
+  const sceneFog = new THREE.FogExp2(HAZE, 0.002)
+  scene.fog = sceneFog
+  const uSunDir = uniform(new THREE.Vector3(0.4, 0.5, 0.3).normalize())
+  const fogDensity = uniform(sceneFog.density)
+    .setGroup(renderGroup)
+    .onRenderUpdate(() => sceneFog.density)
+  const toFrag = positionWorld.sub(cameraPosition)
+  const dist = length(toFrag)
+  const viewDir = toFrag.div(max(dist, 1e-4))
+  const mu = dot(viewDir, uSunDir)
+
+  // Altitude attenuation: exact 1D exponential height integral across a 200 m aerosol scale height.
+  const scaleHeight = 200
+  const camY = clamp(cameraPosition.y, -40, 2000)
+  const dy = positionWorld.y.sub(cameraPosition.y).div(scaleHeight)
+  const startDens = exp(camY.div(scaleHeight).negate())
+  const heightFactor = select(abs(dy).lessThan(1e-3), float(1).sub(dy.mul(0.5)), float(1).sub(exp(dy.negate())).div(dy))
+  const opticalDepth = fogDensity.mul(dist).mul(startDens).mul(heightFactor)
+  const fogFactor = float(1).sub(exp(opticalDepth.mul(opticalDepth).negate()))
+
+  // Sun-aware scattering: warm forward Mie glow toward the sun, balanced Rayleigh blue away.
+  const sunElev = clamp(uSunDir.y, 0, 1)
+  const lowSun = float(1).sub(smoothstep(0.03, 0.35, sunElev))
+  const daylight = smoothstep(-0.08, 0.22, uSunDir.y)
+  const rayleighCool = mix(vec3(0.3, 0.44, 0.72), vec3(0.22, 0.3, 0.52), lowSun)
+  const mieWarm = mix(vec3(0.76, 0.6, 0.4), vec3(0.88, 0.5, 0.24), lowSun)
+  const forwardBroad = pow(clamp(mu.mul(0.5).add(0.5), 0, 1), 2.4).mul(0.42)
+  const forwardAureole = pow(max(mu, 0), 6).mul(0.58)
+  const mieWeight = clamp(forwardBroad.add(forwardAureole), 0, 1)
+  const horizonLift = smoothstep(-0.35, 0.15, viewDir.y).mul(0.22).add(0.84)
+  const aerialColor = mix(rayleighCool, mieWarm, mieWeight).mul(horizonLift).mul(daylight)
+  ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = fog(aerialColor, fogFactor)
 
   // Image-based lighting from the sky itself, so ambient light matches what you see.
   const pmrem = new THREE.PMREMGenerator(renderer)
   const envScene = new THREE.Scene()
   let envTarget: THREE.RenderTarget | null = null
   const sunDir = new THREE.Vector3()
+  const lastTarget = new THREE.Vector3()
+  const camX = new THREE.Vector3()
+  const camYVec = new THREE.Vector3()
+  const worldUp = new THREE.Vector3(0, 1, 0)
+  const altUp = new THREE.Vector3(0, 0, 1)
+
+  /** Keep the shadow frustum centred on what the camera looks at, snapped in light space to avoid shimmer. */
+  function placeSun(target: THREE.Vector3) {
+    const cam = sun.shadow.camera
+    const texel = (cam.right - cam.left) / sun.shadow.mapSize.x
+    const upRef = Math.abs(sunDir.y) > 0.99 ? altUp : worldUp
+    camX.crossVectors(upRef, sunDir).normalize()
+    camYVec.crossVectors(sunDir, camX)
+    const tx = Math.round(target.dot(camX) / texel) * texel
+    const ty = Math.round(target.dot(camYVec) / texel) * texel
+    const tz = target.dot(sunDir)
+    sun.target.position.set(0, 0, 0).addScaledVector(camX, tx).addScaledVector(camYVec, ty).addScaledVector(sunDir, tz)
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, SHADOW_DISTANCE)
+    sun.target.updateMatrixWorld()
+    sun.updateMatrixWorld()
+  }
 
   function setSun(elevationDeg: number, azimuthDeg: number) {
     sunDir.setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - elevationDeg), THREE.MathUtils.degToRad(azimuthDeg))
     sky.sunPosition.value.copy(sunDir)
+    uSunDir.value.copy(sunDir)
+    const low = 1 - THREE.MathUtils.smoothstep(sunDir.y, 0.02, 0.35)
+    sun.color.setRGB(1, 0.95 - 0.24 * low, 0.86 - 0.46 * low)
+    sun.intensity = 1.6 + 1.5 * THREE.MathUtils.smoothstep(sunDir.y, 0, 0.35)
+    sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
+
+    sky.showSunDisc.value = 0
     envScene.add(sky)
     envTarget?.dispose()
-    envTarget = pmrem.fromScene(envScene as any, 0.02)
+    envTarget = pmrem.fromScene(envScene as unknown as THREE.Scene, 0.02)
+    sky.showSunDisc.value = 1
     scene.add(sky)
     scene.environment = envTarget.texture
-    scene.environmentIntensity = 0.22
+    scene.environmentIntensity = 0.58
+    placeSun(lastTarget)
   }
   setSun(28, 50)
 
   const pipeline = new THREE.RenderPipeline(renderer)
   const scenePass = pass(scene, camera)
   const color = scenePass.getTextureNode('output')
-  const bloomPass = bloom(color, 0.1, 0.25, 4) // subtle: HDR threshold keeps it to the sun and its glints
+  const bloomPass = bloom(color, 0.08, 0.25, 3.2) // HDR threshold keeps bloom to the sun disc and specular glints
   pipeline.outputNode = color.add(bloomPass)
 
-  /** Keep the shadow frustum centred on what the camera looks at. Snapped to texels to avoid shimmer. */
   function follow(target: THREE.Vector3) {
-    const texel = 80 / sun.shadow.mapSize.x
-    const x = Math.round(target.x / texel) * texel
-    const z = Math.round(target.z / texel) * texel
-    sun.target.position.set(x, target.y, z)
-    sun.position.copy(sun.target.position).addScaledVector(sunDir, 150)
+    lastTarget.copy(target)
+    placeSun(target)
   }
 
   return {
@@ -99,34 +230,316 @@ export function createEnvironment(renderer: THREE.WebGPURenderer, scene: THREE.S
       pipeline.dispose()
       envTarget?.dispose()
       pmrem.dispose()
+      sun.shadow.map?.dispose()
+      ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = null
+      scene.fog = null
+      scene.environment = null
       scene.remove(sky, sun, sun.target)
     }
   }
 }
 
-/** Ground that looks like soil/thatch under grass and turns to a dirt path where the grass map is empty. */
-export function createGroundMaterial(grass?: Grass) {
+/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
+function perturbNormal(height: THREE.Node<'float'>, strength: number | THREE.Node<'float'>): THREE.Node<'vec3'> {
+  const sx = dFdx(positionView)
+  const sy = dFdy(positionView)
+  const n = normalView
+  const r1 = sy.cross(n)
+  const r2 = n.cross(sx)
+  const det = sx.dot(r1)
+  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const perturbed = det.abs().mul(n).sub(grad)
+  return normalize(select(dot(perturbed, perturbed).greaterThan(1e-20), perturbed, n))
+}
+
+const asFloat = (v: THREE.Node | number): THREE.Node<'float'> =>
+  typeof v === 'number' ? float(v) : (v as THREE.Node<'float'>)
+
+/** Applies optional live `burn`, `wetness`, and `snow` states to a procedural ground surface. */
+function applyGroundWeather(
+  baseColor: THREE.Node<'vec3'>,
+  baseRoughness: THREE.Node<'float'>,
+  baseNormal: THREE.Node<'vec3'>,
+  baseSpecularIntensity: THREE.Node<'float'>,
+  p: THREE.Node<'vec2'>,
+  nMacro: THREE.Node<'float'>,
+  nMid: THREE.Node<'float'>,
+  nDetail: THREE.Node<'float'>,
+  resolved: (wavelength: number) => THREE.Node<'float'>,
+  aaStep: (edge: THREE.Node<'float'> | number, v: THREE.Node<'float'>) => THREE.Node<'float'>,
+  weather: GroundWeather
+) {
+  let color = baseColor
+  let roughness = baseRoughness
+  let normal = baseNormal
+  let specularIntensity = baseSpecularIntensity
+
+  if (weather.burn !== undefined) {
+    const burn = clamp(asFloat(weather.burn), 0, 1)
+    const burnEdge = nMacro.mul(0.55).add(nMid.mul(0.3)).add(nDetail.mul(0.15))
+    const edgeBand = burn.mul(burn.oneMinus()).mul(4).add(0.15)
+    const charred = aaStep(0.45, burn.add(burnEdge.sub(0.5).mul(0.35).mul(edgeBand)))
+    const scorched = smoothstep(0.03, 0.42, burn).mul(charred.oneMinus())
+    color = mix(color, color.mul(vec3(0.42, 0.22, 0.1)), scorched.mul(0.8))
+    const ashPocket = nMid.mul(nMid).mul(0.35).add(nDetail.mul(0.1))
+    const ash = smoothstep(0.65, 1.0, burn).mul(ashPocket)
+    const charCol = mix(vec3(0.022, 0.019, 0.016), color.mul(0.12), 0.28)
+    color = mix(color, mix(charCol, vec3(0.15, 0.14, 0.13), ash), charred)
+    roughness = mix(roughness, float(0.95), charred)
+    specularIntensity = mix(specularIntensity, float(0.06), charred)
+  }
+
+  if (weather.wetness !== undefined) {
+    const wet = clamp(asFloat(weather.wetness), 0, 1)
+    const lum = dot(color, vec3(0.2126, 0.7152, 0.0722))
+    const soaked = mix(vec3(lum), color, 1.25).mul(0.48)
+    color = mix(color, soaked, wet)
+    roughness = mix(roughness, float(0.28), wet.mul(0.82))
+    specularIntensity = mix(specularIntensity, float(0.42), wet.mul(0.5))
+    const flat = smoothstep(0.9, 0.99, clamp(normalWorld.y, 0, 1))
+    const basin = nMacro.mul(0.45).add(nMid.mul(0.35)).add(nDetail.mul(0.2))
+    const puddle = flat.mul(smoothstep(basin.sub(0.12), basin.add(0.12), wet.mul(0.82)))
+    color = mix(color, color.mul(0.68), puddle)
+    roughness = mix(roughness, float(0.08), puddle)
+    specularIntensity = mix(specularIntensity, float(0.85), puddle)
+    normal = normalize(mix(normal, normalView, puddle.mul(0.7)))
+  }
+
+  if (weather.snow !== undefined) {
+    const snow = clamp(asFloat(weather.snow), 0, 1)
+    const up = clamp(normalWorld.y, 0, 1)
+    const snowEdge = nMid.sub(0.5).mul(0.45).add(nDetail.sub(0.5).mul(0.2))
+    const threshold = float(1).sub(snow.mul(0.65))
+    const cover = smoothstep(threshold, threshold.add(0.14), up.add(snowEdge)).mul(smoothstep(0, 0.08, snow))
+    const sparkle = mix(
+      float(0),
+      smoothstep(0.82, 0.95, mx_noise_float(p.mul(26).add(cameraPosition.xz.mul(0.03)))),
+      resolved(0.06)
+    )
+      .mul(cover)
+      .mul(0.35)
+    const drift = nMacro.mul(0.06).add(nMid.mul(0.04)).add(0.9)
+    const snowShade = mix(vec3(0.78, 0.85, 0.95), vec3(0.95, 0.97, 1.0), up.mul(0.5).add(0.5)).mul(drift)
+    color = mix(color, snowShade, cover).add(vec3(sparkle))
+    roughness = mix(roughness, float(0.72), cover).sub(sparkle.mul(0.3)).clamp(0.05, 1)
+    specularIntensity = mix(specularIntensity, float(0.24), cover)
+    normal = normalize(mix(normal, perturbNormal(nDetail.mul(0.5).add(nMid.mul(0.35)), 0.045), cover.mul(0.85)))
+  }
+
+  return { color, roughness, normal, specularIntensity }
+}
+
+/**
+ * Ground material for both meadow/farmland (`grass` provided: warm dry thatch/soil under grass
+ * and micro-bumped gravel dirt paths/distant hills) and forest scenes (no `grass`: procedural PBR
+ * soil, moss, fallen pine needles/leaf litter, world-space bump, and optional live weather states).
+ */
+export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
   const p = positionWorld.xz
-  const n1 = mx_noise_float(p.mul(0.35)).mul(0.5).add(0.5)
-  const n2 = mx_noise_float(p.mul(2.7)).mul(0.5).add(0.5)
-  const n3 = mx_noise_float(p.mul(9.0)).mul(0.5).add(0.5)
-  // Soil under grass: a darkened version of the grass base colour, so it suits every preset.
-  const under: any = grass
-    ? grass.uniforms.baseColor.mul(mix(float(0.65), float(0.95), n1.mul(n2)))
-    : vec3(0.05, 0.09, 0.02)
-  const dirt = mix(vec3(0.3, 0.2, 0.11), vec3(0.58, 0.44, 0.27), n2.mul(0.6).add(n3.mul(0.4)))
-  const material = new THREE.MeshStandardNodeMaterial({ roughness: 0.95 })
-  const coverage = grass ? grass.mapNode(p).coverage : float(1)
-  // Far away the field is thinned out, so let the ground itself take on the grass colour: no bare-looking hills.
-  let ground = under
+  const footprint = max(length(fwidth(p)), 1e-4)
+  const resolved = (wavelength: number) => smoothstep(1.2, 3.5, float(wavelength).div(footprint))
+  const aaStep = (edge: THREE.Node<'float'> | number, v: THREE.Node<'float'>) => {
+    const w = max(fwidth(v), 1e-4)
+    const e = typeof edge === 'number' ? float(edge) : edge
+    return smoothstep(e.sub(w), e.add(w), v)
+  }
+
+  const material = new THREE.MeshPhysicalNodeMaterial({
+    roughness: 0.92,
+    metalness: 0,
+    specularIntensity: 0.12
+  })
+
   if (grass) {
     const u = grass.uniforms
-    const field = mix(u.baseColor, u.tipColor, 0.55).mul(
-      float(1).add(mx_noise_float(p.mul(0.05)).mul(u.patchiness).mul(0.7))
+    const nMacro = mx_noise_float(p.mul(0.07)).mul(0.5).add(0.5)
+    const nMid = mx_noise_float(p.mul(0.35)).mul(0.5).add(0.5)
+    const nMeso = mix(float(0.5), mx_fractal_noise_float(p.mul(1.1), 3, 2.0, 0.5).mul(0.5).add(0.5), resolved(0.95))
+    const nFine = mix(float(0.5), mx_noise_float(p.mul(2.7)).mul(0.5).add(0.5), resolved(0.37))
+    const nMicro = mix(float(0.5), mx_noise_float(p.mul(9.0)).mul(0.5).add(0.5), resolved(0.11))
+    const pebbleWarp = vec2(nMeso, nFine).sub(0.5).mul(0.55)
+    const pebbleCoarseCell = mx_worley_noise_vec2(p.mul(2.1).add(pebbleWarp))
+    const pebbleFineCell = mx_worley_noise_vec2(p.mul(6.2).add(pebbleWarp.mul(0.6)))
+    const pebblesCoarse = mix(float(0.22), smoothstep(0.42, 0.08, pebbleCoarseCell.x), resolved(0.48))
+    const pebblesFine = mix(float(0.2), smoothstep(0.4, 0.08, pebbleFineCell.x), resolved(0.16))
+    const pebbles = pebblesFine.mul(0.58).add(pebblesCoarse.mul(0.42))
+
+    // Rich shaded humus & warm dry thatch under grass, darkened at roots via `aoNode` so blades
+    // pop crisply while preserving warm organic mottling rather than cool grey-taupe putty.
+    const thatch = vec3(0.145, 0.095, 0.036)
+    const loam = vec3(0.042, 0.026, 0.012)
+    const strawFlecks = smoothstep(0.45, 0.8, nFine.mul(0.55).add(nMicro.mul(0.45)))
+    const warmSoil = mix(loam, thatch, nMeso.mul(0.42).add(nFine.mul(0.33)).add(strawFlecks.mul(0.35)))
+    const under = mix(warmSoil, u.baseColor.mul(0.65), 0.2)
+
+    // Exposed dirt paths & agricultural soil: warm sun-baked tan/ochre clearly separated from
+    // shaded grass humus, with packed loam ruts, pale mineral gravel chips, and crevice AO.
+    const dirtLoam = vec3(0.16, 0.1, 0.045)
+    const dirtDust = vec3(0.35, 0.245, 0.13)
+    const gravelStone = vec3(0.42, 0.37, 0.295)
+    const creviceAO = float(1).sub(smoothstep(0.24, 0.45, pebbleFineCell.x).mul(0.18).mul(resolved(0.16)))
+    const dirtBody = mix(dirtLoam, dirtDust, nMeso.mul(0.55).add(nFine.mul(0.45)))
+    const dirt = mix(dirtBody, gravelStone, clamp(pebbles.mul(0.55), 0, 0.58))
+      .mul(float(0.84).add(nMid.mul(0.18)).add(nMeso.mul(0.14)))
+      .mul(creviceAO)
+
+    const coverage = grass.mapNode(p).coverage
+    const covBlend = smoothstep(0.15, 0.7, coverage)
+    const shoulder = smoothstep(0.02, 0.28, coverage).mul(smoothstep(0.75, 0.35, coverage))
+
+    const distToCam = distance(positionWorld, cameraPosition)
+    const farBlend = smoothstep(22, 95, distToCam)
+    const dryPatch = smoothstep(0.42, 0.72, nMacro).mul(u.patchiness)
+    const meadowBase = mix(u.baseColor, u.tipColor, 0.44)
+    const field = mix(meadowBase, vec3(0.26, 0.2, 0.085), dryPatch.mul(0.38)).mul(
+      float(0.86).add(nMacro.mul(0.26)).add(nMeso.sub(0.5).mul(0.18))
     )
-    ground = mix(under, field, smoothstep(12, 70, distance(positionWorld, cameraPosition)))
+    const ground = mix(under, field, farBlend)
+
+    let color: THREE.Node<'vec3'> = mix(dirt, ground, covBlend).mul(float(1).sub(shoulder.mul(0.24)))
+    let roughness: THREE.Node<'float'> = mix(
+      mix(float(0.93), float(0.76), pebbles),
+      mix(float(0.94), float(0.86), farBlend),
+      covBlend
+    )
+    let specularIntensity: THREE.Node<'float'> = mix(mix(float(0.14), float(0.22), pebbles), float(0.1), covBlend)
+    const dirtHeight = pebbles
+      .mul(0.26)
+      .add(nFine.mul(0.28))
+      .add(nMicro.mul(0.14))
+      .add(nMeso.mul(0.42))
+      .add(nMid.mul(0.38))
+    const meadowHeight = nFine.mul(0.22).add(nMeso.mul(0.42)).add(nMid.mul(0.45)).add(nMacro.mul(0.35))
+    let normal = perturbNormal(mix(dirtHeight, meadowHeight, covBlend), mix(float(0.24), float(0.14), covBlend))
+
+    if (weather && (weather.wetness || weather.snow || weather.burn)) {
+      const w = applyGroundWeather(
+        color,
+        roughness,
+        normal,
+        specularIntensity,
+        p,
+        nMacro,
+        nMid,
+        nFine,
+        resolved,
+        aaStep,
+        weather
+      )
+      color = w.color
+      roughness = w.roughness
+      normal = w.normal
+      specularIntensity = w.specularIntensity
+    }
+
+    material.colorNode = color
+    material.roughnessNode = roughness
+    material.normalNode = normal
+    material.specularIntensityNode = specularIntensity
+    material.aoNode = mix(float(1), mix(float(0.26), float(0.56), farBlend), covBlend).mul(
+      float(1).sub(shoulder.mul(0.18))
+    )
+    return material
   }
-  material.colorNode = mix(dirt, ground, smoothstep(0.15, 0.7, coverage))
+
+  // Non-grass forest floor: procedural PBR soil, moss, fallen pine needles / leaf litter & stone grit.
+  const warp = vec2(mx_noise_float(p.mul(0.045).add(11.3)), mx_noise_float(p.mul(0.045).add(47.1))).mul(4.5)
+  const pw = p.add(warp)
+  const slope = float(1).sub(clamp(normalWorld.y, 0, 1))
+  const valley = smoothstep(8, -10, positionWorld.y)
+
+  const nMacro = mx_fractal_noise_float(pw.mul(0.035), 2, 2.0, 0.5).mul(0.5).add(0.5)
+  const nMid = mx_noise_float(pw.mul(0.18).add(5.2)).mul(0.5).add(0.5)
+  const nMeso = mx_fractal_noise_float(pw.mul(0.55), 3, 2.0, 0.5).mul(0.5).add(0.5)
+  const nDetail = mix(float(0.5), mx_noise_float(p.mul(1.4)).mul(0.5).add(0.5), resolved(0.7))
+  const nNeedle = mix(
+    float(0.5),
+    mx_noise_float(vec2(p.x.mul(5.5), p.y.mul(3.2)).add(nDetail.mul(1.4)))
+      .mul(0.5)
+      .add(0.5),
+    resolved(0.22)
+  )
+  const pebbleCell = mx_worley_noise_vec2(p.mul(2.9).add(vec2(nDetail.mul(0.65), nMid.mul(0.65))))
+  const pebbles = mix(float(0.45), smoothstep(0.42, 0.1, pebbleCell.x), resolved(0.35)).mul(
+    smoothstep(0.32, 0.72, nMeso)
+  )
+  const grit = mix(float(0.5), mx_noise_float(p.mul(8.5)).mul(0.5).add(0.5), resolved(0.12))
+
+  const soil = mix(
+    vec3(0.095, 0.068, 0.044),
+    vec3(0.175, 0.125, 0.082),
+    nMeso.mul(0.35).add(nDetail.mul(0.4)).add(grit.mul(0.25))
+  )
+  const litter = mix(
+    vec3(0.19, 0.115, 0.055),
+    vec3(0.29, 0.19, 0.095),
+    nNeedle.mul(0.55).add(nMeso.mul(0.2)).add(nDetail.mul(0.25))
+  )
+  const moss = mix(
+    vec3(0.065, 0.115, 0.036),
+    vec3(0.115, 0.175, 0.058),
+    nDetail.mul(0.45).add(nNeedle.mul(0.35)).add(nMeso.mul(0.2))
+  )
+  const stone = mix(
+    vec3(0.18, 0.17, 0.155),
+    vec3(0.27, 0.255, 0.23),
+    pebbles.mul(0.45).add(nMeso.mul(0.2)).add(grit.mul(0.35))
+  )
+
+  const litterWeight = smoothstep(0.25, 0.72, nMacro.mul(0.65).add(nMid.mul(0.35))).mul(smoothstep(0.28, 0.05, slope))
+  const mossWeight = smoothstep(0.35, 0.78, nMid.mul(0.6).add(valley.mul(0.4))).mul(smoothstep(0.22, 0.04, slope))
+  const stoneWeight = clamp(
+    smoothstep(0.08, 0.3, slope.add(nMacro.sub(0.5).mul(0.12))).add(
+      pebbles.mul(0.32).mul(smoothstep(0.65, 0.35, litterWeight))
+    ),
+    0,
+    1
+  )
+
+  let color: THREE.Node<'vec3'> = mix(soil, litter, litterWeight)
+  color = mix(color, moss, mossWeight.mul(0.85))
+  color = mix(color, stone, stoneWeight)
+
+  let roughness: THREE.Node<'float'> = mix(mix(float(0.92), float(0.86), litterWeight), float(0.82), stoneWeight)
+  roughness = mix(roughness, float(0.9), mossWeight.mul(0.85))
+  let specularIntensity: THREE.Node<'float'> = float(0.14)
+
+  const height = nMacro
+    .mul(0.4)
+    .add(nMid.mul(0.36))
+    .add(nMeso.mul(0.34))
+    .add(nDetail.mul(0.32))
+    .add(nNeedle.mul(litterWeight).mul(0.2))
+    .add(pebbles.mul(stoneWeight.mul(0.55).add(0.25)).mul(0.28))
+    .add(grit.mul(0.14))
+  let normal = perturbNormal(height, 0.18)
+
+  if (weather && (weather.wetness || weather.snow || weather.burn)) {
+    const w = applyGroundWeather(
+      color,
+      roughness,
+      normal,
+      specularIntensity,
+      p,
+      nMacro,
+      nMid,
+      nDetail,
+      resolved,
+      aaStep,
+      weather
+    )
+    color = w.color
+    roughness = w.roughness
+    normal = w.normal
+    specularIntensity = w.specularIntensity
+  }
+
+  material.colorNode = color
+  material.roughnessNode = roughness
+  material.normalNode = normal
+  material.specularIntensityNode = specularIntensity
+  material.aoNode = mix(float(0.68), float(1), nMeso.mul(0.55).add(nDetail.mul(0.45)))
   return material
 }
 
