@@ -152,6 +152,35 @@ export interface LodOptions {
   roads: number
 }
 
+/** How Blender configset assets and dual-grid WFC buildings integrate into a settlement. */
+export type WfcBuildingMode = 'off' | 'auto' | 'blender' | 'synthetic'
+
+/** Hero/mixed building synthesis via `threejs-wave-function-collapse` and Blender `configset.json` GLBs. */
+export interface WfcBuildingsOptions {
+  /** `'auto'` loads Blender `configset.json` GLBs in the browser and falls back to synthetic meshes; `'off'` uses procedural only. */
+  mode: WfcBuildingMode
+  /** Share (0..1) of eligible buildings upgraded to WFC modular architecture. */
+  share: number
+  /** Maximum number of WFC buildings synthesized per settlement. */
+  maxBuildings: number
+  /** Stamp multi-cell landmarks (grand entrances, loading docks, water towers, corner caps). */
+  enableMultiBlocks: boolean
+  /** Enforce cohesive floor window styles, vertical alignment and storefront runs. */
+  facadeCoherence: boolean
+  /** Optional explicit URL to a `configset.json` manifest (`''` = auto-detect `/assets/cfg/configset.json`). */
+  manifestUrl: string
+}
+
+/** Default WFC building integration settings. */
+export const DEFAULT_WFC_BUILDINGS: WfcBuildingsOptions = {
+  mode: 'auto',
+  share: 0.45,
+  maxBuildings: 28,
+  enableMultiBlocks: true,
+  facadeCoherence: true,
+  manifestUrl: ''
+}
+
 /** Every setting of a {@link City}. All plain data. */
 export interface CityOptions {
   /** Seed: same seed, options and world give the same settlement. */
@@ -204,6 +233,8 @@ export interface CityOptions {
   weather: WeatherOptions
   /** Level of detail. */
   lod: LodOptions
+  /** Architectural Wave Function Collapse + Blender configset building integration. */
+  wfc: WfcBuildingsOptions
   /** Spread generation over several frames (see `buildBudget`) instead of finishing in `create`. */
   progressive: boolean
   /** Milliseconds per `update()` spent generating when `progressive`. */
@@ -295,6 +326,7 @@ export const DEFAULT_CITY: CityOptions = {
     roads: { wetness: 0, snow: 0, burn: 0, damage: 0 }
   },
   lod: { simple: 450, hide: 9000, roads: 7000 },
+  wfc: DEFAULT_WFC_BUILDINGS,
   progressive: false,
   buildBudget: 6
 }

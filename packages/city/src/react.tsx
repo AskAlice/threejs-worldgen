@@ -31,6 +31,8 @@ export interface CityProps extends CityInput {
   world: World
   /** Layout frame (`world.frame` by default). Changing it rebuilds the city. */
   frame?: LocalFrame
+  /** Floating origin subtracted when positioning the city in render space. */
+  origin?: [number, number, number]
   /** LOD camera; defaults to the R3F camera. */
   camera?: Camera
   /** Receives the underlying City (for `graph`, `data()`, `buildingAt`, `stats`, …). */
@@ -46,16 +48,20 @@ export interface CityProps extends CityInput {
  * <City world={world} size="village" center={[200, -50]} facade={{ night }} />
  * ```
  */
-export function City({ world, frame, camera, ref, ...options }: CityProps): React.JSX.Element | null {
+export function City({ world, frame, origin, camera, ref, ...options }: CityProps): React.JSX.Element | null {
   const { camera: defaultCamera } = useThree()
   const latest = useRef(options)
   latest.current = options
-  const city = useInstance(() => new CityImpl({ world, frame, ...latest.current }), {
+  const city = useInstance(() => new CityImpl({ world, frame, origin, ...latest.current }), {
     dispose: (c) => c.dispose(),
     reset: (c) => c.reset(latest.current),
     deps: [world, frame],
     ref
   })
+
+  useEffect(() => {
+    if (city && origin) city.setOrigin(origin)
+  }, [city, origin?.[0], origin?.[1], origin?.[2]])
 
   useFrame(() => {
     if (!city) return

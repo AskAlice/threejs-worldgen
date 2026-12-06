@@ -39,6 +39,14 @@ import { createRoadMaterial, roadSurfaceLook } from './road-material.ts'
 import { roadGeometry } from './road-mesh.ts'
 import { Site } from './site.ts'
 import { modifierPoint, padModifier, roadModifiers } from './terrain.ts'
+import {
+  CityWfcView,
+  getSyntheticCityWfcBundle,
+  loadCityWfcBundle,
+  planCityWfcBuildings,
+  type CityWfcPlan,
+  type LoadedCityWfcBundle
+} from './wfc-buildings.ts'
 
 /** Live counters of a {@link City}. */
 export interface CityStats {
@@ -58,6 +66,8 @@ export interface CityStats {
   lots: number
   /** Buildings. */
   buildings: number
+  /** Buildings synthesized via wave function collapse + Blender modular configset assets. */
+  wfcBuildings: number
   /** Estimated residents. */
   population: number
   /** Terrain modifiers registered on the world. */
@@ -74,6 +84,8 @@ export interface CityCreateOptions extends CityInput {
   world: World
   /** Local frame the settlement is laid out in (`world.frame` by default; `world.frameAt(lat, lon)` on planets). */
   frame?: LocalFrame
+  /** Floating origin subtracted when positioning the city in render space (planets; `[0, 0, 0]` by default). */
+  origin?: [number, number, number]
   /** Camera for level of detail. Without one, everything stays at full detail. */
   camera?: Camera
   /** If given, the city is added to it and updates itself via `scene.onBeforeRender`. */
@@ -123,6 +135,7 @@ export class City {
     blocks: 0,
     lots: 0,
     buildings: 0,
+    wfcBuildings: 0,
     population: 0,
     modifiers: 0,
     generationMs: 0,
@@ -132,6 +145,8 @@ export class City {
   readonly world: World
   /** The frame the city is laid out in. */
   readonly frame: LocalFrame
+  /** Floating origin subtracted from world-space placement (`[0, 0, 0]` by default). */
+  origin: [number, number, number]
   /** Camera used for LOD; can be swapped any time. */
   camera: Camera | null
   /** Resolved settings. Change them with {@link City.set} / {@link City.reset}. */
@@ -144,6 +159,7 @@ export class City {
   private meshKey = ''
   private propsKey = ''
   private worldKey = ''
+  private wfcLoadSeq = 0
   private job: Generator<void, CityPlan> | null = null
   private jobTime = 0
   private modifiers: FlattenPath[] = []
@@ -151,6 +167,8 @@ export class City {
   private roofs: Batch | null = null
   private details: BatchedMesh | null = null
   private detailIds: number[][] = []
+  private wfcView: CityWfcView | null = null
+  private wfcBuildingIds: Set<number> = new Set()
   private roads: Mesh | null = null
   private road: RoadSurface | null = null
   private props: Props | null = null
@@ -169,9 +187,10 @@ export class City {
   }
 
   /** Prefer {@link City.create}. */
-  constructor({ world, frame, camera, scene, ...input }: CityCreateOptions) {
+  constructor({ world, frame, origin, camera, scene, ...input }: CityCreateOptions) {
     this.world = world
     this.frame = frame ?? world.frame
+    this.origin = origin ? [origin[0], origin[1], origin[2]] : [0, 0, 0]
     this.camera = camera ?? null
     this.object.name = 'City'
     this.object.add(this.local)
@@ -196,6 +215,17 @@ export class City {
         scene.onBeforeRender = previous
       }
     }
+  }
+
+  /** Sets the floating origin subtracted from world-space placement (`world` frame positions stay relative to `frame`). */
+  setOrigin(origin: [number, number, number]): this {
+    this.origin = [origin[0], origin[1], origin[2]]
+    const f = this.frame
+    const [cx, cz] = this.options.center
+    const p = f.toWorld(cx, 0, cz)
+    this.object.position.set(p[0] - this.origin[0], p[1] - this.origin[1], p[2] - this.origin[2])
+    this.lastCam.set(Infinity, 0, 0)
+    return this
   }
 
   /** Changes settings, merging into the current input. Looks are instant; layout changes regenerate. */
@@ -268,6 +298,7 @@ export class City {
   dispose(): void {
     this.unhook()
     this.unlisten()
+    this.wfcLoadSeq++
     this.job = null
     this.clearModifiers()
     this.clearMeshes()
@@ -286,19 +317,20 @@ export class City {
     applyFacadeUniforms(this.uniforms, o.facade, o.buildings.floorHeight, o.weather)
     this.road?.set(roadSurfaceLook(o.roadLook))
     this.props?.set({ states: o.weather.roads })
+    this.wfcView?.setNight(o.facade.night, o.facade.lightIntensity)
 
-    // Place the root on the world surface, oriented to the frame.
+    // Place the root on the world surface (shifted by the floating origin), oriented to the frame.
     const f = this.frame
     const [cx, cz] = o.center
     const p = f.toWorld(cx, 0, cz)
-    this.object.position.set(p[0], p[1], p[2])
+    this.object.position.set(p[0] - this.origin[0], p[1] - this.origin[1], p[2] - this.origin[2])
     _m.makeBasis(new Vector3(...f.east), new Vector3(...f.up), new Vector3(-f.north[0], -f.north[1], -f.north[2]))
     this.object.quaternion.setFromRotationMatrix(_m)
     this.local.position.set(-cx, 0, -cz)
 
-    const { facade, roadLook, props, weather: _w, lod: _l, progressive: _p, buildBudget: _b, ...layout } = o
+    const { facade, roadLook, props, weather: _w, lod: _l, wfc, progressive: _p, buildBudget: _b, ...layout } = o
     const planKey = JSON.stringify(layout)
-    const meshKey = JSON.stringify([facade.walls, facade.roofs, facade.variation, roadLook.kerbHeight])
+    const meshKey = JSON.stringify([facade.walls, facade.roofs, facade.variation, roadLook.kerbHeight, wfc])
     if (planKey !== this.planKey) {
       this.planKey = planKey
       this.meshKey = meshKey
@@ -408,6 +440,10 @@ export class City {
     this.props = null
     for (const m of this.materials) m.dispose()
     this.weather?.dispose()
+    this.wfcView?.dispose()
+    this.wfcView = null
+    this.wfcBuildingIds = new Set()
+    this.stats.wfcBuildings = 0
     this.walls = this.roofs = null
     this.roads = null
     this.road = null
@@ -415,8 +451,36 @@ export class City {
     this.weather = null
   }
 
-  private buildMeshes(plan: CityPlan) {
-    this.clearMeshes()
+  private emptyMesh(): MeshData {
+    return {
+      attributes: {
+        position: new Float32Array(0),
+        normal: new Float32Array(0),
+        uv: new Float32Array(0),
+        tint: new Float32Array(0),
+        facade: new Float32Array(0),
+        bid: new Float32Array(0)
+      },
+      itemSizes: { position: 3, normal: 3, uv: 2, tint: 3, facade: 4, bid: 1 },
+      index: new Uint16Array(0),
+      count: 0
+    }
+  }
+
+  private buildBuildingBatches(plan: CityPlan, excludeIds: Set<number>) {
+    for (const b of [this.walls, this.roofs])
+      if (b) {
+        b.mesh.removeFromParent()
+        b.mesh.dispose()
+      }
+    if (this.details) {
+      this.details.removeFromParent()
+      this.details.dispose()
+    }
+    this.walls = this.roofs = null
+    this.details = null
+    this.detailIds = []
+    const [facade, roof, , detail] = this.materials
     const o = this.options
     const f = o.facade
     const origin = plan.center
@@ -426,7 +490,9 @@ export class City {
       return [color.r * k, color.g * k, color.b * k]
     }
     const pickHex = (list: string[], r: number) => list[Math.floor(r * list.length) % list.length] ?? '#cccccc'
+    const empty = this.emptyMesh()
     const meshes = plan.buildings.map((b) => {
+      if (excludeIds.has(b.id)) return { walls: empty, roofs: empty, simpleWalls: empty, simpleRoofs: empty }
       const k = 1 + (hash01(b.id, 7, 3, 1) - 0.5) * 2 * f.variation
       const flat = b.parts[0].roof === 'flat'
       const roofList =
@@ -438,15 +504,6 @@ export class City {
         parapet: b.style === 'house' ? 0 : 0.9
       })
     })
-    this.weather = new BuildingWeather(plan.buildings.length)
-    const facade = createFacadeMaterial(this.uniforms, this.weather)
-    const roof = createRoofMaterial(this.uniforms, this.weather)
-    const road = createRoadMaterial(this.uniforms, o.roadLook)
-    this.road = road
-    // Per-detail shade (0.85…1.1) from the batch instance id, folded in before weather: a BatchedMesh
-    // instance colour (setColorAt) would be multiplied in after colorNode and tint the snow.
-    const detail = createRoofMaterial(this.uniforms, null, hash(batchIndirectIndex).mul(0.25).add(0.85))
-    this.materials = [facade, roof, road.material, detail]
     this.walls = batch(
       meshes.map((m) => [m.walls, m.simpleWalls]),
       facade
@@ -463,7 +520,7 @@ export class City {
 
     // Repeated details (balconies, plant, tanks, chimneys, AC units, stilts): one instanced batch
     // sharing a unit geometry per shape, scaled and turned per instance.
-    const perBuilding = plan.buildings.map((b) => detailInstances(b, origin))
+    const perBuilding = plan.buildings.map((b) => (excludeIds.has(b.id) ? [] : detailInstances(b, origin)))
     const total = perBuilding.reduce((n, l) => n + l.length, 0)
     if (total) {
       const units = DETAIL_SHAPES.map((s) => toGeometry(detailGeometry(s)))
@@ -485,6 +542,72 @@ export class City {
       mesh.name = 'Details'
       this.details = mesh
       this.object.add(mesh)
+    }
+  }
+
+  private applyWfcPlan(plan: CityPlan, wfcPlan: CityWfcPlan, bundle: LoadedCityWfcBundle) {
+    this.wfcView?.dispose()
+    this.wfcView = null
+    this.wfcBuildingIds = wfcPlan.buildingIds
+    this.stats.wfcBuildings = wfcPlan.buildingIds.size
+    this.buildBuildingBatches(plan, wfcPlan.buildingIds)
+    if (wfcPlan.placements.length > 0) {
+      this.wfcView = new CityWfcView(wfcPlan, bundle, this.options.facade)
+      this.object.add(this.wfcView.object)
+    }
+    this.lodState = new Uint8Array(plan.buildings.length)
+    this.lastCam.set(Infinity, 0, 0)
+  }
+
+  private buildMeshes(plan: CityPlan) {
+    this.clearMeshes()
+    const seq = ++this.wfcLoadSeq
+    const o = this.options
+    const f = o.facade
+    const origin = plan.center
+    this.weather = new BuildingWeather(plan.buildings.length)
+    const facade = createFacadeMaterial(this.uniforms, this.weather)
+    const roof = createRoofMaterial(this.uniforms, this.weather)
+    const road = createRoadMaterial(this.uniforms, o.roadLook)
+    this.road = road
+    // Per-detail shade (0.85…1.1) from the batch instance id, folded in before weather: a BatchedMesh
+    // instance colour (setColorAt) would be multiplied in after colorNode and tint the snow.
+    const detail = createRoofMaterial(this.uniforms, null, hash(batchIndirectIndex).mul(0.25).add(0.85))
+    this.materials = [facade, roof, road.material, detail]
+
+    // Mount WFC modular buildings immediately using synthetic fallback (or synchronously cached bundle)
+    // and upgrade asynchronously in the browser once Blender `configset.json` GLBs finish loading.
+    if (o.wfc.mode === 'synthetic' || (o.wfc.mode === 'auto' && typeof window === 'undefined')) {
+      const bundle = getSyntheticCityWfcBundle()
+      const wfcPlan = planCityWfcBuildings(plan, o.wfc, bundle.manifest, o.facade, o.weather, bundle.compiled)
+      this.applyWfcPlan(plan, wfcPlan, bundle)
+    } else if (o.wfc.mode === 'off') {
+      this.wfcBuildingIds = new Set()
+      this.stats.wfcBuildings = 0
+      this.buildBuildingBatches(plan, this.wfcBuildingIds)
+    } else {
+      const synth = o.wfc.mode === 'auto' ? getSyntheticCityWfcBundle() : null
+      if (synth) {
+        const wfcPlan = planCityWfcBuildings(plan, o.wfc, synth.manifest, o.facade, o.weather, synth.compiled)
+        this.applyWfcPlan(plan, wfcPlan, synth)
+      } else {
+        this.wfcBuildingIds = new Set()
+        this.stats.wfcBuildings = 0
+        this.buildBuildingBatches(plan, this.wfcBuildingIds)
+      }
+      void loadCityWfcBundle(o.wfc).then((bundle) => {
+        if (seq !== this.wfcLoadSeq || this.plan !== plan || !bundle) return
+        if (synth && bundle.source === 'synthetic') return
+        const wfcPlan = planCityWfcBuildings(
+          plan,
+          this.options.wfc,
+          bundle.manifest,
+          this.options.facade,
+          this.options.weather,
+          bundle.compiled
+        )
+        this.applyWfcPlan(plan, wfcPlan, bundle)
+      })
     }
 
     const site = plan.site

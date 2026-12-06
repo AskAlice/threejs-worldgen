@@ -128,7 +128,9 @@ export const panels: PanelSpec = {
         center: 'set from a site of that class planCities finds (`demoSites`; keys 1–6 or `size`)',
         climate: 'null = read from the world at the centre; pick an `architecture` instead',
         oldTown: 'null (no old-town core) in every default size class; the panel cannot edit null',
-        'farm.road': "a polyline: set from the population's road network for the farm site (`siteInput`)"
+        'farm.road': "a polyline: set from the population's road network for the farm site (`siteInput`)",
+        'wfc.manifestUrl':
+          'auto-resolved URL to Blender `configset.json`; blank auto-detects `/assets/cfg/configset.json`'
       },
       choices: {
         size: [...SETTLEMENT_SIZES],
@@ -136,6 +138,7 @@ export const panels: PanelSpec = {
         variant: ['rail', 'picket', 'stone', 'adobe'],
         style: ['auto', 'grid', 'radial', 'organic'],
         architecture: ['auto', ...Object.keys(ARCHITECTURES)],
+        mode: ['off', 'auto', 'blender', 'synthetic'],
         primary: surfaces,
         secondary: surfaces,
         minor: surfaces
@@ -162,7 +165,9 @@ export const panels: PanelSpec = {
         gambrel: unit,
         tractorWorking: unit,
         fieldOffset: [0, 1, 0.01],
-        fieldStep: [2, 20, 1]
+        fieldStep: [2, 20, 1],
+        share: unit,
+        maxBuildings: [0, 64, 1]
       }
     }
   }
