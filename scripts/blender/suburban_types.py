@@ -12,6 +12,7 @@ and openings/railings follow real-world architectural dimensions (R11, R22-R29).
 import math
 
 import bmesh
+import bpy
 from mathutils import Matrix, Vector
 
 from building_types import column, flat_roof
@@ -579,16 +580,134 @@ def craftsman(P):
     )
 
 
+def _hash01(a, b, seed=0):
+    """Deterministic pseudo-random float in [0, 1) for integer indices."""
+    n = (a * 374761393 + b * 668265263 + seed * 1442695041 + 1013904223) & 0xFFFFFFFF
+    n = ((n ^ (n >> 13)) * 1274126177) & 0xFFFFFFFF
+    n = n ^ (n >> 16)
+    return (n & 0xFFFFFF) / float(0x1000000)
+
+
+def _add_shingle_wedge(p, x0, x1, z0, z1, y_back, y_top, y_bot, m):
+    """Closed tapered cedar shingle wedge on a -Y facing wall (thin tucked top, proud crisp bottom butt)."""
+    bm = p.bm
+    # Back plane (against sheathing) and front sloped face (thicker at bottom butt z0)
+    v_bl0 = bm.verts.new((x0, y_back, z0))
+    v_br0 = bm.verts.new((x1, y_back, z0))
+    v_br1 = bm.verts.new((x1, y_back, z1))
+    v_bl1 = bm.verts.new((x0, y_back, z1))
+    v_fl0 = bm.verts.new((x0, y_bot, z0))
+    v_fr0 = bm.verts.new((x1, y_bot, z0))
+    v_fr1 = bm.verts.new((x1, y_top, z1))
+    v_fl1 = bm.verts.new((x0, y_top, z1))
+    verts = [v_bl0, v_br0, v_br1, v_bl1, v_fl0, v_fr0, v_fr1, v_fl1]
+    faces = [
+        bm.faces.new((v_fl0, v_fr0, v_fr1, v_fl1)),  # front sloped shingle face (-Y)
+        bm.faces.new((v_bl0, v_br0, v_fr0, v_fl0)),  # crisp bottom butt underside (-Z)
+        bm.faces.new((v_bl1, v_fl1, v_fr1, v_br1)),  # top edge (+Z)
+        bm.faces.new((v_bl0, v_fl0, v_fl1, v_bl1)),  # left keyway cheek (-X)
+        bm.faces.new((v_fr0, v_br0, v_br1, v_fr1)),  # right keyway cheek (+X)
+        bm.faces.new((v_br0, v_bl0, v_bl1, v_br1)),  # back (+Y)
+    ]
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+    mi = p._mi(m)
+    for f in faces:
+        f.material_index = mi
+        f.smooth = False
+        for e in f.edges:
+            e[p.bw] = 0.0
+            e.smooth = False
+    p._project_uvs(faces)
+
+
+def _add_shingle_wedge_x(p, y0, y1, z0, z1, x_back, x_top, x_bot, m):
+    """Closed tapered cedar shingle wedge on a side (+/-X) dormer cheek wall."""
+    bm = p.bm
+    v_bl0 = bm.verts.new((x_back, y0, z0))
+    v_br0 = bm.verts.new((x_back, y1, z0))
+    v_br1 = bm.verts.new((x_back, y1, z1))
+    v_bl1 = bm.verts.new((x_back, y0, z1))
+    v_fl0 = bm.verts.new((x_bot, y0, z0))
+    v_fr0 = bm.verts.new((x_bot, y1, z0))
+    v_fr1 = bm.verts.new((x_top, y1, z1))
+    v_fl1 = bm.verts.new((x_top, y0, z1))
+    faces = [
+        bm.faces.new((v_fl0, v_fr0, v_fr1, v_fl1)),
+        bm.faces.new((v_bl0, v_br0, v_fr0, v_fl0)),
+        bm.faces.new((v_bl1, v_fl1, v_fr1, v_br1)),
+        bm.faces.new((v_bl0, v_fl0, v_fl1, v_bl1)),
+        bm.faces.new((v_fr0, v_br0, v_br1, v_fr1)),
+        bm.faces.new((v_br0, v_bl0, v_bl1, v_br1)),
+    ]
+    bmesh.ops.recalc_face_normals(bm, faces=faces)
+    mi = p._mi(m)
+    for f in faces:
+        f.material_index = mi
+        f.smooth = False
+        for e in f.edges:
+            e[p.bw] = 0.0
+            e.smooth = False
+    p._project_uvs(faces)
+
+
 def cape_cod(P):
-    # Staggered cedar shakes (weathered painted cream-white) with real shingle overlap relief (R25)
-    shingle_wall = mat("Cedar Shingle White", (0.64, 0.62, 0.57), rough=0.84, archetype="shingles",
-                       tile=(1.8, 1.8), weathering=0.38)
+    # Weathered natural coastal cedar shingles (warm silvered driftwood grey-taupe, never painted block)
+    shingle_gable = mat("Cape Weathered Cedar", (0.39, 0.35, 0.30), rough=0.86, archetype="shingles",
+                        tile=(0.76, 1.32), weathering=0.52)
+    shingle_back = mat("Cape Shingle Shadow", (0.14, 0.125, 0.108), rough=0.92, archetype="wood", weathering=0.50)
+    # 4 subtle weathered-cedar tonal variations with vertical split-wood grain for 3D wall shingles
+    shingle_mats = (
+        mat("Cape Cedar Shake A", (0.43, 0.38, 0.32), rough=0.85, archetype="board_and_batten",
+            tile=(0.36, 1.40), weathering=0.46),
+        mat("Cape Cedar Shake B", (0.37, 0.33, 0.28), rough=0.87, archetype="board_and_batten",
+            tile=(0.36, 1.40), weathering=0.50),
+        mat("Cape Cedar Shake C", (0.32, 0.29, 0.25), rough=0.88, archetype="board_and_batten",
+            tile=(0.36, 1.40), weathering=0.54),
+        mat("Cape Cedar Shake D", (0.47, 0.41, 0.34), rough=0.84, archetype="board_and_batten",
+            tile=(0.36, 1.40), weathering=0.44),
+    )
     shutter = mat("Shutter Navy", (0.075, 0.115, 0.19), rough=0.52, archetype="wood", weathering=0.28)
     roof = shingles("Shingle Weathered", (0.24, 0.24, 0.23))
     door_red = mat("Cape Door Red", (0.34, 0.060, 0.052), rough=0.38, coat=0.28, archetype="wood")
     brick = mat("Cape Brick", (0.30, 0.14, 0.095), brick=((0.58, 0.55, 0.50), 6.0), weathering=0.40)
     gutter_m = mat("Cape Gutter", (0.58, 0.57, 0.54), rough=0.40, metal=0.45, archetype="metal")
     flash = mat("Cape Dormer Flashing", (0.16, 0.17, 0.18), rough=0.45, metal=0.72, archetype="metal")
+
+    def _shingle_courses(p, seed=11):
+        """Real 3D staggered weathered cedar shingle courses with tapered butts, keyways & shadow lines."""
+        n_courses = 17
+        ch = 0.960 / n_courses  # ~16.9 cm real-world exposure per course
+        gap = 0.0022            # ~7 mm vertical keyway gap revealing dark shadow backing
+        for row in range(n_courses):
+            bz0 = row * ch
+            bz1 = (row + 1) * ch + 0.003  # slight tuck under the overhanging butt of the course above
+            spans = _cut_spans(p, -0.502, 0.502, bz0, bz1)
+            if not spans:
+                continue
+            # Build deterministic staggered random-width shingle breaks across [-0.52, 0.52]
+            x = -0.502 - ((row % 2) * 0.031 + _hash01(row, 0, seed) * 0.022)
+            col = 0
+            while x < 0.502:
+                sw = 0.044 + _hash01(row, col + 1, seed) * 0.030  # 14.5 cm .. 24.4 cm random-width shakes
+                nx = x + sw
+                # Intersect individual shingle with unblocked wall spans
+                for ax, bx in spans:
+                    sx0 = max(x + gap * 0.5, ax)
+                    sx1 = min(nx - gap * 0.5, bx)
+                    if sx1 - sx0 < 0.010:
+                        continue
+                    # Subtle organic butt-line stagger & thickness variation (real hand-split cedar shakes)
+                    dz_butt = (_hash01(row, col, seed + 7) - 0.5) * 0.0036
+                    butt_out = 0.0076 + _hash01(row, col, seed + 13) * 0.0026  # 2.5..3.4 cm proud shake butt
+                    sz0 = max(0.0, bz0 + dz_butt)
+                    m_idx = int(_hash01(row, col, seed + 29) * len(shingle_mats)) % len(shingle_mats)
+                    _add_shingle_wedge(
+                        p, sx0, sx1, sz0, bz1,
+                        FACE + 0.002, FACE - 0.0014, FACE - butt_out,
+                        shingle_mats[m_idx],
+                    )
+                x = nx
+                col += 1
 
     def dormer(p):
         """Cape Cod gabled dormer properly seated proud of the 46-deg steep front roof plane (R25).
@@ -606,9 +725,34 @@ def cape_cod(P):
         IP = interior_palette()
 
         # Cedar-shingle cheek walls & sloped lower seating skirt embedding cleanly below roof top
-        p.box((-hw, y_f, 1.14), (hw, y_b, z_eave), shingle_wall, bevel=False)
+        p.box((-hw, y_f, 1.14), (hw, y_b, z_eave), shingle_gable, bevel=False)
+        # 3D staggered cedar shingles along dormer left & right cheek walls
+        d_ch = 0.058
+        for side in (-1, 1):
+            x_wall = side * hw
+            for r in range(9):
+                cz0 = 1.18 + r * d_ch
+                cz1 = min(z_eave, cz0 + d_ch + 0.003)
+                if cz0 >= z_eave - 0.005:
+                    break
+                y = y_f + 0.012 - (r % 2) * 0.025
+                col = 0
+                while y < y_b - 0.01:
+                    sw = 0.052 + _hash01(r, col, 41 + side) * 0.026
+                    sy0 = max(y_f + 0.010, y + 0.0012)
+                    sy1 = min(y_b - 0.005, y + sw - 0.0012)
+                    if sy1 - sy0 > 0.012:
+                        bout = 0.0075 + _hash01(r, col, 53 + side) * 0.0022
+                        mi = int(_hash01(r, col, 67 + side) * len(shingle_mats)) % len(shingle_mats)
+                        _add_shingle_wedge_x(
+                            p, sy0, sy1, cz0, cz1,
+                            x_wall - side * 0.002, x_wall + side * 0.0015, x_wall + side * bout,
+                            shingle_mats[mi],
+                        )
+                    y += sw
+                    col += 1
         # Front gable infill triangle
-        p.prism([(-hw, z_eave), (hw, z_eave), (0.0, z_peak)], y_f, y_b, shingle_wall, bevel=False)
+        p.prism([(-hw, z_eave), (hw, z_eave), (0.0, z_peak)], y_f, y_b, shingle_gable, bevel=False)
         # Base apron metal flashing strip along dormer front sill-to-roof intersection
         p.box((-hw - 0.012, y_f - 0.035, 1.20), (hw + 0.012, y_f + 0.01, 1.265), flash, bevel=False)
         # White corner pilasters, frieze trim & projecting window sill
@@ -646,17 +790,21 @@ def cape_cod(P):
                   (sx * (hw + 0.045) + 0.014, y_b, z_eave - 0.010), P["white"], bevel=False)
 
     def wall(p):
-        slab(p, shingle_wall)
+        slab(p, shingle_back)
         window(p, P, 0.0, 0.28, 0.29, 0.48, ft=0.026, shutters=shutter, muntins=(1, 2))
+        _shingle_courses(p, seed=11)
 
     def ground(p):
-        wall(p)
+        slab(p, shingle_back)
+        window(p, P, 0.0, 0.28, 0.29, 0.48, ft=0.026, shutters=shutter, muntins=(1, 2))
+        _shingle_courses(p, seed=23)
         dormer(p)
 
     def entrance(p):
-        slab(p, shingle_wall)
+        slab(p, shingle_back)
         # Real-scale 2.13 m red paneled door resting on stone stoop
         door(p, P, 0.0, 0.045, 0.28, 0.71, door_red)
+        _shingle_courses(p, seed=37)
         # Flanking classical pilasters + sculpted scroll brackets supporting the solid arched entry hood (R25)
         for sx in (-1, 1):
             px = sx * 0.205
@@ -678,8 +826,8 @@ def cape_cod(P):
         dormer(p)
 
     return dict(
-        walls=shingle_wall, roof_mat=roof, wall=wall, ground=ground, entrance=entrance,
-        cornice=lambda p: frieze_eave(p, P["white"], gutter_m, h=0.052, out=0.020),
+        walls=shingle_gable, roof_mat=roof, wall=wall, ground=ground, entrance=entrance,
+        cornice=lambda p: frieze_eave(p, P["white"], gutter_m, h=0.052, out=0.024),
         corner=corner_board(P["white"], 0.04, downspout=gutter_m),
         roof=lambda p: flat_roof(p, roof),
         landmark=lambda p: chimney(p, P, brick, P["cream"], x=0.0, y=0.0, w=0.28, d=0.22, double_flue=True),
@@ -861,20 +1009,88 @@ def mid_century(P):
 
 # ---- commercial ------------------------------------------------------------------------------------------------------
 
+def _font_layer(p, text, center, size, depth, m, char_space=1.12, bevel_depth=0.0):
+    """Extruded font layer facing -Y with custom kerning and optional trim-cap bevel."""
+    cu = bpy.data.curves.new("chan_txt", "FONT")
+    cu.body = text
+    cu.size = size
+    cu.extrude = depth * 0.5
+    cu.space_character = char_space
+    cu.align_x, cu.align_y = "CENTER", "CENTER"
+    if bevel_depth > 0.0:
+        cu.bevel_depth = bevel_depth
+        cu.bevel_resolution = 1
+    ob = bpy.data.objects.new("chan_txt", cu)
+    bpy.context.scene.collection.objects.link(ob)
+    me = bpy.data.meshes.new_from_object(ob.evaluated_get(bpy.context.evaluated_depsgraph_get()))
+    bpy.data.objects.remove(ob)
+    bpy.data.curves.remove(cu)
+    before = set(p.bm.verts)
+    p.bm.from_mesh(me)
+    bpy.data.meshes.remove(me)
+    verts = [v for v in p.bm.verts if v not in before]
+    rot = Matrix.Rotation(math.pi / 2, 4, "X")
+    bmesh.ops.transform(p.bm, matrix=Matrix.Translation(center) @ rot, verts=verts)
+    faces = list({f for v in verts for f in v.link_faces})
+    bmesh.ops.recalc_face_normals(p.bm, faces=faces)
+    p._finish(verts, m, False)
+    return verts
+
+
+def _channel_letter_row(p, text, y_wall, z_center, size,
+                        raceway_m, return_m, trim_m, face_m, return_depth=0.040):
+    """Individual dimensional channel letters (deep metallic returns, trim-cap rims, acrylic faces) on an aluminum raceway."""
+    rw_h = size * 0.19
+    rw_d = 0.018  # 9 cm deep extruded aluminum raceway box off the fascia
+    y_rw_front = y_wall - rw_d
+
+    # Deep 3D extruded metallic letter returns (projecting ~20 cm forward from the raceway face)
+    y_ret_c = y_rw_front - return_depth * 0.5
+    ret_verts = _font_layer(p, text, (0.0, y_ret_c, z_center), size, return_depth, return_m, char_space=1.15)
+    # Fit raceway width tightly to the actual letter span (ending just inside outer stems like a real raceway install)
+    xs_l = [v.co.x for v in ret_verts]
+    rw_x0 = (min(xs_l) + 0.012) if xs_l else -0.34
+    rw_x1 = (max(xs_l) - 0.012) if xs_l else 0.34
+    rw_w = max(0.10, rw_x1 - rw_x0)
+
+    # Main horizontal anodized aluminum raceway channel + slim top/bottom return flanges + concealed wall brackets
+    p.box((rw_x0, y_rw_front, z_center - rw_h * 0.5),
+          (rw_x1, y_wall + 0.004, z_center + rw_h * 0.5), raceway_m, bevel=False)
+    p.box((rw_x0 - 0.004, y_rw_front - 0.002, z_center + rw_h * 0.5 - 0.003),
+          (rw_x1 + 0.004, y_wall + 0.004, z_center + rw_h * 0.5 + 0.003), trim_m, bevel=False)
+    p.box((rw_x0 - 0.004, y_rw_front - 0.002, z_center - rw_h * 0.5 - 0.003),
+          (rw_x1 + 0.004, y_wall + 0.004, z_center - rw_h * 0.5 + 0.003), trim_m, bevel=False)
+    for frac in (0.12, 0.38, 0.62, 0.88):
+        bx = rw_x0 + rw_w * frac
+        p.box((bx - 0.008, y_wall - 0.008, z_center - rw_h * 0.66),
+              (bx + 0.008, y_wall + 0.004, z_center + rw_h * 0.66), trim_m, bevel=False)
+
+    # Crisp brushed-aluminum trim-cap bezel rim at the front of each channel letter
+    y_front = y_rw_front - return_depth
+    _font_layer(p, text, (0.0, y_front - 0.001, z_center), size, 0.005, trim_m,
+                char_space=1.15, bevel_depth=0.0022)
+    # Glossy acrylic channel-letter front face seated cleanly inside the trim-cap lip
+    _font_layer(p, text, (0.0, y_front - 0.0045, z_center), size, 0.004, face_m, char_space=1.15)
+
+
 def supermarket(P):
     panel = mat("Tilt-up Concrete", (0.52, 0.50, 0.47), rough=0.84, archetype="concrete_panel",
                 ashlar=((0.36, 0.35, 0.33), 2.2), weathering=0.40)
+    fascia_panel = mat("Supermarket Sign Fascia", (0.60, 0.58, 0.54), rough=0.78, archetype="stucco", weathering=0.24)
     plinth = mat("Supermarket Plinth", (0.34, 0.33, 0.31), rough=0.88, archetype="concrete", weathering=0.45)
     joint = mat("Panel Joint", (0.26, 0.25, 0.24), rough=0.90, archetype="concrete")
     green = mat("Grocer Green", (0.09, 0.24, 0.14), rough=0.46, archetype="metal", metal=0.25, weathering=0.22)
-    accent = mat("Grocer Cedar Accent", (0.32, 0.20, 0.11), rough=0.58, archetype="wood_batten",
-                 batten=((0.18, 0.11, 0.06), 3.0), weathering=0.25)
     alu = mat("Storefront Aluminum", (0.64, 0.66, 0.68), rough=0.28, metal=0.88, archetype="metal", weathering=0.20)
     galv = mat("Commercial Galvanized", (0.52, 0.54, 0.56), rough=0.42, metal=0.80, archetype="metal", weathering=0.40)
     galv_dark = mat("Commercial Steel Dark", (0.26, 0.28, 0.30), rough=0.48, metal=0.76, archetype="metal", weathering=0.42)
     roll_m = mat("Loading Roll Door", (0.48, 0.49, 0.50), rough=0.46, metal=0.65,
                  archetype="corrugated_metal", tile=(1.8, 1.8), weathering=0.40)
-    letter_face = mat("Sign Channel Face", (0.76, 0.74, 0.70), rough=0.30, coat=0.35, archetype="stucco", weathering=0.05)
+    chan_raceway = mat("Sign Raceway Bronze", (0.14, 0.15, 0.16), rough=0.38, metal=0.78, archetype="metal", weathering=0.22)
+    chan_return = mat("Sign Letter Return", (0.16, 0.18, 0.17), rough=0.32, metal=0.86, archetype="metal", weathering=0.16)
+    chan_face_green = mat("Sign Acrylic Green", (0.058, 0.24, 0.125), rough=0.18, coat=0.68,
+                          archetype="stucco", weathering=0.04)
+    chan_face_dark = mat("Sign Acrylic Slate", (0.10, 0.12, 0.115), rough=0.20, coat=0.62,
+                         archetype="stucco", weathering=0.04)
     bollard_m = mat("Safety Bollard", (0.52, 0.36, 0.08), rough=0.42, metal=0.55, archetype="metal", weathering=0.30)
     IP = interior_palette()
 
@@ -989,24 +1205,31 @@ def supermarket(P):
         p.box((-0.30, y_t - 0.008, 0.0), (0.30, y_t + 0.016, 0.036), alu, bevel=False)
         p.box((-0.29, y_t - 0.014, 0.18), (0.29, y_t + 0.004, 0.192), alu, bevel=False)
 
-        # Architectural tower parapet coping + warm cedar-slat surround + dark slate sign backer for crisp legibility
-        sign_back = mat("Supermarket Sign Backing", (0.085, 0.115, 0.095), rough=0.52, metal=0.25,
-                        archetype="metal", weathering=0.22)
-        p.box((-0.66, y_t - 0.04, 1.38), (0.66, FACE + 0.04, 1.44), alu, bevel=False)
-        p.box((-0.64, y_t - 0.02, 1.31), (0.64, FACE + 0.02, 1.38), green, bevel=False)
-        p.box((-0.56, y_t - 0.015, 0.70), (0.56, y_t + 0.005, 1.26), accent, bevel=False)
-        p.box((-0.49, y_t - 0.022, 0.745), (0.49, y_t - 0.010, 1.215), sign_back, bevel=False)
-        p.box((-0.57, y_t - 0.026, 0.69), (0.57, y_t + 0.01, 0.715), alu, bevel=False)
-        p.box((-0.57, y_t - 0.026, 1.245), (0.57, y_t + 0.01, 1.27), alu, bevel=False)
+        # Clean architectural EIFS/precast tower fascia with aluminum coping, cornice belt, and reveal lines
+        # (NO dark green chalkboard panel or cork-like frame!)
+        p.box((-0.66, y_t - 0.042, 1.38), (0.66, FACE + 0.04, 1.44), alu, bevel=False)
+        p.box((-0.64, y_t - 0.022, 1.315), (0.64, FACE + 0.02, 1.38), green, bevel=False)
+        p.box((-0.64, y_t - 0.032, 1.300), (0.64, FACE + 0.02, 1.318), alu, bevel=False)
+        # Clean light architectural sign fascia panel framed only by slim precast piers and aluminum cornice belt
+        p.box((-0.56, y_t - 0.008, 0.69), (0.56, y_t + 0.005, 1.30), fascia_panel, bevel=False)
+        # Crisp projecting aluminum canopy belt-course separating glass vestibule from upper sign fascia
+        p.box((-0.65, y_t - 0.052, 0.645), (0.65, FACE + 0.02, 0.690), alu, bevel=False)
+        p.box((-0.64, y_t - 0.025, 0.595), (0.64, FACE + 0.02, 0.645), green, bevel=False)
+        # Subtle architectural concrete reveal grooves on the light fascia
+        for rx in (-0.36, 0.36):
+            p.box((rx - 0.003, y_t - 0.010, 0.69), (rx + 0.003, y_t + 0.002, 1.30), joint, bevel=False)
 
-        # Clean extruded channel-letter signage (dark brushed aluminum returns + crisp white acrylic faces; no apple!)
-        p.text("FRESH", (0.0, y_t - 0.032, 1.07), 0.155, 0.024, P["charcoal"])
-        p.text("FRESH", (0.0, y_t - 0.040, 1.07), 0.155, 0.008, letter_face)
-        p.text("MARKET", (0.0, y_t - 0.032, 0.89), 0.115, 0.022, P["charcoal"])
-        p.text("MARKET", (0.0, y_t - 0.040, 0.89), 0.115, 0.008, letter_face)
-        # Subtle flat geometric green-and-aluminum architectural brand bar below lettering
-        p.box((-0.34, y_t - 0.032, 0.775), (0.34, y_t - 0.020, 0.800), green, bevel=False)
-        p.box((-0.05, y_t - 0.036, 0.768), (0.05, y_t - 0.020, 0.808), alu, bevel=False)
+        # Individual dimensional channel letters (deep metallic returns, aluminum trim-caps, glossy acrylic faces)
+        # mounted directly on horizontal anodized aluminum raceways across the clean light fascia
+        y_fascia = y_t - 0.008
+        _channel_letter_row(
+            p, "FRESH", y_fascia, 1.115, 0.245,
+            chan_raceway, chan_return, alu, chan_face_green, return_depth=0.042,
+        )
+        _channel_letter_row(
+            p, "MARKET", y_fascia, 0.855, 0.170,
+            chan_raceway, chan_return, alu, chan_face_dark, return_depth=0.038,
+        )
 
         # Entry protection bollards flanking the automatic doors
         for bx in (-0.42, -0.54, 0.42, 0.54):
@@ -1066,11 +1289,135 @@ def supermarket(P):
     )
 
 
+def _round_log_span(p, x0, x1, yc, zc, ry, rz, log_m, check_m, course_idx, span_idx, seg=16):
+    """Smooth curved round horizontal log along X with real recessed 3D longitudinal drying checks (V-grooves)."""
+    length = x1 - x0
+    if length < 0.008:
+        return
+    # Determine organic deterministic longitudinal checking fissures (not every span; varied length & position)
+    checks = []
+    if length >= 0.18:
+        max_chk = 2 if length >= 0.62 else 1
+        for ci in range(max_chk):
+            # ~70% chance of a check per eligible slot so logs look naturally weathered, not machine-slotted
+            if _hash01(course_idx, span_idx * 11 + ci * 5 + 4, 97) < 0.28:
+                continue
+            sub_a = x0 + length * (0.07 + ci * 0.48)
+            sub_b = x0 + length * (0.46 + ci * 0.46)
+            u0 = _hash01(course_idx, span_idx * 7 + ci * 3, 91)
+            u1 = _hash01(course_idx, span_idx * 7 + ci * 3 + 1, 91)
+            clen = min(sub_b - sub_a, max(0.08, (sub_b - sub_a) * (0.42 + u0 * 0.45)))
+            cx0 = sub_a + (sub_b - sub_a - clen) * u1
+            cx1 = cx0 + clen
+            # Pick a front-facing longitudinal vertex index (around angle pi -> -Y outward belly)
+            half_seg = seg // 2
+            ang_off = int((_hash01(course_idx, span_idx * 7 + ci * 3 + 2, 91) - 0.5) * 4.5)
+            k_ang = (half_seg + ang_off) % seg
+            checks.append((cx0, 0.5 * (cx0 + cx1), cx1, k_ang))
+
+    # Build sorted X station slices so every check starts, deepens, and tapers smoothly
+    xs_raw = [x0, x1]
+    for cx0, cxm, cx1, _ in checks:
+        xs_raw.extend([cx0, cx0 + (cxm - cx0) * 0.35, cxm, cx1 - (cx1 - cxm) * 0.35, cx1])
+    xs = [xs_raw[0]]
+    for xv in sorted(xs_raw):
+        if xv - xs[-1] > 0.004:
+            xs.append(xv)
+    if xs[-1] < x1 - 1e-4:
+        xs[-1] = x1
+
+    # Angular samples around the circular log profile (theta=0 -> +Y back, theta=pi -> -Y front belly)
+    # Narrow angular flanking (+/-0.044 rad -> ~6 mm fine drying check width) keeps checks crisp and realistic
+    base_angles = [2.0 * math.pi * k / seg for k in range(seg)]
+    check_angles = {}
+    extra = set()
+    for idx_c, (_, _, _, k_ang) in enumerate(checks):
+        th = base_angles[k_ang]
+        check_angles[idx_c] = th
+        extra.add(th - 0.044)
+        extra.add(th)
+        extra.add(th + 0.044)
+    angles = sorted({round(a % (2.0 * math.pi), 6) for a in base_angles} | {round(a % (2.0 * math.pi), 6) for a in extra})
+    n_ang = len(angles)
+
+    # Identify exact angular index for each check center
+    check_ring_idx = []
+    for idx_c, (cx0, cxm, cx1, _) in enumerate(checks):
+        th = round(check_angles[idx_c] % (2.0 * math.pi), 6)
+        k = min(range(n_ang), key=lambda i: abs(angles[i] - th))
+        check_ring_idx.append((cx0, cx1, k))
+
+    bm = p.bm
+    rings = []
+    for xv in xs:
+        ring = []
+        for ai, th in enumerate(angles):
+            indent = 0.0
+            for cx0, cx1, ck in check_ring_idx:
+                if ai == ck and cx0 < xv < cx1:
+                    t = (xv - cx0) / max(cx1 - cx0, 1e-5)
+                    # Smooth tapered crack depth: fine pointed ends, realistic recessed drying check along middle
+                    indent = max(indent, math.sin(math.pi * t) ** 0.75 * 0.16)
+            r_scale = 1.0 - indent
+            y = yc + ry * r_scale * math.cos(th)
+            z = zc + rz * r_scale * math.sin(th)
+            ring.append(bm.verts.new((xv, y, z)))
+        rings.append(ring)
+
+    mi_log = p._mi(log_m)
+    mi_chk = p._mi(check_m)
+    all_faces = []
+    check_faces = set()
+    for si in range(len(rings) - 1):
+        r0, r1 = rings[si], rings[si + 1]
+        xm = 0.5 * (xs[si] + xs[si + 1])
+        for ai in range(n_ang):
+            aj = (ai + 1) % n_ang
+            f = bm.faces.new((r0[ai], r1[ai], r1[aj], r0[aj]))
+            is_chk = any(cx0 < xm < cx1 and (ai == ck or aj == ck) for cx0, cx1, ck in check_ring_idx)
+            f.material_index = mi_chk if is_chk else mi_log
+            f.smooth = not is_chk
+            if is_chk:
+                check_faces.add(f)
+            all_faces.append(f)
+
+    # End caps (flat shaded)
+    f_cap0 = bm.faces.new(rings[0][::-1])
+    f_cap1 = bm.faces.new(rings[-1])
+    for fc in (f_cap0, f_cap1):
+        fc.material_index = mi_log
+        fc.smooth = False
+        all_faces.append(fc)
+
+    bmesh.ops.recalc_face_normals(bm, faces=all_faces)
+    for e in {e for f in all_faces for e in f.edges}:
+        e[p.bw] = 0.0
+        if len(e.link_faces) == 2:
+            in_chk_or_cap = any(lf in check_faces or lf in (f_cap0, f_cap1) for lf in e.link_faces)
+            e.smooth = (not in_chk_or_cap) and (e.calc_face_angle(0.0) < 0.65)
+        else:
+            e.smooth = False
+    p._project_uvs(all_faces)
+
+
 def rv_office(P):
-    logs = mat("Log Siding", (0.34, 0.20, 0.105), rough=0.72, archetype="wood",
-               siding=((0.16, 0.09, 0.045), 0.7), weathering=0.42)
+    # 5 natural peeled-pine/cedar log wood materials for distinct per-log colour & tone variation
+    log_mats = (
+        mat("Lodge Log Honey", (0.37, 0.22, 0.112), rough=0.68, archetype="wood", weathering=0.36),
+        mat("Lodge Log Cedar", (0.29, 0.168, 0.088), rough=0.75, archetype="wood", weathering=0.46),
+        mat("Lodge Log Golden", (0.41, 0.252, 0.132), rough=0.66, archetype="wood", weathering=0.34),
+        mat("Lodge Log Aged", (0.25, 0.148, 0.082), rough=0.78, archetype="wood", weathering=0.52),
+        mat("Lodge Log Weathered", (0.33, 0.205, 0.118), rough=0.72, archetype="wood", weathering=0.44),
+    )
+    logs = log_mats[0]
+    log_check = mat("Log Check Crevice", (0.078, 0.046, 0.026), rough=0.94, archetype="bark", weathering=0.55)
+    gable_logs = mat("Lodge Gable Logs", (0.33, 0.195, 0.104), rough=0.72, archetype="lap_siding",
+                     siding=((0.10, 0.060, 0.032), 1.0), tile=(2.0, 2.0), weathering=0.44)
     chink = mat("Log Chinking", (0.54, 0.50, 0.44), rough=0.90, archetype="stucco", weathering=0.35)
-    log_end = mat("Log End Grain", (0.44, 0.30, 0.17), rough=0.80, archetype="wood", weathering=0.35)
+    log_ends = (
+        mat("Log End Grain A", (0.46, 0.32, 0.18), rough=0.80, archetype="wood", weathering=0.32),
+        mat("Log End Grain B", (0.38, 0.25, 0.14), rough=0.82, archetype="wood", weathering=0.40),
+    )
     deck_m = mat("Lodge Porch Deck", (0.28, 0.18, 0.10), rough=0.74, archetype="wood", weathering=0.42)
     green = mat("Lodge Green", (0.11, 0.22, 0.14), rough=0.48, archetype="wood", weathering=0.28)
     roof = mat("Lodge Roof Metal", (0.10, 0.18, 0.13), rough=0.38, metal=0.72,
@@ -1080,58 +1427,112 @@ def rv_office(P):
                       ashlar=((0.24, 0.23, 0.21), 8.0), weathering=0.45)
     iron = P["charcoal"]
 
+    # Deterministic per-course material order (ensures no two adjacent log courses share the same tone)
+    n_logs = 9
+    course_mat_idx = (1, 0, 3, 2, 4, 1, 2, 0, 3)
+
     def _log_courses(p):
-        """Real 3D curved half-log horizontal siding courses with recessed chinking, clipped around all openings (R9/R29)."""
-        n_logs = 10
+        """Real 3D smooth curved round log courses with recessed mortar chinking, checking cracks & colour variation."""
         lh = 1.0 / n_logs
+        # True world-metric circular cross-section (cell = 3.2 m wide x 3.0 m tall): r ~ 14.2 cm -> 28.4 cm round logs
+        base_r_m = 0.142
         for i in range(n_logs):
-            z0 = i * lh + 0.008
-            z1 = (i + 1) * lh - 0.008
-            zc = 0.5 * (z0 + z1)
-            r_log = lh * 0.44
-            for ax, bx in _cut_spans(p, -0.502, 0.502, z0, z1):
-                # Curved half-log profile (beveled horizontal cylinder along X)
-                _tube(p, (ax, FACE - 0.004, zc), (bx, FACE - 0.004, zc), r_log, logs, seg=8)
+            zc = (i + 0.5) * lh
+            r_var = 1.0 + (_hash01(i, 3, 73) - 0.5) * 0.07  # subtle natural hand-peeled log girth variation
+            ry = (base_r_m * r_var) / 3.2
+            rz = (base_r_m * r_var) / 3.0
+            yc = FACE + 0.008  # front belly projects cleanly to FACE - 0.0365, deep chinking cove above & below
+            z0 = zc - rz * 0.92
+            z1 = zc + rz * 0.92
+            lm = log_mats[course_mat_idx[i % len(course_mat_idx)]]
+            for si, (ax, bx) in enumerate(_cut_spans(p, -0.502, 0.502, z0, z1)):
+                _round_log_span(p, ax, bx, yc, zc, ry, rz, lm, log_check, i, si, seg=16)
+
+    def _lodge_window_trim_and_shutters(p, cx=0.0, z0=0.30, w=0.30, h=0.42, ft=0.028):
+        """Proud rustic timber window buck casing + board-and-batten lodge shutters mounted OVER the round log bellies."""
+        # Log bellies protrude to FACE - 0.038; buck casing and shutters sit cleanly proud at FACE - 0.044..0.064
+        x_in_l, x_in_r = cx - w * 0.5, cx + w * 0.5
+        x_out_l, x_out_r = x_in_l - ft - 0.012, x_in_r + ft + 0.012
+        zb, zt = z0 - ft, z0 + h + ft
+        # Proud timber buck surround framing the opening cleanly past all round log bellies
+        p.box((x_out_l, FACE - 0.054, zb), (x_in_l, FACE + 0.012, zt), green, bevel=False)
+        p.box((x_in_r, FACE - 0.054, zb), (x_out_r, FACE + 0.012, zt), green, bevel=False)
+        p.box((x_out_l - 0.016, FACE - 0.068, zt), (x_out_r + 0.016, FACE + 0.012, zt + 0.036), green, bevel=True)
+        p.box((x_out_l - 0.020, FACE - 0.072, zb - 0.032), (x_out_r + 0.020, FACE + 0.012, zb), green, bevel=True)
+
+        # Proud exterior board-and-batten rustic lodge shutters mounted ON the exterior of the log wall
+        sh_w = w * 0.44  # 0.132 cells (~42 cm wide per shutter)
+        y_sh_back = FACE - 0.042  # strictly clear of log crests (FACE - 0.038)!
+        y_sh_front = FACE - 0.056
+        for side in (-1, 1):
+            sx0 = (x_out_l - 0.010 - sh_w) if side < 0 else (x_out_r + 0.010)
+            sx1 = sx0 + sh_w
+            # Vertical timber standoff cleat bridging back cleanly against the logs
+            p.box((sx0 + 0.014, FACE - 0.042, z0 + 0.01), (sx1 - 0.014, FACE - 0.010, z0 + h - 0.01), green, bevel=False)
+            # 3 vertical plank boards with crisp V-groove gaps
+            n_planks = 3
+            pw = sh_w / n_planks
+            for k in range(n_planks):
+                px0 = sx0 + k * pw + 0.0025
+                px1 = sx0 + (k + 1) * pw - 0.0025
+                p.box((px0, y_sh_front, z0), (px1, y_sh_back, z0 + h), green, bevel=False)
+            # Top & bottom horizontal batten crossbars on front of shutter
+            for bz in (z0 + 0.055, z0 + h - 0.075):
+                p.box((sx0 - 0.002, y_sh_front - 0.009, bz), (sx1 + 0.002, y_sh_front + 0.002, bz + 0.026),
+                      green, bevel=False)
+            # Wrought-iron strap hinges joining shutter to proud window buck trim
+            hx0 = (sx1 - 0.068) if side < 0 else (sx0 - 0.018)
+            hx1 = (sx1 + 0.018) if side < 0 else (sx0 + 0.068)
+            for hz in (z0 + 0.068, z0 + h - 0.062):
+                p.box((hx0, y_sh_front - 0.013, hz - 0.007), (hx1, y_sh_front - 0.007, hz + 0.007), iron, bevel=False)
 
     def wall(p):
-        slab(p, chink)  # recessed mortar chinking shows cleanly in the shadow grooves between curved logs
-        window(p, P, 0.0, 0.30, 0.30, 0.42, ft=0.028, frame=green, shutters=green, muntins=(1, 1))
+        slab(p, chink)  # recessed mortar chinking shows cleanly in the shadow grooves between curved round logs
+        window(p, P, 0.0, 0.30, 0.30, 0.42, ft=0.028, frame=green, shutters=None, muntins=(1, 1), sill=False)
         _log_courses(p)
+        _lodge_window_trim_and_shutters(p, 0.0, 0.30, 0.30, 0.42, ft=0.028)
 
     def entrance(p):
         slab(p, chink)
         # Real-scale 2.13 m lodge-green door resting cleanly ON the timber porch deck (z0 = 0.09)
         door(p, P, 0.0, 0.09, 0.29, 0.71, green)
         _log_courses(p)
+        # Proud timber door buck casing extending cleanly past the round log bellies
+        p.box((-0.190, FACE - 0.054, 0.09), (-0.145, FACE + 0.012, 0.84), green, bevel=False)
+        p.box((0.145, FACE - 0.054, 0.09), (0.190, FACE + 0.012, 0.84), green, bevel=False)
+        p.box((-0.205, FACE - 0.066, 0.825), (0.205, FACE + 0.012, 0.862), green, bevel=True)
+        # Timber mounting plinth behind coach lantern so fixture sits proud of the curved logs
+        p.box((0.23 - 0.026, FACE - 0.044, 0.60 - 0.052), (0.23 + 0.026, FACE + 0.008, 0.60 + 0.052), log_mats[1], bevel=False)
         coach_lantern(p, P, 0.23, 0.60, metal_m=iron)
 
         # Raised timber plank porch deck on stone pier footings + two entry steps
         p.box((-0.51, FACE - 0.50, 0.065), (0.51, FACE + 0.01, 0.092), deck_m, bevel=False)
         for sx in (-0.45, 0.0, 0.45):
             p.box((sx - 0.045, FACE - 0.49, 0.0), (sx + 0.045, FACE - 0.40, 0.068), river_stone, bevel=False)
-        p.box((-0.50, FACE - 0.48, 0.0), (0.50, FACE - 0.45, 0.065), logs, bevel=False)  # timber rim joist skirt
+        p.box((-0.50, FACE - 0.48, 0.0), (0.50, FACE - 0.45, 0.065), log_mats[3], bevel=False)  # timber rim joist skirt
         p.box((-0.20, FACE - 0.61, 0.032), (0.20, FACE - 0.50, 0.062), deck_m, bevel=False)
         p.box((-0.20, FACE - 0.72, 0.0), (0.20, FACE - 0.61, 0.032), deck_m, bevel=False)
 
-        # Round peeled-log porch posts + angled timber knee-brace struts (R29)
-        for sx in (-1, 1):
+        # Smooth round peeled-log porch posts + angled timber knee-brace struts (seg=14 -> smooth curved shading)
+        for idx_s, sx in enumerate((-1, 1)):
             px = sx * 0.44
-            p.cyl((px, FACE - 0.44, 0.090), 0.034, 0.77, logs, seg=10, bevel=False)
-            _tube(p, (px, FACE - 0.44, 0.72), (px - sx * 0.13, FACE - 0.44, 0.84), 0.022, logs, seg=8)
-            _tube(p, (px, FACE - 0.44, 0.72), (px, FACE - 0.30, 0.84), 0.022, logs, seg=8)
+            pm = log_mats[1 if idx_s else 0]
+            p.cyl((px, FACE - 0.44, 0.090), 0.034, 0.77, pm, seg=14, bevel=False)
+            _tube(p, (px, FACE - 0.44, 0.72), (px - sx * 0.13, FACE - 0.44, 0.84), 0.022, log_mats[2], seg=12)
+            _tube(p, (px, FACE - 0.44, 0.72), (px, FACE - 0.30, 0.84), 0.022, log_mats[2], seg=12)
             # Stair-opening rustic newel posts
-            p.cyl((sx * 0.20, FACE - 0.44, 0.090), 0.026, 0.34, logs, seg=8, bevel=False)
+            p.cyl((sx * 0.20, FACE - 0.44, 0.090), 0.026, 0.34, log_mats[4], seg=12, bevel=False)
 
         # Rustic peeled-log porch railing flanking the entry steps (guard height 0.96 m above deck, R11/R29)
-        porch_railing(p, logs, -0.44, -0.20, FACE - 0.44, 0.092, h=0.31, n=4, post=0.011, round_posts=True)
-        porch_railing(p, logs, 0.20, 0.44, FACE - 0.44, 0.092, h=0.31, n=4, post=0.011, round_posts=True)
-        porch_railing_side(p, logs, -0.44, FACE - 0.44, FACE, 0.092, h=0.31, n=5, post=0.011, round_posts=True)
-        porch_railing_side(p, logs, 0.44, FACE - 0.44, FACE, 0.092, h=0.31, n=5, post=0.011, round_posts=True)
+        porch_railing(p, log_mats[2], -0.44, -0.20, FACE - 0.44, 0.092, h=0.31, n=4, post=0.011, round_posts=True)
+        porch_railing(p, log_mats[2], 0.20, 0.44, FACE - 0.44, 0.092, h=0.31, n=4, post=0.011, round_posts=True)
+        porch_railing_side(p, log_mats[2], -0.44, FACE - 0.44, FACE, 0.092, h=0.31, n=5, post=0.011, round_posts=True)
+        porch_railing_side(p, log_mats[2], 0.44, FACE - 0.44, FACE, 0.092, h=0.31, n=5, post=0.011, round_posts=True)
 
         # Log porch header beam + sloped forest-green standing-seam metal porch roof + exposed timber rafters
-        _tube(p, (-0.51, FACE - 0.44, 0.855), (0.51, FACE - 0.44, 0.855), 0.036, logs, seg=10)
+        _tube(p, (-0.51, FACE - 0.44, 0.855), (0.51, FACE - 0.44, 0.855), 0.036, log_mats[1], seg=14)
         for rx in (-0.42, -0.21, 0.0, 0.21, 0.42):
-            _tube(p, (rx, FACE - 0.48, 0.865), (rx, FACE + 0.01, 0.945), 0.018, logs, seg=6)
+            _tube(p, (rx, FACE - 0.48, 0.865), (rx, FACE + 0.01, 0.945), 0.018, log_mats[4], seg=12)
         prof_yz = [(FACE - 0.52, 0.855), (FACE + 0.01, 0.940), (FACE + 0.01, 0.972), (FACE - 0.52, 0.888)]
         f_l = [p.bm.verts.new((-0.54, y, z)) for y, z in prof_yz]
         f_r = [p.bm.verts.new((0.54, y, z)) for y, z in prof_yz]
@@ -1152,25 +1553,36 @@ def rv_office(P):
         p.text("PINE HOLLOW RV", (0.0, FACE - 0.492, 0.731), 0.046, 0.008, P["cream"])
 
     def notched_corner(p):
-        """Interlocking saddle-notched horizontal log ends projecting cleanly at each cabin corner (R29)."""
-        n_logs = 10
+        """Smooth round interlocking saddle-notched log ends with per-log colour variation & radial end checking (R29)."""
         lh = 1.0 / n_logs
-        r_log = lh * 0.46
+        r_log = 0.145 / 3.1
         for i in range(n_logs):
             zc = (i + 0.5) * lh
+            r_var = 1.0 + (_hash01(i, 3, 73) - 0.5) * 0.07
+            r = r_log * r_var
+            lm = log_mats[course_mat_idx[i % len(course_mat_idx)]]
+            em = log_ends[i % len(log_ends)]
+            ang = (_hash01(i, 5, 103) - 0.5) * math.pi * 1.4 - math.pi * 0.5
             if i % 2 == 0:
-                # X-axis log extending past -X corner
-                _tube(p, (-0.585, -0.50, zc), (-0.45, -0.50, zc), r_log, logs, seg=10)
-                _tube(p, (-0.590, -0.50, zc), (-0.583, -0.50, zc), r_log * 0.92, log_end, seg=10)
+                # X-axis round log extending past -X corner
+                _tube(p, (-0.588, -0.50, zc), (-0.45, -0.50, zc), r, lm, seg=16)
+                _tube(p, (-0.593, -0.50, zc), (-0.586, -0.50, zc), r * 0.90, em, seg=16)
+                # Natural radial drying check split at a per-log angle on exposed end-grain face
+                _tube(p, (-0.594, -0.50, zc),
+                      (-0.594, -0.50 + math.cos(ang) * r * 0.78, zc + math.sin(ang) * r * 0.78),
+                      0.0020, log_check, seg=4)
             else:
-                # Y-axis log extending past -Y corner
-                _tube(p, (-0.50, -0.585, zc), (-0.50, -0.45, zc), r_log, logs, seg=10)
-                _tube(p, (-0.50, -0.590, zc), (-0.50, -0.583, zc), r_log * 0.92, log_end, seg=10)
+                # Y-axis round log extending past -Y corner
+                _tube(p, (-0.50, -0.588, zc), (-0.50, -0.45, zc), r, lm, seg=16)
+                _tube(p, (-0.50, -0.593, zc), (-0.50, -0.586, zc), r * 0.90, em, seg=16)
+                _tube(p, (-0.50, -0.594, zc),
+                      (-0.50 + math.cos(ang) * r * 0.78, -0.594, zc + math.sin(ang) * r * 0.78),
+                      0.0020, log_check, seg=4)
 
     return dict(
-        walls=logs, roof_mat=roof, wall=wall, ground=wall, entrance=entrance,
+        walls=gable_logs, roof_mat=roof, wall=wall, ground=wall, entrance=entrance,
         corner=notched_corner,
-        cornice=lambda p: frieze_eave(p, logs, green, h=0.055, out=0.022),
+        cornice=lambda p: frieze_eave(p, log_mats[1], green, h=0.055, out=0.022),
         roof=lambda p: flat_roof(p, roof),
         landmark=lambda p: chimney(p, P, river_stone, P["cream"], x=0.18, y=0.10, w=0.28, d=0.22),
     )
