@@ -8,7 +8,7 @@
 
 **Blocked by:** 30 (materials)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -40,3 +40,4 @@
     - Cart Corral: before `/tmp/gdshots/assets/prop-cart-corral.png` -> after `/tmp/gdshots/t37/prop-cart-corral.png`.
     - Rooftop Clutter: before `/tmp/gdshots/assets/prop-rooftop-clutter.png` -> after `/tmp/gdshots/t37/prop-rooftop-clutter.png`.
   - **World check:** `blender -b --factory-startup --python scripts/blender/world.py -- --seed 3 --no-rural --check` passed (`check: ok`; `suburbs: {'houses': 186, 'cul-de-sacs': 30, 'supermarkets': 2, 'rv pads': 30, 'parked cars': 223}`).
+- 2026-12-06 (coordinator re-review, `renders/review/r37-38-props-roads.png`, `zoom-rv-road.png`): Geometry accepted (motorhome, trailer, caravan, picnic table, corral). RV body and glass materials fail the bar: follow-up ticket 55.

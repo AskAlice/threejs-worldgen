@@ -8,7 +8,7 @@
 
 **Blocked by:** 30 (materials)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -33,3 +33,4 @@
     - Residential cul-de-sac: before `/tmp/gdshots/assets/road-residential-culdesac.png` -> after `/tmp/gdshots/t38/road-residential-culdesac.png`, mouth close-up `/tmp/gdshots/t38/road-culdesac-mouth-closeup.png`, GLB round-trip `/tmp/gdshots/t38/road-culdesac-glb-roundtrip.png` (from `/tmp/gdshots/t38/road-culdesac.glb`: 2/2 primitives with `TEXCOORD_0`, both PBR materials with baseColor/ORM/occlusion/normal textures, re-imported UVs `U=[0.00, 84.97]`, `V=[-10.22, 11.77]`)
     - Country road: before `/tmp/gdshots/assets/road-country.png` -> after `/tmp/gdshots/t38/road-country.png`, close-up `/tmp/gdshots/t38/road-country-closeup.png` (GLB `/tmp/gdshots/t38/road-country.glb`: 4/4 primitives with `TEXCOORD_0`, `GD Road Shoulder Gravel` exported with `alphaMode: BLEND`)
   - **World check:** `blender -b --factory-startup --python scripts/blender/world.py -- --seed 3 --no-rural --check` passed (`check: ok`, 30 cul-de-sacs, 186 houses).
+- 2026-12-06 (coordinator re-review, `renders/review/r37-38-props-roads.png`, `zoom-rv-road.png`): Geometry accepted (open cul-de-sac mouth, trimmed dashes, rounded curbs). Asphalt tiling and flat median fail the bar: follow-up ticket 56.

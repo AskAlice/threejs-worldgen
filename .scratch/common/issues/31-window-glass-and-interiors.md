@@ -8,7 +8,7 @@
 
 **Blocked by:** 30: GLB-safe PBR material system (shares `toon_kit.py`)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -40,3 +40,4 @@
     - Diner: before `/tmp/gdshots/t30/city-diner.png` -> after `/tmp/gdshots/t31/city-diner.png` (`/tmp/gdshots/t31/city-diner-modules.png`).
   - **GLB round trip:** Exported `/tmp/gdshots/t31/city-brownstone.glb` (21.77 MB, 90 meshes, 30 materials; `KHR_materials_transmission` `transmissionFactor: 1`, `IOR 1.5`, `KHR_materials_clearcoat`, `KHR_materials_sheen`, `KHR_texture_transform`), re-imported into an empty scene, and rendered `/tmp/gdshots/t31/city-brownstone-glb-roundtrip.png` — visually identical to `/tmp/gdshots/t31/city-brownstone.png` with reflective glass, bay curtains, arched-window depth, and blinds intact.
   - **World check:** `blender -b --factory-startup --python scripts/blender/world.py -- --seed 3 --no-rural --check` passed (`check: ok`).
+- 2026-12-06 (coordinator re-review, current code, `renders/review/r31-32-buildings.png` in the coordinator scratchpad): Accepted. Glass and interiors read correctly; roofs planar with eaves, School T-wing closed.

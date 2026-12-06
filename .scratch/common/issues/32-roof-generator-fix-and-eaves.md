@@ -8,7 +8,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -34,3 +34,4 @@
   - `rural-farmhouse`: before `/tmp/gdshots/assets/rural-farmhouse.png` -> after `/tmp/gdshots/t32/rural-farmhouse.png`
   - `city-town-hall`: before `/tmp/gdshots/assets/city-town-hall.png` -> after `/tmp/gdshots/t32/city-town-hall.png`
   - `city-bakery` (mansard check): before `/tmp/gdshots/assets/city-bakery.png` -> after `/tmp/gdshots/t32/city-bakery.png`
+- 2026-12-06 (coordinator re-review, current code, `renders/review/r31-32-buildings.png` in the coordinator scratchpad): Accepted. Glass and interiors read correctly; roofs planar with eaves, School T-wing closed.

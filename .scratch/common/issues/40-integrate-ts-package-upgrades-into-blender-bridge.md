@@ -24,7 +24,7 @@ materials and KHR extensions).
 
 **Blocked by:** None (props 01, props 02, vehicles 01 and trees 01 are done; `ts_assets.py` builds its own materials, so common 30 is not a dependency)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -62,3 +62,4 @@ materials and KHR extensions).
       - Tree (`Tree Birch`, 15,464 tris, 7 embedded PNGs): `/tmp/gdshots/t40/glb/tree-birch.glb` → `/tmp/gdshots/t40/glb/tree-birch-roundtrip.png` (`NORMAL` + custom normals preserved; `TS bark birch` albedo/normal/ORM; `TS leaf birch` `alphaMode: MASK`, `doubleSided: true`, albedo/normal/ORM + `KHR_materials_transmission` with `transmissionTexture` & `transmissionFactor: 0.32`, `KHR_materials_ior: 1.45`).
     - `world.py --seed 3 --no-rural --check`: passed (`check: ok`, 186 suburban houses, 223 parked cars).
     - `world.py --seed 3 --check` (with rural): passed (`check: ok`, 6 tractors, 725 fence segments, 45 rural trees).
+- 2026-12-06 (coordinator re-review, `renders/review/r40-props.png`): Integration accepted; trees good. Car and street-prop realism is still below the bar, noted on vehicles 01 and props 01.
