@@ -1,4 +1,11 @@
-import { StorageBufferAttribute, Vector3, Vector4, type ComputeNode, type Renderer } from 'three/webgpu'
+import {
+  MeshStandardNodeMaterial,
+  StorageBufferAttribute,
+  Vector3,
+  Vector4,
+  type ComputeNode,
+  type Renderer
+} from 'three/webgpu'
 import {
   Fn,
   If,
@@ -6,6 +13,9 @@ import {
   atomicAdd,
   atomicLoad,
   atomicStore,
+  cameraFar,
+  cameraNear,
+  cameraWorldMatrix,
   clamp,
   determinant,
   dot,
@@ -20,13 +30,24 @@ import {
   mat3,
   max,
   min,
+  modelWorldMatrixInverse,
+  normalize,
+  positionGeometry,
+  positionView,
   select,
+  sqrt,
   storage,
   uniform,
   uniformArray,
+  varying,
   vec2,
   vec3,
-  vec4
+  vec4,
+  viewZToLogarithmicDepth,
+  viewZToOrthographicDepth,
+  viewZToPerspectiveDepth,
+  viewZToReversedOrthographicDepth,
+  viewZToReversedPerspectiveDepth
 } from 'three/tsl'
 import { particleRandom } from './emitter.ts'
 import { mpmMaterial, type MPMMaterial } from './mpm-materials.ts'
@@ -87,8 +108,8 @@ export interface MPMBuffers {
  * step. The domain is a fixed-size grid placed anywhere (`origin`, or {@link MPMSolver.center} to follow
  * the camera); particles outside it freeze.
  *
- * Particles live in a {@link ParticleSystem} pool and draw through its unlit shading, coloured by volume
- * change. Materials come from the registry ({@link registerMPMMaterial}); the core ships `jelly`.
+ * Particles live in a {@link ParticleSystem} pool and draw as depth-writing lit sphere impostors, coloured
+ * by volume change. Materials come from the registry ({@link registerMPMMaterial}); the core ships `jelly`.
  *
  * @example
  * ```ts
@@ -146,6 +167,7 @@ export class MPMSolver {
   }[]
 
   private readonly renderer: Renderer
+  private readonly sphereMaterial: MeshStandardNodeMaterial
   private readonly gridAtomic: any
   private readonly heightData: Float32Array<ArrayBuffer>
   private readonly p2gNode: ComputeNode
@@ -194,6 +216,11 @@ export class MPMSolver {
     })
     this.object = this.particles.object
     this.object.name = 'MPM particles'
+    this.particles.object.material.dispose()
+    this.sphereMaterial = this.buildSphereMaterial()
+    ;(this.particles.object as unknown as { material: MeshStandardNodeMaterial }).material = this.sphereMaterial
+    this.object.castShadow = true
+    this.object.receiveShadow = true
 
     const [nx, ny, nz] = this.resolution
     const cells = nx * ny * nz
@@ -445,6 +472,11 @@ export class MPMSolver {
       curves: { color: o.render.colors },
       render: { size: (o.render.size * o.cellSize) / MPM_PPC_AXIS, opacity: o.render.opacity }
     })
+    const useAlphaHash = o.render.opacity < 1
+    if (this.sphereMaterial.alphaHash !== useAlphaHash) {
+      this.sphereMaterial.alphaHash = useAlphaHash
+      this.sphereMaterial.needsUpdate = true
+    }
     if (!prev || String(prev.origin) !== String(o.origin)) {
       // Snap the move to whole cells so the grid and the particles stay aligned.
       const from = prev?.origin ?? o.origin
@@ -466,6 +498,61 @@ export class MPMSolver {
     bakeMPMFriction(this.frictionFn, this.options, this.heightData, this.resolution[0] * this.resolution[2])
     this.buffers.heights.value.needsUpdate = true
     return this
+  }
+
+  /**
+   * Self-contained depth-writing analytical lit sphere impostor material on `this.particles.object`
+   * using `this.particles.buffers.position` for raw `MPMSolver` debug rendering.
+   */
+  private buildSphereMaterial(): MeshStandardNodeMaterial {
+    const pb = this.particles.buffers
+    const P = pb.position.element(instanceIndex)
+    const V = pb.velocity.element(instanceIndex)
+    const Q = pb.props.element(instanceIndex)
+    const alive = select(V.w.greaterThan(0), float(1), float(0))
+    const diameter = float(this.particles.uniforms.size).mul(float(Q.y))
+    const radius = diameter.mul(0.5)
+
+    const corner = positionGeometry.xy
+    const right = vec3(1, 0, 0).transformDirection(cameraWorldMatrix).transformDirection(modelWorldMatrixInverse)
+    const up = vec3(0, 1, 0).transformDirection(cameraWorldMatrix).transformDirection(modelWorldMatrixInverse)
+
+    const m = new MeshStandardNodeMaterial({
+      roughness: 0.24,
+      metalness: 0,
+      transparent: false,
+      depthTest: true,
+      depthWrite: true
+    })
+    m.name = 'MPM sphere impostor'
+    m.positionNode = P.xyz.add(right.mul(corner.x).add(up.mul(corner.y)).mul(diameter.mul(alive)))
+
+    const q = varying(corner.mul(2))
+    const vAlive = varying(alive)
+    const vStrain = varying(P.w)
+    const vRadius = varying(float(radius))
+    const r2 = dot(q, q)
+    const nz = float(sqrt(max(float(1).sub(r2), float(0))))
+
+    m.maskNode = r2.lessThanEqual(1).and(vAlive.greaterThan(0.5))
+    m.normalNode = normalize(vec3(q.x, q.y, nz))
+    m.colorNode = this.particles.curves.colorAt(vStrain)
+    m.opacityNode = this.particles.uniforms.opacity
+    m.receivedShadowPositionNode = cameraWorldMatrix.mul(vec4(positionView.add(vec3(0, 0, nz.mul(vRadius))), 1)).xyz
+    m.depthNode = Fn((builder: any) => {
+      const vz = positionView.z.add(nz.mul(vRadius))
+      if (builder.camera?.isOrthographicCamera) {
+        return builder.renderer?.reversedDepthBuffer
+          ? viewZToReversedOrthographicDepth(vz, cameraNear, cameraFar)
+          : viewZToOrthographicDepth(vz, cameraNear, cameraFar)
+      }
+      const safeVz = min(vz, cameraNear.negate())
+      if (builder.renderer?.logarithmicDepthBuffer) return viewZToLogarithmicDepth(safeVz, cameraNear, cameraFar)
+      return builder.renderer?.reversedDepthBuffer
+        ? viewZToReversedPerspectiveDepth(safeVz, cameraNear, cameraFar)
+        : viewZToPerspectiveDepth(safeVz, cameraNear, cameraFar)
+    })()
+    return m
   }
 
   // ---- compute ----

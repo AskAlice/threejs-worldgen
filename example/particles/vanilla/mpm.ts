@@ -1,22 +1,31 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { MPMSolver } from 'threejs-particles'
+import { FluidSurface, MPMSolver } from 'threejs-particles'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
 import { panels } from '../shared/mpm.panel'
-import { buildTerrain, check, jellyScene, jellyStats } from '../shared/mpm-scene'
+import {
+  JELLY_SURFACE,
+  buildTerrain,
+  check,
+  jellyContactShadow,
+  jellyScene,
+  jellyShadowCaster,
+  jellyStage,
+  jellyStats
+} from '../shared/mpm-scene'
 
 // threejs-particles MPM sandbox: an MLS-MPM jelly block dropped onto biomes terrain, bouncing and settling.
-// Every solver option is in the shared panel (mpm.panel.ts); the demo folder re-drops the block. The pool holds
-// 46³ ≈ 97k particles: `?block=46` drops that many (the performance case; a 7 m jelly that wobbles for a long
-// time, as explicit viscosity damps a block's slowest mode by only ~1/(cells across)), the default 24 (3.6 m)
-// settles in seconds. `?drop=` sets the drop height. `?check` instead runs a tiny scene on the GPU and on the CPU
-// reference and compares them.
+// Drawn by default as a glossy, refractive crimson gelatin FluidSurface with SkyMesh IBL, PCF shadows, soft contact
+// shadow and procedural PBR terrain (`showParticles` switches to raw lit sphere impostors). Every solver option is in
+// the shared panel (mpm.panel.ts); the demo folder re-drops the block. `?block=46` drops 97k particles, `?drop=` sets
+// the drop height, `?particles` starts in debug sphere view, `?check` runs the GPU vs CPU reference check.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true })
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
+renderer.toneMappingExposure = 0.95
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
@@ -27,20 +36,38 @@ async function sandbox() {
   const { world, DX, RES, span, origin, config, dropAt } = jellyScene()
 
   const scene = new THREE.Scene()
-  scene.background = new THREE.Color('#9db8d3')
-  scene.fog = new THREE.Fog('#9db8d3', 40, 280)
-  const sun = new THREE.DirectionalLight('#fff1dc', 3)
-  sun.position.set(-40, 60, 25)
-  scene.add(sun, new THREE.HemisphereLight('#cfe3ff', '#5a5040', 1))
+  const cx0 = origin[0] + span / 2
+  const cz0 = origin[2] + span / 2
+  const stage = jellyStage(renderer, scene, [cx0, world.height(cx0, cz0), cz0])
   scene.add(buildTerrain(world, origin, DX, RES[0], 60))
   // Backdrop: coarse terrain out to the fog, a little lower so the exact patch above always wins.
-  const far = buildTerrain(world, [origin[0] - 300, origin[1], origin[2] - 300], 3, 200 + Math.round(span / 3), 0)
+  const far = buildTerrain(world, [origin[0] - 300, origin[1], origin[2] - 300], 3, 200 + Math.round(span / 3), 0, {
+    castShadow: false
+  })
   far.position.y = -0.3
   scene.add(far)
 
-  const view = { block: Number(params.get('block') ?? 24), dropHeight: Number(params.get('drop') ?? 1), follow: false }
+  const view = {
+    block: Number(params.get('block') ?? 24),
+    dropHeight: Number(params.get('drop') ?? 1),
+    follow: false,
+    showParticles: params.has('particles')
+  }
   const mpm = new MPMSolver(renderer, { ...config, height: world.height })
+  mpm.object.visible = view.showParticles && mpm.supported
   scene.add(mpm.object)
+
+  const fluid = new FluidSurface(mpm, { ...JELLY_SURFACE, envMap: scene.environment })
+  fluid.object.visible = !view.showParticles && mpm.supported
+  scene.add(fluid.object)
+
+  const shadowCaster = jellyShadowCaster(mpm)
+  shadowCaster.object.visible = !view.showParticles && mpm.supported
+  scene.add(shadowCaster.object)
+
+  const contactShadow = jellyContactShadow(mpm, world)
+  contactShadow.object.visible = mpm.supported
+  scene.add(contactShadow.object)
 
   const center = () => dropAt(view.block, view.dropHeight)
   const drop = () => {
@@ -53,10 +80,11 @@ async function sandbox() {
   const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 2000)
   const c0 = center(),
     edge = (view.block * DX) / 2
-  camera.position.set(c0[0] + 2.2 * edge, c0[1] + edge, c0[2] + 2.5 * edge)
+  camera.position.set(c0[0] + 2.1 * edge, c0[1] + 0.4 * edge, c0[2] + 2.4 * edge)
   const controls = new OrbitControls(camera, renderer.domElement)
-  controls.target.set(c0[0], c0[1] - view.dropHeight - edge * 0.3, c0[2])
+  controls.target.set(c0[0], c0[1] - view.dropHeight - edge * 0.25, c0[2])
   controls.enableDamping = true
+  controls.update()
 
   const gui = createPanel(
     [
@@ -71,6 +99,7 @@ async function sandbox() {
   demo.add(view, 'block', 8, Math.round(Math.cbrt(mpm.capacity)), 1).name('block (particles per edge)')
   demo.add(view, 'dropHeight', 0, 8, 0.1).name('drop height (m)')
   demo.add(view, 'follow').name('domain follows camera target')
+  demo.add(view, 'showParticles').name('show particles')
   demo.add({ drop }, 'drop').name('drop the block')
 
   addEventListener('resize', () => {
@@ -78,7 +107,19 @@ async function sandbox() {
     camera.updateProjectionMatrix()
     renderer.setSize(innerWidth, innerHeight)
   })
-  Object.assign(window, { mpm, world, camera, controls, renderer, scene })
+  Object.assign(window, {
+    mpm,
+    fluid,
+    stage,
+    shadowCaster,
+    contactShadow,
+    world,
+    camera,
+    controls,
+    renderer,
+    scene,
+    view
+  })
 
   const { stats, measure, hud: status } = jellyStats(mpm, world)
   let reading = false,
@@ -95,8 +136,26 @@ async function sandbox() {
     controls.update()
     if (view.follow) mpm.center(controls.target.x, controls.target.y, controls.target.z)
     mpm.step(1 / 60) // fixed step: deterministic, and slow motion rather than instability when frames drop
+
+    const showRaw = view.showParticles && mpm.supported
+    mpm.object.visible = showRaw
+    fluid.object.visible = !view.showParticles && mpm.supported
+    shadowCaster.object.visible = !view.showParticles && mpm.supported
+    contactShadow.object.visible = mpm.supported
+    shadowCaster.sync()
+    contactShadow.sync()
+    const o = mpm.options.origin
+    const cx = o[0] + span / 2
+    const cz = o[2] + span / 2
+    stage.follow(cx, world.height(cx, cz), cz)
+
+    if (fluid.object.visible) {
+      fluid.lighting.fromScene(scene)
+      fluid.setEnvironment(scene.environment)
+      fluid.render(renderer, camera)
+    }
     renderer.render(scene, camera)
-    if (!reading && now - lastRead > 2000) {
+    if (mpm.supported && !reading && now - lastRead > 2000) {
       lastRead = now
       reading = true
       void measure().finally(() => (reading = false))

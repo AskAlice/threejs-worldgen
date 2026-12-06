@@ -1,9 +1,77 @@
 import * as THREE from 'three/webgpu'
+import {
+  Fn,
+  attribute,
+  cameraFar,
+  cameraNear,
+  cameraWorldMatrix,
+  clamp,
+  dot,
+  float,
+  floor,
+  fwidth,
+  instanceIndex,
+  int,
+  max,
+  min,
+  mix,
+  modelWorldMatrixInverse,
+  mx_noise_float,
+  normalWorldGeometry,
+  normalize,
+  positionGeometry,
+  positionView,
+  positionWorld,
+  select,
+  smoothstep,
+  sqrt,
+  storage,
+  transformNormalToView,
+  uniform,
+  varying,
+  vec2,
+  vec3,
+  vec4,
+  viewZToLogarithmicDepth,
+  viewZToOrthographicDepth,
+  viewZToPerspectiveDepth,
+  viewZToReversedOrthographicDepth,
+  viewZToReversedPerspectiveDepth
+} from 'three/tsl'
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
 import { World, createSample } from 'threejs-biomes'
-import { MPMReference, MPMSolver, bakeMPMHeights, groundAt, type MPMEmit, type MPMInput } from 'threejs-particles'
+import {
+  MPMReference,
+  MPMSolver,
+  bakeMPMHeights,
+  groundAt,
+  type FluidSurfaceInput,
+  type MPMEmit,
+  type MPMInput
+} from 'threejs-particles'
 
-// The scene of the MPM jelly sandboxes (mpm.ts and mpm-r3f.tsx): the site, the terrain under the solver, and the
-// GPU vs CPU check behind `?check`.
+// The scene of the MPM jelly sandboxes (mpm.ts and mpm-r3f.tsx): the site, sky/IBL/shadow stage, PBR terrain under
+// the solver, crimson gelatin FluidSurface tuning, shadow proxies, and the GPU vs CPU check behind `?check`.
+
+/** Glossy refractive crimson gelatin look for {@link FluidSurface}. */
+export const JELLY_SURFACE: FluidSurfaceInput = {
+  radius: 1.35,
+  resolution: 1,
+  smoothing: 2.6,
+  iterations: 3,
+  absorption: [0.22, 1.85, 1.65],
+  turbidity: 0.22,
+  scatterColor: '#b81d38',
+  foam: 0,
+  foamDensity: 0,
+  streaks: 0,
+  spray: [0, 0.0001],
+  mist: 0,
+  ior: 1.38,
+  refraction: 0.11,
+  roughness: 0.07,
+  edge: 0.002
+}
 
 /**
  * The sandbox's world and solver: a gently sloped patch of land in a biomes world under a 96 × 64 × 96 grid at
@@ -115,9 +183,142 @@ export function findSite(world: World, span: number): [number, number] {
   return [0, 0]
 }
 
+/**
+ * Outdoor stage for the MPM jelly sandbox: physical `SkyMesh` + clouds, PMREM IBL reflections, horizon fog,
+ * hemisphere sky fill, and a soft `PCFShadowMap` directional sun covering the domain (including layer-1 shadow casters).
+ */
+export function jellyStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, center: [number, number, number]) {
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = THREE.PCFShadowMap
+
+  const sunDir = new THREE.Vector3(-0.62, 0.65, 0.44).normalize()
+  const sky = new SkyMesh()
+  sky.scale.setScalar(20000)
+  sky.frustumCulled = false
+  sky.turbidity.value = 2.2
+  sky.rayleigh.value = 2.0
+  sky.mieCoefficient.value = 0.004
+  sky.mieDirectionalG.value = 0.85
+  sky.cloudCoverage.value = 0.32
+  sky.cloudDensity.value = 0.45
+  sky.sunPosition.value.copy(sunDir)
+
+  const pmrem = new THREE.PMREMGenerator(renderer)
+  const envScene = new THREE.Scene()
+  sky.showSunDisc.value = false
+  envScene.add(sky)
+  const env = pmrem.fromScene(envScene as unknown as THREE.Scene, 0.02, 0.1, 10000)
+  sky.showSunDisc.value = true
+  envScene.remove(sky)
+
+  sky.position.set(center[0], center[1], center[2])
+  scene.add(sky)
+  scene.environment = env.texture
+  scene.environmentIntensity = 0.42
+  scene.fog = new THREE.Fog('#bfd1e3', 80, 280)
+
+  const sun = new THREE.DirectionalLight('#fff2de', 3.4)
+  sun.castShadow = true
+  sun.shadow.mapSize.set(2048, 2048)
+  sun.shadow.radius = 4.5
+  sun.shadow.bias = -0.0008
+  sun.shadow.normalBias = 0.04
+  sun.shadow.intensity = 0.78
+  const reach = 20
+  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 140 })
+  // Layer 1 renders shadow-only proxies (e.g. jellyShadowCaster while FluidSurface hides mpm.object).
+  sun.shadow.camera.layers.enable(1)
+
+  const follow = (cx: number, cy: number, cz: number) => {
+    const texel = (reach * 2) / sun.shadow.mapSize.x
+    const sx = Math.round(cx / texel) * texel
+    const sz = Math.round(cz / texel) * texel
+    sun.target.position.set(sx, cy, sz)
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, 60)
+    sky.position.set(cx, cy, cz)
+  }
+  follow(center[0], center[1], center[2])
+
+  const hemi = new THREE.HemisphereLight('#bfd8ff', '#5d5243', 0.65)
+  scene.add(sun, sun.target, hemi)
+
+  const remove = () => {
+    scene.remove(sky, sun, sun.target, hemi)
+    scene.environment = scene.fog = null
+    env.dispose()
+    pmrem.dispose()
+    sky.geometry.dispose()
+    ;(sky.material as THREE.Material).dispose()
+  }
+
+  return { sun, sky, env, follow, remove }
+}
+
+function createTerrainMaterial() {
+  const m = new THREE.MeshStandardNodeMaterial({ metalness: 0 })
+  const p = positionWorld.xz
+  const px = max(fwidth(p.x), fwidth(p.y))
+  const fineFade = smoothstep(0.08, 0.015, px)
+
+  const macro = mx_noise_float(p.mul(0.28)).mul(0.5).add(0.5)
+  const clod = mx_noise_float(p.mul(1.7)).mul(0.5).add(0.5)
+  const pebble = mx_noise_float(p.mul(7.5)).mul(0.5).add(0.5)
+  const grain = mx_noise_float(p.mul(22.0)).mul(0.5).add(0.5)
+  const speckle = smoothstep(0.58, 0.85, mx_noise_float(p.mul(14.0)))
+
+  const geomN = normalize(normalWorldGeometry)
+  const steep = smoothstep(0.88, 0.68, geomN.y)
+  const vertexCol = attribute('color', 'vec3')
+
+  // Warm sunlit soil/mineral palette blended with biomes ground color so refracted gel sees crisp texture.
+  const baseSoil = mix(vertexCol.mul(2.4), vec3(0.28, 0.24, 0.14), 0.35)
+  const ochre = vec3(0.36, 0.28, 0.17)
+  let albedo: any = mix(baseSoil, ochre, macro.mul(0.55).add(clod.mul(0.35)).mul(0.65))
+  albedo = albedo.mul(mix(float(0.72), float(1.18), clod.mul(0.65).add(grain.mul(0.35).mul(fineFade))))
+  albedo = mix(albedo, vec3(0.48, 0.43, 0.35), speckle.mul(fineFade).mul(0.62))
+  albedo = mix(albedo, vec3(0.28, 0.27, 0.25).mul(mix(float(0.8), float(1.2), pebble)), steep)
+  m.colorNode = albedo
+
+  const reliefAt = (xz: any) => {
+    const c = mx_noise_float(xz.mul(1.7))
+    const pe = mx_noise_float(xz.mul(7.5))
+    const gr = mx_noise_float(xz.mul(22.0))
+    const sp = smoothstep(0.58, 0.85, mx_noise_float(xz.mul(14.0)))
+    return c.mul(0.55).add(pe.mul(0.35).add(gr.mul(0.18)).add(sp.mul(0.22)).mul(fineFade))
+  }
+  const eps = 0.025
+  const h0 = reliefAt(p)
+  const dhdx = reliefAt(p.add(vec2(eps, 0)))
+    .sub(h0)
+    .div(eps)
+  const dhdz = reliefAt(p.add(vec2(0, eps)))
+    .sub(h0)
+    .div(eps)
+  const bumpGrad = vec3(dhdx, 0, dhdz).mul(0.055)
+  const tangentGrad = bumpGrad.sub(geomN.mul(dot(geomN, bumpGrad)))
+  m.normalNode = transformNormalToView(normalize(geomN.sub(tangentGrad)))
+
+  m.roughnessNode = clamp(
+    float(0.92).sub(speckle.mul(0.35).mul(fineFade)).sub(float(1).sub(clod).mul(0.12)),
+    0.48,
+    0.97
+  )
+  m.aoNode = clamp(float(0.72).add(clod.mul(0.5).add(pebble.mul(0.5)).mul(0.28)), 0.65, 1.0)
+  return m
+}
+
+let sharedTerrainMat: THREE.MeshStandardNodeMaterial | null = null
+
 // Terrain mesh with vertices on the solver's node columns (so the drawn ground is the surface the particles
-// collide with), extended `pad` cells beyond the domain, coloured by the biomes ground colour.
-export function buildTerrain(world: World, origin: [number, number, number], dx: number, cells: number, pad: number) {
+// collide with), extended `pad` cells beyond the domain, shaded with procedural PBR micro-normal and roughness.
+export function buildTerrain(
+  world: World,
+  origin: [number, number, number],
+  dx: number,
+  cells: number,
+  pad: number,
+  { castShadow = true }: { castShadow?: boolean } = {}
+) {
   const n = cells + 2 * pad
   const pos = new Float32Array(n * n * 3),
     col = new Float32Array(n * n * 3)
@@ -148,7 +349,173 @@ export function buildTerrain(world: World, origin: [number, number, number], dx:
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
   geo.setIndex(new THREE.BufferAttribute(index, 1))
   geo.computeVertexNormals()
-  return new THREE.Mesh(geo, new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.95 }))
+  sharedTerrainMat ??= createTerrainMaterial()
+  const mesh = new THREE.Mesh(geo, sharedTerrainMat)
+  mesh.receiveShadow = true
+  mesh.castShadow = castShadow
+  return mesh
+}
+
+/**
+ * Layer-1 shadow caster for `mpm` when {@link FluidSurface} draws the jelly (`mpm.object.visible = false`).
+ * Shares `mpm.object.geometry` and renders only into lights whose shadow camera enables layer 1.
+ */
+export function jellyShadowCaster(mpm: MPMSolver) {
+  const posRO = storage(mpm.buffers.position.value, 'vec4', mpm.capacity).toReadOnly()
+  const velRO = storage(mpm.buffers.velocity.value, 'vec4', mpm.capacity).toReadOnly()
+  const P = posRO.element(instanceIndex)
+  const V = velRO.element(instanceIndex)
+  const alive = select(V.w.greaterThan(0), float(1), float(0))
+  const diameter = float(mpm.options.cellSize * 1.15)
+  const radius = diameter.mul(0.5)
+
+  const corner = positionGeometry.xy
+  const right = vec3(1, 0, 0).transformDirection(cameraWorldMatrix).transformDirection(modelWorldMatrixInverse)
+  const up = vec3(0, 1, 0).transformDirection(cameraWorldMatrix).transformDirection(modelWorldMatrixInverse)
+
+  const mat = new THREE.MeshBasicNodeMaterial({ depthTest: true, depthWrite: true })
+  mat.fog = false
+  mat.toneMapped = false
+  mat.positionNode = P.xyz.add(right.mul(corner.x).add(up.mul(corner.y)).mul(diameter.mul(alive)))
+
+  const q = varying(corner.mul(2))
+  const vAlive = varying(alive)
+  const r2 = dot(q, q)
+  const nz = float(sqrt(max(float(1).sub(r2), float(0))))
+  mat.maskNode = r2.lessThanEqual(1).and(vAlive.greaterThan(0.5))
+  mat.colorNode = vec4(0, 0, 0, 1)
+  mat.depthNode = Fn((builder: any) => {
+    const vz = positionView.z.add(nz.mul(radius))
+    if (builder.camera?.isOrthographicCamera) {
+      return builder.renderer?.reversedDepthBuffer
+        ? viewZToReversedOrthographicDepth(vz, cameraNear, cameraFar)
+        : viewZToOrthographicDepth(vz, cameraNear, cameraFar)
+    }
+    const safeVz = min(vz, cameraNear.negate())
+    if (builder.renderer?.logarithmicDepthBuffer) return viewZToLogarithmicDepth(safeVz, cameraNear, cameraFar)
+    return builder.renderer?.reversedDepthBuffer
+      ? viewZToReversedPerspectiveDepth(safeVz, cameraNear, cameraFar)
+      : viewZToPerspectiveDepth(safeVz, cameraNear, cameraFar)
+  })()
+
+  const mesh = new THREE.Mesh(mpm.object.geometry, mat)
+  mesh.name = 'MPM jelly shadow caster'
+  mesh.layers.set(1)
+  mesh.castShadow = true
+  mesh.frustumCulled = false
+  mesh.position.copy(mpm.object.position)
+
+  const sync = () => {
+    mesh.position.copy(mpm.object.position)
+  }
+  const dispose = () => {
+    mesh.removeFromParent()
+    mat.dispose()
+  }
+  return { object: mesh, sync, dispose }
+}
+
+/**
+ * Terrain-conforming soft contact ambient-occlusion shadow directly underneath the bouncing jelly, computed
+ * on the GPU from `mpm.buffers.grid` (drawn before `FluidSurface` so gel edges refract over the darkened base).
+ */
+export function jellyContactShadow(mpm: MPMSolver, world: World) {
+  const [nx, ny, nz] = mpm.resolution
+  const dx = mpm.options.cellSize
+  const pos = new Float32Array(nx * nz * 3)
+  const index = new Uint32Array((nx - 1) * (nz - 1) * 6)
+  let q = 0
+  for (let k = 0; k < nz - 1; k++)
+    for (let i = 0; i < nx - 1; i++) {
+      const a = k * nx + i
+      index.set([a, a + nx, a + 1, a + 1, a + nx, a + nx + 1], q)
+      q += 6
+    }
+
+  const geo = new THREE.BufferGeometry()
+  const posAttr = new THREE.BufferAttribute(pos, 3)
+  geo.setAttribute('position', posAttr)
+  geo.setIndex(new THREE.BufferAttribute(index, 1))
+
+  const lastOrigin: [number, number, number] = [NaN, NaN, NaN]
+  const uOrigin = uniform(new THREE.Vector3(...mpm.options.origin))
+
+  const bakeVertices = (ox: number, oy: number, oz: number) => {
+    for (let k = 0; k < nz; k++)
+      for (let i = 0; i < nx; i++) {
+        const x = ox + i * dx
+        const z = oz + k * dx
+        pos.set([x, world.height(x, z) + 0.003, z], (k * nx + i) * 3)
+      }
+    posAttr.needsUpdate = true
+    geo.computeBoundingSphere()
+    lastOrigin[0] = ox
+    lastOrigin[1] = oy
+    lastOrigin[2] = oz
+    uOrigin.value.set(ox, oy, oz)
+  }
+  bakeVertices(...mpm.options.origin)
+
+  const gridRO = storage(mpm.buffers.grid.value, 'vec4', nx * ny * nz).toReadOnly()
+  const sampleMass = (gx: any, gy: any, gz: any) => {
+    const ix = int(clamp(floor(gx), 0, nx - 1))
+    const iy = int(clamp(floor(gy), 0, ny - 1))
+    const iz = int(clamp(floor(gz), 0, nz - 1))
+    return gridRO.element(
+      iz
+        .mul(nx * ny)
+        .add(iy.mul(nx))
+        .add(ix)
+    ).w
+  }
+
+  const g = positionWorld.sub(uOrigin).div(dx)
+  const inside = smoothstep(0, 2, g.x)
+    .mul(smoothstep(nx - 1, nx - 3, g.x))
+    .mul(smoothstep(0, 2, g.z))
+    .mul(smoothstep(nz - 1, nz - 3, g.z))
+
+  const ring = (dy: number, r: number) =>
+    sampleMass(g.x, g.y.add(dy), g.z)
+      .add(sampleMass(g.x.add(r), g.y.add(dy), g.z))
+      .add(sampleMass(g.x.sub(r), g.y.add(dy), g.z))
+      .add(sampleMass(g.x, g.y.add(dy), g.z.add(r)))
+      .add(sampleMass(g.x, g.y.add(dy), g.z.sub(r)))
+      .div(5)
+
+  const tight = ring(0.55, 0.9)
+  const mid = ring(1.7, 1.8)
+  const wide = ring(3.6, 3.2)
+  const alpha = clamp(tight.mul(0.45).add(mid.mul(0.22)).add(wide.mul(0.14)), 0, 0.54).mul(inside)
+
+  const mat = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    depthTest: true,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2
+  })
+  mat.fog = false
+  mat.toneMapped = false
+  mat.colorNode = vec3(0)
+  mat.opacityNode = alpha
+  mat.maskNode = alpha.greaterThan(0.003)
+
+  const mesh = new THREE.Mesh(geo, mat)
+  mesh.name = 'MPM jelly contact shadow'
+  mesh.renderOrder = 2
+
+  const sync = () => {
+    const o = mpm.options.origin
+    if (o[0] !== lastOrigin[0] || o[1] !== lastOrigin[1] || o[2] !== lastOrigin[2]) bakeVertices(o[0], o[1], o[2])
+  }
+  const dispose = () => {
+    mesh.removeFromParent()
+    geo.dispose()
+    mat.dispose()
+  }
+  return { object: mesh, sync, dispose }
 }
 
 // GPU vs CPU: the same tiny scene (a 0.75 m block thrown onto a slope) through one substep and 24 substeps on
