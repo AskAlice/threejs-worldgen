@@ -35,7 +35,7 @@ export const DEFAULT_TERRAIN: TerrainOptions = {
   lotFalloff: 5,
   bridgeClearance: 4,
   foundation: 1.5,
-  roadOffset: 0.12
+  roadOffset: 0.18
 }
 
 /** The graded centreline of one road edge: points from node `a` to node `b` with surface heights. */
@@ -73,25 +73,70 @@ export function gradeRoads(graph: RoadGraph, site: Site, o: TerrainOptions): Roa
   return edges.map((e) => {
     const a = nodes[e.a],
       b = nodes[e.b]
-    const len = graph.length(e.id)
+    const len = graph.length(e.id) || 1
     const n = Math.max(1, Math.ceil(len / o.step))
+    const ux = (b.x - a.x) / len,
+      uz = (b.z - a.z) / len
+    const lx = -uz,
+      lz = ux
+    const W = e.width / 2 + e.sidewalk
     const pts: [number, number, number][] = []
     if (e.bridge) {
-      // Arch: at least `bridgeClearance` above the highest water under the deck at mid-span.
+      // Arch: at least `bridgeClearance` above the highest water under the deck, and clear of dry
+      // bank approaches across the full deck width so riverbanks never pierce bridge approaches.
       let water = -Infinity
-      for (let i = 0; i <= n; i++) {
-        const w = site.waterLevel(a.x + ((b.x - a.x) * i) / n, a.z + ((b.z - a.z) * i) / n)
-        if (w === w && w > water) water = w
-      }
-      const rise = Math.max(0, water + o.bridgeClearance - Math.max(a.y, b.y))
+      const dryFloor = new Float64Array(n + 1).fill(NaN)
       for (let i = 0; i <= n; i++) {
         const t = i / n
-        pts.push([a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t + rise * Math.sin(Math.PI * t), a.z + (b.z - a.z) * t])
+        const px = a.x + (b.x - a.x) * t,
+          pz = a.z + (b.z - a.z) * t
+        const w = site.waterLevel(px, pz)
+        if (w === w && w > water) water = w
+        if (!site.wet(px, pz)) {
+          let h = site.height(px, pz)
+          for (const side of [-1, 1]) {
+            const sx = px + lx * side * W,
+              sz = pz + lz * side * W
+            if (!site.wet(sx, sz)) h = Math.max(h, site.height(sx, sz))
+          }
+          dryFloor[i] = h + 0.06
+        }
+      }
+      let rise = Math.max(0, water + o.bridgeClearance - Math.max(a.y, b.y))
+      for (let i = 1; i < n; i++) {
+        if (!Number.isFinite(dryFloor[i])) continue
+        const t = i / n
+        const base = a.y + (b.y - a.y) * t
+        if (dryFloor[i] > base + rise * Math.sin(Math.PI * t)) {
+          rise = Math.max(rise, (dryFloor[i] - base) / Math.max(0.28, Math.sin(Math.PI * t)))
+        }
+      }
+      const by = new Float64Array(n + 1)
+      for (let i = 0; i <= n; i++) {
+        const t = i / n
+        const arch = a.y + (b.y - a.y) * t + rise * Math.sin(Math.PI * t)
+        by[i] = i > 0 && i < n && Number.isFinite(dryFloor[i]) ? Math.max(arch, dryFloor[i]) : arch
+      }
+      for (let i = 1; i < n; i++) {
+        const smooth = by[i - 1] * 0.25 + by[i] * 0.5 + by[i + 1] * 0.25
+        by[i] = Math.max(by[i], smooth)
+      }
+      for (let i = 0; i <= n; i++) {
+        const t = i / n
+        pts.push([a.x + (b.x - a.x) * t, by[i], a.z + (b.z - a.z) * t])
       }
       return { edge: e.id, points: pts }
     }
     const ys = new Float64Array(n + 1)
-    for (let i = 0; i <= n; i++) ys[i] = site.height(a.x + ((b.x - a.x) * i) / n, a.z + ((b.z - a.z) * i) / n)
+    for (let i = 0; i <= n; i++) {
+      const px = a.x + ((b.x - a.x) * i) / n,
+        pz = a.z + ((b.z - a.z) * i) / n
+      let h = site.height(px, pz)
+      if (!o.flatten) {
+        h = Math.max(h, site.height(px + lx * W, pz + lz * W), site.height(px - lx * W, pz - lz * W))
+      }
+      ys[i] = h
+    }
     ys[0] = a.y
     ys[n] = b.y
     const g = o.maxGrade * (len / n)
@@ -130,6 +175,8 @@ export function modifierPoint(
 /**
  * Flatten modifiers for the roads: one path per run of edges between junctions (bridges skipped,
  * so rivers stay open), split into short pieces so the world's bounding-box culling stays effective.
+ * Minor/narrow roads are emitted before wider arterials so arterial intersections take priority.
+ * Ground under the roadbed is recessed slightly below the profile height so terrain triangles stay clear.
  */
 export function roadModifiers(
   graph: RoadGraph,
@@ -139,13 +186,34 @@ export function roadModifiers(
   maxPoints = 24
 ): FlattenPath[] {
   const out: FlattenPath[] = []
-  for (const e of graph.edges) {
-    if (e.bridge) continue
+  const bedClearance = 0.14
+  const ordered = graph.edges
+    .slice()
+    .sort((a, b) => a.width + a.sidewalk * 2 - (b.width + b.sidewalk * 2) || a.id - b.id)
+  for (const e of ordered) {
     const pts = profiles[e.id].points
-    const width = e.width / 2 + e.sidewalk + 0.5
+    const width = e.width / 2 + e.sidewalk + 1.0
+    if (e.bridge) {
+      // Ensure isolated bridge abutments still flatten dry ground right under their ends.
+      for (const [nid, pt] of [
+        [e.a, pts[0]],
+        [e.b, pts[pts.length - 1]]
+      ] as const) {
+        if (graph.nodes[nid].edges.every((eid) => graph.edges[eid].bridge)) {
+          const p = toModifier(pt[0], pt[2], pt[1] - bedClearance)
+          out.push({ type: 'path', points: [p, p], width, falloff: Math.min(o.roadFalloff, 3) })
+        }
+      }
+      continue
+    }
     for (let s = 0; s < pts.length - 1; s += maxPoints - 1) {
       const piece = pts.slice(s, s + maxPoints)
-      out.push({ type: 'path', points: piece.map(([x, y, z]) => toModifier(x, z, y)), width, falloff: o.roadFalloff })
+      out.push({
+        type: 'path',
+        points: piece.map(([x, y, z]) => toModifier(x, z, y - bedClearance)),
+        width,
+        falloff: o.roadFalloff
+      })
     }
   }
   return out
