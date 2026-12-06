@@ -145,3 +145,11 @@ test('contactFoamFactor: full near camera, zero at aerial/orbital footprints', (
   assert.ok(mid > 0 && mid < 1, `smooth fade in transition (${mid})`)
   assert.equal(contactFoamFactor(10, w), 0, '9 km aerial footprint has zero false contact foam')
 })
+
+test('shoreFoam: lacy cellular gaps drop cleanly to 0 alpha away from the waterline rim', () => {
+  const width = 0.6
+  assert.ok(shoreFoam(0, width, 0) >= 0.54, 'thin swash rim keeps crisp shoreline contact')
+  assert.equal(shoreFoam(width * 0.3, width, 0), 0, 'open cellular bubble gaps drop to 0 alpha')
+  assert.equal(shoreFoam(width * 0.5, width, 0), 0, 'no forced 0.55 floor in mid-band gaps')
+  assert.ok(shoreFoam(width * 0.5, width, 1) > 0.25, 'lacy cellular filaments stay crisp at noise = 1')
+})

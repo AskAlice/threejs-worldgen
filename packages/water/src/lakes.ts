@@ -301,24 +301,33 @@ export class Lakes {
   }
 }
 
-/** One mesh for all lakes: a quad per lake cell (shore dilated by `expand` cells), at the lake level, relative to the grid origin. */
+/**
+ * One mesh for all lakes: a quad per lake cell (shore dilated by `expand` cells only where terrain
+ * stays at or below `lake.level + 0.05` so dilated quads never overlap rising dry banks), at the
+ * lake level, relative to the grid origin.
+ */
 function buildLakeGeometry(h: HydrologyResult, expand: number): BufferGeometry | null {
-  const { cols, rows, cellSize: cs } = h.grid
+  const { cols, rows, cellSize: cs, heights } = h.grid
   const pos: number[] = []
   const index: number[] = []
   const e = Math.max(0, Math.floor(expand))
   for (const lake of h.lakes) {
     const [c0, r0, bw, bh] = lake.bounds
-    // Dilated mask over the box grown by `e`.
+    // Dilated mask over the box grown by `e`, omitting rising dry banks above lake.level + 0.05.
     const w = bw + 2 * e,
       hgt = bh + 2 * e
     const mask = new Uint8Array(w * hgt)
     for (let r = 0; r < bh; r++) for (let c = 0; c < bw; c++) mask[(r + e) * w + c + e] = lake.mask[r * bw + c]
+    const maxBank = lake.level + 0.05
     for (let k = 0; k < e; k++) {
       const prev = mask.slice()
       for (let r = 0; r < hgt; r++)
         for (let c = 0; c < w; c++) {
           if (prev[r * w + c]) continue
+          const gc = c0 - e + c,
+            gr = r0 - e + r
+          if (gc < 0 || gr < 0 || gc >= cols || gr >= rows) continue
+          if (heights[gr * cols + gc] > maxBank) continue
           for (let dr = -1; dr <= 1 && !mask[r * w + c]; dr++)
             for (let dc = -1; dc <= 1; dc++) {
               const rr = r + dr,
@@ -330,13 +339,54 @@ function buildLakeGeometry(h: HydrologyResult, expand: number): BufferGeometry |
             }
         }
     }
-    // Shared corner vertices.
+    // Shared corner vertices; tuck boundary edges slightly toward un-dilated banks to seal shore gaps
+    // without extending over rising terrain above lake.level + 0.05.
     const corner = new Int32Array((w + 1) * (hgt + 1)).fill(-1)
     const vertex = (c: number, r: number) => {
       const k = r * (w + 1) + c
       if (corner[k] < 0) {
         corner[k] = pos.length / 3
-        pos.push((c0 - e + c - 0.5) * cs, lake.level, (r0 - e + r - 0.5) * cs)
+        let x = (c0 - e + c - 0.5) * cs
+        let z = (r0 - e + r - 0.5) * cs
+        if (e > 0) {
+          let sumAllH = 0,
+            countAll = 0,
+            sumDryH = 0,
+            countDry = 0,
+            dx = 0,
+            dz = 0
+          for (let dr = 0; dr <= 1; dr++) {
+            for (let dc = 0; dc <= 1; dc++) {
+              const cc = c - 1 + dc,
+                rr = r - 1 + dr
+              const gc = c0 - e + cc,
+                gr = r0 - e + rr
+              const isMasked = cc >= 0 && rr >= 0 && cc < w && rr < hgt && mask[rr * w + cc] === 1
+              if (gc >= 0 && gr >= 0 && gc < cols && gr < rows) {
+                const ch = heights[gr * cols + gc]
+                sumAllH += ch
+                countAll++
+                if (!isMasked) {
+                  sumDryH += ch
+                  countDry++
+                  dx += dc - 0.5
+                  dz += dr - 0.5
+                }
+              }
+            }
+          }
+          const hCorner = countAll > 0 ? sumAllH / countAll : lake.level
+          if (countDry > 0 && hCorner < lake.level + 0.02 && (dx !== 0 || dz !== 0)) {
+            const hDry = sumDryH / countDry
+            if (hDry > hCorner) {
+              const len = Math.hypot(dx, dz) || 1
+              const t = Math.min(0.45, ((lake.level + 0.02 - hCorner) / (hDry - hCorner)) * 0.5)
+              x += (dx / len) * t * cs
+              z += (dz / len) * t * cs
+            }
+          }
+        }
+        pos.push(x, lake.level, z)
       }
       return corner[k]
     }
