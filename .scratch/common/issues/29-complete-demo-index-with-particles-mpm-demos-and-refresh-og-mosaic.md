@@ -1,21 +1,30 @@
-# 29: Complete demo index with particles & MPM sandboxes, remove blank thumbs & lighten OG scrim
+# 29: Complete demo index with particles & MPM sandboxes, activate world.html card & lighten OG scrim
 
-**What to build:** Add all 5 `threejs-particles` / MPM sandboxes (vanilla + R3F) to `example/demos.html`, update `threejs-fauna` copy to mention birds & world mode, replace `thumb: null` blanks (`world.html`, `gallery.html`), and soften the heavy dark left-half gradient scrim in `landing/og.mjs:79` on `landing/media/og/home.jpg`.
+**What to build:** Add all 5 `threejs-particles` / MPM sandboxes (vanilla + R3F) to `example/demos.html`, activate the `world.html` card (created by Wave 1 `worldgen #02`), update `threejs-fauna` copy to mention birds & world mode, replace `thumb: null` blanks (`world.html`, `gallery.html`), and soften the heavy dark left-half gradient scrim in `landing/og.mjs:79`.
 
 **Priority:** P0
 **Photorealism Audit:** `demos.html` & `landing/og.mjs` (`example/demos.html` / `landing/media/og/home.jpg`: 3.5/10)
-**Blocked by:** None (can start immediately).
+**Parallel Wave:** Wave 2 (after `worldgen #02`)
+**Blocked by:** worldgen #02 (`example/world.html` and `example/worldgen/vanilla/world.ts` must exist before removing placeholder badges and checking for zero 404s).
 **Status:** ready-for-agent
 
 - [ ] `example/demos.html` lists `particles`, `mpm`, `mpm-snow`, `mpm-water`, and `mpm-lava` (vanilla + R3F links) with genuine non-blank thumbnails
-- [ ] `threejs-worldgen` (`world.html`) and `threejs-worldgen · gallery` (`gallery.html`) use captured thumbnails instead of `thumb: null` gradient placeholders, and `threejs-fauna` description covers fish schools, birds & world rivers
+- [ ] `threejs-worldgen` (`world.html`) card links directly to active `world.html` (no dimmed "in progress" badge or placeholder redirect), `gallery.html` uses a captured thumbnail instead of `thumb: null`, and `threejs-fauna` description covers fish schools, birds & world rivers
 - [ ] `landing/og.mjs:79` replaces the aggressive left-half black scrim (`rgba(8,12,10,.92)` to `.70` across 50%) with a localized soft radial backdrop behind title text so left-side mosaic tiles read clearly
-- [ ] `npm run check:manifests`, `landing/check.mjs`, and demo index browser check pass with zero broken thumbnails or 404s
+- [ ] `npm run check:manifests`, `node landing/check.mjs`, and demo index browser check pass with zero broken thumbnails or 404s
+
+## Owned Files (Disjoint Scope)
+*Absorbs `example/demos.html` card activation from old `worldgen #02`; final `landing/media/og/home.jpg` mosaic rebuild & verification run in Wave 3 `common #30`.*
+- `example/demos.html`
+- `landing/og.mjs`
 
 ## Visual Defects / Root Cause
-- `example/demos.html:37-66` omits all 5 `threejs-particles`/MPM sandboxes (`mpm-lava` and `mpm-water` are currently the repo's highest-scoring non-planet demos!), shows `thumb: null` blanks for `world.html` and `gallery.html`, and labels `threejs-fauna` as `"Procedural fish schools"` only.
+- `example/demos.html:37-66` omits all 5 `threejs-particles`/MPM sandboxes (`mpm-lava` and `mpm-water` are among the repo's highest-scoring non-planet demos), shows `thumb: null` / placeholder status for `world.html` and `gallery.html`, and labels `threejs-fauna` as `"Procedural fish schools"` only.
 - `landing/og.mjs:79` covers the left 50% of `landing/media/og/home.jpg` with an opaque black fade, pairing dark half-obscured tiles with dated toy renders.
 
 ## Implementation
-- `example/demos.html`: Add `particles`, `mpm`, `mpm-snow`, `mpm-water`, `mpm-lava` cards with vanilla + R3F URLs, update `fauna` summary, and wire thumbnails for `particles/*`, `world.html`, and `gallery.html`.
-- `landing/og.mjs`: Narrow the title scrim strictly behind typography and refresh `landing/media/og/home.jpg` mosaic tiles with highest-photorealism shots.
+- `example/demos.html`: Add `particles`, `mpm`, `mpm-snow`, `mpm-water`, `mpm-lava` cards with vanilla + R3F URLs, activate `world.html` card (created in Wave 1 `worldgen #02`), update `fauna` summary, and wire thumbnails for `particles/*`, `world.html`, and `gallery.html`.
+- `landing/og.mjs`: Narrow the title scrim strictly behind typography and point mosaic tiles at highest-photorealism demo shots (regenerated in Wave 3 `common #30`).
+
+## Related
+- #30, worldgen #02

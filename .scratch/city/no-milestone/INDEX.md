@@ -2,9 +2,7 @@
 
 Tickets touching this package and milestone. Each links to its single canonical file.
 
-- [01: Fix degenerate square-hip normals (pitch-black church spire) & enrich church landmark](issues/01-fix-degenerate-spire-normals-and-enrich-church-landmark.md) — P0 · open
-- [02: Fix grazing-angle facade window stippling, panel joint aliasing & roof glazing metalness](issues/02-fix-oblique-facade-window-stippling-and-panel-aliasing.md) — P0 · open
-- [03: Eliminate terrain poke-through on city roads & replace opaque minimap black blobs](issues/03-fix-road-terrain-poke-through-and-minimap-black-discs.md) — P0 · open
-- [04: Add facade/roof PBR bump normals, interior depth, curb fillets, rooftop detail & outdoor Sky/Water/Trees to City](issues/04-facade-roof-bump-normals-interior-depth-curb-fillets-and-city-env.md) — P1 · open
-- [05: Upgrade PopulationOverlay PBR shading, depth sorting, emissive lights & full-horizon population shots](issues/05-upgrade-population-overlay-pbr-sorting-emissive-lights-and-lines.md) — P1 · open
+- [01: Fix city spire degenerate normals, oblique facade stippling, panel aliasing & add PBR bumps, interior depth and rooftop/plaza detail](issues/01-city-buildings-spire-normals-facade-aa-bump-interior-depth-and-rooftops.md) — P0 · Wave 1 · open
+- [02: Eliminate city road terrain poke-through, upgrade minimap, add curb fillets & crosswalks, and integrate Sky/Water/Trees in city.ts](issues/02-city-roads-curb-fillets-minimap-and-outdoor-sky-water-trees-scene.md) — P0 · Wave 1 · open
+- [03: Upgrade PopulationOverlay PBR shading, depth sorting, emissive lights & elevated corridors](issues/03-upgrade-population-overlay-pbr-sorting-emissive-lights-and-lines.md) — P1 · Wave 1 · open
 

@@ -1,16 +1,25 @@
 # 04: Add forest treeline PMREM, soft shadows, bank rocks, safe refraction, caustics & bilateral blur to MPM Water
 
-**What to build:** Upgrade `example/particles/shared/mpm-water-scene.ts` and `mpm-water.ts` with soft PCF waterfall shadows, overcast cloud + treeline PMREM reflections, and wet mossy bank rocks, and upgrade `packages/particles/src/fluid-surface.ts` with depth-validated refraction, shallow underwater caustics, narrow-range bilateral smoothing, and tighter mist depth occlusion.
+**What to build:** Upgrade `example/particles/shared/mpm-water-scene.ts`, `mpm-water.ts`, and `mpm-water-r3f.tsx` with soft PCF waterfall shadows, overcast cloud + treeline PMREM reflections, and wet mossy bank rocks, and upgrade `packages/particles/src/fluid-surface.ts` with depth-validated refraction, shallow underwater caustics, narrow-range bilateral smoothing, and tighter mist depth occlusion.
 
 **Priority:** P1
 **Photorealism Audit:** `threejs-particles` (`mpm-water.ts`: 7.2/10)
+**Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
 **Status:** ready-for-agent
 
 - [ ] `mpm-water.html` (`vanilla` & `r3f`) enables `shadowMap` (`sun.castShadow = true`) so waterfall lips and bank rocks cast soft shadows into plunge pools, and `skyScene` renders overcast cloud strata + distant treeline silhouette into the PMREM reflection map
 - [ ] Scattered wet mossy rocks, pebbles, and twigs break up the bare mathematical sinusoidal channel banks in `mpm-water-scene.ts`
 - [ ] `FluidSurface` (`packages/particles/src/fluid-surface.ts`) validates refracted UV against `sceneZ` (eliminating foreground-lip refraction bleed halos), renders depth/turbidity-attenuated caustics on pool beds, narrows bilateral depth filter range (less thin-sheet beading), and tightens `mistParticles` depth fade
-- [ ] `packages/particles` tests and `?check` parity check pass
+- [ ] `packages/particles` tests (`mpm-water.test.ts`) and `?check` parity check pass
+
+## Owned Files (Disjoint Scope)
+*Do not edit `system.ts`, `mpm.ts`, `mpm-lava.ts`, `mpm-snow.ts`, or `packages/particles/src/index.ts` (parallel `particles #01–#03, #05` run concurrently).*
+- `packages/particles/src/fluid-surface.ts`
+- `example/particles/shared/mpm-water-scene.ts`
+- `example/particles/vanilla/mpm-water.ts`
+- `example/particles/react/mpm-water-r3f.tsx`
+- `packages/particles/test/mpm-water.test.ts`
 
 ## Visual Defects / Root Cause
 - `example/particles/vanilla/mpm-water.ts` leaves `shadowMap` disabled; `example/particles/shared/mpm-water-scene.ts:135-162` bakes a blank 3-color gradient PMREM reflected by `0.03` roughness puddles and water, with smooth bare sinusoidal channel lips.
@@ -19,3 +28,6 @@
 ## Implementation
 - `example/particles/shared/mpm-water-scene.ts`, `mpm-water.ts`, `mpm-water-r3f.tsx`: Add cloud + treeline dome to `skyScene` PMREM, enable soft PCF shadows, and place mossy river rocks/pebbles along the lip and pool perimeter.
 - `packages/particles/src/fluid-surface.ts`: Check `sceneZ` on refracted UV (`compositeMaterial`), add subtle pool caustics + shadow sampling into `foamLit`, narrow bilateral depth kernel range (`blurMaterial`), and refine mist depth occlusion.
+
+## Related
+- particles #01, particles #02, particles #03, particles #05

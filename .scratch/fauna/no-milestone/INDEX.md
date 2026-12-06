@@ -2,7 +2,6 @@
 
 Tickets touching this package and milestone. Each links to its single canonical file.
 
-- [01: Upgrade fish material with scales, wet clearcoat, translucent rayed fins, animated normals & underwater gallery](issues/01-photoreal-fish-material-animated-normals-and-underwater-gallery.md) — P0 · open
-- [02: Rebuild fauna world scene (Sky, PBR riverbed, threejs-water, fish shadows, caustics & clip fix)](issues/02-rebuild-fauna-world-sky-pbr-riverbed-water-caustics-and-clip-fix.md) — P0 · open
-- [03: Upgrade procedural bird silhouettes, flapping wing normals & feathered slotted wingtips](issues/03-upgrade-procedural-bird-geometry-flapping-normals-and-feathers.md) — P0 · open
+- [01: Upgrade fish material & gallery (scales, clearcoat, animated normals, IBL) and rebuild fauna ?world scene](issues/01-photoreal-fish-material-animated-normals-gallery-and-fauna-world-rebuild.md) — P0 · Wave 1 · open
+- [02: Upgrade procedural bird silhouettes, flapping wing normals & feathered slotted wingtips](issues/02-upgrade-procedural-bird-geometry-flapping-normals-and-feathers.md) — P0 · Wave 1 · open
 
