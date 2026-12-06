@@ -297,6 +297,100 @@ export class VolumeGrid {
   }
 
   /**
+   * Remove any occupied points that are not 6-connected to the ground plane (`y = 0`),
+   * eliminating disconnected floating pieces. Returns the number of pruned points.
+   */
+  pruneFloatingPoints(): number {
+    const [nx, ny, nz] = this.dims
+    const total = this.data.length
+    const grounded = new Uint8Array(total)
+    const queue = new Int32Array(total)
+    let qHead = 0
+    let qTail = 0
+
+    for (let z = 0; z < nz; z++) {
+      for (let x = 0; x < nx; x++) {
+        const idx = x + nx * z
+        if (this.data[idx] !== 0) {
+          grounded[idx] = 1
+          queue[qTail++] = idx
+        }
+      }
+    }
+
+    const layer = nx * nz
+    while (qHead < qTail) {
+      const cur = queue[qHead++]
+      const y = (cur / layer) | 0
+      const rem = cur - y * layer
+      const z = (rem / nx) | 0
+      const x = rem - z * nx
+      if (x + 1 < nx) {
+        const ni = cur + 1
+        if (!grounded[ni] && this.data[ni] !== 0) {
+          grounded[ni] = 1
+          queue[qTail++] = ni
+        }
+      }
+      if (x > 0) {
+        const ni = cur - 1
+        if (!grounded[ni] && this.data[ni] !== 0) {
+          grounded[ni] = 1
+          queue[qTail++] = ni
+        }
+      }
+      if (z + 1 < nz) {
+        const ni = cur + nx
+        if (!grounded[ni] && this.data[ni] !== 0) {
+          grounded[ni] = 1
+          queue[qTail++] = ni
+        }
+      }
+      if (z > 0) {
+        const ni = cur - nx
+        if (!grounded[ni] && this.data[ni] !== 0) {
+          grounded[ni] = 1
+          queue[qTail++] = ni
+        }
+      }
+      if (y + 1 < ny) {
+        const ni = cur + layer
+        if (!grounded[ni] && this.data[ni] !== 0) {
+          grounded[ni] = 1
+          queue[qTail++] = ni
+        }
+      }
+      if (y > 0) {
+        const ni = cur - layer
+        if (!grounded[ni] && this.data[ni] !== 0) {
+          grounded[ni] = 1
+          queue[qTail++] = ni
+        }
+      }
+    }
+
+    let pruned = 0
+    for (let i = 0; i < total; i++) {
+      if (this.data[i] !== 0 && !grounded[i]) {
+        const [px, py, pz] = this.coords(i)
+        this.set(px, py, pz, 0)
+        pruned++
+      }
+    }
+    return pruned
+  }
+
+  /**
+   * Ensure the top lattice layer (`y = dims[1] - 1`) is empty so dual-grid roof spots close cleanly
+   * over every occupied column. Returns the number of cleared points.
+   */
+  ensureClosedRoof(): number {
+    const [nx, ny, nz] = this.dims
+    if (ny < 2) return 0
+    return this.carve([0, ny - 1, 0], [nx - 1, ny - 1, nz - 1])
+  }
+
+  /**
    * Import a 3D scalar field (such as a gradient-descent massing `"solid"` field) by thresholding
    * values `>= threshold` to `value` (default `1`).
    */

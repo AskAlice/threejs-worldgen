@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { InstancedBufferAttribute, InstancedMesh, Matrix4, Vector3 } from 'three/webgpu'
+import { BufferAttribute, InstancedBufferAttribute, InstancedMesh, Matrix4, Mesh, Vector3 } from 'three/webgpu'
 import {
   DEFAULT_CHUNK_SIZE,
   InstancedSynthesisView,
@@ -355,8 +355,8 @@ describe('Incremental local re-solve, greedy colliders, chunking & worker protoc
   })
 })
 
-describe('Three.js volume layer: InstancedSynthesisView, per-instance attributes & mirrored winding', () => {
-  it('renders placements via both InstancedSynthesisView and VolumeInstancedView with zero material variants', () => {
+describe('Three.js volume layer: InstancedSynthesisView, per-material batching, per-instance attributes & mirrored winding', () => {
+  it('merges sub-parts per material across subtypes so draw calls scale with material count while keeping attributes, picking & incremental edits', () => {
     const configSet = createSyntheticConfigSet()
     const library = createSyntheticConfigSetAssetLibrary(configSet)
     const grid = new VolumeGrid([10, 6, 10])
@@ -370,28 +370,48 @@ describe('Three.js volume layer: InstancedSynthesisView, per-instance attributes
     assert.ok(model.view.instanceCount > 0)
     assert.ok(model.view.drawCallCount > 0)
 
-    // Collect distinct Material instances used across all InstancedMeshes (must stay <= 6 shared palette materials).
+    // Collect distinct Material instances used across all merged batch meshes (draw calls === distinct materials per chunk!).
     const usedMaterials = new Set()
-    const mat = new Matrix4()
-    const pos = new Vector3()
-    const scale = new Vector3()
     for (const mesh of model.view.meshes) {
-      assert.ok(mesh instanceof InstancedMesh)
+      assert.ok(mesh instanceof Mesh)
       usedMaterials.add(mesh.material)
-      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) instanceof InstancedBufferAttribute)
-      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.wear) instanceof InstancedBufferAttribute)
-      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission) instanceof InstancedBufferAttribute)
-      assert.ok(mesh.boundingBox && !mesh.boundingBox.isEmpty())
-      assert.ok(mesh.boundingSphere && mesh.boundingSphere.radius > 0)
-      // Every instance matrix must have positive determinant (X-mirror baked into mirrored-winding geometry).
-      mesh.getMatrixAt(0, mat)
-      mat.decompose(pos, mesh.quaternion.clone(), scale)
-      assert.ok(mat.determinant() > 0, `Expected positive determinant for ${mesh.name}`)
+      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) instanceof BufferAttribute)
+      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.wear) instanceof BufferAttribute)
+      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission) instanceof BufferAttribute)
+      assert.ok(mesh.geometry.boundingBox && !mesh.geometry.boundingBox.isEmpty())
+      assert.ok(mesh.geometry.boundingSphere && mesh.geometry.boundingSphere.radius > 0)
+      // Verify faceIndex lookup resolves back to a real placement in O(log N).
+      const hit = model.view.getPlacementForFace(mesh, 0)
+      assert.ok(hit !== undefined && hit.placement !== undefined)
+      assert.equal(hit.instanceId, 0)
     }
     assert.ok(
       usedMaterials.size <= 6,
       `Expected <= 6 shared materials (zero material variants), got ${usedMaterials.size}`
     )
+    assert.equal(
+      model.view.drawCallCount,
+      usedMaterials.size,
+      `Expected merged drawCallCount (${model.view.drawCallCount}) to equal distinct material count (${usedMaterials.size})`
+    )
+
+    // Compare against legacy per-(asset, mirror, material) InstancedMesh mode to prove massive draw-call reduction.
+    const legacyInstanced = new VolumeBuildingModel(grid, configSet, library, { seed: 9, batchMode: 'instanced' })
+    assert.ok(
+      legacyInstanced.view.drawCallCount > model.view.drawCallCount * 3,
+      `Expected merged draw calls (${model.view.drawCallCount}) to be far fewer than legacy instanced (${legacyInstanced.view.drawCallCount})`
+    )
+    const mat = new Matrix4()
+    const pos = new Vector3()
+    const scale = new Vector3()
+    for (const mesh of legacyInstanced.view.meshes) {
+      assert.ok(mesh instanceof InstancedMesh)
+      assert.ok(mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) instanceof InstancedBufferAttribute)
+      mesh.getMatrixAt(0, mat)
+      mat.decompose(pos, mesh.quaternion.clone(), scale)
+      assert.ok(mat.determinant() > 0, `Expected positive determinant for ${mesh.name}`)
+    }
+    legacyInstanced.dispose()
 
     // Confirm raw SynthesisPlacements also feed ticket 42's InstancedSynthesisView directly.
     const placements = model.session.toPlacements()
@@ -400,11 +420,12 @@ describe('Three.js volume layer: InstancedSynthesisView, per-instance attributes
     assert.ok(legacyView.instanceCount > 0)
     legacyView.dispose()
 
-    // Confirm incremental single-point edit updates model cleanly.
+    // Confirm incremental single-point edit updates model cleanly and keeps draw calls bounded by material count.
     const editRes = model.setPoint(4, 4, 4, 1)
     assert.equal(editRes.changed, true)
     assert.equal(editRes.recomputedConfigSpots, 8)
     assert.equal(editRes.solution?.status, 'solved')
+    assert.ok(model.view.drawCallCount <= 6)
 
     const colliders = model.getColliders()
     assert.ok(colliders.length >= 1)

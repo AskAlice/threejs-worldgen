@@ -2,7 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { BoxGeometry, Group, InstancedMesh, Mesh, MeshStandardNodeMaterial } from 'three/webgpu'
 import {
-  AssetLibrary,
+  type AssetLibrary,
   InstancedSynthesisView,
   WFCModel,
   createSyntheticBuildingAssetLibrary,
@@ -191,5 +191,73 @@ describe('Three.js layer: instancing, GLB loading & disposal', () => {
 
     view.dispose()
     lib.dispose()
+  })
+
+  it('bounds GLB concurrency, deduplicates named textured materials, and falls back via WFCModel.createWithFallback()', async () => {
+    const manifest: TilesetManifest = {
+      name: 'concurrency-test',
+      version: 1,
+      cellSize: [3, 3.2, 3],
+      tiles: [
+        {
+          id: 'air',
+          mesh: null,
+          rotations: [0],
+          sockets: { px: '-1', nx: '-1', pz: '-1', nz: '-1', py: '-1', ny: '-1' },
+          tags: ['air']
+        },
+        ...Array.from({ length: 12 }, (_, i) => ({
+          id: `tile_${i}`,
+          mesh: `tiles/tile_${i}.glb`,
+          rotations: [0 as const],
+          sockets: { px: 's', nx: 's', pz: 's', nz: 's', py: 'v_i', ny: 'v_i' },
+          tags: ['solid']
+        }))
+      ]
+    }
+
+    let inFlight = 0
+    let maxInFlight = 0
+    const loader: GLTFLoaderLike = {
+      async loadAsync(url: string) {
+        inFlight++
+        if (inFlight > maxInFlight) maxInFlight = inFlight
+        await new Promise((r) => setTimeout(r, 2))
+        inFlight--
+        const g = new Group()
+        // Same named material across all GLBs -> deduplicated to 1 shared Material instance.
+        const mat = new MeshStandardNodeMaterial({ color: '#b4afa5', roughness: 0.85 })
+        mat.name = url.endsWith('_0.glb') || url.endsWith('_1.glb') ? 'SharedBrick' : 'SharedLimestone'
+        g.add(new Mesh(new BoxGeometry(3, 3.2, 3), mat))
+        return { scene: g }
+      }
+    }
+
+    const lib = await loadAssetLibrary(manifest, { loader, maxConcurrent: 3 })
+    assert.ok(maxInFlight <= 3, `Expected maxConcurrent <= 3, saw ${maxInFlight}`)
+    const distinctMats = new Set<unknown>()
+    for (const id of lib.ids()) {
+      for (const p of lib.get(id)?.parts ?? []) distinctMats.add(p.material)
+    }
+    assert.equal(
+      distinctMats.size,
+      2,
+      `Expected 12 GLBs to deduplicate to 2 shared materials, got ${distinctMats.size}`
+    )
+    lib.dispose()
+
+    // Fallback when remote URL fails.
+    const fb = createSyntheticBuildingTileset()
+    const failingFetch = (async () => ({ ok: false, status: 404 }) as Response) as typeof fetch
+    const res = await WFCModel.createWithFallback(
+      '/missing/tileset.json',
+      fb,
+      { seed: 4, size: [6, 4, 6] },
+      { fetch: failingFetch }
+    )
+    assert.equal(res.usedFallback, true)
+    assert.equal(res.loadedUrl, null)
+    assert.equal(res.model.result()?.status, 'solved')
+    res.model.dispose()
   })
 })

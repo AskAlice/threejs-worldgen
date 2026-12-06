@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useControls } from 'leva'
 import {
   WFCBuilding,
   createSyntheticBuildingAssetLibrary,
   createSyntheticBuildingTileset,
+  loadAssetLibrary,
+  loadTilesetManifest,
+  resolveDevTilesetUrl,
+  type AssetLibrary,
+  type TilesetManifest,
   type Vec3,
   type WFCModelImpl
 } from 'threejs-wave-function-collapse/react'
@@ -12,10 +17,66 @@ import { Daylight, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 const spec = panels['threejs-wave-function-collapse']
 
+interface LoadedTilesetBundle {
+  readonly manifest: TilesetManifest
+  readonly library: AssetLibrary
+  readonly usedFallback: boolean
+  readonly loadedUrl: string | null
+}
+
+function resolveTilesetCandidates(): readonly string[] | null {
+  const params = new URLSearchParams(location.search)
+  const tilesetParam = params.get('tileset')
+  if (params.has('synthetic') || tilesetParam === 'synthetic') return null
+  if (tilesetParam) return [tilesetParam]
+  const devUrl = resolveDevTilesetUrl()
+  return devUrl ? ['/assets/wfc/tileset.json', devUrl] : ['/assets/wfc/tileset.json']
+}
+
 function Scene() {
-  const manifest = useMemo(() => createSyntheticBuildingTileset(), [])
-  const library = useMemo(() => createSyntheticBuildingAssetLibrary(manifest), [manifest])
-  useEffect(() => () => library.dispose(), [library])
+  const [bundle, setBundle] = useState<LoadedTilesetBundle | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    let ownedLibrary: AssetLibrary | null = null
+
+    async function load() {
+      const candidates = resolveTilesetCandidates()
+      if (candidates) {
+        for (const url of candidates) {
+          try {
+            const manifest = await loadTilesetManifest(url)
+            const baseUrl = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : ''
+            const library = await loadAssetLibrary(manifest, { baseUrl })
+            if (cancelled) {
+              library.dispose()
+              return
+            }
+            ownedLibrary = library
+            setBundle({ manifest, library, usedFallback: false, loadedUrl: url })
+            return
+          } catch {
+            // Try next candidate or fall back to synthetic tileset.
+          }
+        }
+      }
+      const manifest = createSyntheticBuildingTileset()
+      const library = createSyntheticBuildingAssetLibrary(manifest)
+      if (cancelled) {
+        library.dispose()
+        return
+      }
+      ownedLibrary = library
+      setBundle({ manifest, library, usedFallback: true, loadedUrl: null })
+    }
+
+    void load()
+    return () => {
+      cancelled = true
+      ownedLibrary?.dispose()
+      setBundle(null)
+    }
+  }, [])
 
   const wfc = useSpec('WFCModel', spec.WFCModel)
   const { footprintPreset } = useControls('Sandbox', {
@@ -36,10 +97,13 @@ function Scene() {
 
   useHud(() => {
     const m = modelRef.current
-    if (!m) return 'solving…'
+    if (!bundle || !m) return 'loading tileset…'
     const s = m.stats()
+    const sourceLabel = bundle.usedFallback
+      ? `synthetic (${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
+      : `${bundle.manifest.name} (real GLBs${bundle.loadedUrl?.includes('/@fs/') ? ' · dev' : ''} · ${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
     return [
-      `threejs-wave-function-collapse · R3F (${manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`,
+      `threejs-wave-function-collapse · R3F · ${sourceLabel}`,
       `grid ${size[0]}×${size[1]}×${size[2]} · footprint ${footprintPreset} · seed ${wfc.seed} · status ${s.status}`,
       `solve ${s.solveMs.toFixed(2)} ms · steps ${s.steps} · backtracks ${s.backtracks} · restarts ${s.restarts}`,
       `placements ${s.placements} · draw calls ${s.drawCalls} · instances ${s.instances}`
@@ -55,7 +119,16 @@ function Scene() {
         <meshStandardMaterial color="#7a7f78" roughness={0.94} />
       </mesh>
       <gridHelper args={[90, 30, '#444b48', '#606662']} position={[0, 0.01, 0]} />
-      <WFCBuilding ref={modelRef} manifest={manifest} library={library} {...wfc} size={size} footprint={footprint} />
+      {bundle && (
+        <WFCBuilding
+          ref={modelRef}
+          manifest={bundle.manifest}
+          library={bundle.library}
+          {...wfc}
+          size={size}
+          footprint={footprint}
+        />
+      )}
     </>
   )
 }

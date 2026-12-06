@@ -14,7 +14,13 @@ import {
   type WFCGridResult,
   type WFCSolverOptions
 } from '../core/wfc-solver.ts'
-import { loadAssetLibrary, loadTilesetManifest, type AssetLibrary, type LoadAssetLibraryOptions } from './assets.ts'
+import {
+  createSyntheticBuildingAssetLibrary,
+  loadAssetLibrary,
+  loadTilesetManifest,
+  type AssetLibrary,
+  type LoadAssetLibraryOptions
+} from './assets.ts'
 import { InstancedSynthesisView } from './instancing.ts'
 
 /** Options for {@link WFCModel}. Plain JSON (except optional function footprints / custom constraints). */
@@ -114,6 +120,42 @@ export class WFCModel {
       baseUrl: loaderOptions?.baseUrl ?? defaultBase
     })
     return new WFCModel(manifest, library, options, true)
+  }
+
+  /**
+   * Async factory: fetch `manifestUrl` (or try each candidate URL in order), load all tile GLBs via
+   * `GLTFLoader`, and fall back automatically to `fallbackManifest` + procedural synthetic meshes if absent or failing.
+   */
+  static async createWithFallback(
+    manifestUrl: string | readonly string[] | null,
+    fallbackManifest: TilesetManifest,
+    options?: Partial<WFCModelOptions>,
+    loaderOptions?: LoadAssetLibraryOptions & { readonly fetch?: typeof fetch }
+  ): Promise<{
+    readonly model: WFCModel
+    readonly usedFallback: boolean
+    readonly loadedUrl: string | null
+  }> {
+    const candidates =
+      typeof manifestUrl === 'string'
+        ? [manifestUrl]
+        : Array.isArray(manifestUrl)
+          ? manifestUrl.filter((u): u is string => typeof u === 'string' && u.length > 0)
+          : []
+    for (const url of candidates) {
+      try {
+        const model = await WFCModel.create(url, options, loaderOptions)
+        return { model, usedFallback: false, loadedUrl: url }
+      } catch {
+        // Try next candidate URL or fall through to synthetic tileset fallback.
+      }
+    }
+    const library = createSyntheticBuildingAssetLibrary(fallbackManifest)
+    return {
+      model: new WFCModel(fallbackManifest, library, options, true),
+      usedFallback: true,
+      loadedUrl: null
+    }
   }
 
   /** Root `Group` containing all instanced tile meshes; add this to your scene. */

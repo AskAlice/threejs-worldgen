@@ -13,19 +13,17 @@ import {
   Box3,
   BufferAttribute,
   BufferGeometry,
-  Cache,
   Matrix4,
   MeshStandardNodeMaterial,
   Sphere,
   Vector3,
   type Material
 } from 'three/webgpu'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import {
   AssetLibrary,
+  deduplicateLibraryMaterials,
   loadAssetLibrary,
   type AssetMeshPart,
-  type GLTFLoaderLike,
   type LoadAssetLibraryOptions,
   type LoadedAsset
 } from '../three/assets.ts'
@@ -660,43 +658,6 @@ export function resolveDevConfigSetUrl(): string | null {
 }
 
 /**
- * Wrap a {@link GLTFLoader} with bounded concurrency so loading 80+ GLBs sharing external textures
- * never saturates browser per-origin fetch limits (`ERR_INSUFFICIENT_RESOURCES`).
- */
-function createBoundedGltfLoader(maxConcurrent = 6): GLTFLoaderLike {
-  const inner = new GLTFLoader()
-  let active = 0
-  const queue: (() => void)[] = []
-
-  const acquire = (): Promise<void> =>
-    active < maxConcurrent
-      ? ((active += 1), Promise.resolve())
-      : new Promise<void>((resolve) => {
-          queue.push(() => {
-            active += 1
-            resolve()
-          })
-        })
-
-  const release = (): void => {
-    active -= 1
-    const next = queue.shift()
-    if (next) next()
-  }
-
-  return {
-    async loadAsync(url: string) {
-      await acquire()
-      try {
-        return await inner.loadAsync(url)
-      } finally {
-        release()
-      }
-    }
-  }
-}
-
-/**
  * Load all GLB/glTF assets referenced by `manifest` into an {@link AssetLibrary}, deduplicate shared named
  * PBR materials across GLBs, and wire per-instance `aTint` / `aWear` / `aEmission` attributes onto every material.
  */
@@ -705,75 +666,14 @@ export async function loadConfigSetAssetLibrary(
   options: LoadAssetLibraryOptions = {}
 ): Promise<AssetLibrary> {
   const normalized = normalizeConfigSetManifest(manifest)
-  const loaderOptions: LoadAssetLibraryOptions = options.loader
-    ? options
-    : { ...options, loader: createBoundedGltfLoader(8) }
-  // Enable three.js in-flight ImageBitmap/File cache during configset load so 87 GLBs sharing 112 WebP
-  // textures decode each texture exactly once instead of ~1,800 redundant decodes.
-  const prevCacheEnabled = Cache.enabled
-  Cache.enabled = true
-  let library: AssetLibrary
-  try {
-    library = await loadAssetLibrary(configSetToCatalog(normalized), loaderOptions)
-  } finally {
-    Cache.enabled = prevCacheEnabled
+  const library = await loadAssetLibrary(configSetToCatalog(normalized), {
+    maxConcurrent: 8,
+    dedupeMaterials: false,
+    ...options
+  })
+  const uniqueMaterials = deduplicateLibraryMaterials(library)
+  for (let i = 0; i < uniqueMaterials.length; i++) {
+    applyInstanceAttributesToMaterial(uniqueMaterials[i])
   }
-
-  // Deduplicate identical named PBR materials across independently loaded GLB files (e.g. 87 GLBs sharing 47 materials).
-  const canonicalByKey = new Map<string, Material>()
-  const replacedMaterials = new Set<Material>()
-
-  const getMaterialKey = (mat: Material): string | null => {
-    if (!mat.name) return null
-    const colorHex =
-      'color' in mat && mat.color && typeof (mat.color as { getHex?: () => number }).getHex === 'function'
-        ? (mat.color as { getHex: () => number }).getHex()
-        : 0
-    return `${mat.type}::${mat.name}::${colorHex}`
-  }
-
-  for (const id of library.ids()) {
-    const asset = library.get(id)
-    if (!asset) continue
-    let assetChanged = false
-    const nextParts: AssetMeshPart[] = []
-    const nextOwnedMats = new Set<Material>()
-
-    for (const part of asset.parts) {
-      const key = getMaterialKey(part.material)
-      if (key) {
-        let canonical = canonicalByKey.get(key)
-        if (!canonical) {
-          canonical = part.material
-          canonicalByKey.set(key, canonical)
-          applyInstanceAttributesToMaterial(canonical)
-        } else if (canonical !== part.material) {
-          replacedMaterials.add(part.material)
-          assetChanged = true
-        }
-        nextParts.push(canonical === part.material ? part : { ...part, material: canonical })
-        nextOwnedMats.add(canonical)
-      } else {
-        applyInstanceAttributesToMaterial(part.material)
-        nextParts.push(part)
-        nextOwnedMats.add(part.material)
-      }
-    }
-
-    if (assetChanged) {
-      library.set({
-        id: asset.id,
-        parts: nextParts,
-        ownedGeometries: asset.ownedGeometries,
-        ownedMaterials: [...nextOwnedMats]
-      })
-    }
-  }
-
-  // Dispose redundant duplicate material shells without closing shared ImageBitmap texture sources.
-  for (const dup of replacedMaterials) {
-    dup.dispose()
-  }
-
   return library
 }

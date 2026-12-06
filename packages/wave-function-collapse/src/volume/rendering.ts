@@ -15,7 +15,9 @@ import {
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
+  Matrix3,
   Matrix4,
+  Mesh,
   MeshStandardNodeMaterial,
   Quaternion,
   Sphere,
@@ -267,54 +269,100 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
   return out
 }
 
+/** Batching strategy used by {@link VolumeInstancedView}. */
+export type VolumeBatchMode = 'merged' | 'instanced'
+
+/** Rendering options for {@link VolumeInstancedView}. */
+export interface VolumeInstancedViewOptions extends InstancedSynthesisOptions {
+  /**
+   * Draw-call batching strategy per chunk:
+   * - `'merged'` (default): merges all placement sub-parts sharing a `Material` across subtypes and
+   *   mirrors into one indexed `Mesh` per material per chunk (draw calls scale strictly with material count).
+   * - `'instanced'`: legacy one `InstancedMesh` per `(assetId, mirrored, materialPart)` per chunk.
+   */
+  batchMode: VolumeBatchMode
+}
+
+/** Per-placement vertex slice inside a merged per-material chunk {@link Mesh}. */
+export interface PlacementVertexRange {
+  readonly mesh: Mesh
+  readonly start: number
+  readonly count: number
+}
+
+/** Metadata exposed for a merged per-material chunk {@link Mesh} (picking, hover tinting & collapse animation). */
+export interface MergedBatchMeta {
+  readonly placements: readonly SynthesisPlacement[]
+  readonly vertStarts: Uint32Array
+  readonly triStarts: Uint32Array
+  readonly placementIndices: Int32Array
+}
+
 interface ChunkEntry {
   readonly group: Group
-  readonly meshes: InstancedMesh[]
+  readonly meshes: Mesh[]
+  readonly ownedGeometries: BufferGeometry[]
   readonly ownedShells: BufferGeometry[]
-  readonly placementMap: Map<InstancedMesh, readonly SynthesisPlacement[]>
+  readonly placementMap: Map<Mesh, readonly SynthesisPlacement[]>
+  readonly batchMetaMap: Map<Mesh, MergedBatchMeta>
+  readonly placementRanges: PlacementVertexRange[][]
   readonly instanceCount: number
 }
 
+interface PendingBatchPart {
+  readonly placement: SynthesisPlacement
+  readonly placementIndex: number
+  readonly geometry: BufferGeometry
+  readonly matOffset: number
+}
+
 /**
- * Instanced three.js view for dual-grid volume placements supporting:
- * - per-instance `aTint`, `aWear`, `aEmission` `InstancedBufferAttribute`s (zero material variants),
+ * Chunked three.js view for dual-grid volume placements supporting:
+ * - per-material merged chunk batching (`batchMode: 'merged'`, default) so draw calls scale strictly
+ *   with distinct material count rather than subtype count, plus optional `'instanced'` mode,
+ * - per-placement `aTint`, `aWear`, `aEmission` attributes (zero material variants),
  * - mirrored-winding-safe negative-scale handling,
  * - chunked (`16×8×16`) incremental rebuilds, and
- * - raycast `(mesh, instanceId) -> SynthesisPlacement` lookup.
+ * - raycast `(mesh, faceIndex | instanceId) -> SynthesisPlacement` lookup.
  */
 export class VolumeInstancedView {
   /** Root `Group` to attach to your three.js scene. */
   readonly object: Group
-  private viewOptions: InstancedSynthesisOptions
+  private viewOptions: VolumeInstancedViewOptions
   private readonly chunks = new Map<string, ChunkEntry>()
   private readonly mirroredGeoCache = new WeakMap<BufferGeometry, BufferGeometry>()
   private readonly ownedMirroredGeos = new Set<BufferGeometry>()
   private isDisposed = false
 
-  /** Create a new volume instanced view with optional shadow / culling flags. */
-  constructor(options?: Partial<InstancedSynthesisOptions>) {
+  /** Create a new volume view with optional batching, shadow, and culling flags. */
+  constructor(options?: Partial<VolumeInstancedViewOptions>) {
     this.object = new Group()
     this.object.name = 'VolumeInstancedView'
-    this.viewOptions = { ...DEFAULT_INSTANCED_VIEW_OPTIONS, ...options }
+    this.viewOptions = { ...DEFAULT_INSTANCED_VIEW_OPTIONS, batchMode: 'merged', ...options }
   }
 
-  /** All active `InstancedMesh` objects across all mounted chunks. */
-  get meshes(): InstancedMesh[] {
-    const out: InstancedMesh[] = []
+  /** Active batching mode (`'merged'` default or `'instanced'`). */
+  get batchMode(): VolumeBatchMode {
+    return this.viewOptions.batchMode
+  }
+
+  /** All active renderable `Mesh` (merged per-material or `InstancedMesh`) objects across all mounted chunks. */
+  get meshes(): Mesh[] {
+    const out: Mesh[] = []
     for (const chunk of this.chunks.values()) {
       for (let i = 0; i < chunk.meshes.length; i++) out.push(chunk.meshes[i])
     }
     return out
   }
 
-  /** Total `InstancedMesh` draw calls across all chunks. */
+  /** Total draw calls across all chunks (scales with material count per chunk in `'merged'` mode). */
   get drawCallCount(): number {
     let n = 0
     for (const chunk of this.chunks.values()) n += chunk.meshes.length
     return n
   }
 
-  /** Total instances rendered across all chunks. */
+  /** Total placement-part instances rendered across all chunks. */
   get instanceCount(): number {
     let n = 0
     for (const chunk of this.chunks.values()) n += chunk.instanceCount
@@ -360,13 +408,68 @@ export class VolumeInstancedView {
     }
   }
 
-  /** Resolve a raycast `(mesh, instanceId)` hit back to its originating {@link SynthesisPlacement}. */
-  getPlacementForInstance(mesh: InstancedMesh, instanceId: number): SynthesisPlacement | undefined {
+  /** Resolve a `(mesh, instanceId)` pair back to its originating {@link SynthesisPlacement}. */
+  getPlacementForInstance(mesh: Mesh, instanceId: number): SynthesisPlacement | undefined {
     for (const chunk of this.chunks.values()) {
       const list = chunk.placementMap.get(mesh)
       if (list) return list[instanceId]
     }
     return undefined
+  }
+
+  /**
+   * Resolve a raycast `(mesh, faceIndex)` hit on a merged per-material chunk mesh back to its
+   * originating {@link SynthesisPlacement} and batch-local `instanceId` in `O(log N)`.
+   */
+  getPlacementForFace(
+    mesh: Mesh,
+    faceIndex: number
+  ): { readonly placement: SynthesisPlacement; readonly instanceId: number } | undefined {
+    if (faceIndex < 0) return undefined
+    for (const chunk of this.chunks.values()) {
+      const meta = chunk.batchMetaMap.get(mesh)
+      if (!meta) continue
+      const n = meta.placements.length
+      if (n === 0 || faceIndex >= meta.triStarts[n]) return undefined
+      let lo = 0
+      let hi = n - 1
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1
+        if (faceIndex < meta.triStarts[mid]) {
+          hi = mid - 1
+        } else if (faceIndex >= meta.triStarts[mid + 1]) {
+          lo = mid + 1
+        } else {
+          return { placement: meta.placements[mid], instanceId: mid }
+        }
+      }
+      return undefined
+    }
+    return undefined
+  }
+
+  /** Return batch metadata for a merged per-material chunk mesh, or `undefined` for legacy `InstancedMesh`es. */
+  getBatchMeta(mesh: Mesh): MergedBatchMeta | undefined {
+    for (const chunk of this.chunks.values()) {
+      const meta = chunk.batchMetaMap.get(mesh)
+      if (meta) return meta
+    }
+    return undefined
+  }
+
+  /**
+   * Return every `(mesh, start, count)` vertex range across all sibling material meshes in the same chunk
+   * belonging to the placement at `(mesh, instanceId)`. Used for zero-material-swap hover highlighting.
+   */
+  getPlacementVertexRanges(mesh: Mesh, instanceId: number): readonly PlacementVertexRange[] {
+    for (const chunk of this.chunks.values()) {
+      const meta = chunk.batchMetaMap.get(mesh)
+      if (!meta) continue
+      const pIdx = meta.placementIndices[instanceId]
+      if (pIdx === undefined || pIdx < 0) return []
+      return chunk.placementRanges[pIdx] ?? []
+    }
+    return []
   }
 
   /** Update shadow / culling flags on all active meshes. */
@@ -382,12 +485,12 @@ export class VolumeInstancedView {
     }
   }
 
-  /** Per-frame update hook (no-op for static instanced meshes). */
+  /** Per-frame update hook (no-op for static meshes). */
   update(): void {
-    // Static instanced meshes require no per-frame CPU work.
+    // Static meshes require no per-frame CPU work.
   }
 
-  /** Dispose all `InstancedMesh` wrappers and cached mirrored geometries without touching `library` (idempotent). */
+  /** Dispose all chunk meshes, merged geometries, and cached mirrored geometries without touching `library` (idempotent). */
   dispose(): void {
     if (this.isDisposed) return
     this.isDisposed = true
@@ -407,8 +510,317 @@ export class VolumeInstancedView {
   }
 
   private mountChunk(key: string, placements: readonly SynthesisPlacement[], library: AssetLibrary): void {
-    // Bucket placements by `(assetId, isMirrored)` so negative-determinant instances use mirrored-winding geometry
-    // with the exact same shared material (zero material variants!).
+    if (this.viewOptions.batchMode === 'instanced') {
+      this.mountChunkInstanced(key, placements, library)
+      return
+    }
+    this.mountChunkMerged(key, placements, library)
+  }
+
+  /**
+   * Merge all placement sub-parts sharing a `Material` across subtypes and mirrored states into
+   * one indexed `Mesh` per unique material in this chunk. Draw calls scale strictly with material count.
+   */
+  private mountChunkMerged(key: string, placements: readonly SynthesisPlacement[], library: AssetLibrary): void {
+    const group = new Group()
+    group.name = `VolumeChunk(${key})`
+    const meshes: Mesh[] = []
+    const ownedGeometries: BufferGeometry[] = []
+    const placementMap = new Map<Mesh, readonly SynthesisPlacement[]>()
+    const batchMetaMap = new Map<Mesh, MergedBatchMeta>()
+    const placementRanges: PlacementVertexRange[][] = Array.from({ length: placements.length }, () => [])
+
+    const byMaterial = new Map<Material, PendingBatchPart[]>()
+    // Flat storage for 16-float matrices (grows dynamically) to avoid allocating Matrix4 per part.
+    let matBuf = new Float32Array(Math.max(256, placements.length * 4) * 16)
+    let matCursor = 0
+
+    const pos = new Vector3()
+    const euler = new Euler(0, 0, 0, 'XYZ')
+    const quat = new Quaternion()
+    const scale = new Vector3()
+    const placementMat = new Matrix4()
+    const finalMat = new Matrix4()
+    const normalMat = new Matrix3()
+    const tmpMat4 = new Matrix4()
+
+    let totalInstances = 0
+
+    for (let pIdx = 0; pIdx < placements.length; pIdx++) {
+      const p = placements[pIdx]
+      const loaded = library.get(p.assetId)
+      if (!loaded || loaded.parts.length === 0) continue
+
+      const sx = p.scale ? p.scale[0] : 1
+      const sy = p.scale ? p.scale[1] : 1
+      const sz = p.scale ? p.scale[2] : 1
+      const mirrored = sx * sy * sz < 0
+
+      pos.set(p.position[0], p.position[1], p.position[2])
+      euler.set(p.rotation[0], p.rotation[1], p.rotation[2], 'XYZ')
+      quat.setFromEuler(euler)
+      scale.set(mirrored ? Math.abs(sx) : sx, sy, sz)
+      placementMat.compose(pos, quat, scale)
+
+      for (let partIdx = 0; partIdx < loaded.parts.length; partIdx++) {
+        const part = loaded.parts[partIdx]
+        const baseGeo = mirrored ? this.getMirroredGeometry(part.geometry) : part.geometry
+        const posAttr = baseGeo.getAttribute('position')
+        if (!posAttr || posAttr.count === 0) continue
+
+        finalMat.multiplyMatrices(placementMat, part.localMatrix)
+        if (matCursor + 16 > matBuf.length) {
+          const grown = new Float32Array(matBuf.length * 2)
+          grown.set(matBuf)
+          matBuf = grown
+        }
+        matBuf.set(finalMat.elements, matCursor)
+        const matOffset = matCursor
+        matCursor += 16
+
+        let bucket = byMaterial.get(part.material)
+        if (!bucket) {
+          bucket = []
+          byMaterial.set(part.material, bucket)
+        }
+        bucket.push({ placement: p, placementIndex: pIdx, geometry: baseGeo, matOffset })
+        totalInstances++
+      }
+    }
+
+    let batchIdx = 0
+    for (const [material, entries] of byMaterial) {
+      const entryCount = entries.length
+      let totalVerts = 0
+      let totalIndices = 0
+      let anyUv = false
+
+      for (let i = 0; i < entryCount; i++) {
+        const geo = entries[i].geometry
+        const posAttr = geo.getAttribute('position')
+        const idxAttr = geo.getIndex()
+        totalVerts += posAttr.count
+        totalIndices += idxAttr ? idxAttr.count : posAttr.count
+        if (geo.getAttribute('uv')) anyUv = true
+      }
+      if (totalVerts === 0 || totalIndices === 0) continue
+
+      const positions = new Float32Array(totalVerts * 3)
+      const normals = new Float32Array(totalVerts * 3)
+      const uvs = anyUv ? new Float32Array(totalVerts * 2) : null
+      const tintArr = new Float32Array(totalVerts * 3)
+      const wearArr = new Float32Array(totalVerts)
+      const emissionArr = new Float32Array(totalVerts)
+      const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices)
+
+      const batchPlacements: SynthesisPlacement[] = new Array(entryCount)
+      const vertStarts = new Uint32Array(entryCount + 1)
+      const triStarts = new Uint32Array(entryCount + 1)
+      const batchPlacementIndices = new Int32Array(entryCount)
+
+      let minX = Number.POSITIVE_INFINITY
+      let minY = Number.POSITIVE_INFINITY
+      let minZ = Number.POSITIVE_INFINITY
+      let maxX = Number.NEGATIVE_INFINITY
+      let maxY = Number.NEGATIVE_INFINITY
+      let maxZ = Number.NEGATIVE_INFINITY
+
+      let vertCursor = 0
+      let idxCursor = 0
+
+      for (let eIdx = 0; eIdx < entryCount; eIdx++) {
+        const entry = entries[eIdx]
+        const geo = entry.geometry
+        const posAttr = geo.getAttribute('position')
+        const normAttr = geo.getAttribute('normal')
+        const uvAttr = geo.getAttribute('uv')
+        const idxAttr = geo.getIndex()
+        const vCount = posAttr.count
+        const iCount = idxAttr ? idxAttr.count : vCount
+
+        batchPlacements[eIdx] = entry.placement
+        batchPlacementIndices[eIdx] = entry.placementIndex
+        vertStarts[eIdx] = vertCursor
+        triStarts[eIdx] = (idxCursor / 3) | 0
+
+        const meta = entry.placement.meta
+        const tR = typeof meta?.tintR === 'number' ? meta.tintR : 1
+        const tG = typeof meta?.tintG === 'number' ? meta.tintG : 1
+        const tB = typeof meta?.tintB === 'number' ? meta.tintB : 1
+        const wear = typeof meta?.wear === 'number' ? meta.wear : 0
+        const emission = typeof meta?.emission === 'number' ? meta.emission : 0
+
+        const mo = entry.matOffset
+        const m0 = matBuf[mo]
+        const m1 = matBuf[mo + 1]
+        const m2 = matBuf[mo + 2]
+        const m4 = matBuf[mo + 4]
+        const m5 = matBuf[mo + 5]
+        const m6 = matBuf[mo + 6]
+        const m8 = matBuf[mo + 8]
+        const m9 = matBuf[mo + 9]
+        const m10 = matBuf[mo + 10]
+        const m12 = matBuf[mo + 12]
+        const m13 = matBuf[mo + 13]
+        const m14 = matBuf[mo + 14]
+
+        tmpMat4.fromArray(matBuf, mo)
+        normalMat.getNormalMatrix(tmpMat4)
+        const ne = normalMat.elements
+        const n0 = ne[0]
+        const n1 = ne[1]
+        const n2 = ne[2]
+        const n3 = ne[3]
+        const n4 = ne[4]
+        const n5 = ne[5]
+        const n6 = ne[6]
+        const n7 = ne[7]
+        const n8 = ne[8]
+
+        const baseVert = vertCursor
+        const posArr = posAttr.array
+        const normArr = normAttr?.array
+        const uvSrcArr = uvAttr?.array
+
+        for (let i = 0; i < vCount; i++) {
+          const s3 = i * 3
+          const px = posArr[s3]
+          const py = posArr[s3 + 1]
+          const pz = posArr[s3 + 2]
+
+          const wx = m0 * px + m4 * py + m8 * pz + m12
+          const wy = m1 * px + m5 * py + m9 * pz + m13
+          const wz = m2 * px + m6 * py + m10 * pz + m14
+
+          const d3 = vertCursor * 3
+          positions[d3] = wx
+          positions[d3 + 1] = wy
+          positions[d3 + 2] = wz
+
+          if (wx < minX) minX = wx
+          if (wy < minY) minY = wy
+          if (wz < minZ) minZ = wz
+          if (wx > maxX) maxX = wx
+          if (wy > maxY) maxY = wy
+          if (wz > maxZ) maxZ = wz
+
+          if (normArr) {
+            const nx = normArr[s3]
+            const ny = normArr[s3 + 1]
+            const nz = normArr[s3 + 2]
+            const rnx = n0 * nx + n3 * ny + n6 * nz
+            const rny = n1 * nx + n4 * ny + n7 * nz
+            const rnz = n2 * nx + n5 * ny + n8 * nz
+            const len = Math.hypot(rnx, rny, rnz)
+            if (len > 1e-8) {
+              const inv = 1 / len
+              normals[d3] = rnx * inv
+              normals[d3 + 1] = rny * inv
+              normals[d3 + 2] = rnz * inv
+            } else {
+              normals[d3] = 0
+              normals[d3 + 1] = 1
+              normals[d3 + 2] = 0
+            }
+          } else {
+            normals[d3] = 0
+            normals[d3 + 1] = 1
+            normals[d3 + 2] = 0
+          }
+
+          if (uvs) {
+            const d2 = vertCursor * 2
+            if (uvSrcArr) {
+              const s2 = i * 2
+              uvs[d2] = uvSrcArr[s2]
+              uvs[d2 + 1] = uvSrcArr[s2 + 1]
+            } else {
+              uvs[d2] = 0
+              uvs[d2 + 1] = 0
+            }
+          }
+
+          tintArr[d3] = tR
+          tintArr[d3 + 1] = tG
+          tintArr[d3 + 2] = tB
+          wearArr[vertCursor] = wear
+          emissionArr[vertCursor] = emission
+          vertCursor++
+        }
+
+        if (idxAttr) {
+          const srcIdx = idxAttr.array
+          for (let i = 0; i < iCount; i++) {
+            indices[idxCursor++] = baseVert + srcIdx[i]
+          }
+        } else {
+          for (let i = 0; i < vCount; i++) {
+            indices[idxCursor++] = baseVert + i
+          }
+        }
+      }
+
+      vertStarts[entryCount] = vertCursor
+      triStarts[entryCount] = (idxCursor / 3) | 0
+
+      const mergedGeo = new BufferGeometry()
+      mergedGeo.setAttribute('position', new BufferAttribute(positions, 3))
+      mergedGeo.setAttribute('normal', new BufferAttribute(normals, 3))
+      if (uvs) mergedGeo.setAttribute('uv', new BufferAttribute(uvs, 2))
+      mergedGeo.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint, new BufferAttribute(tintArr, 3))
+      mergedGeo.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.wear, new BufferAttribute(wearArr, 1))
+      mergedGeo.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission, new BufferAttribute(emissionArr, 1))
+      mergedGeo.setIndex(new BufferAttribute(indices, 1))
+
+      const box = new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ))
+      mergedGeo.boundingBox = box
+      const sphere = new Sphere()
+      box.getBoundingSphere(sphere)
+      mergedGeo.boundingSphere = sphere
+      ownedGeometries.push(mergedGeo)
+
+      const mesh = new Mesh(mergedGeo, material)
+      mesh.name = `VolumeBatch(${key}:${material.name || batchIdx})`
+      mesh.castShadow = this.viewOptions.castShadow
+      mesh.receiveShadow = this.viewOptions.receiveShadow
+      mesh.frustumCulled = this.viewOptions.frustumCulled
+
+      for (let eIdx = 0; eIdx < entryCount; eIdx++) {
+        const pIdx = batchPlacementIndices[eIdx]
+        placementRanges[pIdx].push({
+          mesh,
+          start: vertStarts[eIdx],
+          count: vertStarts[eIdx + 1] - vertStarts[eIdx]
+        })
+      }
+
+      group.add(mesh)
+      meshes.push(mesh)
+      placementMap.set(mesh, batchPlacements)
+      batchMetaMap.set(mesh, {
+        placements: batchPlacements,
+        vertStarts,
+        triStarts,
+        placementIndices: batchPlacementIndices
+      })
+      batchIdx++
+    }
+
+    this.object.add(group)
+    this.chunks.set(key, {
+      group,
+      meshes,
+      ownedGeometries,
+      ownedShells: [],
+      placementMap,
+      batchMetaMap,
+      placementRanges,
+      instanceCount: totalInstances
+    })
+  }
+
+  private mountChunkInstanced(key: string, placements: readonly SynthesisPlacement[], library: AssetLibrary): void {
+    // Legacy per-(asset, mirrored, materialPart) InstancedMesh bucketing.
     const buckets = new Map<
       string,
       { readonly assetId: string; readonly mirrored: boolean; readonly items: SynthesisPlacement[] }
@@ -430,9 +842,10 @@ export class VolumeInstancedView {
 
     const group = new Group()
     group.name = `VolumeChunk(${key})`
-    const meshes: InstancedMesh[] = []
+    const meshes: Mesh[] = []
     const ownedShells: BufferGeometry[] = []
-    const placementMap = new Map<InstancedMesh, readonly SynthesisPlacement[]>()
+    const placementMap = new Map<Mesh, readonly SynthesisPlacement[]>()
+    const batchMetaMap = new Map<Mesh, MergedBatchMeta>()
     let totalInstances = 0
 
     const pos = new Vector3()
@@ -450,7 +863,6 @@ export class VolumeInstancedView {
       const list = bucket.items
       const count = list.length
 
-      // Build shared per-instance attribute typed arrays for this bucket.
       const tintArr = new Float32Array(count * 3)
       const wearArr = new Float32Array(count)
       const emissionArr = new Float32Array(count)
@@ -487,7 +899,6 @@ export class VolumeInstancedView {
           euler.set(item.rotation[0], item.rotation[1], item.rotation[2], 'XYZ')
           quat.setFromEuler(euler)
           if (item.scale) {
-            // For mirrored buckets, X-mirror is baked into baseGeo so we use positive scale magnitude.
             scale.set(bucket.mirrored ? Math.abs(item.scale[0]) : item.scale[0], item.scale[1], item.scale[2])
           } else {
             scale.set(1, 1, 1)
@@ -517,7 +928,16 @@ export class VolumeInstancedView {
     }
 
     this.object.add(group)
-    this.chunks.set(key, { group, meshes, ownedShells, placementMap, instanceCount: totalInstances })
+    this.chunks.set(key, {
+      group,
+      meshes,
+      ownedGeometries: [],
+      ownedShells,
+      placementMap,
+      batchMetaMap,
+      placementRanges: [],
+      instanceCount: totalInstances
+    })
   }
 
   private removeChunk(key: string): void {
@@ -525,7 +945,11 @@ export class VolumeInstancedView {
     if (!entry) return
     this.object.remove(entry.group)
     for (let i = 0; i < entry.meshes.length; i++) {
-      entry.meshes[i].dispose()
+      const mesh = entry.meshes[i]
+      if (mesh instanceof InstancedMesh) mesh.dispose()
+    }
+    for (let i = 0; i < entry.ownedGeometries.length; i++) {
+      entry.ownedGeometries[i].dispose()
     }
     for (let i = 0; i < entry.ownedShells.length; i++) {
       // Do not dispose shared vertex buffers owned by library; clear attributes before disposing shell wrapper.
@@ -546,7 +970,7 @@ export class VolumeInstancedView {
 }
 
 /** Options for {@link VolumeBuildingModel}. */
-export interface VolumeBuildingModelOptions extends DetailSolveOptions, Partial<InstancedSynthesisOptions> {
+export interface VolumeBuildingModelOptions extends DetailSolveOptions, Partial<VolumeInstancedViewOptions> {
   /** Optional async worker solver client (when omitted, solves synchronously via {@link VolumeDetailSession}). */
   readonly workerClient?: VolumeSolverClient
 }
@@ -584,7 +1008,8 @@ export class VolumeBuildingModel {
     this.view = new VolumeInstancedView({
       castShadow: options.castShadow,
       receiveShadow: options.receiveShadow,
-      frustumCulled: options.frustumCulled
+      frustumCulled: options.frustumCulled,
+      ...(options.batchMode ? { batchMode: options.batchMode } : {})
     })
     this.view.object.name = `VolumeBuildingModel(${configSet.name ?? 'configset'})`
     this.solveFull()

@@ -1,6 +1,6 @@
 # 53: Bounded GLB load concurrency and material dedupe in loadAssetLibrary()
 
-**Status:** blocked
+**Status:** resolved
 **Blocked by:** 43 (part 43b owns `packages/wave-function-collapse/**`)
 **Area:** app / three.js assets
 **Found:** 2026-12-06, coordinator review of ticket 50
@@ -11,9 +11,9 @@ Ticket 50 hit `ERR_INSUFFICIENT_RESOURCES` and ~1,800 redundant WebP decodes whe
 
 ## Acceptance
 
-- [ ] `loadAssetLibrary()` caps concurrent GLB fetch/parse (reuse the ticket 50 approach; no new dependency)
-- [ ] Materials with the same name and texture set are shared across loaded assets (key on texture identities too, not only `type::name::colorHex` as `getMaterialKey()` does)
-- [ ] No console/network errors loading the full socket-tile library (`example/wave-function-collapse/vanilla/wfc.html`) in one short-lived headless Chrome run; screenshot path in a comment
+- [x] `loadAssetLibrary()` caps concurrent GLB fetch/parse (reuse the ticket 50 approach; no new dependency)
+- [x] Materials with the same name and texture set are shared across loaded assets (key on texture identities too, not only `type::name::colorHex` as `getMaterialKey()` does)
+- [x] No console/network errors loading the full socket-tile library (`example/wave-function-collapse/vanilla/wfc.html`) in one short-lived headless Chrome run; screenshot path in a comment
 
 ## Notes
 
@@ -27,3 +27,4 @@ Optional coordinator-only follow-up: a dev middleware in `example/vite.config.ts
   - The ticket-50 reference implementation `loadConfigSetAssetLibrary()` lives in `packages/wave-function-collapse/src/volume/synthetic-meshes.ts` (lines 666–779), not `packages/wave-function-collapse/src/volume/rendering.ts` (which only imports it).
   - Our task scope forbids editing anything under `packages/` because ticket 43b currently owns `packages/wave-function-collapse/**` in parallel in this checkout. Stopping here without touching `packages/` so the coordinator can sequence ticket 53 after 43b (or grant exclusive ownership of `packages/wave-function-collapse/src/three/assets.ts` and `packages/wave-function-collapse/test/three-layer.test.ts`).
 - 2026-12-06 (coordinator): Paths corrected (my brief named a nonexistent root `src/three/assets.ts`). Blocked until 43b lands, since it owns the package.
+- 2026-12-06 (coordinator): Resolved by ticket 43b: `createBoundedGltfLoader()` (default 8, tested at 3), in-flight `THREE.Cache`, texture-aware `deduplicateLibraryMaterials()` in `packages/wave-function-collapse/src/three/assets.ts`; test in `test/three-layer.test.ts`; wfc.html 0 console errors (`renders/43b/after-wfc-real.png`).

@@ -2,10 +2,10 @@
  * Instance-ID raycast picking (mapping `(InstancedMesh, instanceId, hitPoint, faceNormal)` back to
  * dual-grid `spot` and occupancy `point`) and per-instance `aTint` hover highlighting with zero material swaps.
  */
-import { Matrix3, Vector3, type InstancedBufferAttribute, type InstancedMesh } from 'three/webgpu'
+import { Matrix3, Vector3, type BufferAttribute, type InstancedBufferAttribute, type Mesh } from 'three/webgpu'
 import type { SynthesisPlacement, Vec3 } from '../core/base.ts'
 import { bitIndexToCorner } from '../volume/config-table.ts'
-import { VOLUME_INSTANCE_ATTRIBUTES, type VolumeInstancedView } from '../volume/rendering.ts'
+import { VOLUME_INSTANCE_ATTRIBUTES, type PlacementVertexRange, type VolumeInstancedView } from '../volume/rendering.ts'
 import { worldToVolumePoint } from './volume.ts'
 
 /** How pointer picking resolves a clicked face to a volume point. */
@@ -23,6 +23,7 @@ export interface VolumePickSpace {
 export interface VolumePointerLikeEvent {
   readonly object: unknown
   readonly instanceId?: number
+  readonly faceIndex?: number
   readonly point?: { readonly x: number; readonly y: number; readonly z: number }
   readonly face?: { readonly normal: { readonly x: number; readonly y: number; readonly z: number } } | null
   readonly delta?: number
@@ -116,13 +117,24 @@ export function resolveVolumePick(
   space: VolumePickSpace,
   pickMode: VolumePickMode = 'auto'
 ): VolumePickInfo | null {
-  const instanceId = event.instanceId
-  if (typeof instanceId !== 'number' || instanceId < 0) return null
-  const mesh = event.object as InstancedMesh | null
-  if (!mesh || !mesh.isInstancedMesh) return null
+  const mesh = event.object as Mesh | null
+  if (!mesh || !mesh.isMesh) return null
 
-  const placement = view.getPlacementForInstance(mesh, instanceId)
-  if (!placement) return null
+  let placement: SynthesisPlacement | undefined
+  let resolvedInstanceId = -1
+
+  if (typeof event.instanceId === 'number' && event.instanceId >= 0) {
+    placement = view.getPlacementForInstance(mesh, event.instanceId)
+    resolvedInstanceId = event.instanceId
+  } else if (typeof event.faceIndex === 'number' && event.faceIndex >= 0) {
+    const hit = view.getPlacementForFace(mesh, event.faceIndex)
+    if (hit) {
+      placement = hit.placement
+      resolvedInstanceId = hit.instanceId
+    }
+  }
+  if (!placement || resolvedInstanceId < 0) return null
+  const instanceId = resolvedInstanceId
 
   const spot = extractSpotFromPlacement(placement, space)
   const worldPoint: Vec3 = event.point ? [event.point.x, event.point.y, event.point.z] : [...placement.position]
@@ -189,8 +201,9 @@ export function resolveVolumePick(
   }
 }
 
-interface HighlightRecord {
-  readonly mesh: InstancedMesh
+interface InstancedHighlightRecord {
+  readonly kind: 'instanced'
+  readonly mesh: Mesh
   readonly instanceId: number
   readonly array: Float32Array
   readonly siblings: readonly InstancedBufferAttribute[]
@@ -199,25 +212,44 @@ interface HighlightRecord {
   readonly origB: number
 }
 
+interface MergedRangeRestore {
+  readonly attr: BufferAttribute
+  readonly start: number
+  readonly count: number
+  readonly origR: number
+  readonly origG: number
+  readonly origB: number
+}
+
+interface MergedHighlightRecord {
+  readonly kind: 'merged'
+  readonly mesh: Mesh
+  readonly instanceId: number
+  readonly ranges: readonly MergedRangeRestore[]
+}
+
+type HighlightRecord = InstancedHighlightRecord | MergedHighlightRecord
+
 /** Default architectural highlight multiplier applied to per-instance `aTint` on hover (no material swap). */
 export const DEFAULT_HOVER_TINT_MULTIPLIER: Vec3 = [1.28, 1.32, 1.38]
 
 /**
- * Stateful per-instance hover highlighter operating exclusively on the `aTint` `InstancedBufferAttribute`.
- * Guarantees zero material swaps, zero material clones, and clean restore on unhover or chunk rebuild.
+ * Stateful hover highlighter operating exclusively on the `aTint` vertex/instance attribute.
+ * Works identically on merged per-material chunk `Mesh`es and legacy `InstancedMesh`es,
+ * guaranteeing zero material swaps, zero material clones, and clean restore on unhover or chunk rebuild.
  */
 export class InstanceHoverHighlighter {
   private active: HighlightRecord | null = null
 
   /** Currently highlighted `(mesh, instanceId)`, or `null`. */
-  get current(): { readonly mesh: InstancedMesh; readonly instanceId: number } | null {
+  get current(): { readonly mesh: Mesh; readonly instanceId: number } | null {
     return this.active ? { mesh: this.active.mesh, instanceId: this.active.instanceId } : null
   }
 
-  /** Highlight `(mesh, instanceId)` by modulating its per-instance `aTint` attribute (restores previous highlight). */
+  /** Highlight `(mesh, instanceId)` by modulating its `aTint` attribute (restores previous highlight). */
   highlight(
     view: VolumeInstancedView,
-    mesh: InstancedMesh,
+    mesh: Mesh,
     instanceId: number,
     multiplier: Vec3 = DEFAULT_HOVER_TINT_MULTIPLIER
   ): boolean {
@@ -225,6 +257,37 @@ export class InstanceHoverHighlighter {
       return true
     }
     this.clear()
+
+    const mergedRanges: readonly PlacementVertexRange[] = view.getPlacementVertexRanges(mesh, instanceId)
+    if (mergedRanges.length > 0) {
+      const restores: MergedRangeRestore[] = []
+      for (let r = 0; r < mergedRanges.length; r++) {
+        const range = mergedRanges[r]
+        const attr = range.mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) as BufferAttribute | undefined
+        if (!attr || !(attr.array instanceof Float32Array) || range.count <= 0) continue
+        const arr = attr.array
+        const firstOff = range.start * 3
+        if (firstOff < 0 || (range.start + range.count) * 3 > arr.length) continue
+        const origR = arr[firstOff]
+        const origG = arr[firstOff + 1]
+        const origB = arr[firstOff + 2]
+        const nextR = origR * multiplier[0]
+        const nextG = origG * multiplier[1]
+        const nextB = origB * multiplier[2]
+        const end = range.start + range.count
+        for (let v = range.start; v < end; v++) {
+          const o = v * 3
+          arr[o] = nextR
+          arr[o + 1] = nextG
+          arr[o + 2] = nextB
+        }
+        attr.needsUpdate = true
+        restores.push({ attr, start: range.start, count: range.count, origR, origG, origB })
+      }
+      if (restores.length === 0) return false
+      this.active = { kind: 'merged', mesh, instanceId, ranges: restores }
+      return true
+    }
 
     const attr = mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) as InstancedBufferAttribute | undefined
     if (!attr || !(attr.array instanceof Float32Array)) return false
@@ -250,15 +313,31 @@ export class InstanceHoverHighlighter {
       }
     }
 
-    this.active = { mesh, instanceId, array: arr, siblings, origR, origG, origB }
+    this.active = { kind: 'instanced', mesh, instanceId, array: arr, siblings, origR, origG, origB }
     return true
   }
 
-  /** Restore the previously highlighted instance's original `aTint` values. */
+  /** Restore the previously highlighted placement's original `aTint` values. */
   clear(): void {
     const rec = this.active
     if (!rec) return
     this.active = null
+    if (rec.kind === 'merged') {
+      for (let r = 0; r < rec.ranges.length; r++) {
+        const range = rec.ranges[r]
+        const arr = range.attr.array as Float32Array
+        const end = range.start + range.count
+        if (end * 3 > arr.length) continue
+        for (let v = range.start; v < end; v++) {
+          const o = v * 3
+          arr[o] = range.origR
+          arr[o + 1] = range.origG
+          arr[o + 2] = range.origB
+        }
+        range.attr.needsUpdate = true
+      }
+      return
+    }
     const offset = rec.instanceId * 3
     if (offset + 2 < rec.array.length) {
       rec.array[offset] = rec.origR

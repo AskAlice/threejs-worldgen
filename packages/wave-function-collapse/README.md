@@ -12,9 +12,11 @@ graph-grammar generators.
     incremental `ConfigurationLayer`, `configset.json` validation & synthetic configset, multi-block pattern stamping,
     detail WFC domain-builder adapter over subtypes + cosmetic transforms, incremental local re-solve, `16×8×16`
     chunking, greedy 3D box colliders, and a transferable Web Worker protocol with sync fallback.
-- **three.js layer (`threejs-wave-function-collapse`):** `GLTFLoader`-backed `AssetLibrary`, `InstancedSynthesisView`,
-  imperative `WFCModel`, plus `VolumeInstancedView` (per-instance `aTint`/`aWear`/`aEmission` attributes via TSL /
-  `onBeforeCompile` with zero material branching and mirrored-winding-safe instancing), `VolumeBuildingModel`, and
+- **three.js layer (`threejs-wave-function-collapse`):** `GLTFLoader`-backed `AssetLibrary` (bounded concurrency +
+  shared named/textured material deduplication), `InstancedSynthesisView`, imperative `WFCModel` (with
+  `createWithFallback()`), plus `VolumeInstancedView` (per-material merged chunk batching so draw calls scale strictly
+  with material count, per-placement `aTint`/`aWear`/`aEmission` attributes via TSL / `onBeforeCompile` with zero
+  material branching, mirrored-winding safety, and `faceIndex`/`instanceId` picking), `VolumeBuildingModel`, and
   plain-grey architectural synthetic meshes.
 - **React Three Fiber (`threejs-wave-function-collapse/react`):** StrictMode-safe `<WFCBuilding />` and
   generator-agnostic `<SynthesisView />`. `react` and `@react-three/fiber` are optional peer dependencies.
@@ -51,6 +53,10 @@ The detail WFC layer applies architectural coherence constraints (`facadeCoheren
   vertical sockets that start cleanly above the ground floor/setbacks and terminate at parapets/air.
 - **Continuous street storefronts:** horizontal `storefront_s` sockets keep ground-floor storefront bands unbroken
   between building corners and civic entrances while keeping industrial loading docks off street-facing storefront rules.
+- **Architectural plausibility:** socket WFC (`preventFloating`, `enforceGroundTag`, `enforceClosedRoofs`,
+  `verifyGridPlausibility()`) and dual-grid volume (`VolumeGrid.pruneFloatingPoints()`, `ensureClosedRoof()`,
+  `verifyVolumePlausibility()`) prevent floating pieces, keep ground floors grounded with consistent plinths, and close
+  every roof with balanced plain-membrane dominance.
 - **Blender ticket-45 manifest support:** `normalizeConfigSetManifest()` accepts both TS-native multi-blocks
   (`spotSize` / `pointPattern`) and Blender-exported multi-blocks (`size` / `pattern: { dims, points }`),
   `diffConfigSetSymmetryTable()` verifies 256-byte parity between `configset.json.symmetry` and `CONFIG_TABLE`, and

@@ -31,7 +31,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'air',
       mesh: null,
-      weight: 1.0,
+      weight: 1.8,
       rotations: FIXED_ROT,
       sockets: {
         px: EMPTY_SOCKET,
@@ -48,7 +48,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'interior_fill',
       mesh: 'synthetic://interior_fill',
-      weight: 1.5,
+      weight: 2.8,
       rotations: FIXED_ROT,
       sockets: {
         px: 'int_s',
@@ -65,7 +65,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'ground_wall_plain',
       mesh: 'synthetic://ground_wall_plain',
-      weight: 1.6,
+      weight: 2.2,
       rotations: ALL_ROTS,
       sockets: {
         px: 'gwall',
@@ -81,7 +81,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'ground_wall_door',
       mesh: 'synthetic://ground_wall_door',
-      weight: 0.7,
+      weight: 0.85,
       rotations: ALL_ROTS,
       sockets: {
         px: 'gwall',
@@ -97,7 +97,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'ground_wall_storefront',
       mesh: 'synthetic://ground_wall_storefront',
-      weight: 1.1,
+      weight: 1.8,
       rotations: ALL_ROTS,
       sockets: {
         px: 'gwall',
@@ -113,7 +113,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'ground_corner_outer',
       mesh: 'synthetic://ground_corner_outer',
-      weight: 1.2,
+      weight: 0.6,
       rotations: ALL_ROTS,
       sockets: {
         px: EMPTY_SOCKET,
@@ -129,7 +129,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'ground_corner_inner',
       mesh: 'synthetic://ground_corner_inner',
-      weight: 1.0,
+      weight: 0.7,
       rotations: ALL_ROTS,
       sockets: {
         px: 'gwall',
@@ -147,7 +147,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'upper_wall_window',
       mesh: 'synthetic://upper_wall_window',
-      weight: 2.4,
+      weight: 3.2,
       rotations: ALL_ROTS,
       sockets: {
         px: 'uwall',
@@ -163,7 +163,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'upper_wall_balcony',
       mesh: 'synthetic://upper_wall_balcony',
-      weight: 0.9,
+      weight: 0.85,
       rotations: ALL_ROTS,
       sockets: {
         px: 'uwall',
@@ -179,7 +179,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'upper_wall_bay',
       mesh: 'synthetic://upper_wall_bay',
-      weight: 0.8,
+      weight: 0.75,
       rotations: ALL_ROTS,
       sockets: {
         px: 'uwall',
@@ -195,7 +195,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'upper_wall_plain',
       mesh: 'synthetic://upper_wall_plain',
-      weight: 0.8,
+      weight: 1.2,
       rotations: ALL_ROTS,
       sockets: {
         px: 'uwall',
@@ -211,7 +211,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'upper_corner_outer',
       mesh: 'synthetic://upper_corner_outer',
-      weight: 1.2,
+      weight: 0.6,
       rotations: ALL_ROTS,
       sockets: {
         px: EMPTY_SOCKET,
@@ -227,7 +227,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'upper_corner_inner',
       mesh: 'synthetic://upper_corner_inner',
-      weight: 1.0,
+      weight: 0.7,
       rotations: ALL_ROTS,
       sockets: {
         px: 'uwall',
@@ -245,7 +245,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'roof_flat_interior',
       mesh: 'synthetic://roof_flat_interior',
-      weight: 1.4,
+      weight: 2.6,
       rotations: FIXED_ROT,
       sockets: {
         px: 'roof_s',
@@ -261,7 +261,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'roof_parapet_edge',
       mesh: 'synthetic://roof_parapet_edge',
-      weight: 1.6,
+      weight: 1.8,
       rotations: ALL_ROTS,
       sockets: {
         px: 'parapet',
@@ -277,7 +277,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'roof_parapet_corner_outer',
       mesh: 'synthetic://roof_parapet_corner_outer',
-      weight: 1.4,
+      weight: 0.65,
       rotations: ALL_ROTS,
       sockets: {
         px: EMPTY_SOCKET,
@@ -293,7 +293,7 @@ export function createSyntheticBuildingTileset(): TilesetManifest {
     {
       id: 'roof_parapet_corner_inner',
       mesh: 'synthetic://roof_parapet_corner_inner',
-      weight: 1.0,
+      weight: 0.75,
       rotations: ALL_ROTS,
       sockets: {
         px: 'parapet',

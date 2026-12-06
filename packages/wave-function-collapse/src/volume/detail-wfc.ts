@@ -701,6 +701,7 @@ export function compileConfigSet(
       const rebal = coherence.rebalanceWeights
 
       if (role === 'plain') {
+        const hasGroundPlinth = siblings.some((i) => classifyWallSubtypeRole(subtypes[i]) === 'ground_plinth')
         const groundSockets: TileSockets = {
           ...ALL_OPEN_SOCKETS,
           px: contSf ? GWALL_SOCKET : OPEN_DETAIL_SOCKET,
@@ -713,8 +714,10 @@ export function compileConfigSet(
           ny: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET
         }
         if (roles || stack || contSf) {
-          return [
-            {
+          const out: SubtypeEmitVariant[] = []
+          // When dedicated ground-floor plinth subtypes exist, keep un-plinthed upper plain wall off y = 0.
+          if (!(roles && hasGroundPlinth)) {
+            out.push({
               suffix: '__g',
               sockets: groundSockets,
               weight: rebal ? Math.max(sub.weight, 2.4) : sub.weight,
@@ -724,19 +727,20 @@ export function compileConfigSet(
               rotationsOnlyCosmetic: false,
               isUpperWindow: false,
               isMechanical: false
-            },
-            {
-              suffix: '__u',
-              sockets: upperSockets,
-              weight: rebal ? Math.max(sub.weight, 2.2) : sub.weight,
-              levelMode: 'upper-only',
-              hasEffectiveSockets: stack,
-              allowCosmetic: false,
-              rotationsOnlyCosmetic: false,
-              isUpperWindow: false,
-              isMechanical: false
-            }
-          ]
+            })
+          }
+          out.push({
+            suffix: '__u',
+            sockets: upperSockets,
+            weight: rebal ? Math.max(sub.weight, 2.2) : sub.weight,
+            levelMode: 'upper-only',
+            hasEffectiveSockets: stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          })
+          return out
         }
       }
 
@@ -975,16 +979,16 @@ export function compileConfigSet(
       ]
     }
 
-    // 3. Flat roofs & ground decks (`00001111`): keep roof equipment off ground decks and let plain membrane dominate.
+    // 3. Flat roofs & ground decks (`00001111`): keep roof membrane/equipment off ground decks and let plain membrane dominate.
     if (canonical === ROOF_CONFIG_BYTE) {
       const hasGroundDeck = siblings.some((i) => subtypes[i].tagSet.has('ground_deck'))
       const isGroundDeck = sub.tagSet.has('ground_deck') || sub.isGround
       const isPlainRoof = sub.def.category === 'base'
       const weight =
         coherence.rebalanceWeights && isPlainRoof
-          ? Math.max(sub.weight, 6.5)
+          ? Math.max(sub.weight, 7.5)
           : coherence.rebalanceWeights && !isGroundDeck
-            ? Math.min(sub.weight, 0.85)
+            ? Math.min(sub.weight, 0.75)
             : sub.weight
       return [
         {
@@ -992,7 +996,7 @@ export function compileConfigSet(
           sockets: sub.sockets,
           weight,
           levelMode:
-            coherence.enforceLevelRoles && hasGroundDeck && !isGroundDeck && !isPlainRoof
+            coherence.enforceLevelRoles && hasGroundDeck && !isGroundDeck
               ? 'upper-only'
               : coherence.enforceLevelRoles && isGroundDeck
                 ? 'ground-only'
@@ -1046,12 +1050,20 @@ export function compileConfigSet(
         if (!variant.hasEffectiveSockets) {
           const created: number[] = []
           if (variant.allowCosmetic) {
+            const cosmeticIds: number[] = []
             for (let c = 0; c < 8; c++) {
               if ((symMask & (1 << c)) === 0) continue
               if (variant.rotationsOnlyCosmetic && c >= 4) continue
+              cosmeticIds.push(c)
+            }
+            // Split subtype weight evenly across cosmetic transforms so symmetric roof/deck props
+            // do not inflate 4x-8x against non-cosmetic plain roof slabs.
+            const perTransformWeight = variant.weight / Math.max(1, cosmeticIds.length)
+            for (let ci = 0; ci < cosmeticIds.length; ci++) {
+              const c = cosmeticIds[ci]
               const p = addProto(
                 `${sub.def.id}${variant.suffix}__c${c}`,
-                variant.weight,
+                perTransformWeight,
                 ALL_OPEN_SOCKETS,
                 tags,
                 false,
@@ -2638,5 +2650,147 @@ export class VolumeDetailSession {
   toChunks(): VolumeChunk[] {
     if (!this.lastSolution) return []
     return buildVolumeChunks(this.lastSolution, this.compiled, this.currentOptions)
+  }
+}
+
+/** Architectural plausibility audit report for a dual-grid volume + detail WFC solution. */
+export interface VolumePlausibilityReport {
+  readonly plausible: boolean
+  readonly hasGroundFloor: boolean
+  readonly floatingPoints: readonly Vec3[]
+  readonly openRoofPoints: readonly Vec3[]
+  readonly groundFloorViolations: readonly string[]
+  readonly roofClosedRatio: number
+}
+
+/**
+ * Audit a {@link VolumeGrid} and solved {@link DetailSolution} for architectural plausibility:
+ * - no floating pieces (every occupied point is 6-connected to `y = 0`),
+ * - ground floor sits on `y = 0` (non-empty `y = 0`, zero `ground` subtypes at `y >= 1`,
+ *   zero `upper-only` subtypes at `y = 0`, and dedicated ground-plinth walls at `y = 0` when defined),
+ * - roofs closed (top lattice layer `y = dims[1] - 1` empty so every roof spot closes cleanly).
+ */
+export function verifyVolumePlausibility(
+  grid: VolumeGrid,
+  compiled: CompiledConfigSet,
+  solution: DetailSolution
+): VolumePlausibilityReport {
+  const [nx, ny, nz] = grid.dims
+  const total = grid.data.length
+  const grounded = new Uint8Array(total)
+  const queue = new Int32Array(total)
+  let qHead = 0
+  let qTail = 0
+  let hasGroundFloor = false
+
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      const idx = x + nx * z
+      if (grid.data[idx] !== 0) {
+        hasGroundFloor = true
+        grounded[idx] = 1
+        queue[qTail++] = idx
+      }
+    }
+  }
+
+  const layer = nx * nz
+  while (qHead < qTail) {
+    const cur = queue[qHead++]
+    const y = (cur / layer) | 0
+    const rem = cur - y * layer
+    const z = (rem / nx) | 0
+    const x = rem - z * nx
+    const nbrs: readonly [number, number, number][] = [
+      [x + 1, y, z],
+      [x - 1, y, z],
+      [x, y, z + 1],
+      [x, y, z - 1],
+      [x, y + 1, z],
+      [x, y - 1, z]
+    ]
+    for (let i = 0; i < nbrs.length; i++) {
+      const [ox, oy, oz] = nbrs[i]
+      if (ox < 0 || ox >= nx || oy < 0 || oy >= ny || oz < 0 || oz >= nz) continue
+      const ni = ox + nx * (oz + nz * oy)
+      if (grounded[ni] || grid.data[ni] === 0) continue
+      grounded[ni] = 1
+      queue[qTail++] = ni
+    }
+  }
+
+  const floatingPoints: Vec3[] = []
+  const openRoofPoints: Vec3[] = []
+  for (let y = 0; y < ny; y++) {
+    for (let z = 0; z < nz; z++) {
+      for (let x = 0; x < nx; x++) {
+        const idx = x + nx * (z + nz * y)
+        if (grid.data[idx] === 0) continue
+        if (!grounded[idx]) floatingPoints.push([x, y, z])
+        if (ny >= 2 && y === ny - 1) openRoofPoints.push([x, y, z])
+      }
+    }
+  }
+
+  const [sx, sy, sz] = solution.spotDims
+  const groundFloorViolations: string[] = []
+  const wallSubs = compiled.subtypesByCanonical.get(WALL_CONFIG_BYTE) ?? []
+  const hasDedicatedGroundPlinth = wallSubs.some(
+    (i) => classifyWallSubtypeRole(compiled.subtypes[i]) === 'ground_plinth'
+  )
+
+  let exposedTopCols = 0
+  let closedTopCols = 0
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      let topY = -1
+      for (let y = ny - 1; y >= 0; y--) {
+        if (grid.isOccupied(x, y, z)) {
+          topY = y
+          break
+        }
+      }
+      if (topY < 0) continue
+      exposedTopCols++
+      if (topY < ny - 1) closedTopCols++
+    }
+  }
+
+  for (let y = 0; y < sy; y++) {
+    for (let z = 0; z < sz; z++) {
+      for (let x = 0; x < sx; x++) {
+        const idx = x + sx * (z + sz * y)
+        if (solution.reservedSpots[idx] !== 0) continue
+        const si = solution.subtypeIndices[idx]
+        if (si < 0) continue
+        const sub = compiled.subtypes[si]
+        if (y > 0 && (sub.isGround || sub.def.levels?.max === 0)) {
+          groundFloorViolations.push(`ground subtype ${sub.def.id} at y=${y} (${x},${y},${z})`)
+        }
+        if (y === 0 && CONFIG_TABLE[solution.spotBytes[idx]].canonical === WALL_CONFIG_BYTE) {
+          const role = classifyWallSubtypeRole(sub)
+          if (role === 'balcony' || role === 'bay' || role === 'upper_window' || role === 'ladder') {
+            groundFloorViolations.push(`upper-only wall ${sub.def.id} on ground at (${x},0,${z})`)
+          }
+          if (hasDedicatedGroundPlinth && role === 'plain') {
+            groundFloorViolations.push(`un-plinthed plain wall ${sub.def.id} on ground at (${x},0,${z})`)
+          }
+        }
+      }
+    }
+  }
+
+  const roofClosedRatio = exposedTopCols > 0 ? closedTopCols / exposedTopCols : 1
+  return {
+    plausible:
+      hasGroundFloor &&
+      floatingPoints.length === 0 &&
+      openRoofPoints.length === 0 &&
+      groundFloorViolations.length === 0,
+    hasGroundFloor,
+    floatingPoints,
+    openRoofPoints,
+    groundFloorViolations,
+    roofClosedRatio
   }
 }

@@ -112,8 +112,12 @@ export interface WFCSolverOptions extends BaseSynthesisOptions {
   periodic: readonly [boolean, boolean, boolean]
   /** Optional sockets pinned outside the six outer grid faces. */
   boundary: BoundarySockets
-  /** When `true` (default), tiles carrying the reserved `"ground"` tag are restricted to `y = 0`. */
+  /** When `true` (default), tiles carrying the reserved `"ground"` tag are restricted to `y = 0` and `"upper"`/`"roof"` tiles are kept off `y = 0` when ground tiles exist. */
   enforceGroundTag: boolean
+  /** When `true` (default), forbids non-air tiles with empty bottom sockets (`ny === "-1"`) at `y >= 1` so buildings never have floating pieces. */
+  preventFloating: boolean
+  /** When `true` (default) and the tileset defines `"roof"`-tagged tiles, forbids non-roof tiles with open top sockets (`py === "-1"`) so every roof closes cleanly. */
+  enforceClosedRoofs: boolean
   /** When `true`, forbids `"air"` at `y = 0` inside the active footprint so generation does not collapse to empty air. */
   requireSolidGround: boolean
   /** Explicit fixed-cell pins. */
@@ -151,6 +155,8 @@ export const DEFAULT_WFC_OPTIONS: WFCSolverOptions = {
     py: EMPTY_SOCKET
   },
   enforceGroundTag: true,
+  preventFloating: true,
+  enforceClosedRoofs: true,
   requireSolidGround: true,
   fixedCells: [],
   levelRules: [],
@@ -331,6 +337,122 @@ export function verifyGridAdjacency(
     }
   }
   return errors
+}
+
+/** Plausibility audit report returned by {@link verifyGridPlausibility}. */
+export interface GridPlausibilityReport {
+  readonly plausible: boolean
+  readonly floatingCells: readonly Vec3[]
+  readonly groundViolations: readonly string[]
+  readonly openRoofCells: readonly Vec3[]
+  readonly hasGroundFloor: boolean
+}
+
+/**
+ * Audit a solved {@link WFCGridResult} for architectural plausibility:
+ * - no floating pieces (every non-air cell at `y > 0` rests on non-air and connects to `y = 0`),
+ * - ground floor sits on `y = 0` (no `ground` tiles above `y = 0`; no `roof`/`upper` tiles at `y = 0` when `ground` tiles exist),
+ * - roofs closed (every non-air cell exposed to air/top above is tagged `roof` when the tileset defines `roof` tiles).
+ */
+export function verifyGridPlausibility(compiled: CompiledTileset, grid: WFCGridResult): GridPlausibilityReport {
+  const [nx, ny, nz] = grid.size
+  const tileMap = new Map(compiled.manifest.tiles.map((t) => [t.id, t]))
+  const hasGroundTiles = compiled.manifest.tiles.some((t) => t.tags?.includes(RESERVED_TAGS.ground))
+  const hasRoofTiles = compiled.manifest.tiles.some((t) => t.tags?.includes(RESERVED_TAGS.roof))
+
+  const isAirAt = (x: number, y: number, z: number): boolean => {
+    const c = grid.get(x, y, z)
+    if (!c) return true
+    const t = tileMap.get(c.tileId)
+    return !t || t.mesh === null || Boolean(t.tags?.includes(RESERVED_TAGS.air))
+  }
+
+  // BFS 6-connectivity from solid cells at y = 0 to detect disconnected floating islands.
+  const total = nx * ny * nz
+  const grounded = new Uint8Array(total)
+  const queue = new Int32Array(total)
+  let qHead = 0
+  let qTail = 0
+  let hasGroundFloor = false
+
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      if (!isAirAt(x, 0, z)) {
+        hasGroundFloor = true
+        const idx = x + nx * z
+        grounded[idx] = 1
+        queue[qTail++] = idx
+      }
+    }
+  }
+
+  const layerStride = nx * nz
+  while (qHead < qTail) {
+    const cur = queue[qHead++]
+    const y = (cur / layerStride) | 0
+    const rem = cur - y * layerStride
+    const z = (rem / nx) | 0
+    const x = rem - z * nx
+    const nbrs: readonly [number, number, number][] = [
+      [x + 1, y, z],
+      [x - 1, y, z],
+      [x, y, z + 1],
+      [x, y, z - 1],
+      [x, y + 1, z],
+      [x, y - 1, z]
+    ]
+    for (let i = 0; i < nbrs.length; i++) {
+      const [ox, oy, oz] = nbrs[i]
+      if (ox < 0 || ox >= nx || oy < 0 || oy >= ny || oz < 0 || oz >= nz) continue
+      const nIdx = ox + nx * (oz + nz * oy)
+      if (grounded[nIdx] || isAirAt(ox, oy, oz)) continue
+      grounded[nIdx] = 1
+      queue[qTail++] = nIdx
+    }
+  }
+
+  const floatingCells: Vec3[] = []
+  const groundViolations: string[] = []
+  const openRoofCells: Vec3[] = []
+
+  for (let y = 0; y < ny; y++) {
+    for (let z = 0; z < nz; z++) {
+      for (let x = 0; x < nx; x++) {
+        if (isAirAt(x, y, z)) continue
+        const c = grid.get(x, y, z)!
+        const t = tileMap.get(c.tileId)!
+        const tags = t.tags ?? []
+        const idx = x + nx * (z + nz * y)
+
+        if (y > 0 && (isAirAt(x, y - 1, z) || !grounded[idx])) {
+          floatingCells.push([x, y, z])
+        }
+        if (hasGroundTiles) {
+          if (y > 0 && tags.includes(RESERVED_TAGS.ground)) {
+            groundViolations.push(`ground tile "${t.id}" placed at y=${y} (${x},${y},${z})`)
+          }
+          if (y === 0 && ny >= 2 && (tags.includes(RESERVED_TAGS.roof) || tags.includes('upper'))) {
+            groundViolations.push(`upper/roof tile "${t.id}" placed on ground at (${x},0,${z})`)
+          }
+        }
+        if (hasRoofTiles) {
+          const exposedTop = y === ny - 1 || isAirAt(x, y + 1, z)
+          if (exposedTop && !tags.includes(RESERVED_TAGS.roof)) {
+            openRoofCells.push([x, y, z])
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    plausible:
+      hasGroundFloor && floatingCells.length === 0 && groundViolations.length === 0 && openRoofCells.length === 0,
+    floatingCells,
+    groundViolations,
+    openRoofCells,
+    hasGroundFloor
+  }
 }
 
 function popcount32(x: number): number {
@@ -1098,7 +1220,9 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
     const idx = (x: number, y: number, z: number) => x + nx * (z + nz * y)
     const inBounds = (x: number, y: number, z: number) => x >= 0 && x < nx && y >= 0 && y < ny && z >= 0 && z < nz
 
-    // 1. Per-level manifest constraints (`levels` and reserved `ground` tag).
+    // 1. Per-level manifest constraints (`levels`, reserved `ground`/`roof` tags, and anti-floating).
+    const hasGroundTiles = compiled.prototypes.some((p) => p.isGround)
+    const hasRoofTiles = compiled.prototypes.some((p) => p.tags.includes(RESERVED_TAGS.roof))
     for (let y = 0; y < ny; y++) {
       const levelMask = new Uint32Array(W)
       let restricted = false
@@ -1110,6 +1234,34 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
           if (proto.levels.max !== undefined && y > proto.levels.max) allowed = false
         }
         if (options.enforceGroundTag && proto.isGround && proto.levels?.max === undefined && y > 0) {
+          allowed = false
+        }
+        // Keep roof and upper-only tiles off y = 0 when the tileset provides dedicated ground-floor tiles.
+        if (
+          options.enforceGroundTag &&
+          hasGroundTiles &&
+          ny >= 2 &&
+          y === 0 &&
+          !proto.isAir &&
+          !proto.isGround &&
+          proto.levels?.min === undefined &&
+          (proto.tags.includes(RESERVED_TAGS.roof) || proto.tags.includes('upper'))
+        ) {
+          allowed = false
+        }
+        // Prevent floating pieces: non-air tiles with empty bottom socket (`ny === "-1"`) cannot sit at y >= 1.
+        if (options.preventFloating && ny >= 2 && y >= 1 && !proto.isAir && proto.sockets.ny === EMPTY_SOCKET) {
+          allowed = false
+        }
+        // Enforce closed roofs: when roof tiles exist, non-roof non-air tiles cannot expose an open `py === "-1"` top.
+        if (
+          options.enforceClosedRoofs &&
+          hasRoofTiles &&
+          ny >= 2 &&
+          !proto.isAir &&
+          proto.sockets.py === EMPTY_SOCKET &&
+          !proto.tags.includes(RESERVED_TAGS.roof)
+        ) {
           allowed = false
         }
         if (allowed) {

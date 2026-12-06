@@ -10,14 +10,16 @@ import {
   Box3,
   BufferAttribute,
   BufferGeometry,
+  Cache,
   Matrix3,
   Matrix4,
-  Mesh,
+  type Mesh,
   MeshStandardNodeMaterial,
   Sphere,
   Vector3,
   type Material,
-  type Object3D
+  type Object3D,
+  type Texture
 } from 'three/webgpu'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { AssetCatalog } from '../core/base.ts'
@@ -139,10 +141,26 @@ export interface GLTFLoaderLike {
 export interface LoadAssetLibraryOptions {
   /** Base URL used to resolve relative `asset.mesh` paths (e.g. directory containing `tileset.json`). */
   readonly baseUrl?: string
-  /** Optional custom GLTF loader instance (defaults to a new `GLTFLoader`). */
+  /** Optional custom GLTF loader instance (defaults to a bounded-concurrency `GLTFLoader`). */
   readonly loader?: GLTFLoaderLike
   /** Whether to merge sub-meshes sharing a material into one geometry per `(asset, material)` (default `true`). */
   readonly mergeByMaterial?: boolean
+  /** Maximum simultaneous GLB loads when using the default loader (default `8`). */
+  readonly maxConcurrent?: number
+  /** Deduplicate identical named PBR materials (matching name, color, and texture identities) across loaded GLBs (default `true`). */
+  readonly dedupeMaterials?: boolean
+}
+
+/**
+ * Resolve the local Vite dev-server `/@fs/` URL for Blender ticket 41's exported socket `tileset.json`
+ * when running demos from source in the monorepo; returns `null` outside Vite dev mode.
+ */
+export function resolveDevTilesetUrl(): string | null {
+  const url = typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' ? import.meta.url : ''
+  const marker = '/packages/wave-function-collapse/'
+  const idx = url.indexOf(marker)
+  if (idx < 0 || !url.includes('/@fs/')) return null
+  return `${url.slice(0, idx)}/scripts/blender/assets/wfc/tileset.json`
 }
 
 /** Fetch and parse a `tileset.json` manifest from `url`. */
@@ -165,8 +183,9 @@ function resolveAssetUrl(meshPath: string, baseUrl?: string): string {
 }
 
 /**
- * Merge a list of transformed geometries into one non-indexed `BufferGeometry` with `position`, `normal`, and `uv`
- * attributes and explicit bounding box/sphere. Returns `null` if any input lacks `position`.
+ * Merge a list of transformed geometries into one `BufferGeometry` with `position`, `normal`, and `uv`
+ * attributes and explicit bounding box/sphere. Preserves vertex indexing when any input is indexed
+ * (cutting vertex buffer size and downstream transform cost by ~3-4x). Returns `null` if any input lacks `position`.
  */
 export function mergeBakedGeometries(
   entries: readonly { readonly geometry: BufferGeometry; readonly matrix: Matrix4 }[]
@@ -174,43 +193,53 @@ export function mergeBakedGeometries(
   if (entries.length === 0) return null
 
   let totalVerts = 0
+  let totalIndices = 0
   let anyUv = false
+  let anyIndexed = false
   for (const { geometry } of entries) {
     const pos = geometry.getAttribute('position')
     if (!pos) return null
     const index = geometry.getIndex()
-    totalVerts += index ? index.count : pos.count
+    totalVerts += pos.count
+    totalIndices += index ? index.count : pos.count
+    if (index) anyIndexed = true
     if (geometry.getAttribute('uv')) anyUv = true
   }
-  if (totalVerts === 0) return null
+  if (totalVerts === 0 || totalIndices === 0) return null
 
   const positions = new Float32Array(totalVerts * 3)
   const normals = new Float32Array(totalVerts * 3)
   const uvs = anyUv ? new Float32Array(totalVerts * 2) : null
+  const indices = anyIndexed
+    ? totalVerts > 65535
+      ? new Uint32Array(totalIndices)
+      : new Uint16Array(totalIndices)
+    : null
 
   const v = new Vector3()
   const n = new Vector3()
   const normalMat = new Matrix3()
-  let cursor = 0
+  let vertCursor = 0
+  let idxCursor = 0
 
   for (const { geometry, matrix } of entries) {
     const posAttr = geometry.getAttribute('position')
     const normAttr = geometry.getAttribute('normal')
     const uvAttr = geometry.getAttribute('uv')
     const index = geometry.getIndex()
-    const count = index ? index.count : posAttr.count
+    const vCount = posAttr.count
+    const baseVert = vertCursor
     normalMat.getNormalMatrix(matrix)
 
-    for (let i = 0; i < count; i++) {
-      const vi = index ? index.getX(i) : i
-      v.set(posAttr.getX(vi), posAttr.getY(vi), posAttr.getZ(vi)).applyMatrix4(matrix)
-      const o3 = cursor * 3
+    for (let i = 0; i < vCount; i++) {
+      v.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).applyMatrix4(matrix)
+      const o3 = vertCursor * 3
       positions[o3] = v.x
       positions[o3 + 1] = v.y
       positions[o3 + 2] = v.z
 
       if (normAttr) {
-        n.set(normAttr.getX(vi), normAttr.getY(vi), normAttr.getZ(vi)).applyMatrix3(normalMat).normalize()
+        n.set(normAttr.getX(i), normAttr.getY(i), normAttr.getZ(i)).applyMatrix3(normalMat).normalize()
         normals[o3] = n.x
         normals[o3 + 1] = n.y
         normals[o3 + 2] = n.z
@@ -221,16 +250,28 @@ export function mergeBakedGeometries(
       }
 
       if (uvs) {
-        const o2 = cursor * 2
+        const o2 = vertCursor * 2
         if (uvAttr) {
-          uvs[o2] = uvAttr.getX(vi)
-          uvs[o2 + 1] = uvAttr.getY(vi)
+          uvs[o2] = uvAttr.getX(i)
+          uvs[o2 + 1] = uvAttr.getY(i)
         } else {
           uvs[o2] = 0
           uvs[o2 + 1] = 0
         }
       }
-      cursor++
+      vertCursor++
+    }
+
+    if (indices) {
+      if (index) {
+        for (let i = 0; i < index.count; i++) {
+          indices[idxCursor++] = baseVert + index.getX(i)
+        }
+      } else {
+        for (let i = 0; i < vCount; i++) {
+          indices[idxCursor++] = baseVert + i
+        }
+      }
     }
   }
 
@@ -238,6 +279,7 @@ export function mergeBakedGeometries(
   merged.setAttribute('position', new BufferAttribute(positions, 3))
   merged.setAttribute('normal', new BufferAttribute(normals, 3))
   if (uvs) merged.setAttribute('uv', new BufferAttribute(uvs, 2))
+  if (indices) merged.setIndex(new BufferAttribute(indices, 1))
   merged.computeBoundingBox()
   merged.computeBoundingSphere()
   return merged
@@ -374,16 +416,170 @@ function sliceGeometryGroup(geo: BufferGeometry, start: number, count: number): 
 }
 
 /**
+ * Wrap a {@link GLTFLoaderLike} with bounded concurrency so loading dozens of GLBs sharing external
+ * textures never saturates browser per-origin fetch limits (`ERR_INSUFFICIENT_RESOURCES`).
+ */
+export function createBoundedGltfLoader(maxConcurrent = 8, inner: GLTFLoaderLike = new GLTFLoader()): GLTFLoaderLike {
+  const limit = Math.max(1, Math.floor(maxConcurrent))
+  let active = 0
+  const queue: (() => void)[] = []
+
+  const acquire = (): Promise<void> =>
+    active < limit
+      ? ((active += 1), Promise.resolve())
+      : new Promise<void>((resolve) => {
+          queue.push(() => {
+            active += 1
+            resolve()
+          })
+        })
+
+  const release = (): void => {
+    active -= 1
+    const next = queue.shift()
+    if (next) next()
+  }
+
+  return {
+    async loadAsync(url: string) {
+      await acquire()
+      try {
+        return await inner.loadAsync(url)
+      } finally {
+        release()
+      }
+    }
+  }
+}
+
+const TEXTURE_SLOTS = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap'] as const
+const textureDataIds = new WeakMap<object, number>()
+let nextTextureDataId = 1
+
+function textureIdentity(tex: unknown): string {
+  if (!tex || typeof tex !== 'object') return ''
+  const t = tex as Texture & {
+    readonly source?: { readonly data?: unknown }
+    readonly userData?: { readonly uri?: string }
+  }
+  const data = t.source?.data
+  const dataObj =
+    data && typeof data === 'object' ? (data as { readonly src?: string; readonly currentSrc?: string }) : null
+  const src = dataObj?.currentSrc || dataObj?.src || t.userData?.uri || ''
+  if (t.name && src) return `${t.name}@${src}`
+  if (t.name) return t.name
+  if (src) return src
+  // When THREE.Cache is enabled, GLTFLoader shares the exact same ImageBitmap/source object across GLBs.
+  if (dataObj) {
+    let id = textureDataIds.get(dataObj)
+    if (id === undefined) {
+      id = nextTextureDataId++
+      textureDataIds.set(dataObj, id)
+    }
+    return `img#${id}`
+  }
+  return `tex:${t.uuid}`
+}
+
+/**
+ * Compute a deterministic deduplication key for a named PBR material based on its type, name,
+ * base color, roughness/metalness/opacity scalars, and attached texture identities.
+ * Returns `null` for unnamed materials so anonymous materials are never falsely merged.
+ */
+export function getMaterialDedupeKey(mat: Material): string | null {
+  if (!mat.name) return null
+  const m = mat as Material & {
+    readonly color?: { getHex?: () => number }
+    readonly roughness?: number
+    readonly metalness?: number
+    readonly [k: string]: unknown
+  }
+  const colorHex = typeof m.color?.getHex === 'function' ? m.color.getHex() : 0
+  const rough = typeof m.roughness === 'number' ? Math.round(m.roughness * 1000) : -1
+  const metal = typeof m.metalness === 'number' ? Math.round(m.metalness * 1000) : -1
+  const opacity = Math.round((mat.opacity ?? 1) * 1000)
+  const transp = mat.transparent ? 1 : 0
+  const texParts: string[] = []
+  for (let i = 0; i < TEXTURE_SLOTS.length; i++) {
+    const slot = TEXTURE_SLOTS[i]
+    const id = textureIdentity(m[slot])
+    if (id) texParts.push(`${slot}=${id}`)
+  }
+  return `${mat.type}::${mat.name}::${colorHex}::${rough}::${metal}::${opacity}::${transp}::${texParts.join('|')}`
+}
+
+/**
+ * Deduplicate identical named PBR materials across all assets in `library`, disposing redundant
+ * material shells while preserving shared texture sources.
+ */
+export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
+  const canonicalByKey = new Map<string, Material>()
+  const replacedMaterials = new Set<Material>()
+  const uniqueMaterials = new Set<Material>()
+
+  for (const id of library.ids()) {
+    const asset = library.get(id)
+    if (!asset) continue
+    let assetChanged = false
+    const nextParts: AssetMeshPart[] = []
+    const nextOwnedMats = new Set<Material>()
+
+    for (const part of asset.parts) {
+      const key = getMaterialDedupeKey(part.material)
+      if (key) {
+        let canonical = canonicalByKey.get(key)
+        if (!canonical) {
+          canonical = part.material
+          canonicalByKey.set(key, canonical)
+        } else if (canonical !== part.material) {
+          replacedMaterials.add(part.material)
+          assetChanged = true
+        }
+        nextParts.push(canonical === part.material ? part : { ...part, material: canonical })
+        nextOwnedMats.add(canonical)
+        uniqueMaterials.add(canonical)
+      } else {
+        nextParts.push(part)
+        nextOwnedMats.add(part.material)
+        uniqueMaterials.add(part.material)
+      }
+    }
+
+    if (assetChanged) {
+      library.set({
+        id: asset.id,
+        parts: nextParts,
+        ownedGeometries: asset.ownedGeometries,
+        ownedMaterials: [...nextOwnedMats]
+      })
+    }
+  }
+
+  for (const dup of replacedMaterials) {
+    dup.dispose()
+  }
+
+  return [...uniqueMaterials]
+}
+
+/**
  * Load all non-null GLB/glTF assets from an {@link AssetCatalog} (or a {@link TilesetManifest} via
- * {@link tilesetToCatalog}) into an {@link AssetLibrary}.
+ * {@link tilesetToCatalog}) into an {@link AssetLibrary}, using bounded concurrency, temporary
+ * in-flight `THREE.Cache`, and optional shared PBR material deduplication.
  */
 export async function loadAssetLibrary(
   catalogOrManifest: AssetCatalog | TilesetManifest,
   options: LoadAssetLibraryOptions = {}
 ): Promise<AssetLibrary> {
   const catalog: AssetCatalog = 'assets' in catalogOrManifest ? catalogOrManifest : tilesetToCatalog(catalogOrManifest)
-  const loader: GLTFLoaderLike = options.loader ?? new GLTFLoader()
+  const maxConcurrent = options.maxConcurrent ?? 8
+  const loader: GLTFLoaderLike = options.loader
+    ? options.maxConcurrent !== undefined
+      ? createBoundedGltfLoader(maxConcurrent, options.loader)
+      : options.loader
+    : createBoundedGltfLoader(maxConcurrent)
   const mergeByMaterial = options.mergeByMaterial ?? true
+  const dedupeMaterials = options.dedupeMaterials ?? true
 
   // Cache loaded scenes by resolved URL so tiles sharing a GLB do not fetch twice.
   const urlCache = new Map<string, Promise<ReturnType<typeof extractMeshParts>>>()
@@ -398,21 +594,31 @@ export async function loadAssetLibrary(
     return promise
   }
 
-  await Promise.all(
-    catalog.assets.map(async (asset) => {
-      if (asset.mesh === null) return
-      const url = resolveAssetUrl(asset.mesh, options.baseUrl)
-      const extracted = await loadUrl(url)
-      loadedAssets.push({
-        id: asset.id,
-        parts: extracted.parts,
-        ownedGeometries: extracted.ownedGeometries,
-        ownedMaterials: extracted.ownedMaterials
+  const prevCacheEnabled = Cache.enabled
+  Cache.enabled = true
+  try {
+    await Promise.all(
+      catalog.assets.map(async (asset) => {
+        if (asset.mesh === null) return
+        const url = resolveAssetUrl(asset.mesh, options.baseUrl)
+        const extracted = await loadUrl(url)
+        loadedAssets.push({
+          id: asset.id,
+          parts: extracted.parts,
+          ownedGeometries: extracted.ownedGeometries,
+          ownedMaterials: extracted.ownedMaterials
+        })
       })
-    })
-  )
+    )
+  } finally {
+    Cache.enabled = prevCacheEnabled
+  }
 
-  return new AssetLibrary(loadedAssets)
+  const library = new AssetLibrary(loadedAssets)
+  if (dedupeMaterials) {
+    deduplicateLibraryMaterials(library)
+  }
+  return library
 }
 
 // ---------- Procedural synthetic building geometry (BufferGeometry built straight into typed arrays) ----------

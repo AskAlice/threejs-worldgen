@@ -3,16 +3,7 @@ import assert from 'node:assert/strict'
 import { createElement, StrictMode, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { act, advance, createRoot, extend } from '@react-three/fiber'
 import * as THREE from 'three'
-import {
-  BoxGeometry,
-  Group,
-  InstancedMesh,
-  Matrix4,
-  Mesh,
-  MeshStandardNodeMaterial,
-  Vector3,
-  type InstancedBufferAttribute
-} from 'three/webgpu'
+import { BoxGeometry, Group, Mesh, MeshStandardNodeMaterial, type BufferAttribute } from 'three/webgpu'
 import {
   Building,
   BuildingColliders,
@@ -600,16 +591,17 @@ describe('Ticket 47: R3F-native volume building API', () => {
     assert.ok(h.stats.drawCalls > 0)
 
     const mesh = h.view.meshes[0]
-    assert.ok(mesh instanceof InstancedMesh)
+    assert.ok(mesh instanceof Mesh)
+    assert.ok(h.stats.drawCalls <= 6, `Expected <= 6 merged per-material draw calls, got ${h.stats.drawCalls}`)
     const placement = h.view.getPlacementForInstance(mesh, 0)
     assert.ok(placement !== undefined)
 
-    // 1. Pointer mapping: instanceId -> exact spot & point.
+    // 1. Pointer mapping: both instanceId and merged faceIndex -> exact spot & point.
     const pick = resolveVolumePick(
       h.view,
       {
         object: mesh,
-        instanceId: 0,
+        faceIndex: 0,
         point: { x: placement.position[0], y: placement.position[1] + 0.5, z: placement.position[2] },
         face: { normal: { x: 0, y: 0, z: 1 } }
       },
@@ -626,7 +618,7 @@ describe('Ticket 47: R3F-native volume building API', () => {
 
     // 2. Per-instance hover highlight mutates aTint with ZERO material swap.
     const matBefore = mesh.material
-    const tintAttr = mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) as InstancedBufferAttribute
+    const tintAttr = mesh.geometry.getAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint) as BufferAttribute
     assert.ok(tintAttr !== undefined)
     const origR = tintAttr.array[0]
     const origG = tintAttr.array[1]
@@ -725,17 +717,31 @@ describe('Ticket 47: R3F-native volume building API', () => {
     const handle = handleRef.current
     assert.ok(handle !== null && handle.view !== null)
     const mesh = handle.view.meshes[0]
-    const mat = new Matrix4()
-    const pos = new Vector3()
-    const quat = new THREE.Quaternion()
-    const scale = new Vector3()
+    const meta = handle.view.getBatchMeta(mesh)
+    assert.ok(meta !== undefined)
+    const posAttr = mesh.geometry.getAttribute('position') as BufferAttribute
+    const p0 = meta.placements[0]
+    const vStart = meta.vertStarts[0]
+    const vEnd = meta.vertStarts[1]
 
-    // Before advancing frames, animateCollapse starts instances collapsed at ~1e-4 scale.
-    mesh.getMatrixAt(0, mat)
-    mat.decompose(pos, quat, scale)
-    assert.ok(scale.length() < 0.01, `expected initial animated scale ~0, got ${scale.length()}`)
+    // Measure max vertex distance from placement pivot: starts collapsed (~1e-4), settles to full building scale (>0.5m).
+    const measureSpread = () => {
+      let maxD = 0
+      for (let v = vStart; v < vEnd; v++) {
+        const d = Math.hypot(
+          posAttr.getX(v) - p0.position[0],
+          posAttr.getY(v) - p0.position[1],
+          posAttr.getZ(v) - p0.position[2]
+        )
+        if (d > maxD) maxD = d
+      }
+      return maxD
+    }
 
-    // Advance R3F frames (~1.8s total) until springs settle to scale 1.
+    const initialSpread = measureSpread()
+    assert.ok(initialSpread < 0.01, `expected initial animated vertex spread ~0, got ${initialSpread}`)
+
+    // Advance R3F frames (~1.8s total) until springs settle to full rest geometry.
     await act(async () => {
       let t = 0
       for (let i = 0; i < 60; i++) {
@@ -744,12 +750,8 @@ describe('Ticket 47: R3F-native volume building API', () => {
       }
     })
 
-    mesh.getMatrixAt(0, mat)
-    mat.decompose(pos, quat, scale)
-    assert.ok(
-      Math.abs(scale.x - 1) < 0.05 && Math.abs(scale.y - 1) < 0.05,
-      `expected settled scale ~1, got ${scale.toArray()}`
-    )
+    const settledSpread = measureSpread()
+    assert.ok(settledSpread > 0.5, `expected settled vertex spread > 0.5m, got ${settledSpread}`)
 
     // Devtools ref exposes { solve, volume, stats }.
     assert.ok(typeof handle.solve === 'function')

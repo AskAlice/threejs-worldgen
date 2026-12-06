@@ -3,19 +3,21 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
 import {
   WFCModel,
-  createSyntheticBuildingAssetLibrary,
   createSyntheticBuildingTileset,
+  resolveDevTilesetUrl,
   type Vec3,
   type WFCModelOptions
 } from 'threejs-wave-function-collapse'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
 
-// threejs-wave-function-collapse sandbox: synthesizes a multi-storey building from the synthetic
-// contract-compliant tileset, instanced as one InstancedMesh per (tile, material).
+// threejs-wave-function-collapse sandbox: synthesizes a multi-storey building from ticket 41's real
+// Blender tileset when available (via `?tileset=<url>`, `/assets/wfc/tileset.json`, or Vite dev `/@fs/`),
+// falling back automatically to the built-in synthetic contract-compliant tileset (`?synthetic` forces synthetic).
+const params = new URLSearchParams(location.search)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
-  forceWebGL: new URLSearchParams(location.search).has('webgl')
+  forceWebGL: params.has('webgl')
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
@@ -60,25 +62,42 @@ const gridHelper = new THREE.GridHelper(90, 30, '#444b48', '#606662')
 gridHelper.position.y = 0.01
 scene.add(gridHelper)
 
-// Build synthetic contract-compliant tileset and procedural asset library.
-const manifest = createSyntheticBuildingTileset()
-const library = createSyntheticBuildingAssetLibrary(manifest)
+// Load ticket 41's real Blender tileset when present, with automatic synthetic fallback.
+const fallbackManifest = createSyntheticBuildingTileset()
+const tilesetParam = params.get('tileset')
+const forceSynthetic = params.has('synthetic') || tilesetParam === 'synthetic'
+const devTilesetUrl = resolveDevTilesetUrl()
+const tilesetUrls: readonly string[] | null = forceSynthetic
+  ? null
+  : tilesetParam
+    ? [tilesetParam]
+    : devTilesetUrl
+      ? ['/assets/wfc/tileset.json', devTilesetUrl]
+      : ['/assets/wfc/tileset.json']
 
-let activePreset: FootprintPreset = 'l-shape'
+const fpParam = params.get('footprint') as FootprintPreset | null
+let activePreset: FootprintPreset = fpParam && FOOTPRINT_PRESETS.includes(fpParam) ? fpParam : 'l-shape'
+const seedParam = Number(params.get('seed'))
+const initialSeed = Number.isInteger(seedParam) && seedParam > 0 ? seedParam : 7
 const initialSize: Vec3 = [10, 5, 10]
-const model = new WFCModel(manifest, library, {
-  seed: 7,
+
+const { model, usedFallback, loadedUrl } = await WFCModel.createWithFallback(tilesetUrls, fallbackManifest, {
+  seed: initialSeed,
   size: initialSize,
   footprint: buildFootprintPreset(activePreset, initialSize)
 })
 scene.add(model.object)
 
+const manifest = model.solver.compiled.manifest
 const hud = document.getElementById('hud')!
 const refreshHud = () => {
   const s = model.stats()
   const [nx, ny, nz] = model.options.size
+  const sourceLabel = usedFallback
+    ? `synthetic tileset (${manifest.tiles.length} base tiles → ${model.solver.compiled.protoCount} rotated)`
+    : `${manifest.name} (real GLBs${loadedUrl?.includes('/@fs/') ? ' · dev' : ''} · ${manifest.tiles.length} base tiles → ${model.solver.compiled.protoCount} rotated)`
   hud.textContent = [
-    `threejs-wave-function-collapse · synthetic tileset (${manifest.tiles.length} base tiles → ${model.solver.compiled.protoCount} rotated)`,
+    `threejs-wave-function-collapse · ${sourceLabel}`,
     `grid ${nx}×${ny}×${nz} · footprint ${activePreset} · seed ${model.options.seed} · status ${s.status}`,
     `solve ${s.solveMs.toFixed(2)} ms · steps ${s.steps} · backtracks ${s.backtracks} · restarts ${s.restarts}`,
     `placements ${s.placements} · draw calls ${s.drawCalls} · instances ${s.instances}`
@@ -154,7 +173,6 @@ addEventListener('resize', () => {
 
 addEventListener('beforeunload', () => {
   model.dispose()
-  library.dispose()
   gui.destroy()
 })
 
