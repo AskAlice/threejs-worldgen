@@ -16,6 +16,7 @@ import {
   rocks,
   setTreeEnvironment,
   species,
+  treeUniforms,
   type SpeciesName,
   type VegetationSpecies
 } from 'threejs-trees'
@@ -42,7 +43,7 @@ const height = lineup ? () => 0 : hills
 
 const ground = new THREE.Mesh(
   lineup ? new THREE.PlaneGeometry(1200, 1200).rotateX(-Math.PI / 2) : hillsGeometry(2400, 480),
-  createGroundMaterial()
+  createGroundMaterial(undefined, treeUniforms)
 )
 ground.receiveShadow = true
 scene.add(ground)
@@ -83,8 +84,6 @@ if (lineup) {
   camera.position.set(x / 2, 30, 90)
   controls.target.set(x / 2, 10, 0)
 } else {
-  camera.position.set(0, hills(0, 30) + 6, 30)
-  controls.target.set(0, hills(0, 0) + 5, 0)
   const set: VegetationSpecies[] = [
     { name: 'oak', density: 0.35, group: 'broadleaf', cluster: { scale: 120, threshold: 0.45, strength: 0.9 } },
     { name: 'beech', density: 0.25, group: 'broadleaf', cluster: { scale: 120, threshold: 0.45, strength: 0.9 } },
@@ -102,7 +101,7 @@ if (lineup) {
     simplifiedDetail: 0.35,
     castShadow: true,
     impostors: !params.has('noimpostors'),
-    impostor: { mode: 'octahedral', frames: 8, size: 512, hemisphere: true, alphaTest: 0.5 },
+    impostor: { mode: 'octahedral', frames: 8, size: 1024, hemisphere: true, alphaTest: 0.5 },
     density: Object.fromEntries(set.map((s) => [s.name, s.density])) as Record<string, number>
   }
   const build = async () => {
@@ -121,6 +120,13 @@ if (lineup) {
   }
   let layers: ScatterLayer[] = await build()
   scatter = Scatter.create({ camera, scene, terrain: hills, layers, seed: 3, maxDistance: 900 })
+  const dirX = -Math.SQRT1_2
+  const dirZ = Math.SQRT1_2
+  const { x: camX, z: camZ } = findClearOverlook(scatter, 87, 21, dirX, dirZ)
+  const targetX = camX + dirX * 110
+  const targetZ = camZ + dirZ * 110
+  camera.position.set(camX, hills(camX, camZ) + 12, camZ)
+  controls.target.set(targetX, hills(targetX, targetZ) + 4, targetZ)
   let queue = Promise.resolve()
   let pending: ReturnType<typeof setTimeout> | undefined
   const rebuild = () => {
@@ -162,6 +168,35 @@ const cam = params.get('cam')?.split(',').map(Number)
 if (cam?.length === 6) {
   camera.position.set(cam[0], cam[1], cam[2])
   controls.target.set(cam[3], cam[4], cam[5])
+}
+scatter?.update(Infinity)
+
+/** Searches around an elevated ridge anchor until no tall tree disk clips the camera or immediate forward sightline. */
+function findClearOverlook(
+  scattered: Scatter,
+  anchorX: number,
+  anchorZ: number,
+  dirX: number,
+  dirZ: number
+): { x: number; z: number } {
+  const tall = scattered.query(anchorX, anchorZ, 30).filter((inst) => !/^(fern|shrub|rock|boulder)/.test(inst.layer))
+  for (let r = 0; r <= 16; r += 4) {
+    const steps = r === 0 ? 1 : 12
+    for (let k = 0; k < steps; k++) {
+      const a = (k / steps) * Math.PI * 2
+      const cx = anchorX + Math.cos(a) * r
+      const cz = anchorZ + Math.sin(a) * r
+      const clear = tall.every((t) => {
+        const dx = t.x - cx
+        const dz = t.z - cz
+        const d = Math.hypot(dx, dz)
+        if (d < 12) return false
+        return !(d < 14 && (dx * dirX + dz * dirZ) / Math.max(d, 1e-4) > 0.7)
+      })
+      if (clear) return { x: cx, z: cz }
+    }
+  }
+  return { x: anchorX, z: anchorZ }
 }
 
 const environment = { windStrength: 0.35, windSpeed: 1, wetness: 0, snow: 0, burn: 0, damage: 0 }

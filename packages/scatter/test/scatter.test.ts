@@ -2,15 +2,24 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   BoxGeometry,
-  type InstancedMesh,
+  GLSLNodeBuilder,
+  InstancedBufferAttribute,
+  InstancedBufferGeometry,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Mesh,
   MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
+  NoColorSpace,
   PerspectiveCamera,
-  type InstancedBufferGeometry,
+  SRGBColorSpace,
+  WGSLNodeBuilder,
+  WebGPURenderer,
+  type InstancedMesh,
   type Renderer
 } from 'three/webgpu'
 import {
+  DEFAULT_IMPOSTOR,
   INSTANCE_STRIDE,
   Scatter,
   bakeImpostor,
@@ -349,4 +358,191 @@ test('bakeImpostor: the surface carries normal, roughness and mask, and the mate
   // The baked roughness (the source material's) lights the impostor, instead of one constant for every material.
   assert.equal(impostor.material.roughnessNode, impostor.surface.roughness)
   impostor.dispose()
+})
+
+test('bakeImpostor: WebGPU/WebGL2 orientation parity, mipmapped atlases, dilation passes and 3-frame blending', async () => {
+  assert.equal(DEFAULT_IMPOSTOR.size, 1024)
+
+  const compiled: Mesh[] = []
+  let activeTarget: unknown = null
+  const targetsVisited: unknown[] = []
+  const renderer = {
+    autoClear: true,
+    getRenderTarget: () => activeTarget,
+    setRenderTarget(t: unknown) {
+      activeTarget = t
+      if (t) targetsVisited.push(t)
+    },
+    getClearColor: (c: unknown) => c,
+    getClearAlpha: () => 1,
+    setClearColor() {},
+    clear() {},
+    compileAsync: async (s: { children?: Mesh[] }) => {
+      const m = s.children?.[0]
+      if (m) compiled.push(new Mesh(m.geometry, m.material))
+    },
+    render() {}
+  } as unknown as Renderer
+
+  const source = new MeshStandardNodeMaterial({ roughness: 0.4 })
+  const impostor = await bakeImpostor(renderer, new Mesh(new BoxGeometry(), source), { size: 64, frames: 4 })
+  assert.equal(impostor.texture.colorSpace, SRGBColorSpace)
+  assert.equal(impostor.normalTexture.colorSpace, NoColorSpace)
+  for (const tex of [impostor.texture, impostor.normalTexture]) {
+    assert.equal(tex.generateMipmaps, true)
+    assert.equal(tex.minFilter, LinearMipmapLinearFilter)
+    assert.equal(tex.magFilter, LinearFilter)
+    assert.equal(tex.isRenderTargetTexture, true)
+  }
+  // Two raw bake targets followed by two dilated mipmapped targets.
+  assert.equal(targetsVisited.length, 4)
+
+  const dilateAlbedoMesh = compiled[2]
+  const dilateNormalMesh = compiled[3]
+  assert.ok(dilateAlbedoMesh && dilateNormalMesh)
+
+  const geo = new InstancedBufferGeometry()
+  for (const [k, attr] of Object.entries(impostor.geometry.attributes)) geo.setAttribute(k, attr)
+  geo.setIndex(impostor.geometry.index)
+  geo.instanceCount = 1
+  geo.setAttribute('scatterPosition', new InstancedBufferAttribute(new Float32Array([0, 0, 0, 1]), 4))
+  geo.setAttribute('scatterParams', new InstancedBufferAttribute(new Float32Array([0, 1, 0, 0]), 4))
+  const impostorMesh = new Mesh(geo, impostor.material)
+  const camera = new PerspectiveCamera()
+
+  interface CompiledTextureNode {
+    isTextureNode?: boolean
+    value?: { isRenderTargetTexture?: boolean }
+    _flipYUniform?: { value: boolean }
+    update?(): void
+  }
+
+  interface CompiledNodeBuilder {
+    camera: PerspectiveCamera | null
+    build(): void
+    isFlipY(): boolean
+    vertexShader: string
+    fragmentShader: string
+    uniforms: { fragment: Array<{ type: string; node?: unknown }> }
+    updateNodes: unknown[]
+  }
+
+  const globalObj = globalThis as Record<string, unknown>
+  const hadImageBitmap = 'ImageBitmap' in globalObj
+  if (!hadImageBitmap) globalObj.ImageBitmap = class {}
+  try {
+    for (const [isWebGL, Builder] of [
+      [false, WGSLNodeBuilder],
+      [true, GLSLNodeBuilder]
+    ] as const) {
+      const stub = new WebGPURenderer({
+        forceWebGL: isWebGL,
+        canvas: { addEventListener() {} } as unknown as HTMLCanvasElement
+      })
+      ;(stub as unknown as { hasFeature(name: string): boolean }).hasFeature = () => true
+
+      for (const [label, targetMesh] of [
+        ['dilateAlbedo', dilateAlbedoMesh],
+        ['dilateNormal', dilateNormalMesh],
+        ['impostor', impostorMesh]
+      ] as const) {
+        const builder = new Builder(targetMesh, stub) as unknown as CompiledNodeBuilder
+        builder.camera = camera
+        builder.build()
+        assert.equal(builder.isFlipY(), isWebGL, `${label} isFlipY parity`)
+        if (label !== 'impostor') {
+          assert.match(
+            builder.fragmentShader,
+            isWebGL ? /for\s*\(\s*int\s+i\s*=/ : /for\s*\(\s*var\s+i\s*:\s*i32\s*=/,
+            `${label} outer loop i`
+          )
+          assert.match(
+            builder.fragmentShader,
+            isWebGL ? /for\s*\(\s*int\s+j\s*=/ : /for\s*\(\s*var\s+j\s*:\s*i32\s*=/,
+            `${label} inner loop j`
+          )
+        } else {
+          // 3 albedo + 3 normal texture lookups for barycentric octahedral blending.
+          const texNodes = builder.updateNodes.filter((n): n is CompiledTextureNode =>
+            Boolean((n as CompiledTextureNode)?.isTextureNode)
+          )
+          if (isWebGL) {
+            // In GLSL each TextureNode wires a flipY uniform because RenderTarget textures are bottom-up.
+            const uintCount = builder.uniforms.fragment.filter((u) => u.type === 'uint').length
+            assert.equal(uintCount, 6)
+            assert.equal(texNodes.length, 6)
+            for (const n of texNodes) {
+              assert.equal(n.value?.isRenderTargetTexture, true)
+              n.update?.()
+              assert.equal(n._flipYUniform?.value, true)
+            }
+          } else {
+            // In WGSL atlas sampling uses explicit (u, 1 - v) without runtime flip uniforms.
+            assert.ok(builder.fragmentShader.includes('( 1.0 - '))
+            assert.equal(builder.uniforms.fragment.filter((u) => u.type === 'uint').length, 0)
+          }
+          assert.ok(builder.vertexShader.includes('vImpostorCells01'))
+          assert.ok(builder.vertexShader.includes('vImpostorCell2'))
+          assert.ok(builder.vertexShader.includes('vImpostorWeights'))
+        }
+      }
+    }
+  } finally {
+    if (!hadImageBitmap) delete globalObj.ImageBitmap
+  }
+
+  // Billboard mode keeps a fast single-frame path without 3-frame barycentric varyings.
+  const billboard = await bakeImpostor(renderer, new Mesh(new BoxGeometry(), source), {
+    mode: 'billboard',
+    size: 64
+  })
+  const billMesh = new Mesh(geo, billboard.material)
+  const billRenderer = new WebGPURenderer({
+    forceWebGL: false,
+    canvas: { addEventListener() {} } as unknown as HTMLCanvasElement
+  })
+  ;(billRenderer as unknown as { hasFeature(name: string): boolean }).hasFeature = () => true
+  const billBuilder = new WGSLNodeBuilder(billMesh, billRenderer) as unknown as CompiledNodeBuilder
+  billBuilder.camera = camera
+  billBuilder.build()
+  assert.equal(billBuilder.vertexShader.includes('vImpostorCells01'), false)
+
+  billboard.dispose()
+  geo.dispose()
+  impostor.dispose()
+})
+
+test('octahedral 3-frame barycentric weights stay bounded and continuous across triangles and grid borders', () => {
+  const barycentric = (u: number, v: number, frames: number) => {
+    const n = frames - 1
+    const gx = Math.min(1, Math.max(0, u)) * n
+    const gv = Math.min(1, Math.max(0, v)) * n
+    const bx = Math.min(Math.floor(gx), n - 1)
+    const bz = Math.min(Math.floor(gv), n - 1)
+    const fx = gx - bx
+    const fz = gv - bz
+    const c0: [number, number] = [bx, bz]
+    const c1: [number, number] = fx >= fz ? [bx + 1, bz] : [bx, bz + 1]
+    const c2: [number, number] = [bx + 1, bz + 1]
+    const w0 = 1 - Math.max(fx, fz)
+    const w1 = Math.abs(fx - fz)
+    const w2 = Math.min(fx, fz)
+    return { cells: [c0, c1, c2], weights: [w0, w1, w2] }
+  }
+  const frames = 8
+  for (let s = 0; s <= 10; s++) {
+    for (let t = 0; t <= 10; t++) {
+      const { cells, weights } = barycentric(s / 10, t / 10, frames)
+      const sum = weights[0] + weights[1] + weights[2]
+      assert.ok(Math.abs(sum - 1) < 1e-12)
+      for (const w of weights) assert.ok(w >= -1e-12 && w <= 1 + 1e-12)
+      for (const [cx, cz] of cells) assert.ok(cx >= 0 && cx < frames && cz >= 0 && cz < frames)
+    }
+  }
+  // Exact diagonal continuity between lower and upper triangle splits.
+  const dLow = barycentric(0.35 + 1e-6, 0.35 - 1e-6, frames)
+  const dHigh = barycentric(0.35 - 1e-6, 0.35 + 1e-6, frames)
+  assert.ok(Math.abs(dLow.weights[0] - dHigh.weights[0]) < 1e-5)
+  assert.ok(Math.abs(dLow.weights[1] - dHigh.weights[1]) < 1e-4)
+  assert.ok(Math.abs(dLow.weights[2] - dHigh.weights[2]) < 1e-5)
 })
