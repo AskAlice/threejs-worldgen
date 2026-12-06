@@ -104,7 +104,7 @@ export const DEFAULT_SKY: SkySettings = {
   observer: DEFAULT_OBSERVER,
   atmosphere: DEFAULT_ATMOSPHERE,
   sun: { discIntensity: 60, discScale: 1 },
-  moon: { brightness: 1, discScale: 1, earthshine: 0.3, skyGlow: 0.02 },
+  moon: { brightness: 1, discScale: 1, earthshine: 0.004, skyGlow: 0.02 },
   stars: DEFAULT_STARS,
   shootingStars: DEFAULT_SHOOTING_STARS,
   lighting: DEFAULT_LIGHTING,

@@ -55,8 +55,16 @@ export function moonRadiance(u: SkyUniforms, d: any, h2: any, D: any): any {
   const t = D.mul(dot(d, m)).sub(sqrt(max(h2, 0)))
   const n = normalize(d.mul(t).sub(m.mul(D))) // outward surface normal, render space
   const nb = normalize(u.moonMatrix.mul(n)) // body frame: features stay put
-  const albedo = moonAlbedo(nb).mul(u.moonAlbedoScale)
-  const cosI = max(dot(n, u.sunDirection), 0)
+  const craters = mx_worley_noise_float(nb.mul(9))
+  const craterGrad = vec3(
+    mx_worley_noise_float(normalize(nb.add(vec3(0.02, 0, 0))).mul(9)).sub(craters),
+    0,
+    mx_worley_noise_float(normalize(nb.add(vec3(0, 0, 0.02))).mul(9)).sub(craters)
+  ).mul(0.85)
+  const nbPerturbed = normalize(nb.add(craterGrad))
+  const nLit = normalize(n.add(craterGrad))
+  const albedo = moonAlbedo(nbPerturbed).mul(u.moonAlbedoScale)
+  const cosI = max(dot(nLit, u.sunDirection), 0)
   const cosE = max(dot(n, d.negate()), 1e-4)
   const lommel = cosI.div(cosI.add(cosE)).mul(2) // Lommel–Seeliger: flat-looking full moon, crisp terminator
   const sunlit = albedo.mul(lommel).mul(u.sunIntensity).mul(u.moonBrightness).div(Math.PI)

@@ -1241,7 +1241,8 @@ function rocket(p: VehicleParams, rand: Rand): VehicleModel {
   const fairing = H * (1 - shares.reduce((a, b) => a + b, 0))
   const parts: ModelPart[] = []
   const exhausts: Exhaust[] = []
-  let y = 0
+  const baseLift = p.pad ? 1.0 + r * 0.72 : r * 0.72
+  let y = baseLift
   for (let s = 0; s < stages; s++) {
     const h = H * shares[s],
       rr = r * (1 - s * 0.12)
@@ -1286,9 +1287,9 @@ function rocket(p: VehicleParams, rand: Rand): VehicleModel {
           bx = Math.cos(a) * rr * 1.55,
           bz = Math.sin(a) * rr * 1.55,
           bh = h * 0.7
-        m.cylinder('y', [bx, bh / 2, bz], rr * 0.5, bh, WHITE, 10)
-        m.cylinder('y', [bx, bh + rr * 0.6, bz], rr * 0.5, rr * 1.2, WHITE, 10, 0.05)
-        m.cylinder('y', [bx, -rr * 0.3, bz], rr * 0.3, rr * 0.6, DARK, 8, rr * 0.12)
+        m.cylinder('y', [bx, baseLift + bh / 2, bz], rr * 0.5, bh, WHITE, 10)
+        m.cylinder('y', [bx, baseLift + bh + rr * 0.6, bz], rr * 0.5, rr * 1.2, WHITE, 10, 0.05)
+        m.cylinder('y', [bx, baseLift - rr * 0.3, bz], rr * 0.3, rr * 0.6, DARK, 8, rr * 0.12)
       }
     if (s === stages - 1)
       m.group([0, y + h, 0], [-Math.PI / 2, 0, 0], () =>
@@ -1318,24 +1319,25 @@ function rocket(p: VehicleParams, rand: Rand): VehicleModel {
     const m = new MeshBuilder()
     const concrete = paint('#8d8a84'),
       steel = paint('#b8442a')
-    m.box([0, -r * 1.2, 0], [r * 14, 1, r * 14], concrete)
-    m.box([0, -r * 1.2 + 0.52, 0], [r * 4, 0.05, r * 4], DARK)
+    m.box([0, 0.5, 0], [r * 14, 1, r * 14], concrete)
+    m.box([0, 1.025, 0], [r * 4, 0.05, r * 4], DARK)
     const tx = r * 3.2,
       tw = r * 1.4,
-      th = H * 1.05
+      th = H * 1.05 + baseLift
     for (const [dx, dz] of [
       [-1, -1],
       [1, -1],
       [1, 1],
       [-1, 1]
     ])
-      m.beam([tx + (dx * tw) / 2, -r, (dz * tw) / 2], [tx + (dx * tw) / 2, th, (dz * tw) / 2], 0.35, steel)
+      m.beam([tx + (dx * tw) / 2, 0.9, (dz * tw) / 2], [tx + (dx * tw) / 2, th, (dz * tw) / 2], 0.35, steel)
     for (let k = 0; k < 10; k++) {
-      const yy = (k / 10) * th
-      m.beam([tx - tw / 2, yy, -tw / 2], [tx + tw / 2, yy + th / 10, -tw / 2], 0.18, steel)
-      m.beam([tx - tw / 2, yy, tw / 2], [tx + tw / 2, yy + th / 10, tw / 2], 0.18, steel)
+      const yy = 1.0 + (k / 10) * H * 1.05
+      const yNext = 1.0 + ((k + 1) / 10) * H * 1.05
+      m.beam([tx - tw / 2, yy, -tw / 2], [tx + tw / 2, yNext, -tw / 2], 0.18, steel)
+      m.beam([tx - tw / 2, yy, tw / 2], [tx + tw / 2, yNext, tw / 2], 0.18, steel)
     }
-    m.beam([tx - tw / 2, H * 0.7, 0], [r * 0.9, H * 0.7, 0], 0.5, steel)
+    m.beam([tx - tw / 2, baseLift + H * 0.7, 0], [r * 0.9, baseLift + H * 0.7, 0], 0.5, steel)
     m.box([tx, th + 0.5, 0], [0.3, 0.3, 0.3], paint('#ff4040', 0, 1))
     parts.push({ name: 'pad', mesh: m.build(), mounts: [{ position: [0, 0, 0], stage: -1 }] })
   }
