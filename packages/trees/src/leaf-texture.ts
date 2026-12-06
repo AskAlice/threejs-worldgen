@@ -621,7 +621,19 @@ function buildLayout(shape: LeafShape | LeafStyle): { blades: Blade[]; strokes: 
             const ly = y0 + (y1 - y0) * t
             for (const sub of [-1, 1]) {
               const la = ang + sub * 0.75
-              blades.push(makeBlade('beech', lx, ly, la, 0.085, 0.038, 0.88 + rand() * 0.16, rand() * 2 - 1, (b * 12 + l) * 7 + sub + 3))
+              blades.push(
+                makeBlade(
+                  'beech',
+                  lx,
+                  ly,
+                  la,
+                  0.085,
+                  0.038,
+                  0.88 + rand() * 0.16,
+                  rand() * 2 - 1,
+                  (b * 12 + l) * 7 + sub + 3
+                )
+              )
             }
           }
         }
@@ -634,7 +646,9 @@ function buildLayout(shape: LeafShape | LeafStyle): { blades: Blade[]; strokes: 
         const angle = side * (0.88 - k * 0.05) + (rand() - 0.5) * 0.14
         const length = 0.34 - k * 0.012
         const y = 0.07 + k * 0.074
-        strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(angle) * 0.03, y + Math.cos(angle) * 0.03, 0.004, 0.0028, 0.58, true))
+        strokes.push(
+          makeStroke(0.5, y, 0.5 + Math.sin(angle) * 0.03, y + Math.cos(angle) * 0.03, 0.004, 0.0028, 0.58, true)
+        )
         blades.push(
           makeBlade(
             'beech',
@@ -686,7 +700,18 @@ function buildLayout(shape: LeafShape | LeafStyle): { blades: Blade[]; strokes: 
         for (const side of [-1, 1]) {
           const angle = side * (0.44 + rand() * 0.58)
           const length = 0.26 * (1 - 0.42 * y) * (0.8 + rand() * 0.35)
-          strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(angle) * length, y + Math.cos(angle) * length, 0.011, 0.0045, 0.72 + rand() * 0.32, false))
+          strokes.push(
+            makeStroke(
+              0.5,
+              y,
+              0.5 + Math.sin(angle) * length,
+              y + Math.cos(angle) * length,
+              0.011,
+              0.0045,
+              0.72 + rand() * 0.32,
+              false
+            )
+          )
         }
       }
     } else if (key === 'pine') {
@@ -696,11 +721,24 @@ function buildLayout(shape: LeafShape | LeafStyle): { blades: Blade[]; strokes: 
         const y = 0.1 + f * 0.046
         const side = f % 2 ? 1 : -1
         const baseA = side * (0.45 + rand() * 0.35)
-        strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(baseA) * 0.04, y + Math.cos(baseA) * 0.04, 0.009, 0.007, 0.52, true))
+        strokes.push(
+          makeStroke(0.5, y, 0.5 + Math.sin(baseA) * 0.04, y + Math.cos(baseA) * 0.04, 0.009, 0.007, 0.52, true)
+        )
         for (let n = -1; n <= 1; n++) {
           const a = baseA + n * 0.16 + (rand() - 0.5) * 0.06
           const len = 0.38 * (0.85 + rand() * 0.25)
-          strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(a) * len, y + Math.cos(a) * len, 0.0075, 0.0035, 0.78 + rand() * 0.26, false))
+          strokes.push(
+            makeStroke(
+              0.5,
+              y,
+              0.5 + Math.sin(a) * len,
+              y + Math.cos(a) * len,
+              0.0075,
+              0.0035,
+              0.78 + rand() * 0.26,
+              false
+            )
+          )
         }
       }
     } else if (key === 'redwood') {
@@ -713,7 +751,18 @@ function buildLayout(shape: LeafShape | LeafStyle): { blades: Blade[]; strokes: 
           const angle = side * 1.12 + (rand() - 0.5) * 0.08
           const length = 0.36 * env * (0.88 + rand() * 0.18)
           if (length < 0.04) continue
-          strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(angle) * length, y + Math.cos(angle) * length, 0.012, 0.006, 0.76 + rand() * 0.24, false))
+          strokes.push(
+            makeStroke(
+              0.5,
+              y,
+              0.5 + Math.sin(angle) * length,
+              y + Math.cos(angle) * length,
+              0.012,
+              0.006,
+              0.76 + rand() * 0.24,
+              false
+            )
+          )
         }
       }
     } else {
