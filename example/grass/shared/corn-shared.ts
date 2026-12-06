@@ -1,8 +1,9 @@
 // Shared by the corn sandboxes (corn.ts, corn-r3f.tsx): gently rolling farmland, three corn fields in the shape
-// threejs-city's farm planner hands over, a grass meadow around them, and a box "tractor" driving laps through the
-// mature field (the real tractor comes from threejs-vehicles, #85).
+// threejs-city's farm planner hands over, a grass meadow around them, and a threejs-vehicles tractor driving laps
+// through the mature field.
 import * as THREE from 'three/webgpu'
 import { GrassMap, pointInPolygon, type Corn, type CornField, type CornInput } from 'threejs-grass'
+import { Vehicle } from 'threejs-vehicles'
 
 /** Gently rolling farmland. */
 export const farm = (x: number, z: number) =>
@@ -108,36 +109,41 @@ export function tractorAt(t: number): { x: number; z: number; dx: number; dz: nu
 /** Tractor radius (metres) for its interactor: the strip it flattens is twice this. */
 export const TRACTOR_RADIUS = 1.4
 
-/** A box tractor (body, cab, four wheels), its origin on the ground under its centre. */
-export function createTractor() {
+/** Detailed agricultural tractor from `threejs-vehicles` (lugged wheels, glazed cab, lofted hood, exhaust), origin on the ground under its centre. */
+export function createTractor(): THREE.Group {
   const g = new THREE.Group()
-  const paint = new THREE.MeshStandardNodeMaterial({ color: '#7d1a12', roughness: 0.45, metalness: 0.2 })
-  const dark = new THREE.MeshStandardNodeMaterial({ color: '#1b1b1b', roughness: 0.9 })
-  const glass = new THREE.MeshStandardNodeMaterial({ color: '#223038', roughness: 0.1, metalness: 0.3 })
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number) => {
-    const m = new THREE.Mesh(geo, mat)
-    m.position.set(x, y, z)
-    m.castShadow = m.receiveShadow = true
-    g.add(m)
-    return m
-  }
-  add(new THREE.BoxGeometry(3.6, 1.1, 1.3), paint, 0.3, 1.25, 0)
-  add(new THREE.BoxGeometry(1.5, 1.5, 1.5), glass, -0.7, 2.5, 0)
-  add(new THREE.BoxGeometry(1.6, 0.08, 1.6), paint, -0.7, 3.28, 0)
-  for (const [x, r, w] of [
-    [-1, 0.85, 0.55],
-    [1.4, 0.55, 0.4]
-  ]) {
-    for (const z of [-1, 1]) add(new THREE.CylinderGeometry(r, r, w, 24).rotateX(Math.PI / 2), dark, x, r, z * 1.05)
-  }
+  g.name = 'Tractor'
+  const vehicle = new Vehicle({
+    type: 'tractor',
+    seed: 7,
+    params: { family: 'red', cab: 'cab', size: 0.92 },
+    speed: LANES.speed
+  })
+  // threejs-vehicles models face +Z; driveTractor() aligns +X with the heading. YXZ order applies pitch/roll before yaw.
+  vehicle.object.rotation.order = 'YXZ'
+  vehicle.object.rotation.y = Math.PI / 2
+  g.add(vehicle.object)
+  g.userData.vehicle = vehicle
   return g
 }
 
-/** Places the tractor at time `t` on the terrain, facing its heading. */
+/** Places the tractor at time `t` on the terrain, facing its heading and tilted to match the slope. */
 export function driveTractor(tractor: THREE.Object3D, t: number) {
   const p = tractorAt(t)
   tractor.position.set(p.x, farm(p.x, p.z), p.z)
   tractor.rotation.y = Math.atan2(-p.dz, p.dx)
+  const vehicle = tractor.userData.vehicle as Vehicle | undefined
+  if (vehicle) {
+    const eps = 1.2
+    const slopeFwd = (farm(p.x + p.dx * eps, p.z + p.dz * eps) - farm(p.x - p.dx * eps, p.z - p.dz * eps)) / (2 * eps)
+    const slopeLeft = (farm(p.x + p.dz * eps, p.z - p.dx * eps) - farm(p.x - p.dz * eps, p.z + p.dx * eps)) / (2 * eps)
+    vehicle.object.rotation.x = -Math.atan(slopeFwd)
+    vehicle.object.rotation.z = Math.atan(slopeLeft)
+    const lastT = tractor.userData.lastT as number | undefined
+    const dt = lastT === undefined ? 0 : Math.max(0, t - lastT)
+    tractor.userData.lastT = t
+    vehicle.update(dt)
+  }
 }
 
 /** Flattens the path the tractor drove from 0 to `t` seconds (so a freshly loaded page shows its track). */

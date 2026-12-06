@@ -1,8 +1,12 @@
 import {
+  ClampToEdgeWrapping,
   Color,
   DataTexture,
   DoubleSide,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   MeshPhysicalNodeMaterial,
+  RGBAFormat,
   Vector2,
   Vector3,
   Vector4,
@@ -12,15 +16,18 @@ import {
   Fn,
   Loop,
   abs,
-  floor,
   attribute,
   cameraPosition,
   clamp,
   color,
   cos,
+  dFdx,
+  dFdy,
   dot,
+  exp,
   faceDirection,
   float,
+  floor,
   fract,
   fwidth,
   int,
@@ -33,8 +40,10 @@ import {
   normalGeometry,
   normalize,
   positionGeometry,
+  positionView,
   positionWorld,
   pow,
+  select,
   sin,
   smoothstep,
   step,
@@ -50,6 +59,7 @@ import {
   vec4
 } from 'three/tsl'
 import { MAX_INTERACTORS, windGust } from './material.ts'
+import { hash2, mulberry32, valueNoise } from './random.ts'
 
 /** Height (metres) the corn geometry is modelled at; instances scale from it. */
 export const CORN_MODEL_HEIGHT = 2.4
@@ -57,6 +67,215 @@ export const CORN_MODEL_HEIGHT = 2.4
 /** Nothing flattened: R = 0, direction +X. */
 const standingMap = new DataTexture(new Uint8Array([0, 255, 128, 255]), 1, 1)
 standingMap.needsUpdate = true
+
+let tasselTexture: DataTexture | null = null
+let cornLeafTexture: DataTexture | null = null
+
+/**
+ * Deterministic procedural panicle tassel texture (`256 × 256` RGBA): central rachis stem, 32 pairs of
+ * overlapping spikelet glumes, and hanging anther filaments. RGB stays warm spikelet-tan in transparent
+ * texels so mipmaps never bleed dark halos around alpha-tested edges.
+ */
+export function getTasselTexture(): DataTexture {
+  if (tasselTexture) return tasselTexture
+  const size = 256
+  const data = new Uint8Array(size * size * 4)
+  const rand = mulberry32(0x7a55e1)
+
+  interface Spikelet {
+    u0: number
+    v0: number
+    du: number
+    dv: number
+    rad: number
+    anther: boolean
+    antherDroop: number
+    tone: number
+  }
+  const spikelets: Spikelet[] = []
+  const count = 34
+  for (let k = 0; k < count; k++) {
+    const t = (k + 0.5) / count
+    const vBase = 0.05 + t * 0.9
+    const env = 0.42 + 0.58 * Math.sin(Math.PI * (0.08 + 0.86 * t))
+    for (const side of [-1, 1]) {
+      const rw = 0.048 * (1 - 0.65 * vBase)
+      const v0 = vBase + (side > 0 ? 0.008 : -0.006) + (rand() - 0.5) * 0.012
+      const len = (0.24 + rand() * 0.14) * env
+      const ang = 0.6 + rand() * 0.35
+      spikelets.push({
+        u0: 0.5 + side * rw * 0.35,
+        v0,
+        du: side * Math.sin(ang) * len,
+        dv: Math.cos(ang) * len * 0.36,
+        rad: (0.026 + rand() * 0.01) * (0.75 + 0.25 * env),
+        anther: rand() > 0.32,
+        antherDroop: 0.032 + rand() * 0.024,
+        tone: 0.88 + rand() * 0.24
+      })
+    }
+  }
+
+  const aa = 1.6 / size
+  const clamp01 = (x: number) => Math.max(0, Math.min(1, x))
+  const smooth = (a: number, b: number, x: number) => {
+    const t = clamp01((x - a) / (b - a))
+    return t * t * (3 - 2 * t)
+  }
+
+  for (let iy = 0; iy < size; iy++) {
+    const v = (iy + 0.5) / size
+    const stemCenter = 0.5 + 0.012 * Math.sin(v * 14)
+    const stemHalf = 0.048 * (1 - 0.65 * v)
+    for (let ix = 0; ix < size; ix++) {
+      const u = (ix + 0.5) / size
+      let cov = smooth(stemHalf + aa, stemHalf - aa, Math.abs(u - stemCenter))
+      let rShade = 0.72 + 0.16 * (1 - Math.min(1, Math.abs(u - stemCenter) / Math.max(1e-4, stemHalf)))
+      let gShade = rShade * 0.94
+      let bShade = rShade * 0.72
+
+      for (const sp of spikelets) {
+        if (Math.abs(v - sp.v0) > 0.11) continue
+        const len2 = sp.du * sp.du + sp.dv * sp.dv
+        const proj = ((u - sp.u0) * sp.du + (v - sp.v0) * sp.dv) / (len2 || 1)
+        if (proj >= -0.25 && proj <= 1.25) {
+          const p = clamp01(proj)
+          const cx = sp.u0 + sp.du * p
+          const cy = sp.v0 + sp.dv * p
+          const w = sp.rad * Math.sin(Math.PI * (0.12 + 0.84 * p)) ** 0.7
+          const d = Math.hypot(u - cx, (v - cy) * 1.45) - w
+          const c = smooth(aa, -aa, d)
+          if (c > cov) {
+            const crest = 1 - clamp01((d + w) / Math.max(1e-4, w))
+            const glume = (0.76 + 0.28 * Math.sin(p * Math.PI) + 0.12 * crest) * sp.tone
+            rShade = glume
+            gShade = glume * 0.92
+            bShade = glume * 0.68
+            cov = c
+          }
+        }
+        // Feathery dangling stamen anthers below outer spikelet tips.
+        if (sp.anther) {
+          const au = sp.u0 + sp.du * 0.88
+          const av = sp.v0 + sp.dv * 0.78
+          const ax = au + Math.sign(sp.du) * 0.028 * clamp01((av - v) / sp.antherDroop)
+          const ay = av - sp.antherDroop * 0.5
+          if (v <= av + 0.01 && v >= av - sp.antherDroop - 0.01) {
+            const distA = Math.hypot(u - ax, (v - ay) * 0.38) - 0.012
+            const cA = smooth(aa, -aa, distA)
+            if (cA > cov * 0.85) {
+              const pollen = 0.96 * sp.tone
+              rShade = pollen
+              gShade = pollen * 0.96
+              bShade = pollen * 0.72
+              cov = Math.max(cov, cA)
+            }
+          }
+        }
+      }
+
+      // Dilate warm tone into alpha=0 background to prevent dark mipmap borders.
+      const idx = (iy * size + ix) * 4
+      const cr = cov > 0.02 ? rShade : 0.78
+      const cg = cov > 0.02 ? gShade : 0.72
+      const cb = cov > 0.02 ? bShade : 0.52
+      data[idx] = Math.round(clamp01(cr) * 255)
+      data[idx + 1] = Math.round(clamp01(cg) * 255)
+      data[idx + 2] = Math.round(clamp01(cb) * 255)
+      data[idx + 3] = Math.round(clamp01(cov) * 255)
+    }
+  }
+
+  const tex = new DataTexture(data, size, size, RGBAFormat)
+  tex.wrapS = ClampToEdgeWrapping
+  tex.wrapT = ClampToEdgeWrapping
+  tex.minFilter = LinearMipmapLinearFilter
+  tex.magFilter = LinearFilter
+  tex.generateMipmaps = true
+  tex.anisotropy = 4
+  tex.needsUpdate = true
+  tasselTexture = tex
+  return tex
+}
+
+/**
+ * Deterministic procedural corn leaf texture (`512 × 256` RGBA):
+ * - R: parallel vascular vein + midrib relief height for screen-space normal perturbation
+ * - G: longitudinal chlorophyll/vein albedo modulation
+ * - B: cuticle wax vs fibrous vein roughness modulation
+ * - A: frayed tip fiber-split mask along parallel veins (`v > 0.78`)
+ */
+export function getCornLeafTexture(): DataTexture {
+  if (cornLeafTexture) return cornLeafTexture
+  const width = 512
+  const height = 256
+  const data = new Uint8Array(width * height * 4)
+  const clamp01 = (x: number) => Math.max(0, Math.min(1, x))
+  const smooth = (a: number, b: number, x: number) => {
+    const t = clamp01((x - a) / (b - a))
+    return t * t * (3 - 2 * t)
+  }
+
+  for (let iy = 0; iy < height; iy++) {
+    const v = (iy + 0.5) / height
+    for (let ix = 0; ix < width; ix++) {
+      const u = (ix + 0.5) / width
+      const du = u - 0.5
+      const r = Math.abs(du) * 2
+      const wobble = 0.0018 * Math.sin(v * 19 + du * 12) + 0.0008 * valueNoise(du * 18, v * 6)
+      const duw = Math.abs(du) + wobble
+
+      const veinMask = smooth(0.055, 0.14, r)
+      const primary = (0.5 + 0.5 * Math.cos(duw * 28 * Math.PI * 2)) ** 2.2
+      const secondary = (0.5 + 0.5 * Math.cos(duw * 84 * Math.PI * 2)) ** 2.0
+      const midrib = Math.exp(-((r / 0.05) ** 2))
+      const midribGroove = Math.exp(-(((r - 0.068) / 0.022) ** 2)) * 0.18
+      const fiber = valueNoise(du * 96, v * 12)
+
+      const relief = clamp01(
+        0.36 + 0.34 * primary * veinMask + 0.12 * secondary * veinMask + 0.44 * midrib - midribGroove + fiber * 0.07
+      )
+      const chroma = clamp01(0.74 + 0.15 * primary * veinMask + 0.2 * midrib + fiber * 0.06)
+      const roughMod = clamp01(0.32 + 0.34 * primary * veinMask + 0.18 * midrib + Math.abs(fiber) * 0.14)
+
+      // Tip fraying along parallel vascular fibers near the tip (v >= 0.78).
+      const strip = Math.floor(Math.abs(du) * 28)
+      const stripNoise = hash2(strip, 41) / 4294967296
+      const tipLimit = Math.max(0.81, 0.97 - stripNoise * 0.15 - smooth(0.55, 1.0, r) * 0.07 + midrib * 0.06)
+      const fray = v < 0.78 ? 1 : smooth(tipLimit + 0.025, tipLimit - 0.025, v)
+
+      const idx = (iy * width + ix) * 4
+      data[idx] = Math.round(relief * 255)
+      data[idx + 1] = Math.round(chroma * 255)
+      data[idx + 2] = Math.round(roughMod * 255)
+      data[idx + 3] = Math.round(fray * 255)
+    }
+  }
+
+  const tex = new DataTexture(data, width, height, RGBAFormat)
+  tex.wrapS = ClampToEdgeWrapping
+  tex.wrapT = ClampToEdgeWrapping
+  tex.minFilter = LinearMipmapLinearFilter
+  tex.magFilter = LinearFilter
+  tex.generateMipmaps = true
+  tex.anisotropy = 4
+  tex.needsUpdate = true
+  cornLeafTexture = tex
+  return tex
+}
+
+/** Screen-space derivative bump mapping (Mikkelsen 2010) around a given view-space normal, guarded for degenerate faces. */
+function perturbNormal(baseViewNormal: Node<'vec3'>, height: Node<'float'>, strength: Node<'float'>) {
+  const sx = dFdx(positionView)
+  const sy = dFdy(positionView)
+  const r1 = sy.cross(baseViewNormal)
+  const r2 = baseViewNormal.cross(sx)
+  const det = sx.dot(r1)
+  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const perturbed = det.abs().mul(baseViewNormal).sub(grad)
+  return normalize(select(dot(perturbed, perturbed).greaterThan(1e-20), perturbed, baseViewNormal))
+}
 
 /**
  * Creates the uniform set shared by a Corn field's stalk and canopy materials. Corn calls this for you and drives
@@ -292,21 +511,28 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
       .mul(u.windStrength)
       .mul(0.3)
       .div(u.stiffness)
+    // Static seeded lean breaks vertical uniformity even in calm air.
+    const leanAngle = fract(seed.mul(23.71)).mul(6.283185)
+    const leanMag = fract(seed.mul(41.17)).pow(1.4).mul(0.14)
+    const staticLean = vec2(cos(leanAngle), sin(leanAngle)).mul(leanMag)
     const bend = fallDir
       .mul(fallAngle)
-      .add(wind.add(interaction().div(u.stiffness)).mul(float(1).sub(flat.amount)))
+      .add(staticLean.add(wind).add(interaction().div(u.stiffness)).mul(float(1).sub(flat.amount)))
       .toVar()
     const amount = min(length(bend), 1.5).toVar()
     const bendDir = bend.div(max(length(bend), 1e-4)).toVar()
 
     const base = positionGeometry.mul(vec3(hScale, vScale, hScale)).toVar()
-    const s = uv().y
-    // Dry leaves hang lower; all leaves flutter a little in gusts.
-    const droop = isLeaf.mul(leafDry).mul(0.35).mul(s).mul(length(base.xz))
+    // Sheaths (uv.y <= 0.08) stay clasped to the stalk; blades bend, droop and flutter outward.
+    const bladeS = smoothstep(0.08, 1.0, uv().y)
+    const seedLeafDroop = fract(seed.mul(19.3).add(node.mul(7.1)))
+      .sub(0.5)
+      .mul(0.16)
+    const droop = isLeaf.mul(leafDry.mul(0.35).add(seedLeafDroop)).mul(bladeS).mul(length(base.xz))
     const leafFlutter = isLeaf.mul(
       sin(time.mul(flutterRate.add(1.3)).add(seed.mul(40)).add(node.mul(11)))
         .mul(0.03)
-        .mul(s)
+        .mul(bladeS)
         .mul(vScale)
         .mul(gust.mul(u.windStrength).add(0.1))
     )
@@ -328,6 +554,21 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
     return aOffset.xyz.add(lying.mul(partVisible).mul(visible))
   })
 
+  // Pure fragment-stage texture samples and view-angle helpers shared across color, normal, roughness and SSS.
+  const leafTex = texture(getCornLeafTexture(), uv())
+  const tasselTex = texture(getTasselTexture(), uv())
+  const viewDir = normalize(cameraPosition.sub(positionWorld))
+  const bladeMask = smoothstep(0.06, 0.12, uv().y)
+  const underside = step(dot(normalize(vNormal), viewDir), 0)
+    .mul(isLeaf)
+    .mul(bladeMask)
+  const tipOffset = fract(seed.mul(31.7).add(node.mul(13.3))).mul(0.14)
+  const dryTip = smoothstep(
+    float(0.74).sub(tipOffset),
+    float(0.96).sub(tipOffset.mul(0.4)),
+    uv().y.add(leafTex.g.sub(0.5).mul(0.12))
+  ).mul(st.grow)
+
   const albedo = Fn(() => {
     const t = vInfo.x
     const dryLeaf = vInfo.y
@@ -335,14 +576,36 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
     const s = uv().y
     const green = st.green
     const leaf = mix(green, u.dryColor, dryLeaf).toVar()
-    // Pale midrib along the crease, and tips that dry first.
-    const midrib = float(1).sub(smoothstep(0.02, 0.1, abs(uv().x.sub(0.5))))
-    leaf.assign(mix(leaf, leaf.mul(vec3(1.25, 1.25, 1.05)), midrib.mul(0.5).mul(float(1).sub(farness))))
-    leaf.assign(mix(leaf, u.dryColor, smoothstep(0.82, 1, s).mul(0.35).mul(st.grow)))
-    const stalk = mix(green.mul(vec3(1.05, 1.12, 0.8)), u.dryColor.mul(0.85), max(st.dry, u.harvested))
-    // Thin tassels turn to sub-pixel glints with distance: blend them into the leaf colour there.
-    const tassel = mix(mix(u.tasselColor, u.dryColor.mul(0.8), st.dry.mul(0.5)), green, farness.mul(0.7))
-    const husk = mix(green.mul(vec3(1.15, 1.2, 0.9)), u.dryColor.mul(1.05), smoothstep(0.84, 0.97, st.g))
+    // Parallel leaf-vein albedo modulation, pale collar auricle band, midrib, and dry tip weathering.
+    const veinTone = mix(float(0.84), float(1.16), leafTex.g)
+    leaf.mulAssign(mix(veinTone, float(1), farness.mul(0.85)))
+    const collar = exp(pow(s.sub(0.082).div(0.022), 2).negate())
+    leaf.assign(mix(leaf, leaf.mul(vec3(1.18, 1.22, 0.85)), collar.mul(0.45).mul(float(1).sub(farness))))
+    const midrib = float(1)
+      .sub(smoothstep(0.02, 0.09, abs(uv().x.sub(0.5))))
+      .mul(float(1).sub(smoothstep(0.76, 0.96, s)))
+    leaf.assign(mix(leaf, leaf.mul(vec3(1.28, 1.28, 1.0)), midrib.mul(0.55).mul(float(1).sub(farness))))
+    const dryEdge = dryTip.mul(float(1).sub(dryTip)).mul(4)
+    leaf.mulAssign(float(1).sub(dryEdge.mul(0.24)))
+    leaf.assign(mix(leaf, u.dryColor.mul(0.95), dryTip.mul(0.78)))
+
+    // Stalk internodes + nodal ring highlights + smooth peduncle color bridge into the tassel.
+    const nodeBand = smoothstep(0.6, 1.0, node)
+    const nodeGroove = smoothstep(0.18, 0.4, node).mul(float(1).sub(smoothstep(0.55, 0.85, node)))
+    const stalkGreen = green.mul(vec3(1.02, 1.1, 0.78)).mul(mix(float(1), float(0.84), nodeGroove))
+    const stalkNodes = mix(stalkGreen, stalkGreen.mul(vec3(1.18, 1.16, 0.76)), nodeBand.mul(0.6))
+    const peduncleMix = smoothstep(0.84, 1.0, s).mul(st.tassel).mul(float(1).sub(st.dry))
+    const peduncleTone = mix(green.mul(vec3(1.1, 1.14, 0.7)), u.tasselColor.mul(0.92), smoothstep(0.91, 1.0, s))
+    const stalk = mix(mix(stalkNodes, peduncleTone, peduncleMix), u.dryColor.mul(0.85), max(st.dry, u.harvested))
+
+    // Feathery spikelet panicle shading blended smoothly from the upper peduncle at its base.
+    const spikelet = mix(u.tasselColor, u.dryColor.mul(0.82), st.dry.mul(0.55)).mul(tasselTex.rgb.mul(1.22))
+    const tasselBase = float(1).sub(smoothstep(0.0, 0.18, s))
+    const tasselJoin = mix(u.tasselColor.mul(0.92), green.mul(vec3(1.1, 1.14, 0.72)), 0.25)
+    const tassel = mix(mix(spikelet, tasselJoin, tasselBase.mul(float(1).sub(st.dry))), green, farness.mul(0.7))
+
+    const huskRib = sin(uv().x.mul(36)).mul(0.08).add(1)
+    const husk = mix(green.mul(vec3(1.15, 1.2, 0.9)), u.dryColor.mul(1.05), smoothstep(0.84, 0.97, st.g)).mul(huskRib)
     const silk = mix(vec3(0.62, 0.6, 0.3), vec3(0.32, 0.19, 0.1), smoothstep(0.58, 0.72, st.g))
     const c = leaf
       .mul(isLeaf)
@@ -355,9 +618,7 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
     c.mulAssign(float(1).add(vField.z.mul(u.colorVariation).mul(float(1).sub(farness.mul(0.6)))))
     c.mulAssign(float(1).add(vField.x.mul(0.16)))
     c.assign(mix(c, c.mul(vec3(1.18, 1.08, 0.7)), vField.y.mul(0.3)))
-    // Leaf undersides (the side facing away from the leaf normal) are paler and greyer: they show in the wind.
-    const viewDir = normalize(cameraPosition.sub(positionWorld))
-    const underside = step(dot(normalize(vNormal), viewDir), 0).mul(isLeaf)
+    // Leaf undersides (facing away from the leaf normal) are paler and greyer when caught by wind.
     c.assign(mix(c, c.mul(vec3(1.2, 1.28, 1.3)).add(0.012), underside.mul(0.55)))
     // Far away the thin tassels are gone; their tan haze tints the top leaves instead.
     c.assign(
@@ -378,27 +639,69 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
     const occlusion = st.closure.mul(float(1).sub(u.harvested)).mul(float(1).sub(vInfo.z.mul(0.3)))
     c.mulAssign(mix(float(1), mix(float(0.22), float(1), smoothstep(0.05, 0.65, t)), occlusion))
     const lodColor = color(LOD_COLORS[detail])
-    return vec4(mix(c, lodColor.mul(mix(float(0.4), float(1), t)), u.debugLods), 1)
+    const frayShift = fract(seed.mul(47.3).add(node.mul(17.9))).mul(0.08)
+    const leafAlpha = clamp(leafTex.a.sub(frayShift.mul(smoothstep(0.8, 0.96, s))), 0, 1)
+    const alpha = detail === 0 ? mix(mix(float(1), leafAlpha, isLeaf), tasselTex.a, isTassel) : float(1)
+    return vec4(mix(c, lodColor.mul(mix(float(0.4), float(1), t)), u.debugLods), alpha)
   })
 
   const translucency = Fn(() => {
-    const viewDir = normalize(cameraPosition.sub(positionWorld))
-    const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 4)
-    const leaf = mix(st.green, u.dryColor, vInfo.y)
-    return leaf
+    const backDot = max(dot(viewDir, u.sunDirection.negate()), 0)
+    const wrapDot = max(dot(viewDir, u.sunDirection.negate()).mul(0.5).add(0.5), 0)
+    const back = pow(backDot, 3.2).mul(0.78).add(pow(wrapDot, 2.5).mul(0.22))
+    const leafBase = mix(st.green, u.dryColor, vInfo.y)
+    // Warm yellow-green subsurface glow, strongest in thin inter-vein lamina and damped along the thick midrib.
+    const warmSSS = leafBase.mul(vec3(1.18, 1.32, 0.38))
+    const midribMask = float(1).sub(smoothstep(0.02, 0.09, abs(uv().x.sub(0.5))))
+    const lamina = float(1)
+      .sub(midribMask.mul(0.55))
+      .mul(mix(float(0.85), float(1.15), leafTex.g))
+    const partGlow = isLeaf.mul(lamina).add(isTassel.mul(0.3)).add(isSilk.mul(0.35))
+    return warmSSS
       .mul(u.sunColor)
-      .mul(back.mul(u.translucency).mul(0.15).mul(isLeaf).mul(vInfo.x))
+      .mul(
+        back
+          .mul(u.translucency)
+          .mul(0.55)
+          .mul(partGlow)
+          .mul(mix(float(0.3), float(1), vInfo.x))
+      )
       .mul(float(1).sub(u.debugLods))
   })
 
-  const material = new MeshPhysicalNodeMaterial({ side: DoubleSide, roughness: 0.6, metalness: 0 })
+  const roughness = Fn(() => {
+    const farness = vInfo.w
+    const upperCuticle = float(0.35).add(leafTex.b.sub(0.5).mul(0.1))
+    const underMatte = float(0.75).add(leafTex.b.sub(0.5).mul(0.08))
+    const leafRough = mix(mix(upperCuticle, underMatte, underside), float(0.86), max(vInfo.y, dryTip.mul(0.7)))
+    const stalkRough = mix(float(0.46), float(0.78), max(st.dry, node.mul(0.45)))
+    const partRough = leafRough
+      .mul(isLeaf)
+      .add(stalkRough.mul(isStalk))
+      .add(float(0.82).mul(isTassel))
+      .add(float(0.74).mul(isEar))
+      .add(float(0.55).mul(isSilk))
+    return clamp(mix(partRough, float(0.66), farness), 0.25, 0.95)
+  })
+
+  const baseViewN = transformNormalToView(normalize(vNormal).mul(faceDirection))
+  const huskRibHeight = sin(uv().x.mul(36)).mul(0.5).add(0.5).mul(isEar)
+  const reliefHeight = leafTex.r.mul(isLeaf).add(huskRibHeight.mul(0.35))
+
+  const material = new MeshPhysicalNodeMaterial({ side: DoubleSide, roughness: 0.5, metalness: 0 })
+  if (detail === 0) material.alphaTest = 0.42
   material.positionNode = position()
-  material.normalNode = transformNormalToView(normalize(vNormal).mul(faceDirection))
+  material.normalNode = perturbNormal(baseViewN, reliefHeight, float(0.16).mul(float(1).sub(vInfo.w)))
   material.colorNode = albedo()
+  material.roughnessNode = roughness()
   material.emissiveNode = translucency()
-  // Waxy leaves glint up close; far away the glints are sub-pixel sparkle, so they fade out.
-  material.specularIntensityNode = mix(float(0.1), float(0.03), vInfo.w)
-  material.specularColorNode = mix(st.green, vec3(1), 0.15)
+  // Waxy upper leaf cuticles glint up close; undersides stay matte and far glints fade to prevent sparkle.
+  material.specularIntensityNode = mix(
+    mix(float(0.24), float(0.04), underside).mul(float(1).sub(vInfo.y.mul(0.65))),
+    float(0.04),
+    vInfo.w
+  )
+  material.specularColorNode = mix(st.green, vec3(1), 0.22)
   return material
 }
 
@@ -406,9 +709,9 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
  * The material of a Corn field's canopy: one surface per field that stands in for the plants where levels of
  * detail have thinned or dropped them. Near the camera it lies on the ground as soil; with distance it rises to
  * the top of the leaves as the plants thin out, so a field reads the same from 2 m and from 2 km. Rows are drawn
- * with filtered stripes that fade to their average as they shrink below a pixel (no moiré). Vertex attributes:
- * position (world, on the ground), normal, aCanopy = (across-row coordinate in rows, metres along the outline for
- * walls, wall flag, wall height 0..1).
+ * with filtered stripes and normal-perturbed row ridges + leaf streaks that fade cleanly below a pixel (no moiré).
+ * Vertex attributes: position (world, on the ground), normal, aCanopy = (across-row coordinate in rows, metres
+ * along the outline for walls, wall flag, wall height 0..1).
  */
 export function createCanopyMaterial(u: CornUniforms) {
   const aCanopy = attribute('aCanopy', 'vec4')
@@ -436,6 +739,7 @@ export function createCanopyMaterial(u: CornUniforms) {
   const vCanopy = varyingProperty('vec4', 'vCanopy') // lift, flattened, rows, along
   const vFall = varyingProperty('vec2', 'vCanopyFall')
   const vField = varyingProperty('vec2', 'vCanopyField')
+  const vCanopyNormal = varyingProperty('vec3', 'vCanopyNormal')
 
   const position = Fn(() => {
     const flat = sampleFlatten(u, ground.xz)
@@ -447,15 +751,42 @@ export function createCanopyMaterial(u: CornUniforms) {
     vCanopy.assign(vec4(lift, flat.amount, aCanopy.x, aCanopy.y))
     vFall.assign(flat.dir)
     vField.assign(fieldVariation(u, ground.xz))
+    vCanopyNormal.assign(normalGeometry)
     return positionGeometry.add(vec3(0, h, 0))
   })
 
+  // Shared fragment pattern nodes for both albedo and normal/roughness shading (anti-aliased by fwidth).
+  const lifted = vCanopy.x
+  const flat = vCanopy.y
+  const rows = vCanopy.z
+  const along = vCanopy.w
+  const xz = positionWorld.xz
+  const leaf1 = vec2(along.mul(3.2), rows.mul(0.8))
+  const leaf2 = vec2(along.mul(7.1), rows.mul(1.9)).add(13.1)
+  const leafMacro = vec2(along.mul(0.55), rows.mul(0.28)).add(27.4)
+  const fade1 = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leaf1))))
+  const fade2 = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leaf2))))
+  const fadeMacro = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leafMacro))))
+  const streaks = mx_noise_float(leaf1).mul(0.3).mul(fade1).add(mx_noise_float(leaf2).mul(0.2).mul(fade2))
+  const macroClumps = mx_noise_float(leafMacro).mul(0.32).mul(fadeMacro)
+
+  const rowFootprint = fwidth(rows)
+  const rowFade = float(1).sub(smoothstep(0.12, 0.45, rowFootprint))
+  const hgt = lifted.mul(top).mul(aCanopy.w)
+  const cols = vec2(along.mul(5.5), hgt.mul(0.6))
+  const leaves = vec2(along.mul(2.2), hgt.mul(2.4)).add(5.7)
+  const colFade = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(cols))))
+  const leafFade = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leaves))))
+  const wallTex = float(1)
+    .add(mx_noise_float(cols).mul(0.35).mul(colFade))
+    .add(mx_noise_float(leaves).mul(0.3).mul(leafFade))
+
+  const across = vec2(vFall.y.negate(), vFall.x)
+  const stalkCoord = vec2(dot(xz, across).mul(9), dot(xz, vFall).mul(0.8))
+  const stalkFade = float(1).sub(smoothstep(0.25, 0.7, length(fwidth(stalkCoord))))
+  const tangle = mx_noise_float(stalkCoord).mul(0.5).add(0.5)
+
   const albedo = Fn(() => {
-    const lifted = vCanopy.x
-    const flat = vCanopy.y
-    const rows = vCanopy.z
-    const along = vCanopy.w
-    const xz = positionWorld.xz
     const viewDir = normalize(cameraPosition.sub(positionWorld))
     const oblique = float(1).sub(abs(viewDir.y))
     // How much we look along the rows (down the furrows) rather than across them.
@@ -465,13 +796,7 @@ export function createCanopyMaterial(u: CornUniforms) {
     const soil = mix(u.soilColor, u.soilColor.mul(0.55), st.closure.mul(noHarvest)).toVar()
     soil.assign(mix(soil, mix(u.soilColor, u.dryColor, 0.55), u.harvested.mul(0.6)))
 
-    // Foliage from above: leaf streaks lying across the rows (corn turns its leaves into the gaps), two octaves,
-    // each faded out once it shrinks below a pixel; the dark gaps between leaves come with them.
-    const leaf1 = vec2(along.mul(3.2), rows.mul(0.8))
-    const leaf2 = vec2(along.mul(7.1), rows.mul(1.9)).add(13.1)
-    const fade1 = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leaf1))))
-    const fade2 = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leaf2))))
-    const streaks = mx_noise_float(leaf1).mul(0.3).mul(fade1).add(mx_noise_float(leaf2).mul(0.2).mul(fade2))
+    // Foliage from above: leaf streaks lying across the rows (corn turns its leaves into the gaps).
     const foliage = mix(green, u.dryColor, st.dry).mul(float(1).add(streaks)).toVar()
     // Tassels: a tan haze over a mature canopy seen from above, stronger at grazing angles.
     const haze = st.tassel
@@ -483,16 +808,12 @@ export function createCanopyMaterial(u: CornUniforms) {
     // Rows: plants cover `cover` of each row spacing from above, the rest is soil (young or harvested fields) or
     // shade between rows. Anti-aliased by the pixel footprint; averaged once rows get too thin. Looking down the
     // rows shows more of the shaded furrows, so each field's shade depends on its row direction and the view.
-    const w = fwidth(rows)
     const q = abs(fract(rows).sub(0.5))
     const cover = mix(mix(float(0.12), float(1.05), smoothstep(0.08, 0.62, st.g)), float(0.14), u.harvested)
-    const e = max(w, 0.02)
+    const e = max(rowFootprint, 0.02)
     const sharp = float(1).sub(smoothstep(cover.mul(0.5).sub(e), cover.mul(0.5).add(e), q))
-    const rowMask = mix(sharp, clamp(cover, 0, 1), smoothstep(0.2, 0.55, w))
-    const ridge = cos(fract(rows).sub(0.5).mul(6.2832))
-      .mul(float(1).sub(smoothstep(0.12, 0.45, w)))
-      .mul(0.06)
-      .mul(st.closure)
+    const rowMask = mix(sharp, clamp(cover, 0, 1), smoothstep(0.2, 0.55, rowFootprint))
+    const ridge = cos(fract(rows).sub(0.5).mul(6.2832)).mul(rowFade).mul(0.06).mul(st.closure)
     const plants = mix(foliage, mix(u.dryColor, green, 0.15).mul(0.8), u.harvested)
     const fromAbove = mix(soil, plants.mul(float(1).add(ridge)), rowMask).mul(
       float(1).sub(alongRows.mul(alongRows).mul(0.16))
@@ -518,14 +839,6 @@ export function createCanopyMaterial(u: CornUniforms) {
 
     // Walls (field edges from outside, behind the outer row of real plants): columns of stalks and leaves in the
     // shade, brighter and leafier towards the ragged top.
-    const hgt = lifted.mul(top).mul(aCanopy.w)
-    const cols = vec2(along.mul(5.5), hgt.mul(0.6))
-    const leaves = vec2(along.mul(2.2), hgt.mul(2.4)).add(5.7)
-    const colFade = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(cols))))
-    const leafFade = float(1).sub(smoothstep(0.2, 0.7, length(fwidth(leaves))))
-    const wallTex = float(1)
-      .add(mx_noise_float(cols).mul(0.35).mul(colFade))
-      .add(mx_noise_float(leaves).mul(0.3).mul(leafFade))
     const side = mix(green, u.dryColor, st.dry)
       .mul(mix(float(0.25), float(0.8), pow(aCanopy.w, 0.7)))
       .mul(wallTex)
@@ -533,10 +846,6 @@ export function createCanopyMaterial(u: CornUniforms) {
 
     // Flattened corn: crushed, browner stalks lying along the direction of travel, soil showing between them,
     // darker towards the standing edge.
-    const across = vec2(vFall.y.negate(), vFall.x)
-    const stalkCoord = vec2(dot(xz, across).mul(9), dot(xz, vFall).mul(0.8))
-    const stalkFade = float(1).sub(smoothstep(0.25, 0.7, length(fwidth(stalkCoord))))
-    const tangle = mx_noise_float(stalkCoord).mul(0.5).add(0.5)
     const stalkCover = mix(float(0.6), smoothstep(0.3, 0.6, tangle), stalkFade)
     const crushed = mix(u.soilColor.mul(0.8), mix(green.mul(0.5), u.dryColor.mul(0.55), 0.55), stalkCover)
     c.assign(
@@ -556,14 +865,45 @@ export function createCanopyMaterial(u: CornUniforms) {
     return vec4(mix(c, debug, u.debugLods), 1)
   })
 
+  const normal = Fn(() => {
+    // Analytical row-ridge slope perpendicular to row direction so row ridges light cleanly under raking sun.
+    const across3 = vec3(aField.y.negate(), float(0), aField.x)
+    const activeCanopy = smoothstep(0.04, 0.35, lifted)
+    const rowSlope = sin(rows.mul(6.283185))
+      .mul(rowFade)
+      .mul(st.closure)
+      .mul(float(1).sub(u.harvested))
+      .mul(float(1).sub(wall))
+      .mul(float(1).sub(flat))
+      .mul(activeCanopy)
+    const ridgedWorld = normalize(normalize(vCanopyNormal).sub(across3.mul(rowSlope.mul(0.55))))
+    const baseViewN = transformNormalToView(ridgedWorld.mul(faceDirection))
+    // Leaf-streak + macro canopy clump derivative bump (fades cleanly below a pixel at 200+ m).
+    const topRelief = mix(streaks.add(macroClumps.mul(0.8)), tangle.mul(stalkFade).mul(0.65), flat)
+    const bumpHeight = mix(topRelief, wallTex.mul(0.5), wall)
+    const bumpStrength = mix(float(0.02), mix(float(0.28), float(0.14), flat), activeCanopy)
+    return perturbNormal(baseViewN, bumpHeight, bumpStrength)
+  })
+
+  const ridgeCrest = cos(rows.mul(6.283185)).negate().mul(0.5).add(0.5).mul(rowFade)
+  const canopyRough = mix(
+    float(0.88),
+    float(0.72),
+    ridgeCrest
+      .mul(st.closure)
+      .mul(float(1).sub(st.dry))
+      .mul(smoothstep(0.05, 0.4, lifted))
+  )
+
   const material = new MeshPhysicalNodeMaterial({
     side: DoubleSide,
     roughness: 0.8,
     metalness: 0,
-    specularIntensity: 0.05
+    specularIntensity: 0.08
   })
   material.positionNode = position()
   material.colorNode = albedo()
-  material.normalNode = transformNormalToView(normalize(normalGeometry).mul(faceDirection))
+  material.normalNode = normal()
+  material.roughnessNode = clamp(canopyRough.sub(streaks.mul(0.06)), 0.55, 0.95)
   return material
 }
