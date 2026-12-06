@@ -118,6 +118,8 @@ export interface ClimateOptions {
   coastalMoisture: number
   /** Extra moisture along river valleys. */
   riverMoisture: number
+  /** 0…2: Earth-like Hadley/Ferrel latitude moisture belts (planets only; 0 = off). */
+  hadleyBelts: number
 }
 
 /** Rules for the override biomes (ocean, coast, alpine, glacier, wetland, …). */
@@ -299,7 +301,8 @@ export const DEFAULT_WORLD: WorldOptions = {
     rainShadow: 0.35,
     windDirection: [1, 0],
     coastalMoisture: 0.12,
-    riverMoisture: 0.25
+    riverMoisture: 0.25,
+    hadleyBelts: 0
   },
   rules: {
     blend: 0.2,
@@ -603,6 +606,16 @@ export class World {
     temperature -= (cl.lapseRate * above) / 1000
 
     let moisture = 0.5 + 0.55 * spread(fbm(seed + 9, x, y, z, frac(1 / cl.moistureScale, 3))) + cl.moistureBias
+    if (sphere && cl.hadleyBelts > 0) {
+      const absLat = Math.abs(lat)
+      // Hadley/Ferrel circulation: humid ITCZ equator (~0°), arid subtropical belts (~28°),
+      // temperate storm track (~50°), and dry polar caps (>65°).
+      const itcz = Math.exp(-((absLat / 0.22) ** 2)) * 0.24
+      const subtropic = Math.exp(-(((absLat - 0.48) / 0.2) ** 2)) * 0.24
+      const midLat = Math.exp(-(((absLat - 0.87) / 0.22) ** 2)) * 0.14
+      const polarDry = smoothstep(1.05, 1.38, absLat) * 0.16
+      moisture += cl.hadleyBelts * (itcz - subtropic + midLat - polarDry)
+    }
     moisture += cl.coastalMoisture * smoothstep(0.25, -0.02, continental) + cl.riverMoisture * valley
     if (cl.rainShadow > 0 && m0.height > 0) {
       // Upwind ridges dry the air: compare the land upwind with here.
@@ -1247,6 +1260,7 @@ function sanitize(o: WorldOptions): WorldOptions {
   o.rivers.valleyWidth = positive(o.rivers.valleyWidth, o.rivers.width)
   o.climate.temperatureScale = positive(o.climate.temperatureScale, 1)
   o.climate.moistureScale = positive(o.climate.moistureScale, 1)
+  o.climate.hadleyBelts = positive(o.climate.hadleyBelts, 0)
   o.volcanoes.regionSize = positive(o.volcanoes.regionSize, 1)
   o.volcanoes.radius = positive(o.volcanoes.radius, 0.01)
   o.rules.blend = positive(o.rules.blend, 0.01)
@@ -1268,4 +1282,108 @@ function merge<T>(target: T, input: unknown): T {
     }
   }
   return target
+}
+
+/**
+ * Earth-like spherical planet preset: proportional continental plates (~30% land / ~70% ocean),
+ * deep ocean basins, tectonic mountain belts, Hadley/Ferrel climate belts (rainforests at the equator,
+ * subtropical deserts around 30°, temperate forests around 50°, icy poles), and satellite-calibrated
+ * ground colors. Pass overrides (e.g. a different `radius`, `seed`, or `origin`) and scales adapt.
+ */
+export function earthLike(input: WorldInput = {}): WorldInput {
+  const radius = Math.max(100, input.radius ?? 60_000)
+  const s = radius / 60_000
+  const base: WorldInput = {
+    seed: 7,
+    surface: 'sphere',
+    radius,
+    origin: [28, -15],
+    seaLevel: 0,
+    continents: {
+      scale: Math.round(52_000 * s),
+      octaves: 6,
+      warp: 0.45,
+      landBias: -0.2,
+      curve: [
+        [-1, Math.round(-1800 * s)],
+        [-0.55, Math.round(-1200 * s)],
+        [-0.22, Math.round(-360 * s)],
+        [-0.08, Math.round(-65 * s)],
+        [-0.02, Math.round(-12 * s)],
+        [0.015, Math.round(8 * s)],
+        [0.14, Math.round(90 * s)],
+        [0.45, Math.round(280 * s)],
+        [1, Math.round(620 * s)]
+      ]
+    },
+    erosion: { scale: Math.round(18_000 * s), octaves: 4 },
+    mountains: {
+      height: Math.round(2200 * Math.sqrt(s)),
+      scale: Math.round(9500 * s),
+      octaves: 8,
+      sharpness: 2.3,
+      rangeScale: Math.round(26_000 * s),
+      threshold: 0.54,
+      erosionDamping: 0.8
+    },
+    hills: { height: Math.round(140 * Math.sqrt(s)), scale: Math.round(3200 * s), octaves: 6, erosion: 1.7 },
+    detail: { height: 2.2, scale: 56, octaves: 8 },
+    rivers: {
+      enabled: true,
+      scale: Math.round(9500 * s),
+      width: 0.016,
+      valleyWidth: 0.1,
+      depth: 4,
+      valleyDepth: 0.72,
+      maxHeight: Math.round(650 * Math.sqrt(s))
+    },
+    climate: {
+      equatorTemperature: 30,
+      poleTemperature: -24,
+      temperatureRange: 10,
+      temperatureScale: Math.round(28_000 * s),
+      lapseRate: 6.5,
+      moistureScale: Math.round(22_000 * s),
+      moistureBias: -0.02,
+      hadleyBelts: 1,
+      rainShadow: 0.42,
+      coastalMoisture: 0.16,
+      riverMoisture: 0.25
+    },
+    rules: {
+      blend: 0.28,
+      maxBiomes: 4,
+      coastHeight: 2.2,
+      deepWater: Math.round(28 * s),
+      treelineTemperature: 3,
+      alpineMinHeight: Math.round(900 * Math.sqrt(s)),
+      peakShare: 0.42,
+      glacierTemperature: -14,
+      wetlandMoisture: 0.76,
+      wetlandMaxHeight: Math.round(24 * s),
+      mangroveTemperature: 23
+    },
+    volcanoes: {
+      chance: 0.04,
+      regionSize: Math.round(36_000 * s),
+      radius: Math.round(3600 * s),
+      height: Math.round(1800 * Math.sqrt(s)),
+      crater: 0.14
+    },
+    ground: {
+      rockSlope: 0.85,
+      snowTemperature: -4,
+      sandBand: 1.6,
+      colors: {
+        grass: '#325a27',
+        dryGrass: '#7a7545',
+        dirt: '#5e4b38',
+        sand: '#c9b489',
+        rock: '#635e58',
+        snow: '#edf2f7',
+        mud: '#353226'
+      }
+    }
+  }
+  return merge(base, input)
 }

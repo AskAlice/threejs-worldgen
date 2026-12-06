@@ -1,0 +1,313 @@
+import {
+  ClampToEdgeWrapping,
+  DataTexture,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  NoColorSpace,
+  RGBAFormat,
+  RepeatWrapping,
+  SRGBColorSpace
+} from 'three/webgpu'
+import { GROUND_MATERIALS } from './biomes.ts'
+import { clamp, fbm, lerp, seedOf, smoothstep } from './noise.ts'
+import { createSample, hexToRgb, type World } from './world.ts'
+
+/** Options for {@link bakePlanetMaps}. */
+export interface PlanetMapOptions {
+  /** Equirectangular texture width in pixels (default 1024). */
+  width?: number
+  /** Equirectangular texture height in pixels (default 512). */
+  height?: number
+}
+
+/** Baked equirectangular maps for a spherical planet. */
+export interface PlanetMapData {
+  /** Texture width in pixels. */
+  width: number
+  /** Texture height in pixels. */
+  height: number
+  /** sRGB albedo bytes (`RGBA`, `flipY = false`: row 0 = south pole, col 0 = antimeridian `lon = −180°`). */
+  albedo: Uint8ClampedArray<ArrayBuffer>
+  /**
+   * Linear PBR surface mask bytes (`RGBA`, `flipY = false`):
+   * - `R`: liquid water specular mask (`1` = open ocean, `0` = land / ice)
+   * - `G`: perceptual roughness (`~0.16` ocean, `~0.46` sea ice, `~0.58` snow, `~0.88` land)
+   * - `B`: normalised elevation (`0.5` = sea level)
+   * - `A`: snow and sea-ice mask (`0..1`)
+   */
+  surfaceMask: Uint8ClampedArray<ArrayBuffer>
+}
+
+/** GPU textures wrapped from {@link PlanetMapData}. */
+export interface PlanetTextures {
+  /** Equirectangular day/albedo texture (`SRGBColorSpace`). */
+  albedoMap: DataTexture
+  /** Equirectangular specular/roughness/elevation/snow mask (`NoColorSpace`). */
+  surfaceMaskMap: DataTexture
+}
+
+const DEEP_OCEAN = hexToRgb('#020a18')
+const MID_OCEAN = hexToRgb('#072042')
+const SLOPE_OCEAN = hexToRgb('#0e4068')
+const SHELF_OCEAN = hexToRgb('#1b7785')
+const TROPICAL_REEF = hexToRgb('#30a59f')
+const SEA_ICE_COLOR = hexToRgb('#dfeaf4')
+const SEA_ICE_CRACK = hexToRgb('#19334d')
+const RAINFOREST_DEEP = hexToRgb('#183619')
+const TAIGA_DEEP = hexToRgb('#223929')
+const ARID_DUNE = hexToRgb('#c6a472')
+const ARID_OCHRE = hexToRgb('#a6784d')
+const ROCK_HEX = hexToRgb('#645e57')
+const SNOW_HEX = hexToRgb('#edf3f8')
+
+/**
+ * Bakes high-detail equirectangular day-albedo and PBR specular/roughness/snow maps from a {@link World}.
+ * Matches the spherical convention of `LocalFrame` and `night-lights` (`x = cos(lat)*sin(lon)`,
+ * `y = sin(lat)`, `z = cos(lat)*cos(lon)` with `flipY = false`).
+ */
+export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): PlanetMapData {
+  const width = Math.max(16, Math.round(options.width ?? 1024))
+  const height = Math.max(8, Math.round(options.height ?? 512))
+  const count = width * height
+  const albedo = new Uint8ClampedArray(count * 4)
+  const surfaceMask = new Uint8ClampedArray(count * 4)
+
+  const o = world.options
+  const R = Math.max(100, o.radius)
+  const sea = o.seaLevel
+  const seed = seedOf(o.seed)
+  const s = R / 60_000
+  const shelfDepth = Math.max(12, 62 * s)
+  const slopeDepth = Math.max(55, 320 * s)
+  const abyssDepth = Math.max(220, 1500 * s)
+  const elevationRange = Math.max(400, o.mountains.height + 800 * s)
+
+  const elev = new Float32Array(count)
+  const temp = new Float32Array(count)
+  const moist = new Float32Array(count)
+  const river = new Float32Array(count)
+  const baseR = new Float32Array(count)
+  const baseG = new Float32Array(count)
+  const baseB = new Float32Array(count)
+
+  const sample = createSample()
+  const weights = new Float32Array(GROUND_MATERIALS.length)
+  const groundRgb = new Float32Array(3)
+  const rockRgb = hexToRgb(o.ground.colors.rock || '#645e57')
+  const snowRgb = hexToRgb(o.ground.colors.snow || '#edf3f8')
+
+  const lonStepRad = (2 * Math.PI) / width
+  const latStepRad = Math.PI / height
+  const dyMeters = latStepRad * R
+
+  for (let j = 0; j < height; j++) {
+    const lat = ((j + 0.5) / height - 0.5) * Math.PI
+    const sinLat = Math.sin(lat)
+    const cosLat = Math.cos(lat)
+    const minWavelength = Math.min(20, Math.max(2, lonStepRad * R * Math.max(0.25, cosLat) * 0.25))
+    for (let i = 0; i < width; i++) {
+      const lon = ((i + 0.5) / width - 0.5) * 2 * Math.PI
+      const nx = cosLat * Math.sin(lon)
+      const ny = sinLat
+      const nz = cosLat * Math.cos(lon)
+      const idx = j * width + i
+
+      world.sampleAt(nx * R, ny * R, nz * R, sample, minWavelength)
+      elev[idx] = sample.elevation
+      temp[idx] = sample.temperature
+      moist[idx] = sample.moisture
+      river[idx] = sample.river
+
+      // Sample base biome ground mix without `overrides` so `sandBand` never draws artificial
+      // shoreline outlines from orbit; slope rock, riverbanks and snow are added in pass 2.
+      world.ground(sample, 0, weights, groundRgb, false)
+      baseR[idx] = groundRgb[0]
+      baseG[idx] = groundRgb[1]
+      baseB[idx] = groundRgb[2]
+    }
+  }
+
+  for (let j = 0; j < height; j++) {
+    const lat = ((j + 0.5) / height - 0.5) * Math.PI
+    const sinLat = Math.sin(lat)
+    const cosLat = Math.cos(lat)
+    const dxMeters = Math.max(1, lonStepRad * R * Math.max(0.18, cosLat))
+    const jDown = Math.max(0, j - 1)
+    const jUp = Math.min(height - 1, j + 1)
+
+    for (let i = 0; i < width; i++) {
+      const lon = ((i + 0.5) / width - 0.5) * 2 * Math.PI
+      const nx = cosLat * Math.sin(lon)
+      const ny = sinLat
+      const nz = cosLat * Math.cos(lon)
+      const idx = j * width + i
+
+      const iLeft = (i - 1 + width) % width
+      const iRight = (i + 1) % width
+      const h = elev[idx]
+      const t = temp[idx]
+      const m = moist[idx]
+      const rv = river[idx]
+
+      const dhdx = (elev[j * width + iRight] - elev[j * width + iLeft]) / (2 * dxMeters)
+      const dhdy = (elev[jUp * width + i] - elev[jDown * width + i]) / (2 * dyMeters)
+      const rawSlope = Math.hypot(dhdx, dhdy)
+      const macroSlope = rawSlope * clamp(dxMeters / 220, 1, 1.7)
+
+      // Macro 3D spherical noise for subtle cloud-free satellite biome richness & sea wind streaks.
+      const patch = fbm(seed + 41, nx, ny, nz, { frequency: 14, octaves: 4, lacunarity: 2.1, gain: 0.5 })
+      const fine = fbm(seed + 42, nx, ny, nz, { frequency: 48, octaves: 3, lacunarity: 2.2, gain: 0.5 })
+      const landFactor = smoothstep(sea - 1.2, sea + 1.2, h)
+      const waterFactor = 1 - landFactor
+
+      // --- Ocean bathymetry & polar sea-ice ---
+      const depth = Math.max(0, sea - h)
+      const wShelf = smoothstep(shelfDepth, 0, depth)
+      const wSlope = smoothstep(slopeDepth, shelfDepth * 0.4, depth) * (1 - wShelf)
+      const wMid = smoothstep(abyssDepth, slopeDepth * 0.6, depth) * (1 - wShelf - wSlope)
+      const ridge = 0.5 + 0.5 * clamp(patch * 2.2, -1, 1)
+      const abyssR = lerp(DEEP_OCEAN[0], MID_OCEAN[0], ridge * 0.45)
+      const abyssG = lerp(DEEP_OCEAN[1], MID_OCEAN[1], ridge * 0.45)
+      const abyssB = lerp(DEEP_OCEAN[2], MID_OCEAN[2], ridge * 0.45)
+      const warmShallow = smoothstep(19, 27, t) * wShelf * smoothstep(shelfDepth * 0.7, 0, depth)
+      let ocR =
+        abyssR +
+        (MID_OCEAN[0] - abyssR) * wMid +
+        (SLOPE_OCEAN[0] - abyssR) * wSlope +
+        (SHELF_OCEAN[0] - abyssR) * wShelf
+      let ocG =
+        abyssG +
+        (MID_OCEAN[1] - abyssG) * wMid +
+        (SLOPE_OCEAN[1] - abyssG) * wSlope +
+        (SHELF_OCEAN[1] - abyssG) * wShelf
+      let ocB =
+        abyssB +
+        (MID_OCEAN[2] - abyssB) * wMid +
+        (SLOPE_OCEAN[2] - abyssB) * wSlope +
+        (SHELF_OCEAN[2] - abyssB) * wShelf
+      ocR = lerp(ocR, TROPICAL_REEF[0], warmShallow * 0.85)
+      ocG = lerp(ocG, TROPICAL_REEF[1], warmShallow * 0.85)
+      ocB = lerp(ocB, TROPICAL_REEF[2], warmShallow * 0.85)
+
+      // Sea ice breaks at marginal polar temperatures along pack-ice leads without marginal speckles.
+      const iceTemp = o.rules.glacierTemperature + 4
+      const iceMargin = smoothstep(iceTemp + 3.0, iceTemp - 4.5, t + patch * 4.2)
+      const packField = 0.52 + patch * 0.36 + fine * 0.14 - (1 - iceMargin) * 0.48
+      const crack = smoothstep(0.26, 0.44, packField)
+      const seaIce = iceMargin * crack
+      const iceCrackMask = iceMargin * smoothstep(0.15, 0.35, iceMargin) * (1 - crack) * 0.55
+      ocR = lerp(ocR, SEA_ICE_CRACK[0], iceCrackMask)
+      ocG = lerp(ocG, SEA_ICE_CRACK[1], iceCrackMask)
+      ocB = lerp(ocB, SEA_ICE_CRACK[2], iceCrackMask)
+      ocR = lerp(ocR, SEA_ICE_COLOR[0], seaIce)
+      ocG = lerp(ocG, SEA_ICE_COLOR[1], seaIce)
+      ocB = lerp(ocB, SEA_ICE_COLOR[2], seaIce)
+
+      // --- Land satellite albedo & micro-relief ---
+      let lr = baseR[idx]
+      let lg = baseG[idx]
+      let lb = baseB[idx]
+
+      // Enrich rainforest canopies, boreal taiga, and arid subtropical dune fields.
+      const tropicalLush =
+        smoothstep(17, 25, t) * smoothstep(0.56, 0.85, m) * smoothstep(800, 120, Math.max(0, h - sea))
+      const borealDark = smoothstep(-7, 2, t) * smoothstep(10, 4, t) * smoothstep(0.38, 0.72, m)
+      const desertBelt = smoothstep(0.34, 0.14, m) * smoothstep(6, 22, t)
+      const duneTone = clamp(0.5 + fine * 1.9, 0, 1)
+      lr = lerp(lr, RAINFOREST_DEEP[0], tropicalLush * 0.58)
+      lg = lerp(lg, RAINFOREST_DEEP[1], tropicalLush * 0.58)
+      lb = lerp(lb, RAINFOREST_DEEP[2], tropicalLush * 0.58)
+      lr = lerp(lr, TAIGA_DEEP[0], borealDark * 0.5)
+      lg = lerp(lg, TAIGA_DEEP[1], borealDark * 0.5)
+      lb = lerp(lb, TAIGA_DEEP[2], borealDark * 0.5)
+      lr = lerp(lr, lerp(ARID_DUNE[0], ARID_OCHRE[0], duneTone), desertBelt * 0.52)
+      lg = lerp(lg, lerp(ARID_DUNE[1], ARID_OCHRE[1], duneTone), desertBelt * 0.52)
+      lb = lerp(lb, lerp(ARID_DUNE[2], ARID_OCHRE[2], duneTone), desertBelt * 0.52)
+
+      // Riparian greening along valleys & rivers, subtle organic biome mottling.
+      const tonal = 1 + clamp(patch * 0.14 + fine * 0.12, -0.2, 0.2)
+      lr = clamp(lr * tonal, 0, 1)
+      lg = clamp(lg * tonal, 0, 1)
+      lb = clamp(lb * tonal, 0, 1)
+
+      const rockWeight = smoothstep(o.ground.rockSlope * 0.95, o.ground.rockSlope * 1.45, macroSlope + patch * 0.16)
+      const snowWeight =
+        smoothstep(o.ground.snowTemperature + 1.5, o.ground.snowTemperature - 2.5, t + patch * 2.8) *
+        (1 - smoothstep(1.3, 2.2, macroSlope))
+
+      lr = lerp(lr, rockRgb[0] ?? ROCK_HEX[0], rockWeight)
+      lg = lerp(lg, rockRgb[1] ?? ROCK_HEX[1], rockWeight)
+      lb = lerp(lb, rockRgb[2] ?? ROCK_HEX[2], rockWeight)
+
+      lr = lerp(lr, snowRgb[0] ?? SNOW_HEX[0], snowWeight)
+      lg = lerp(lg, snowRgb[1] ?? SNOW_HEX[1], snowWeight)
+      lb = lerp(lb, snowRgb[2] ?? SNOW_HEX[2], snowWeight)
+
+      // River water glint tint inside wide floodplain channels.
+      const riverWater = clamp(rv * 0.8, 0, 1)
+      lr = lerp(lr, SLOPE_OCEAN[0], riverWater * 0.28)
+      lg = lerp(lg, SLOPE_OCEAN[1], riverWater * 0.28)
+      lb = lerp(lb, SLOPE_OCEAN[2], riverWater * 0.28)
+
+      // Crisp orbital ridge shading (only slightly modulates albedo; 3D normals carry main light).
+      const shade = clamp(0.95 + (-dhdx * 0.52 - dhdy * 0.42) * 0.42, 0.68, 1.18)
+      lr = clamp(lr * shade, 0, 1)
+      lg = clamp(lg * shade, 0, 1)
+      lb = clamp(lb * shade, 0, 1)
+
+      const outR = lerp(ocR, lr, landFactor)
+      const outG = lerp(ocG, lg, landFactor)
+      const outB = lerp(ocB, lb, landFactor)
+
+      const p = idx * 4
+      albedo[p] = clamp(Math.round(outR * 255), 0, 255)
+      albedo[p + 1] = clamp(Math.round(outG * 255), 0, 255)
+      albedo[p + 2] = clamp(Math.round(outB * 255), 0, 255)
+      albedo[p + 3] = 255
+
+      // PBR Surface Mask: R=water specular mask, G=roughness, B=elevNorm, A=snow/ice.
+      const liquidWater = clamp(waterFactor * (1 - seaIce) + landFactor * riverWater * 0.75, 0, 1)
+      const oceanRough = clamp(0.16 + patch * 0.08 + fine * 0.04, 0.1, 0.25)
+      const iceRough = 0.46
+      const landRough = lerp(clamp(0.91 - m * 0.08, 0.78, 0.95), 0.58, snowWeight)
+      const roughOceanOrIce = lerp(oceanRough, iceRough, seaIce)
+      const rough = lerp(roughOceanOrIce, lerp(landRough, oceanRough, riverWater * 0.7), landFactor)
+      const elevNorm = clamp(0.5 + (h - sea) / (2 * elevationRange), 0, 1)
+      const snowIceMask = clamp(Math.max(waterFactor * seaIce, landFactor * snowWeight), 0, 1)
+
+      surfaceMask[p] = clamp(Math.round(liquidWater * 255), 0, 255)
+      surfaceMask[p + 1] = clamp(Math.round(rough * 255), 0, 255)
+      surfaceMask[p + 2] = clamp(Math.round(elevNorm * 255), 0, 255)
+      surfaceMask[p + 3] = clamp(Math.round(snowIceMask * 255), 0, 255)
+    }
+  }
+
+  return { width, height, albedo, surfaceMask }
+}
+
+/**
+ * Wraps baked {@link PlanetMapData} into GPU `DataTexture`s ready for {@link WorldTerrain.setPlanetMaps}.
+ */
+export function createPlanetTextures(data: PlanetMapData): PlanetTextures {
+  const albedoMap = new DataTexture(data.albedo, data.width, data.height, RGBAFormat)
+  albedoMap.colorSpace = SRGBColorSpace
+  albedoMap.wrapS = RepeatWrapping
+  albedoMap.wrapT = ClampToEdgeWrapping
+  albedoMap.minFilter = LinearMipmapLinearFilter
+  albedoMap.magFilter = LinearFilter
+  albedoMap.generateMipmaps = true
+  albedoMap.flipY = false
+  albedoMap.needsUpdate = true
+
+  const surfaceMaskMap = new DataTexture(data.surfaceMask, data.width, data.height, RGBAFormat)
+  surfaceMaskMap.colorSpace = NoColorSpace
+  surfaceMaskMap.wrapS = RepeatWrapping
+  surfaceMaskMap.wrapT = ClampToEdgeWrapping
+  surfaceMaskMap.minFilter = LinearMipmapLinearFilter
+  surfaceMaskMap.magFilter = LinearFilter
+  surfaceMaskMap.generateMipmaps = true
+  surfaceMaskMap.flipY = false
+  surfaceMaskMap.needsUpdate = true
+
+  return { albedoMap, surfaceMaskMap }
+}

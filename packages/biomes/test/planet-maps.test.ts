@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { World, bakePlanetMaps, createPlanetTextures, createSample, earthLike } from '../src/index.ts'
+
+test('earthLike creates balanced ocean/land ratios, Hadley climate belts, and symmetric polar cold', () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const s = createSample()
+  let land = 0
+  let deep = 0
+  const total = 18 * 36
+  for (let j = 0; j < 18; j++) {
+    const lat = ((j + 0.5) / 18 - 0.5) * Math.PI
+    const cl = Math.cos(lat)
+    const sl = Math.sin(lat)
+    for (let i = 0; i < 36; i++) {
+      const lon = (i / 36 - 0.5) * 2 * Math.PI
+      world.sampleAt(cl * Math.sin(lon) * 60_000, sl * 60_000, cl * Math.cos(lon) * 60_000, s)
+      if (s.elevation > world.options.seaLevel) land++
+      if (s.elevation < -200) deep++
+    }
+  }
+  const landFrac = land / total
+  assert.ok(landFrac > 0.14 && landFrac < 0.6, `expected balanced land fraction, got ${landFrac}`)
+  assert.ok(deep > total * 0.25, `expected deep abyssal basins, got ${deep}/${total}`)
+
+  // Hadley belts: equator should on average be wetter than the ~28 deg subtropical belt.
+  let eqMoist = 0
+  let subMoist = 0
+  for (let i = 0; i < 24; i++) {
+    const lon = (i / 24) * Math.PI * 2
+    world.sampleAt(Math.sin(lon) * 60_000, 0, Math.cos(lon) * 60_000, s)
+    eqMoist += s.moisture
+    const la = 0.48
+    world.sampleAt(
+      Math.cos(la) * Math.sin(lon) * 60_000,
+      Math.sin(la) * 60_000,
+      Math.cos(la) * Math.cos(lon) * 60_000,
+      s
+    )
+    subMoist += s.moisture
+  }
+  assert.ok(
+    eqMoist / 24 > subMoist / 24,
+    `expected equatorial moisture > subtropical (${eqMoist / 24} vs ${subMoist / 24})`
+  )
+
+  // Polar symmetry in sea-level temperature range.
+  world.sampleAt(0, 60_000, 0, s)
+  const northTemp = s.temperature
+  world.sampleAt(0, -60_000, 0, s)
+  const southTemp = s.temperature
+  assert.ok(northTemp < -5 && southTemp < -5, `expected cold poles, got N=${northTemp}, S=${southTemp}`)
+})
+
+test('bakePlanetMaps is deterministic and encodes ocean specular, land roughness, and polar ice masks', () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const a = bakePlanetMaps(world, { width: 64, height: 32 })
+  const b = bakePlanetMaps(world, { width: 64, height: 32 })
+
+  const { width, height, albedo, surfaceMask } = a
+  assert.equal(width, 64)
+  assert.equal(height, 32)
+  assert.equal(albedo.length, 64 * 32 * 4)
+  assert.equal(surfaceMask.length, 64 * 32 * 4)
+  assert.deepEqual(albedo, b.albedo)
+  assert.deepEqual(surfaceMask, b.surfaceMask)
+
+  let oceanPixels = 0
+  let landPixels = 0
+  let polarIcePixels = 0
+  const s = createSample()
+  for (let j = 0; j < height; j++) {
+    const lat = ((j + 0.5) / height - 0.5) * Math.PI
+    const cl = Math.cos(lat)
+    const sl = Math.sin(lat)
+    for (let i = 0; i < width; i++) {
+      const lon = ((i + 0.5) / width - 0.5) * 2 * Math.PI
+      const offset: number = (j * width + i) * 4
+      const waterMask: number = surfaceMask[offset]
+      const rough: number = surfaceMask[offset + 1]
+      const snowIce: number = surfaceMask[offset + 3]
+      world.sampleAt(cl * Math.sin(lon) * 60_000, sl * 60_000, cl * Math.cos(lon) * 60_000, s)
+      if (s.elevation < -20 && Math.abs(lat) < 0.7 && waterMask > 200) {
+        oceanPixels++
+        assert.ok(rough < 80, `open ocean should have low roughness, got ${rough}`)
+      }
+      if (s.elevation > 40 && Math.abs(lat) < 0.8 && s.river < 0.05) {
+        landPixels++
+        assert.ok(waterMask < 40, `dry land should have low water mask, got ${waterMask}`)
+        assert.ok(rough > 130, `land should have matte roughness, got ${rough}`)
+      }
+      if (Math.abs(lat) > 1.35 && snowIce > 150) polarIcePixels++
+    }
+  }
+  assert.ok(oceanPixels > 50, `expected equatorial/mid-lat open ocean samples, got ${oceanPixels}`)
+  assert.ok(landPixels > 30, `expected mid-lat dry land samples, got ${landPixels}`)
+  assert.ok(polarIcePixels > 20, `expected polar snow/ice samples, got ${polarIcePixels}`)
+
+  const tex = createPlanetTextures(a)
+  assert.equal(tex.albedoMap.generateMipmaps, true)
+  assert.equal(tex.albedoMap.flipY, false)
+  assert.equal(tex.surfaceMaskMap.flipY, false)
+})

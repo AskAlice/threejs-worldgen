@@ -1,23 +1,39 @@
-import { Color, MeshStandardNodeMaterial, Vector2, Vector3, type Node } from 'three/webgpu'
+import {
+  Color,
+  DataTexture,
+  LinearFilter,
+  MeshStandardNodeMaterial,
+  RGBAFormat,
+  Vector2,
+  Vector3,
+  type Node
+} from 'three/webgpu'
 import {
   Fn,
   If,
+  asin,
+  atan,
   attribute,
   cameraPosition,
   clamp,
   dFdx,
   dFdy,
   distance,
+  dot,
   float,
+  log2,
+  max,
   mix,
   modelWorldMatrix,
   mx_noise_float,
   normalView,
+  normalize,
   positionGeometry,
   positionLocal,
   positionView,
   positionWorld,
   smoothstep,
+  texture,
   uniform,
   vec2,
   vec3,
@@ -65,6 +81,11 @@ export const DEFAULT_TERRAIN_MATERIAL: TerrainMaterialOptions = {
  * Creates the uniforms behind a terrain material. Exported so the {@link TerrainUniforms} type is
  * documented in full; `WorldTerrain` creates and updates them for you.
  */
+const blankPlanetTex = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAFormat)
+blankPlanetTex.minFilter = LinearFilter
+blankPlanetTex.magFilter = LinearFilter
+blankPlanetTex.needsUpdate = true
+
 export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAIN_MATERIAL) {
   return {
     /** Detail strength. */
@@ -98,7 +119,45 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
     /** Blue-green of the mid depths (linear). */
     slopeColor: uniform(new Color('#1a6b74')),
     /** Dark blue of the deep ocean (linear). */
-    abyssColor: uniform(new Color('#0b3247'))
+    abyssColor: uniform(new Color('#0b3247')),
+    /** Planet centre in render space (`-origin`). */
+    planetCenter: uniform(new Vector3(0, 0, 0)),
+    /** Planet radius, metres. */
+    planetRadius: uniform(60_000),
+    /** Unit direction to the sun in world space. */
+    sunDirection: uniform(new Vector3(0.6, 0.55, 0.35).normalize()),
+    /** Sun light colour (linear). */
+    sunColor: uniform(new Color('#fff5e4')),
+    /** 1 = blend baked equirectangular day/roughness planet maps from orbit. */
+    usePlanetMaps: uniform(0),
+    /** Baked equirectangular day/albedo map. */
+    albedoMap: texture(blankPlanetTex),
+    /** Baked equirectangular PBR mask (`R = water`, `G = roughness`, `B = elev`, `A = snow`). */
+    surfaceMaskMap: texture(blankPlanetTex),
+    /** Width of `albedoMap` / `surfaceMaskMap` for seam-free explicit mip selection. */
+    planetMapWidth: uniform(1024),
+    /** 1 = enable emissive night-side city lights. */
+    useNightLights: uniform(0),
+    /** Baked equirectangular city night-lights map. */
+    nightLightsMap: texture(blankPlanetTex),
+    /** Width of `nightLightsMap`. */
+    nightLightsWidth: uniform(2048),
+    /** Emissive strength of night-side city lights. */
+    nightLightsIntensity: uniform(2.4),
+    /** Tint of night-side city lights (linear). */
+    nightLightsColor: uniform(new Color('#ffbd72')),
+    /** 1 = cast cloud shadows onto sunlit planet terrain and dim night lights under cloud decks. */
+    useClouds: uniform(0),
+    /** Baked equirectangular cloud map (`R = density`). */
+    cloudMap: texture(blankPlanetTex),
+    /** Width of `cloudMap`. */
+    cloudMapWidth: uniform(1024),
+    /** Strength of cloud shadows cast onto sunlit ground (`0..1`). */
+    cloudShadowStrength: uniform(0.62),
+    /** Cloud layer altitude above planet radius, metres (used for sun-angle shadow parallax). */
+    cloudAltitude: uniform(1800),
+    /** Cloud longitudinal drift offset, radians. */
+    cloudOffset: uniform(0)
   }
 }
 
@@ -206,15 +265,19 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   // coordinates are the chunk centre reduced modulo a 256 km period, so the field is continuous
   // across chunks, independent of the floating origin (no swim), and in float32 range. Each octave is
   // band-limited by the pixel footprint, so the near-LOD-fine octaves disappear rather than shimmer.
+  // Screen-space pixel footprint (metres) and planetary direction derivatives evaluated once in
+  // uniform control flow so WGSL fragment rules are always satisfied.
+  const pxFootprint = dFdx(positionLocal).length().max(dFdy(positionLocal).length())
+  const bodyDir = normalize(positionWorld.sub(u.planetCenter))
+  const dBody = dFdx(bodyDir).length().max(dFdy(bodyDir).length())
+
   const farOffset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.farOffset)
   const farDetail = Fn(() => {
     const n = float(0).toVar()
     If(farBand.mul(u.detail).greaterThan(0.002), () => {
       const f = positionLocal.add(farOffset)
-      // Metres per pixel along the two screen axes; the larger one is the conservative anti-aliasing bound.
-      const footprint = dFdx(f).length().max(dFdy(f).length())
       for (const o of FAR_DETAIL_OCTAVES) {
-        const w = smoothstep(o.wavelength * OCTAVE_FULL, o.wavelength * OCTAVE_ZERO, footprint).oneMinus()
+        const w = smoothstep(o.wavelength * OCTAVE_FULL, o.wavelength * OCTAVE_ZERO, pxFootprint).oneMinus()
         n.assign(n.add(mx_noise_float(f.mul(1 / o.wavelength)).mul(w.mul(o.amplitude))))
       }
     })
@@ -243,7 +306,10 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     .mul(u.sandBand)
     .mul(0.6)
     .add(farDetail.mul(u.sandBand.mul(0.8)))
-  const sand = smoothstep(u.sandBand, u.sandBand.mul(0.3), aboveSea.abs().add(sandJitter)).mul(rock.oneMinus())
+  const sandFade = smoothstep(35, 4, pxFootprint)
+  const sand = smoothstep(u.sandBand, u.sandBand.mul(0.3), aboveSea.abs().add(sandJitter))
+    .mul(rock.oneMinus())
+    .mul(sandFade)
   const wet = river.mul(0.85)
 
   let ground = mix(base, u.mudColor, wet)
@@ -274,6 +340,58 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const lum = color.dot(vec3(0.2126, 0.7152, 0.0722))
   color = mix(vec3(lum), color, u.saturation).mul(u.brightness)
 
+  // Spherical planet equirectangular maps: blended smoothly in as pixel footprint exceeds ~12 m,
+  // using explicit mip level from continuous 3D `bodyDir` derivatives to avoid antimeridian mip seams.
+  const equirect = (dir: Node<'vec3'>) =>
+    vec2(
+      atan(dir.x, dir.z)
+        .div(2 * Math.PI)
+        .add(0.5),
+      asin(clamp(dir.y, -1, 1))
+        .div(Math.PI)
+        .add(0.5)
+    )
+  const explicitLod = (width: Node<'float'>) => clamp(log2(max(dBody.mul(width).div(2 * Math.PI), 1e-4)), 0, 8)
+  const planetUv = equirect(bodyDir)
+  const planetLod = explicitLod(u.planetMapWidth).mul(u.usePlanetMaps)
+  const planetBlend = u.usePlanetMaps.mul(smoothstep(12, 90, pxFootprint))
+  const albedoTex = u.albedoMap.sample(planetUv).level(planetLod)
+  const maskTex = u.surfaceMaskMap.sample(planetUv).level(planetLod)
+  const mapLum = albedoTex.rgb.dot(vec3(0.2126, 0.7152, 0.0722))
+  const orbitalAlbedo = mix(vec3(mapLum), albedoTex.rgb, 1.18).mul(u.brightness).mul(0.95)
+  color = mix(color, orbitalAlbedo, planetBlend)
+
+  const ndotl = dot(bodyDir, u.sunDirection)
+  const cloudDriftU = u.cloudOffset.div(2 * Math.PI)
+  const cloudUv = vec2(planetUv.x.sub(cloudDriftU), planetUv.y)
+  const tangentSun = u.sunDirection.sub(bodyDir.mul(ndotl))
+  const shadowDir = normalize(bodyDir.add(tangentSun.mul(u.cloudAltitude.div(max(u.planetRadius, 100)))))
+  const shadowEquirect = equirect(shadowDir)
+  const shadowUv = vec2(shadowEquirect.x.sub(cloudDriftU), shadowEquirect.y)
+  const cloudLod = explicitLod(u.cloudMapWidth).mul(u.useClouds)
+  const cloudShadowSample = u.cloudMap.sample(shadowUv).level(cloudLod).r
+  const cloudCoverSample = u.cloudMap.sample(cloudUv).level(cloudLod).r
+  const shadowLight = float(1).sub(
+    cloudShadowSample
+      .mul(u.cloudShadowStrength)
+      .mul(u.useClouds)
+      .mul(smoothstep(0, 0.25, ndotl))
+  )
+  color = color.mul(shadowLight)
+
+  const nlLod = explicitLod(u.nightLightsWidth).mul(u.useNightLights)
+  const nlSample = u.nightLightsMap.sample(planetUv).level(nlLod)
+  const nightMask = smoothstep(0.08, -0.12, ndotl)
+  const orbitalNightFade = smoothstep(40, 160, pxFootprint)
+  const cloudOcc = float(1).sub(cloudCoverSample.mul(u.useClouds).mul(0.72))
+  material.emissiveNode = nlSample.rgb
+    .mul(u.nightLightsColor)
+    .mul(u.nightLightsIntensity)
+    .mul(nightMask)
+    .mul(orbitalNightFade)
+    .mul(cloudOcc)
+    .mul(u.useNightLights)
+
   const lodTint = vec3(level.mul(12.9898), level.mul(78.233), level.mul(37.719))
     .sin()
     .mul(43758.5453)
@@ -293,19 +411,23 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   }
   setDebug(o.debug)
 
-  material.roughnessNode = clamp(
+  const baseRoughness = clamp(
     float(0.95).sub(wet.mul(0.45)).sub(snow.mul(0.2)).sub(sparkle.mul(snow).mul(0.4)),
     0.15,
     1
   )
+  material.roughnessNode = clamp(mix(baseRoughness, maskTex.g, planetBlend), 0.1, 1)
   material.metalnessNode = float(0)
 
-  // Micro relief bump from the same noise, stronger on rock and sand.
+  // Micro relief bump from the same noise, stronger on rock and sand, plus far-detail relief.
   const height = patches
     .mul(0.6)
     .add(grain.mul(rock.mul(0.5).add(0.15)))
     .add(ripple.mul(sand).mul(0.4))
-  material.normalNode = perturbNormal(height.mul(fade).add(mid.mul(midFade).mul(0.5)), u.bump.mul(0.05))
+  material.normalNode = perturbNormal(
+    height.mul(fade).add(mid.mul(midFade).mul(0.5)).add(farDetail.mul(0.25)),
+    u.bump.mul(0.05)
+  )
 
   return { material, uniforms: u, setDebug }
 }

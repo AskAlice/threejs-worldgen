@@ -7,8 +7,10 @@ import {
   Vector2,
   Vector3,
   type Camera,
+  type Color,
   type MeshStandardNodeMaterial,
-  type Object3D
+  type Object3D,
+  type Texture
 } from 'three/webgpu'
 import { buildChunk, chunkId, chunkIndex, type ChunkData, type ChunkKey, type ChunkSettings } from './chunk.ts'
 import { selectChunks, type ChunkBounds, type LodHistory, type LodSettings } from './lod.ts'
@@ -151,6 +153,7 @@ export class WorldTerrain {
   private camPos = new Vector3()
   private input: TerrainInput
   private setDebug: (debug: TerrainMaterialOptions['debug']) => void
+  private readonly blankMap: Texture
 
   /** Creates the terrain, starts workers and builds the first view so the first frame has ground. */
   static async create(options: TerrainCreateOptions): Promise<WorldTerrain> {
@@ -169,6 +172,7 @@ export class WorldTerrain {
     this.material = material
     this.uniforms = uniforms
     this.setDebug = setDebug
+    this.blankMap = uniforms.albedoMap.value
     this.object.name = 'WorldTerrain'
     if (createWorker) {
       const count = workers ?? Math.max(1, Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1))
@@ -241,6 +245,67 @@ export class WorldTerrain {
   /** Moves the floating origin (planet-centred position that maps to render-space zero). */
   setOrigin(origin: Vec3): this {
     return this.set({ origin: [origin[0], origin[1], origin[2]] })
+  }
+
+  /**
+   * Attaches baked equirectangular planet maps (day albedo, surface specular/roughness mask,
+   * city night lights, and cloud cover shadows) to the orbital terrain shader.
+   */
+  setPlanetMaps(maps: {
+    albedoMap?: Texture | null
+    surfaceMaskMap?: Texture | null
+    nightLightsMap?: Texture | null
+    cloudMap?: Texture | null
+    nightLightsIntensity?: number
+    nightLightsColor?: Color | string
+    cloudShadowStrength?: number
+    cloudAltitude?: number
+    cloudOffset?: number
+  }): this {
+    const u = this.uniforms
+    const widthOf = (tex: Texture | null | undefined, fallback: number) =>
+      (tex?.image as { width?: number } | undefined)?.width ?? fallback
+    if (maps.albedoMap !== undefined) {
+      u.albedoMap.value = maps.albedoMap ?? this.blankMap
+      if (maps.albedoMap) u.planetMapWidth.value = widthOf(maps.albedoMap, 1024)
+    }
+    if (maps.surfaceMaskMap !== undefined) {
+      u.surfaceMaskMap.value = maps.surfaceMaskMap ?? this.blankMap
+    }
+    u.usePlanetMaps.value = u.albedoMap.value !== this.blankMap && u.surfaceMaskMap.value !== this.blankMap ? 1 : 0
+
+    if (maps.nightLightsMap !== undefined) {
+      u.nightLightsMap.value = maps.nightLightsMap ?? this.blankMap
+      u.useNightLights.value = maps.nightLightsMap ? 1 : 0
+      if (maps.nightLightsMap) u.nightLightsWidth.value = widthOf(maps.nightLightsMap, 2048)
+    }
+    if (maps.cloudMap !== undefined) {
+      u.cloudMap.value = maps.cloudMap ?? this.blankMap
+      u.useClouds.value = maps.cloudMap ? 1 : 0
+      if (maps.cloudMap) u.cloudMapWidth.value = widthOf(maps.cloudMap, 1024)
+    }
+    if (maps.nightLightsIntensity !== undefined) u.nightLightsIntensity.value = maps.nightLightsIntensity
+    if (maps.nightLightsColor !== undefined) {
+      if (typeof maps.nightLightsColor === 'string') u.nightLightsColor.value.set(maps.nightLightsColor)
+      else u.nightLightsColor.value.copy(maps.nightLightsColor)
+    }
+    if (maps.cloudShadowStrength !== undefined) u.cloudShadowStrength.value = maps.cloudShadowStrength
+    if (maps.cloudAltitude !== undefined) u.cloudAltitude.value = maps.cloudAltitude
+    if (maps.cloudOffset !== undefined) u.cloudOffset.value = maps.cloudOffset
+    return this
+  }
+
+  /** Updates the planetary sphere frame and sunlight vector used by orbital maps, shadows, and night lights. */
+  setPlanetFrame(center: Vec3, radius: number, sunDirection?: Vec3, sunColor?: Color | string): this {
+    const u = this.uniforms
+    u.planetCenter.value.set(center[0], center[1], center[2])
+    u.planetRadius.value = radius
+    if (sunDirection) u.sunDirection.value.set(sunDirection[0], sunDirection[1], sunDirection[2]).normalize()
+    if (sunColor !== undefined) {
+      if (typeof sunColor === 'string') u.sunColor.value.set(sunColor)
+      else u.sunColor.value.copy(sunColor)
+    }
+    return this
   }
 
   /**
@@ -335,6 +400,11 @@ export class WorldTerrain {
     u.snowColor.value.set(g.colors.snow)
     u.sandColor.value.set(g.colors.sand)
     u.mudColor.value.set(g.colors.mud)
+    if (this.world.options.surface === 'sphere') {
+      const o = this.options.origin
+      u.planetCenter.value.set(-o[0], -o[1], -o[2])
+      u.planetRadius.value = this.world.options.radius
+    }
   }
 
   private entry(k: ChunkKey): Entry {
@@ -457,6 +527,11 @@ export class WorldTerrain {
 
   private placeMeshes() {
     for (const e of this.entries.values()) if (e.mesh && e.data) this.place(e.mesh, e.data)
+    if (this.world.options.surface === 'sphere') {
+      const o = this.options.origin
+      this.uniforms.planetCenter.value.set(-o[0], -o[1], -o[2])
+      this.uniforms.planetRadius.value = this.world.options.radius
+    }
   }
 
   private drop(id: string, e: Entry) {
