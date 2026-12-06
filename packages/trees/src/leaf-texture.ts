@@ -1,13 +1,9 @@
 import { mulberry32 } from 'threejs-scatter'
 import type { LeafShape, LeafStyle } from './species.ts'
 
-/**
- * RGBA8 pixels + companion tangent-space normal and surface (roughness, thickness, ridge/AO) maps of a procedurally
- * drawn leaf card; row 0 is the bottom (`v = 0`, where the card attaches). Transparent pixels carry dilated RGB from
- * the nearest opaque leaf pixel so mipmaps and alpha-to-coverage never show grey/white border halos.
- */
+/** RGBA8 pixels of a procedurally drawn leaf card; row 0 is the bottom (v = 0, where the card attaches). */
 export interface LeafImage {
-  /** RGBA, 4 bytes per pixel. RGB is dilated botanical detail (multiplied by the leaf colour), A is coverage. */
+  /** RGBA, 4 bytes per pixel. RGB is botanical detail (multiplied by the leaf vertex colour), A is coverage. */
   data: Uint8Array
   /** Tangent-space normal map RGBA8 (`RGB = 0.5 + 0.5 * n`, `A = 255`), dilated across transparent borders. */
   normalData: Uint8Array
@@ -17,884 +13,974 @@ export interface LeafImage {
   size: number
 }
 
-type SprayKey = Exclude<LeafShape, 'none'> | Exclude<LeafStyle, 'default'>
-type LeafKind = 'oval' | 'oak' | 'maple' | 'birch' | 'beech' | 'olive' | 'fern' | 'scale'
-
-interface Stroke {
-  ax: number
-  ay: number
-  bx: number
-  by: number
-  curve: number
-  r0: number
-  r1: number
-  r: number
-  g: number
-  b: number
-  rough: number
-  thick: number
-  ao: number
-  z: number
-  tiltX: number
-  tiltY: number
+/**
+ * Full GLB-ready PBR texture set for a leaf card.
+ * - `albedo`: RGBA8 botanical detail + edge-dilated colour (halo-free mipmaps) and soft-ramped alpha mask.
+ * - `normal`: RGBA8 OpenGL tangent-space normal map (midrib, lateral veins, blade cupping, rounded twigs).
+ * - `metallicRoughness`: RGBA8 glTF ORM map (R = overlap/crevice AO, G = waxy cuticle roughness, B = 0 metallic).
+ * - `transmission`: RGBA8 translucency mask (R = G = B = A = thin-lamina transmission weight; 0 on woody stems).
+ *   Carries both glTF `KHR_materials_transmission` (reads R) and `KHR_materials_diffuse_transmission` (reads A).
+ */
+export interface LeafPBRTextures {
+  albedo: LeafImage
+  normal: LeafImage
+  metallicRoughness: LeafImage
+  transmission: LeafImage
 }
 
-interface Leaf {
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
+const smoothstep = (e0: number, e1: number, x: number) => {
+  const t = clamp01((x - e0) / (e1 - e0 || 1))
+  return t * t * (3 - 2 * t)
+}
+
+/** Fast deterministic 2D hash in [0, 1). */
+function hash2(ix: number, iy: number, seed: number): number {
+  let h = Math.imul(ix, 374761393) ^ Math.imul(iy, 668265263) ^ Math.imul(seed, 1442695041)
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+/** Smooth 2D value noise in [0, 1]. */
+function noise2(x: number, y: number, seed: number): number {
+  const x0 = Math.floor(x)
+  const y0 = Math.floor(y)
+  const tx = x - x0
+  const ty = y - y0
+  const sx = tx * tx * (3 - 2 * tx)
+  const sy = ty * ty * (3 - 2 * ty)
+  const n00 = hash2(x0, y0, seed)
+  const n10 = hash2(x0 + 1, y0, seed)
+  const n01 = hash2(x0, y0 + 1, seed)
+  const n11 = hash2(x0 + 1, y0 + 1, seed)
+  const nx0 = n00 + (n10 - n00) * sx
+  const nx1 = n01 + (n11 - n01) * sx
+  return nx0 + (nx1 - nx0) * sy
+}
+
+/** Signed distance (negative inside) from p to a capsule a→b of radius r, plus parametric t in [0, 1]. */
+function capsuleT(px: number, py: number, ax: number, ay: number, bx: number, by: number, r: number): [number, number] {
+  const dx = bx - ax
+  const dy = by - ay
+  const len2 = dx * dx + dy * dy || 1
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2))
+  return [Math.hypot(px - ax - dx * t, py - ay - dy * t) - r, t]
+}
+
+type BladeKind = 'broad' | 'oak' | 'maple' | 'beech' | 'birch' | 'apple' | 'cypressScale' | 'fern'
+
+interface Blade {
+  kind: BladeKind
   ox: number
   oy: number
   ax: number
   ay: number
   length: number
   width: number
-  r: number
-  g: number
-  b: number
-  rough: number
-  thick: number
-  ao: number
-  z: number
-  tiltX: number
-  tiltY: number
-  kind: LeafKind
+  shade: number
+  warmth: number
+  seed: number
+  minU: number
+  maxU: number
+  minV: number
+  maxV: number
 }
 
-function clamp(x: number, lo: number, hi: number): number {
-  return x < lo ? lo : x > hi ? hi : x
+interface Stroke {
+  ax: number
+  ay: number
+  bx: number
+  by: number
+  r0: number
+  r1: number
+  shade: number
+  woody: boolean
+  minU: number
+  maxU: number
+  minV: number
+  maxV: number
 }
 
-/** Distance from `p` to a quadratic curved tapered capsule `a -> b` with mid-offset `curve` along its left normal. */
-function curvedCapsule(
-  px: number,
-  py: number,
+function makeBlade(
+  kind: BladeKind,
+  ox: number,
+  oy: number,
+  angle: number,
+  length: number,
+  width: number,
+  shade: number,
+  warmth: number,
+  seed: number
+): Blade {
+  const ax = Math.sin(angle)
+  const ay = Math.cos(angle)
+  const px = ay
+  const py = -ax
+  const pad = 0.032
+  let minU: number
+  let maxU: number
+  let minV: number
+  let maxV: number
+  if (kind === 'maple') {
+    // Palmate 5-lobed leaf reaches forward ~length, sideways ~0.78*width, and slightly behind petiole.
+    const fwd = length * 1.05
+    const back = length * 0.35
+    const side = width * 0.85
+    const xs = [
+      ox - ax * back - px * side,
+      ox - ax * back + px * side,
+      ox + ax * fwd - px * side,
+      ox + ax * fwd + px * side
+    ]
+    const ys = [
+      oy - ay * back - py * side,
+      oy - ay * back + py * side,
+      oy + ay * fwd - py * side,
+      oy + ay * fwd + py * side
+    ]
+    minU = Math.min(...xs) - pad
+    maxU = Math.max(...xs) + pad
+    minV = Math.min(...ys) - pad
+    maxV = Math.max(...ys) + pad
+  } else {
+    const hw = width * 0.56
+    const xs = [ox - px * hw, ox + px * hw, ox + ax * length - px * hw, ox + ax * length + px * hw]
+    const ys = [oy - py * hw, oy + py * hw, oy + ay * length - py * hw, oy + ay * length + py * hw]
+    minU = Math.min(...xs) - pad
+    maxU = Math.max(...xs) + pad
+    minV = Math.min(...ys) - pad
+    maxV = Math.max(...ys) + pad
+  }
+  return { kind, ox, oy, ax, ay, length, width, shade, warmth, seed, minU, maxU, minV, maxV }
+}
+
+function makeStroke(
   ax: number,
   ay: number,
   bx: number,
   by: number,
-  curve: number,
   r0: number,
-  r1: number
-): [d: number, along: number, sideDist: number] {
-  const dx = bx - ax
-  const dy = by - ay
-  const len2 = dx * dx + dy * dy || 1
-  const t = clamp(((px - ax) * dx + (py - ay) * dy) / len2, 0, 1)
-  const len = Math.sqrt(len2)
-  const nx = -dy / len
-  const ny = dx / len
-  const arc = 4 * t * (1 - t) * curve
-  const cx = ax + dx * t + nx * arc
-  const cy = ay + dy * t + ny * arc
-  const vx = px - cx
-  const vy = py - cy
-  const rad = r0 + (r1 - r0) * t
-  const dist = Math.hypot(vx, vy)
-  const side = vx * nx + vy * ny
-  return [dist - rad, t, side / Math.max(rad, 1e-4)]
+  r1: number,
+  shade: number,
+  woody: boolean
+): Stroke {
+  const r = Math.max(r0, r1) + 0.03
+  return {
+    ax,
+    ay,
+    bx,
+    by,
+    r0,
+    r1,
+    shade,
+    woody,
+    minU: Math.min(ax, bx) - r,
+    maxU: Math.max(ax, bx) + r,
+    minV: Math.min(ay, by) - r,
+    maxV: Math.max(ay, by) + r
+  }
 }
 
-/** Resolves a `(shape, style)` pair to a concrete morphological spray recipe. */
-function resolveSpray(shape: LeafShape | LeafStyle, style?: LeafStyle): SprayKey {
-  if (shape === 'palm' || shape === 'fern' || shape === 'blade') return shape
-  if (style && style !== 'default') return style
-  if (shape === 'none' || shape === 'default') return 'broad'
-  return shape
+interface BladeEval {
+  d: number
+  height: number
+  r: number
+  g: number
+  b: number
+  rough: number
+  trans: number
 }
 
-/**
- * Evaluates a single botanical leaf blade in leaf-local coordinates `(x, y)` (origin at petiole base, `+y` along blade).
- */
-function evalLeafBlade(
-  x: number,
-  y: number,
-  l: Leaf
-): { ld: number; h: number; cr: number; cg: number; cb: number; rough: number; thick: number; ao: number } | null {
-  const len = l.length
-  const t = y / len
-  if (t < -0.18 || t > 1.15) return null
-
-  let ld = Infinity
-  let edge = 1
-  let vein = 0
-  let midrib = 0
-  const tc = clamp(t, 0, 1)
+/** Evaluates a single botanical leaf blade's SDF, heightfield relief, albedo detail, roughness and translucency. */
+function evalBlade(u: number, v: number, l: Blade, currentBestD: number): BladeEval | null {
+  const rx = u - l.ox
+  const ry = v - l.oy
+  const y = rx * l.ax + ry * l.ay
+  const x = rx * l.ay - ry * l.ax
+  const L = l.length
+  const W = l.width
 
   if (l.kind === 'maple') {
-    const cy = 0.28 * len
-    const dx = x
-    const dy = y - cy
-    const rad = Math.hypot(dx, dy)
-    const ang = Math.atan2(dx, dy)
-    const absA = Math.abs(ang)
-    const g0 = Math.exp(-((ang / 0.27) ** 2)) * 0.72
-    const g1 = Math.exp(-(((absA - 0.72) / 0.24) ** 2)) * 0.58
-    const g2 = Math.exp(-(((absA - 1.38) / 0.21) ** 2)) * 0.36
-    const body = 0.16 * (0.55 + 0.45 * Math.cos(ang * 0.6))
-    const sinus = Math.exp(-(((Math.PI - absA) / 0.34) ** 2)) * 0.15
-    const teeth = 1 + 0.055 * Math.cos(ang * 34)
-    const rMax = Math.max(0.02, (body + g0 + g1 + g2 - sinus) * teeth) * len
-    ld = rad - rMax
-    edge = clamp(rad / Math.max(rMax, 1e-4), 0, 1)
-    const rayD = Math.min(absA, Math.abs(absA - 0.72), Math.abs(absA - 1.38)) * rad
-    midrib = Math.exp(-((rayD / (0.005 * len * 3.5)) ** 2)) * (1 - edge * 0.6)
-    vein = 0.08 * Math.max(0, Math.cos((rad - rayD * 1.4) * (95 / len))) * (1 - edge * 0.5)
-  } else {
-    let w = (l.width / 2) * Math.sin(Math.PI * tc ** 0.78) ** 0.68
-    let gradScale = 1
-    if (l.kind === 'oak') {
-      const lobe = 0.5 + 0.5 * Math.cos((tc - 0.5) * Math.PI * 2 * 3.5)
-      w *= 0.54 + 0.46 * lobe
-      gradScale = 0.8
-    } else if (l.kind === 'birch') {
-      // Deltoid-ovate with crisp serration teeth.
-      const shape = Math.sin(Math.PI * tc ** 0.6) ** 0.78
-      w = (l.width / 2) * shape * (0.94 + 0.075 * Math.sin(tc * 54))
-      gradScale = 0.85
-    } else if (l.kind === 'beech') {
-      // Elliptic with gentle wavy margin.
-      w *= 0.94 + 0.06 * Math.sin(tc * 34)
-    } else if (l.kind === 'olive') {
-      // Narrow willow-like lance.
-      w *= 0.92 * (1 - 0.12 * tc)
-    } else if (l.kind === 'fern') {
-      w *= 0.58 + 0.42 * Math.abs(Math.sin(tc * 24))
-      gradScale = 0.75
-    } else if (l.kind === 'scale') {
-      w *= 0.85 * (1 - 0.28 * tc)
+    // Palmate 5-lobed maple leaf: 5 pointed, coarsed-serrated lobes radiating from (0, 0.14*L).
+    const cx = 0
+    const cy = 0.15 * L
+    const px = x - cx
+    const py = y - cy
+    // [angleRad, lobeLenFrac, lobeHalfWidthFrac]
+    const lobes: readonly [number, number, number][] = [
+      [0, 0.86, 0.28],
+      [0.82, 0.72, 0.25],
+      [-0.82, 0.72, 0.25],
+      [1.68, 0.42, 0.19],
+      [-1.68, 0.42, 0.19]
+    ]
+    let d = Infinity
+    let vein = 0
+    let subVein = 0
+    let bestT = 0
+    let bestEdge = 1
+    for (let k = 0; k < lobes.length; k++) {
+      const [ang, lf, wf] = lobes[k]
+      const sa = Math.sin(ang)
+      const ca = Math.cos(ang)
+      const ly = px * sa + py * ca
+      const lx = px * ca - py * sa
+      const len = L * lf
+      const t = ly / len
+      const tc = clamp01(t)
+      // Pointed maple lobe envelope with coarse pointed marginal teeth.
+      const env = Math.sin(Math.PI * Math.pow(tc, 0.78)) ** 0.72
+      const teeth =
+        k < 3
+          ? 0.86 + 0.16 * Math.abs(Math.sin(tc * Math.PI * 4.5 + 0.3)) * smoothstep(0.18, 0.4, tc)
+          : 0.92 + 0.08 * Math.sin(tc * Math.PI * 3)
+      const hw = W * wf * env * teeth
+      const ld = Math.max(Math.abs(lx) - hw, -ly - 0.04 * L, ly - len)
+      // Smooth union blends lobe bases seamlessly without pinching the palm.
+      if (d === Infinity) {
+        d = ld
+      } else {
+        const kSmooth = 0.032 * L
+        const h = clamp01(0.5 + (0.5 * (d - ld)) / kSmooth)
+        d = d * (1 - h) + ld * h - kSmooth * h * (1 - h)
+      }
+      if (t > -0.05 && t < 0.96) {
+        const distMain = Math.abs(lx) / Math.max(0.004, L * 0.022 * (1 - 0.6 * tc))
+        vein = Math.max(vein, 1 - smoothstep(0.3, 1.35, distMain))
+        if (Math.abs(lx) < hw * 1.15) {
+          const lateral = Math.cos((ly - Math.abs(lx) * 1.15) * (62 / L))
+          subVein = Math.max(subVein, smoothstep(0.68, 0.98, lateral) * (1 - tc * 0.35))
+        }
+      }
+      if (ld < d + 0.02 * L) {
+        bestT = tc
+        bestEdge = clamp01(Math.abs(lx) / Math.max(hw, 1e-4))
+      }
     }
-    ld = Math.max((Math.abs(x) - w) * gradScale, -y, y - len)
-    edge = clamp(Math.abs(x) / Math.max(w, 1e-4), 0, 1)
-    midrib = Math.exp(-((x / Math.max(l.width * 0.045, 0.004)) ** 2)) * (1 - tc * 0.25)
-    const veinFreq = l.kind === 'beech' ? 120 : l.kind === 'oak' ? 75 : 90
-    vein =
-      l.kind === 'scale' || l.kind === 'olive'
-        ? 0
-        : 0.07 * Math.max(0, Math.cos((y - Math.abs(x) * 1.35) * veinFreq)) * (1 - edge * 0.5)
+    // Slight palm union disc around the petiole attachment.
+    const palmD = Math.hypot(px, py - 0.04 * L) - 0.17 * L
+    d = Math.min(d, palmD)
+    if (d >= 0 && d >= currentBestD && !(currentBestD < 0 && d < 0.022)) return null
+
+    const cell = noise2(u * 42 + l.seed, v * 42 + l.seed * 1.7, 17)
+    const mottle = noise2(u * 11 + l.seed * 0.3, v * 11 + l.seed * 0.9, 31)
+    const cup = 1 - 0.35 * bestEdge * bestEdge
+    const height = 0.45 + 0.25 * cup + 0.22 * vein + 0.08 * subVein + (cell - 0.5) * 0.06
+    const tone = l.shade * (0.82 + 0.16 * (1 - bestEdge * 0.65) + (mottle - 0.5) * 0.14 + (cell - 0.5) * 0.06)
+    const r = tone * (1 + l.warmth * 0.08 + vein * 0.12 + subVein * 0.03)
+    const g = tone * (1 + vein * 0.14 + subVein * 0.04)
+    const b = tone * (0.94 - l.warmth * 0.08 + vein * 0.02)
+    const rough = 0.4 + 0.08 * bestEdge + 0.12 * vein + (cell - 0.5) * 0.06
+    const trans = clamp01(0.92 - vein * 0.62 - subVein * 0.18 - bestT * 0.08)
+    return { d, height, r, g, b, rough, trans }
   }
 
-  // Leaf surface micro-height: V-fold trough towards edges + midrib ridge + side vein relief.
-  const arch = Math.sin(Math.PI * tc) * 0.22
-  const fold = (1 - edge) * 0.24
-  const h = arch + fold + midrib * 0.22 + vein * 0.55
+  // Fast local-frame reject before expensive trig / noise.
+  const maxReach = 0.03
+  if (y < -maxReach || y > L + maxReach || Math.abs(x) > W * 0.58 + maxReach) return null
 
-  // Botanical chlorophyll variation: bright yellow-green midrib/veins, richer lamina, subtle margin shade.
-  const baseShade = 0.8 + 0.22 * (1 - edge * 0.85) + 0.05 * tc
-  const ribTint = midrib * 0.14 + vein * 0.5
-  const cr = l.r * (baseShade + ribTint * 1.12)
-  const cg = l.g * (baseShade + ribTint * 1.18)
-  const cb = l.b * (baseShade + ribTint * 0.55)
-  const rough = clamp(l.rough + midrib * 0.24 + edge * 0.08, 0.2, 0.96)
-  const thick = clamp(l.thick + midrib * 0.42 + vein * 0.8 - edge * 0.08, 0.08, 0.95)
-  const ao = clamp(l.ao * (0.82 + 0.18 * (1 - edge) + 0.1 * tc), 0.3, 1)
-  return { ld, h, cr, cg, cb, rough, thick, ao }
+  const t = y / L
+  const tc = clamp01(t)
+  let hw = 0
+  let vein = 0
+  let subVein = 0
+  let pleat = 0
+
+  if (l.kind === 'oak') {
+    // Pinnately deeply lobed oak leaf: narrow wedge base, widest at t ~ 0.64, rounded lobes & sinuses.
+    const env = Math.sin(Math.PI * Math.pow(tc, 0.72)) ** 0.65 * (0.72 + 0.38 * tc)
+    const asym = x >= 0 ? 0 : 0.45
+    const lobeWave = Math.sin(tc * Math.PI * 5.2 - 0.55 + asym)
+    const lobeAmp = smoothstep(0.08, 0.26, tc) * (1 - smoothstep(0.86, 0.99, tc))
+    const lobes = 1 - lobeAmp * 0.38 * (0.5 - 0.5 * lobeWave)
+    hw = W * 0.5 * env * lobes
+  } else if (l.kind === 'beech') {
+    // Pointed elliptic-ovate beech leaf with crisp marginal teeth and strongly parallel pleated lateral veins.
+    const env = Math.sin(Math.PI * Math.pow(tc, 0.88)) ** 0.75
+    const teeth = 0.92 + 0.08 * Math.sin(tc * Math.PI * 18) * smoothstep(0.12, 0.25, tc) * (1 - smoothstep(0.88, 1, tc))
+    hw = W * 0.5 * env * teeth
+  } else if (l.kind === 'birch') {
+    // Deltoid / rhombic-ovate birch leaf: broad wedge base (widest around t = 0.32), acuminate tip, doubly serrated.
+    const baseRise = smoothstep(0, 0.3, tc)
+    const tipTaper = Math.pow(Math.max(0, 1 - Math.max(0, (tc - 0.26) / 0.74)), 1.25)
+    const env = (0.15 + 0.85 * baseRise) * tipTaper * (tc < 0.3 ? Math.sin((tc / 0.3) * (Math.PI * 0.5)) ** 0.75 : 1)
+    const dblSerr =
+      0.9 +
+      (0.065 * Math.sin(tc * Math.PI * 16) + 0.035 * Math.sin(tc * Math.PI * 32)) *
+        smoothstep(0.14, 0.28, tc) *
+        (1 - smoothstep(0.86, 0.98, tc))
+    hw = W * 0.5 * Math.max(0, env) * dblSerr
+  } else if (l.kind === 'apple') {
+    // Broad elliptic-ovate orchard apple leaf with rounded base, fine crenate-serrate teeth, soft textured veins.
+    const env = Math.sin(Math.PI * Math.pow(tc, 0.82)) ** 0.68
+    const teeth = 0.94 + 0.06 * Math.abs(Math.sin(tc * Math.PI * 14)) * smoothstep(0.1, 0.25, tc)
+    hw = W * 0.5 * env * teeth
+  } else if (l.kind === 'cypressScale') {
+    // Feathery scale-leaf cypress branchlet: tightly imbricated overlapping tiny pointed scales.
+    const env = Math.sin(Math.PI * Math.pow(tc, 0.65)) ** 0.55
+    const scales = 0.72 + 0.28 * Math.abs(Math.sin(tc * Math.PI * 9))
+    hw = W * 0.5 * env * scales
+  } else if (l.kind === 'fern') {
+    const env = Math.sin(Math.PI * tc) ** 0.7
+    const lobes = 0.62 + 0.38 * Math.abs(Math.sin(tc * 22))
+    hw = W * 0.5 * env * lobes
+  } else {
+    // Generic broadleaf with subtle organic teeth and pinnate veins.
+    const env = Math.sin(Math.PI * Math.pow(tc, 0.84)) ** 0.7
+    const teeth = 0.94 + 0.06 * Math.sin(tc * Math.PI * 15) * smoothstep(0.12, 0.28, tc)
+    hw = W * 0.5 * env * teeth
+  }
+
+  const d = Math.max(Math.abs(x) - hw, -y, y - L)
+  if (d >= 0 && d >= currentBestD && !(currentBestD < 0 && d < 0.022)) return null
+
+  if (l.kind === 'oak') {
+    const asym = x >= 0 ? 0 : 0.45
+    const midW = 0.018 * L * (1 - 0.55 * tc)
+    vein = 1 - smoothstep(0.4, 1.4, Math.abs(x) / Math.max(0.0025, midW))
+    const vPhase = Math.sin((tc * 5.2 - (Math.abs(x) / Math.max(W * 0.48, 1e-4)) * 0.9 - 0.2 + asym) * Math.PI)
+    subVein = smoothstep(0.75, 0.99, vPhase) * smoothstep(0.06, 0.2, tc) * (1 - smoothstep(0.85, 0.98, tc))
+  } else if (l.kind === 'beech') {
+    const midW = 0.015 * L * (1 - 0.5 * tc)
+    vein = 1 - smoothstep(0.4, 1.35, Math.abs(x) / Math.max(0.002, midW))
+    const herring = Math.cos((y - Math.abs(x) * 1.35) * (58 / L))
+    pleat = herring * 0.14 * smoothstep(0.05, 0.2, tc) * (1 - smoothstep(0.85, 0.98, tc))
+    subVein = smoothstep(0.74, 0.98, herring) * smoothstep(0.06, 0.18, tc)
+  } else if (l.kind === 'birch') {
+    const midW = 0.016 * L * (1 - 0.6 * tc)
+    vein = 1 - smoothstep(0.35, 1.3, Math.abs(x) / Math.max(0.002, midW))
+    subVein = smoothstep(0.76, 0.98, Math.cos((y - Math.abs(x) * 1.1) * (46 / L)))
+  } else if (l.kind === 'apple') {
+    const midW = 0.017 * L * (1 - 0.5 * tc)
+    vein = 1 - smoothstep(0.4, 1.4, Math.abs(x) / Math.max(0.002, midW))
+    subVein = smoothstep(0.72, 0.98, Math.cos((y - Math.abs(x) * 1.25) * (50 / L)))
+  } else if (l.kind === 'cypressScale') {
+    vein = 1 - smoothstep(0.3, 1.2, Math.abs(x) / Math.max(0.003, W * 0.14))
+    subVein = smoothstep(0.5, 0.95, Math.sin(tc * Math.PI * 18 - Math.abs(x) * 40)) * 0.5
+  } else if (l.kind === 'fern') {
+    vein = 1 - smoothstep(0.3, 1.2, Math.abs(x) / Math.max(0.002, W * 0.09))
+  } else {
+    const midW = 0.016 * L * (1 - 0.55 * tc)
+    vein = 1 - smoothstep(0.4, 1.35, Math.abs(x) / Math.max(0.002, midW))
+    subVein = smoothstep(0.75, 0.98, Math.cos((y - Math.abs(x) * 1.2) * (54 / L)))
+  }
+
+  const edge = clamp01(Math.abs(x) / Math.max(hw, 1e-4))
+  const cell = noise2(u * 44 + l.seed, v * 44 + l.seed * 1.3, 23)
+  const mottle = noise2(u * 12 + l.seed * 0.4, v * 12 + l.seed * 0.7, 41)
+
+  const cup = 1 - 0.42 * edge * edge
+  const arch = Math.sin(Math.PI * tc) * 0.16
+  const height = 0.4 + 0.24 * cup + arch + 0.2 * vein + 0.09 * subVein + pleat + (cell - 0.5) * 0.06
+
+  // Natural botanical shading: slightly brighter towards midrib & tip, subtle chlorophyll mottling.
+  const tipGlow = 0.94 + 0.08 * tc
+  const tone =
+    l.shade * tipGlow * (0.8 + 0.19 * (1 - edge * 0.6) + (mottle - 0.5) * 0.14 + (cell - 0.5) * 0.06 + pleat * 0.35)
+  const r = tone * (1 + l.warmth * 0.09 + vein * 0.13 + subVein * 0.04)
+  const g = tone * (1 + vein * 0.15 + subVein * 0.05)
+  const b = tone * (0.93 - l.warmth * 0.09 + vein * 0.02)
+  const baseRough = l.kind === 'oak' ? 0.38 : l.kind === 'apple' ? 0.46 : l.kind === 'cypressScale' ? 0.52 : 0.42
+  const rough = clamp01(baseRough + 0.08 * edge + 0.12 * vein + (cell - 0.5) * 0.08)
+  const baseTrans = l.kind === 'cypressScale' ? 0.65 : l.kind === 'oak' ? 0.8 : 0.92
+  const trans = clamp01(baseTrans - vein * 0.65 - subVein * 0.18 - (1 - tc) * 0.08)
+  return { d, height, r, g, b, rough, trans }
 }
 
-/** Populates strokes and leaf primitives for one morphological spray recipe. */
-function buildSpray(spray: SprayKey, rand: () => number, strokes: Stroke[], leaves: Leaf[]): void {
-  const pushTwig = (ax: number, ay: number, bx: number, by: number, curve: number, r0: number, r1: number, z = 0) => {
-    strokes.push({
-      ax,
-      ay,
-      bx,
-      by,
-      curve,
-      r0,
-      r1,
-      r: 0.54,
-      g: 0.45,
-      b: 0.34,
-      rough: 0.86,
-      thick: 0.92,
-      ao: 0.62,
-      z,
-      tiltX: 0,
-      tiltY: 0
-    })
-  }
+/** Builds the deterministic twig + leaf layout for `shape`. */
+function buildLayout(shape: LeafShape | LeafStyle): { blades: Blade[]; strokes: Stroke[] } {
+  const key = shape === 'default' ? 'broad' : shape
+  const rand = mulberry32(0x1eaf + key.length * 37 + key.charCodeAt(0) * 13)
+  const blades: Blade[] = []
+  const strokes: Stroke[] = []
 
-  if (
-    spray === 'broad' ||
-    spray === 'oak' ||
-    spray === 'maple' ||
-    spray === 'birch' ||
-    spray === 'beech' ||
-    spray === 'olive'
-  ) {
-    const isOak = spray === 'oak'
-    const isMaple = spray === 'maple'
-    const isBirch = spray === 'birch'
-    const isBeech = spray === 'beech'
-    const isOlive = spray === 'olive'
-
-    // Main woody twig + forked lateral sub-shoots.
-    pushTwig(0.5, 0.0, 0.5 + (rand() - 0.5) * 0.04, isMaple ? 0.62 : 0.78, (rand() - 0.5) * 0.03, 0.011, 0.0055, 0.1)
-    if (!isMaple) {
-      pushTwig(0.5, 0.24, 0.32, 0.54, -0.02, 0.007, 0.004, 0.1)
-      pushTwig(0.5, 0.38, 0.68, 0.66, 0.02, 0.0065, 0.004, 0.1)
-    } else {
-      pushTwig(0.5, 0.26, 0.31, 0.44, -0.015, 0.006, 0.0035, 0.1)
-      pushTwig(0.5, 0.32, 0.69, 0.48, 0.015, 0.006, 0.0035, 0.1)
+  if (key === 'maple') {
+    // Branched woody maple twig with 6 overlapping 5-lobed palmate maple leaves (all petioles anchored to branches).
+    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.58, 0.011, 0.006, 0.5, true))
+    strokes.push(makeStroke(0.5, 0.24, 0.29, 0.44, 0.006, 0.004, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.26, 0.71, 0.46, 0.006, 0.004, 0.48, true))
+    const specs: readonly [number, number, number, number, number][] = [
+      [0.39, 0.34, -1.02, 0.32, 0.84],
+      [0.61, 0.36, 0.98, 0.32, 0.86],
+      [0.29, 0.44, -0.58, 0.34, 0.88],
+      [0.71, 0.46, 0.54, 0.34, 0.9],
+      [0.5, 0.57, 0.04, 0.36, 0.92],
+      [0.5, 0.38, -0.15, 0.3, 0.85]
+    ]
+    for (let k = 0; k < specs.length; k++) {
+      const [ox, oy, ang, len, sh] = specs[k]
+      const a = ang + (rand() - 0.5) * 0.12
+      const px = ox + Math.sin(a) * 0.045
+      const py = oy + Math.cos(a) * 0.045
+      strokes.push(makeStroke(ox, oy, px, py, 0.005, 0.0035, 0.52, true))
+      blades.push(
+        makeBlade('maple', px, py, a, len, len * 0.98, sh + (rand() - 0.5) * 0.06, rand() * 2 - 1, k * 19 + 7)
+      )
     }
-
-    if (isMaple) {
-      const clusters: [number, number, number, number, number][] = [
-        [0.5, 0.6, 0.02, 0.37, 1.0],
-        [0.32, 0.48, -0.64, 0.35, 0.94],
-        [0.68, 0.5, 0.62, 0.35, 0.96],
-        [0.44, 0.38, -0.34, 0.32, 0.9],
-        [0.56, 0.4, 0.36, 0.32, 0.92],
-        [0.48, 0.22, -0.96, 0.3, 0.82],
-        [0.52, 0.24, 0.92, 0.3, 0.85]
-      ]
-      for (let k = 0; k < clusters.length; k++) {
-        const [ox, oy, ang, len, layerShade] = clusters[k]
-        const a = ang + (rand() - 0.5) * 0.15
-        const bx = ox + Math.sin(a) * 0.08
-        const by = oy + Math.cos(a) * 0.08
-        pushTwig(ox, oy, bx, by, 0, 0.0045, 0.003, 0.15)
-        const warm = 0.95 + rand() * 0.14
-        leaves.push({
-          ox: bx,
-          oy: by,
-          ax: Math.sin(a),
-          ay: Math.cos(a),
-          length: len * (0.94 + rand() * 0.12),
-          width: len,
-          r: layerShade * warm,
-          g: layerShade * (0.98 + rand() * 0.08),
-          b: layerShade * 0.88,
-          rough: 0.48,
-          thick: 0.24,
-          ao: 0.72 + k * 0.05,
-          z: 0.25 + k * 0.1,
-          tiltX: (rand() - 0.5) * 0.5,
-          tiltY: (rand() - 0.5) * 0.45,
-          kind: 'maple'
-        })
-      }
-      return
+  } else if (key === 'oak') {
+    // Gnarled oak shoot with 7 overlapping deeply pinnately-lobed oak leaves.
+    strokes.push(makeStroke(0.5, 0.0, 0.49, 0.4, 0.013, 0.009, 0.5, true))
+    strokes.push(makeStroke(0.49, 0.4, 0.51, 0.74, 0.009, 0.005, 0.5, true))
+    const specs: readonly [number, number, number, number, number][] = [
+      [0.49, 0.14, -1.08, 0.36, 0.84],
+      [0.5, 0.19, 1.02, 0.36, 0.88],
+      [0.49, 0.33, -0.78, 0.4, 0.92],
+      [0.5, 0.4, 0.74, 0.39, 0.96],
+      [0.5, 0.54, -0.48, 0.38, 0.98],
+      [0.51, 0.6, 0.45, 0.36, 1.0],
+      [0.51, 0.68, -0.04, 0.34, 1.05]
+    ]
+    for (let k = 0; k < specs.length; k++) {
+      const [ox, oy, ang, len, sh] = specs[k]
+      const a = ang + (rand() - 0.5) * 0.12
+      strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.04, oy + Math.cos(a) * 0.04, 0.005, 0.0035, 0.54, true))
+      blades.push(
+        makeBlade(
+          'oak',
+          ox + Math.sin(a) * 0.03,
+          oy + Math.cos(a) * 0.03,
+          a,
+          len,
+          len * 0.6,
+          sh + (rand() - 0.5) * 0.08,
+          rand() * 2 - 1,
+          k * 23 + 3
+        )
+      )
     }
-
-    if (isOak) {
-      const count = 8
-      for (let k = 0; k < count; k++) {
-        const side = k % 2 ? 1 : -1
-        const onBranch = k >= 2 && k <= 5
-        const t = k / count
-        const ox = onBranch ? (side < 0 ? 0.38 : 0.61) : 0.5
-        const oy = onBranch ? 0.35 + (k - 2) * 0.075 : 0.12 + t * 0.56
-        const angle = side * (0.85 - t * 0.32) + (rand() - 0.5) * 0.24
-        const length = 0.32 + (1 - Math.abs(t - 0.55)) * 0.09
-        const layer = 0.84 + 0.16 * (k / count)
-        leaves.push({
-          ox,
-          oy,
-          ax: Math.sin(angle),
-          ay: Math.cos(angle),
-          length,
-          width: length * 0.56,
-          r: layer * (0.96 + rand() * 0.1),
-          g: layer * (0.98 + rand() * 0.08),
-          b: layer * 0.88,
-          rough: 0.52,
-          thick: 0.28,
-          ao: 0.68 + 0.28 * (k / count),
-          z: 0.2 + k * 0.08,
-          tiltX: (rand() - 0.5) * 0.55,
-          tiltY: (rand() - 0.5) * 0.45,
-          kind: 'oak'
-        })
-      }
-      leaves.push({
-        ox: 0.5,
-        oy: 0.66,
-        ax: 0.04,
-        ay: 0.999,
-        length: 0.31,
-        width: 0.18,
-        r: 1.03,
-        g: 1.04,
-        b: 0.9,
-        rough: 0.46,
-        thick: 0.25,
-        ao: 0.96,
-        z: 0.95,
-        tiltX: 0.12,
-        tiltY: 0.18,
-        kind: 'oak'
-      })
-      return
-    }
-
-    // Broad, birch, beech, olive: dense multi-shoot botanical clusters.
-    const count = isBirch ? 18 : isBeech ? 14 : isOlive ? 18 : 11
-    const kind: LeafKind = isBirch ? 'birch' : isBeech ? 'beech' : isOlive ? 'olive' : 'oval'
-    for (let k = 0; k < count; k++) {
+  } else if (key === 'beech') {
+    // Slender zig-zagging beech twig with 10 alternating pleated oval leaves.
+    strokes.push(makeStroke(0.5, 0.0, 0.48, 0.28, 0.01, 0.007, 0.52, true))
+    strokes.push(makeStroke(0.48, 0.28, 0.52, 0.56, 0.007, 0.005, 0.52, true))
+    strokes.push(makeStroke(0.52, 0.56, 0.49, 0.78, 0.005, 0.0035, 0.52, true))
+    for (let k = 0; k < 9; k++) {
       const side = k % 2 ? 1 : -1
-      const t = k / Math.max(1, count - 1)
-      const branch = k % 3 === 1 ? -1 : k % 3 === 2 ? 1 : 0
-      const ox = branch === -1 ? 0.5 - 0.16 * t : branch === 1 ? 0.5 + 0.16 * t : 0.5
-      const oy = 0.09 + t * 0.68
-      const baseAngle = isOlive ? 0.78 : isBirch ? 0.92 : 0.88
-      const angle = side * (baseAngle - t * 0.35) + (rand() - 0.5) * 0.35
-      const length = isBirch
-        ? 0.2 + rand() * 0.08
-        : isOlive
-          ? 0.27 + rand() * 0.07
-          : isBeech
-            ? 0.28 + (1 - t * 0.3) * 0.08
-            : 0.3 + (1 - t * 0.35) * 0.09
-      const width = isOlive ? length * 0.34 : isBirch ? length * 0.72 : length * 0.52
-      const bx = ox + Math.sin(angle) * 0.03
-      const by = oy + Math.cos(angle) * 0.03
-      pushTwig(ox, oy, bx, by, 0, 0.004, 0.0025, 0.12)
-      const layer = 0.8 + 0.22 * t
-      const warm = 0.94 + rand() * 0.14
-      leaves.push({
-        ox: bx,
-        oy: by,
-        ax: Math.sin(angle),
-        ay: Math.cos(angle),
-        length,
-        width,
-        r: layer * warm,
-        g: layer * (isOlive ? 1.02 : 1.0 + rand() * 0.08),
-        b: layer * (isOlive ? 0.96 : 0.86),
-        rough: isOlive ? 0.62 : 0.45,
-        thick: isBirch ? 0.2 : 0.26,
-        ao: 0.65 + 0.32 * t,
-        z: 0.2 + k * 0.05,
-        tiltX: (rand() - 0.5) * 0.6,
-        tiltY: (rand() - 0.5) * 0.5,
-        kind
-      })
+      const y = 0.08 + k * 0.082
+      const ox = 0.5 + (k < 4 ? -0.015 : 0.015) * (k % 2 ? -1 : 1)
+      const a = side * (1.02 - k * 0.072) + (rand() - 0.5) * 0.14
+      const len = 0.35 - k * 0.014 + (rand() - 0.5) * 0.03
+      strokes.push(makeStroke(ox, y, ox + Math.sin(a) * 0.035, y + Math.cos(a) * 0.035, 0.004, 0.003, 0.55, true))
+      blades.push(
+        makeBlade(
+          'beech',
+          ox + Math.sin(a) * 0.025,
+          y + Math.cos(a) * 0.025,
+          a,
+          len,
+          len * 0.54,
+          0.86 + k * 0.018 + (rand() - 0.5) * 0.08,
+          rand() * 2 - 1,
+          k * 17 + 11
+        )
+      )
     }
-    leaves.push({
-      ox: 0.5,
-      oy: 0.74,
-      ax: 0,
-      ay: 1,
-      length: isBirch ? 0.22 : 0.25,
-      width: isOlive ? 0.07 : isBirch ? 0.15 : 0.13,
-      r: 1.02,
-      g: 1.03,
-      b: 0.9,
-      rough: 0.45,
-      thick: 0.22,
-      ao: 0.95,
-      z: 0.99,
-      tiltX: 0.1,
-      tiltY: 0.15,
-      kind
-    })
-    return
-  }
-
-  if (spray === 'acacia') {
-    // Bipinnate feathery savanna spray: main rachis + 5 pairs of secondary pinna stalks with delicate leaflets.
-    pushTwig(0.5, 0.0, 0.5, 0.88, 0.02, 0.009, 0.004, 0.1)
-    const pairs = 5
-    for (let p = 0; p < pairs; p++) {
-      const t = p / (pairs - 1)
-      const py = 0.13 + t * 0.64
-      for (const side of [-1, 1]) {
-        const ang = side * (0.98 - t * 0.28) + (rand() - 0.5) * 0.12
-        const rLen = (0.39 - t * 0.08) * (0.9 + rand() * 0.14)
-        const ex = 0.5 + Math.sin(ang) * rLen
-        const ey = py + Math.cos(ang) * rLen
-        pushTwig(0.5, py, ex, ey, side * 0.02, 0.0045, 0.002, 0.15)
-        const leaflets = 11
-        for (let l = 1; l <= leaflets; l++) {
-          const lt = l / (leaflets + 1)
-          const lx = 0.5 + (ex - 0.5) * lt
-          const ly = py + (ey - py) * lt
-          for (const ls of [-1, 1]) {
-            const la = ang + ls * 1.15
-            const ll = 0.078 * Math.sin(Math.PI * (0.2 + 0.75 * lt))
-            const shade = 0.84 + 0.2 * t + rand() * 0.08
-            leaves.push({
-              ox: lx,
-              oy: ly,
-              ax: Math.sin(la),
-              ay: Math.cos(la),
-              length: ll,
-              width: ll * 0.56,
-              r: shade * 1.02,
-              g: shade,
-              b: shade * 0.84,
-              rough: 0.55,
-              thick: 0.2,
-              ao: 0.72 + 0.25 * t,
-              z: 0.25 + p * 0.15 + lt * 0.1,
-              tiltX: (rand() - 0.5) * 0.5,
-              tiltY: (rand() - 0.5) * 0.4,
-              kind: 'olive'
-            })
-          }
-        }
-      }
-    }
-    return
-  }
-
-  if (spray === 'needle' || spray === 'spruce' || spray === 'pine' || spray === 'redwood') {
-    if (spray === 'pine') {
-      // Woody pine shoot with 3 lateral twigs and fanned fascicles of long curved needles.
-      pushTwig(0.5, 0.0, 0.5, 0.64, 0.015, 0.014, 0.008, 0.1)
-      const shoots: [number, number, number, number][] = [
-        [0.5, 0.54, 0.5, 0.74],
-        [0.5, 0.3, 0.32, 0.56],
-        [0.5, 0.34, 0.68, 0.58]
-      ]
-      for (const [ax, ay, bx, by] of shoots) pushTwig(ax, ay, bx, by, 0, 0.009, 0.006, 0.15)
-      const fascicles = 32
-      for (let k = 0; k < fascicles; k++) {
-        const s = shoots[k % shoots.length]
-        const t = 0.15 + 0.85 * ((Math.floor(k / shoots.length) + rand() * 0.5) / (fascicles / shoots.length))
-        const ox = s[0] + (s[2] - s[0]) * Math.min(1, t)
-        const oy = s[1] + (s[3] - s[1]) * Math.min(1, t)
-        const baseAng = Math.atan2(s[2] - s[0], s[3] - s[1])
+    blades.push(makeBlade('beech', 0.49, 0.75, 0.03, 0.24, 0.13, 1.04, 0.2, 199))
+  } else if (key === 'birch') {
+    // Graceful forked dark-brown birch shoot with 14 dense deltoid doubly-serrated birch leaves.
+    strokes.push(makeStroke(0.5, 0.0, 0.49, 0.45, 0.008, 0.005, 0.44, true))
+    strokes.push(makeStroke(0.49, 0.45, 0.51, 0.84, 0.005, 0.003, 0.44, true))
+    strokes.push(makeStroke(0.49, 0.22, 0.24, 0.54, 0.005, 0.0028, 0.44, true))
+    strokes.push(makeStroke(0.5, 0.3, 0.76, 0.62, 0.005, 0.0028, 0.44, true))
+    const twigs: readonly [number, number, number, number, number][] = [
+      // [x0, y0, x1, y1, count]
+      [0.5, 0.1, 0.51, 0.82, 6],
+      [0.49, 0.24, 0.24, 0.54, 4],
+      [0.5, 0.32, 0.76, 0.62, 4]
+    ]
+    let seedIdx = 0
+    for (const [x0, y0, x1, y1, n] of twigs) {
+      const baseAngle = Math.atan2(x1 - x0, y1 - y0)
+      for (let k = 0; k < n; k++) {
+        const t = (k + 0.35) / n
+        const ox = x0 + (x1 - x0) * t
+        const oy = y0 + (y1 - y0) * t
         const side = k % 2 ? 1 : -1
-        for (let n = 0; n < 4; n++) {
-          const ang = baseAng + side * (0.3 + n * 0.24) + (rand() - 0.5) * 0.2
-          const len = 0.27 + rand() * 0.14
-          const layer = 0.76 + 0.28 * Math.min(1, t) + rand() * 0.08
-          strokes.push({
-            ax: ox,
-            ay: oy,
-            bx: ox + Math.sin(ang) * len,
-            by: oy + Math.cos(ang) * len,
-            curve: side * (0.018 + rand() * 0.025),
-            r0: 0.009,
-            r1: 0.005,
-            r: layer * 0.94,
-            g: layer * 1.02,
-            b: layer * 0.82,
-            rough: 0.42,
-            thick: 0.32,
-            ao: 0.65 + 0.3 * Math.min(1, t),
-            z: 0.25 + t * 0.6 + n * 0.03,
-            tiltX: side * 0.45,
-            tiltY: 0.2
-          })
-        }
+        const a = baseAngle + side * (0.78 - t * 0.32) + (rand() - 0.5) * 0.22
+        const len = (0.25 - t * 0.05) * (0.88 + rand() * 0.24)
+        strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.032, oy + Math.cos(a) * 0.032, 0.0032, 0.0022, 0.48, true))
+        blades.push(
+          makeBlade(
+            'birch',
+            ox + Math.sin(a) * 0.024,
+            oy + Math.cos(a) * 0.024,
+            a,
+            len,
+            len * 0.78,
+            0.84 + t * 0.16 + (rand() - 0.5) * 0.1,
+            rand() * 2 - 1,
+            ++seedIdx * 29
+          )
+        )
       }
-      return
     }
-
-    if (spray === 'redwood') {
-      // Feathery flattened cedar/redwood bough spray: main axis + 4 pairs of flat lateral sprays with imbricated scales.
-      pushTwig(0.5, 0.0, 0.5, 0.94, 0.01, 0.011, 0.004, 0.1)
-      const subBranches: [number, number, number, number][] = [[0.5, 0.08, 0.5, 0.94]]
-      for (let p = 0; p < 4; p++) {
-        const py = 0.13 + p * 0.18
-        for (const side of [-1, 1]) {
-          const ex = 0.5 + side * (0.38 - p * 0.065)
-          const ey = py + 0.24 - p * 0.025
-          pushTwig(0.5, py, ex, ey, side * 0.015, 0.0065, 0.003, 0.12)
-          subBranches.push([0.5, py, ex, ey])
+    blades.push(makeBlade('birch', 0.51, 0.78, 0.04, 0.2, 0.15, 1.04, 0.3, 401))
+  } else if (key === 'apple') {
+    // Orchard apple fruiting spur with dense rosettes of 11 broad elliptic-ovate serrated leaves.
+    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.72, 0.011, 0.006, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.22, 0.32, 0.44, 0.006, 0.004, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.34, 0.68, 0.56, 0.006, 0.004, 0.48, true))
+    const spurs: readonly [number, number, number, number, number][] = [
+      [0.49, 0.12, -1.05, 0.31, 0.84],
+      [0.51, 0.16, 1.0, 0.31, 0.88],
+      [0.34, 0.36, -0.92, 0.3, 0.9],
+      [0.32, 0.44, -0.42, 0.3, 0.96],
+      [0.5, 0.32, -0.55, 0.32, 0.92],
+      [0.5, 0.38, 0.52, 0.32, 0.94],
+      [0.66, 0.5, 0.88, 0.29, 0.95],
+      [0.68, 0.56, 0.36, 0.29, 1.0],
+      [0.5, 0.54, -0.62, 0.31, 0.96],
+      [0.5, 0.64, 0.42, 0.29, 1.0],
+      [0.5, 0.7, -0.05, 0.27, 1.04]
+    ]
+    for (let k = 0; k < spurs.length; k++) {
+      const [ox, oy, ang, len, sh] = spurs[k]
+      const a = ang + (rand() - 0.5) * 0.14
+      strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.032, oy + Math.cos(a) * 0.032, 0.0045, 0.003, 0.52, true))
+      blades.push(
+        makeBlade(
+          'apple',
+          ox + Math.sin(a) * 0.022,
+          oy + Math.cos(a) * 0.022,
+          a,
+          len,
+          len * 0.62,
+          sh + (rand() - 0.5) * 0.08,
+          rand() * 2 - 1,
+          k * 31 + 5
+        )
+      )
+    }
+  } else if (key === 'cypress') {
+    // Flattened feathery scale-leaf cypress foliage spray: branching imbricated scale fronds.
+    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.92, 0.013, 0.005, 0.46, true))
+    const pairs = 10
+    let seedIdx = 0
+    for (let k = 0; k < pairs; k++) {
+      const t = k / (pairs - 1)
+      const y = 0.06 + t * 0.78
+      const env = Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.82)) ** 0.55
+      for (const side of [-1, 1]) {
+        const ang = side * (0.48 + (1 - t) * 0.36) + (rand() - 0.5) * 0.1
+        const len = (0.38 * env + 0.07) * (0.9 + rand() * 0.18)
+        const ex = 0.5 + Math.sin(ang) * len
+        const ey = y + Math.cos(ang) * len
+        strokes.push(makeStroke(0.5, y, ex, ey, 0.0065, 0.003, 0.52, true))
+        // Primary feathery scale-frond along the branchlet.
+        blades.push(
+          makeBlade(
+            'cypressScale',
+            0.5,
+            y,
+            ang,
+            len * 1.05,
+            0.075 + 0.03 * env,
+            0.8 + t * 0.18 + (rand() - 0.5) * 0.1,
+            rand() * 2 - 1,
+            ++seedIdx * 17
+          )
+        )
+        // Secondary sub-branchlets fanning off each side.
+        for (let sub = 0; sub < 2; sub++) {
+          const st = 0.28 + sub * 0.34
+          const sx = 0.5 + (ex - 0.5) * st
+          const sy = y + (ey - y) * st
+          const subAng = ang + side * (sub === 0 ? 0.32 : -0.28)
+          const subLen = len * (0.58 - sub * 0.14)
+          blades.push(
+            makeBlade(
+              'cypressScale',
+              sx,
+              sy,
+              subAng,
+              subLen,
+              0.062,
+              0.85 + t * 0.16 + (rand() - 0.5) * 0.1,
+              rand() * 2 - 1,
+              ++seedIdx * 23
+            )
+          )
         }
       }
-      for (let b = 0; b < subBranches.length; b++) {
-        const [ax, ay, bx, by] = subBranches[b]
-        const dirAng = Math.atan2(bx - ax, by - ay)
-        const steps = b === 0 ? 22 : 14
-        for (let k = 0; k < steps; k++) {
-          const t = (k + 0.5) / steps
-          const ox = ax + (bx - ax) * t
-          const oy = ay + (by - ay) * t
-          for (const side of [-1, 1]) {
-            const ang = dirAng + side * (0.56 + (rand() - 0.5) * 0.14)
-            const len = (b === 0 ? 0.125 : 0.105) * (1 - 0.3 * t) * (0.88 + rand() * 0.25)
-            const shade = 0.78 + 0.24 * t + (b === 0 ? 0.05 : 0)
-            leaves.push({
-              ox,
-              oy,
-              ax: Math.sin(ang),
-              ay: Math.cos(ang),
-              length: len,
-              width: len * 0.42,
-              r: shade * 0.94,
-              g: shade * 1.02,
-              b: shade * 0.85,
-              rough: 0.48,
-              thick: 0.32,
-              ao: 0.68 + 0.28 * t,
-              z: 0.2 + t * 0.5 + (b === 0 ? 0.15 : 0),
-              tiltX: side * 0.35,
-              tiltY: 0.15,
-              kind: 'scale'
-            })
+    }
+    blades.push(makeBlade('cypressScale', 0.5, 0.76, 0, 0.22, 0.085, 1.02, 0.2, 701))
+  } else if (key === 'broad' || key === 'olive' || key === 'acacia') {
+    strokes.push(makeStroke(0.5, 0.0, 0.5, key === 'acacia' ? 0.88 : 0.78, 0.011, 0.005, 0.5, true))
+    if (key === 'acacia') {
+      // Feathery pinnate acacia spray: branching pinnae lined with tiny oblong leaflets.
+      for (let b = 0; b < 5; b++) {
+        const y0 = 0.14 + b * 0.16
+        for (const side of [-1, 1]) {
+          const ang = side * (0.98 - b * 0.08) + (rand() - 0.5) * 0.12
+          const span = (0.34 - b * 0.03) * (0.9 + rand() * 0.15)
+          const x1 = 0.5 + Math.sin(ang) * span
+          const y1 = y0 + Math.cos(ang) * span
+          strokes.push(makeStroke(0.5, y0, x1, y1, 0.005, 0.0025, 0.54, true))
+          for (let l = 0; l < 6; l++) {
+            const t = 0.18 + (l / 5) * 0.75
+            const lx = 0.5 + (x1 - 0.5) * t
+            const ly = y0 + (y1 - y0) * t
+            for (const sub of [-1, 1]) {
+              const la = ang + sub * 0.75
+              blades.push(makeBlade('beech', lx, ly, la, 0.085, 0.038, 0.88 + rand() * 0.16, rand() * 2 - 1, (b * 12 + l) * 7 + sub + 3))
+            }
           }
         }
       }
-      return
-    }
-
-    // Spruce / Fir / generic layered conifer bough: forked shoots + dense layered curved needles.
-    pushTwig(0.5, 0.0, 0.5, 0.94, 0.01, 0.013, 0.005, 0.1)
-    const shoots: [number, number, number, number][] = [[0.5, 0.04, 0.5, 0.94]]
-    for (let p = 0; p < 3; p++) {
-      const py = 0.16 + p * 0.22
-      for (const side of [-1, 1]) {
-        const reach = 0.35 - p * 0.075
-        const ex = 0.5 + side * reach
-        const ey = py + 0.22 - p * 0.02
-        pushTwig(0.5, py, ex, ey, side * 0.015, 0.008, 0.004, 0.12)
-        shoots.push([0.5, py, ex, ey])
+      blades.push(makeBlade('beech', 0.5, 0.78, 0.02, 0.14, 0.06, 1.0, 0.1, 307))
+    } else if (key === 'olive') {
+      // Narrow silvery-lanceolate opposite leaves along a woody twig.
+      for (let k = 0; k < 10; k++) {
+        const side = k % 2 ? 1 : -1
+        const angle = side * (0.88 - k * 0.05) + (rand() - 0.5) * 0.14
+        const length = 0.34 - k * 0.012
+        const y = 0.07 + k * 0.074
+        strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(angle) * 0.03, y + Math.cos(angle) * 0.03, 0.004, 0.0028, 0.58, true))
+        blades.push(
+          makeBlade(
+            'beech',
+            0.5 + Math.sin(angle) * 0.022,
+            y + Math.cos(angle) * 0.022,
+            angle,
+            length,
+            length * 0.28,
+            0.9 + rand() * 0.18,
+            rand() * 1.4 - 0.8,
+            k * 23 + 9
+          )
+        )
       }
+      blades.push(makeBlade('beech', 0.5, 0.75, 0, 0.25, 0.075, 1.04, 0, 293))
+    } else {
+      for (let k = 0; k < 8; k++) {
+        const side = k % 2 ? 1 : -1
+        const angle = side * (0.96 - k * 0.062) + (rand() - 0.5) * 0.18
+        const length = 0.36 - k * 0.016
+        const y = 0.07 + k * 0.086
+        strokes.push(
+          makeStroke(0.5, y, 0.5 + Math.sin(angle) * 0.035, y + Math.cos(angle) * 0.035, 0.0045, 0.003, 0.54, true)
+        )
+        blades.push(
+          makeBlade(
+            'broad',
+            0.5 + Math.sin(angle) * 0.025,
+            y + Math.cos(angle) * 0.025,
+            angle,
+            length,
+            length * 0.5,
+            0.84 + rand() * 0.2,
+            rand() * 2 - 1,
+            k * 19 + 5
+          )
+        )
+      }
+      blades.push(makeBlade('broad', 0.5, 0.72, 0, 0.27, 0.135, 1.02, 0.15, 211))
     }
-    for (let s = 0; s < shoots.length; s++) {
-      const [ax, ay, bx, by] = shoots[s]
-      const baseAng = Math.atan2(bx - ax, by - ay)
-      const needlesPerSide = s === 0 ? 22 : 13
-      for (let k = 0; k < needlesPerSide; k++) {
-        const t = k / needlesPerSide
-        const ox = ax + (bx - ax) * t
-        const oy = ay + (by - ay) * t
+  } else if (key === 'needle' || key === 'spruce' || key === 'pine' || key === 'redwood') {
+    if (key === 'spruce') {
+      // Woody spruce shoot with short sharp radial needle whorls.
+      strokes.push(makeStroke(0.5, 0.0, 0.5, 0.92, 0.015, 0.007, 0.44, true))
+      strokes.push(makeStroke(0.5, 0.28, 0.24, 0.58, 0.008, 0.004, 0.44, true))
+      strokes.push(makeStroke(0.5, 0.34, 0.76, 0.64, 0.008, 0.004, 0.44, true))
+      for (let k = 0; k < 34; k++) {
+        const y = 0.06 + k * 0.025
         for (const side of [-1, 1]) {
-          const ang = baseAng + side * (0.52 + rand() * 0.36)
-          const len = (s === 0 ? 0.17 : 0.13) * (1 - 0.35 * t) * (0.85 + rand() * 0.3)
-          const layer = 0.74 + 0.28 * t + (s === 0 ? 0.06 : 0) + rand() * 0.08
-          strokes.push({
-            ax: ox,
-            ay: oy,
-            bx: ox + Math.sin(ang) * len,
-            by: oy + Math.cos(ang) * len,
-            curve: side * 0.008,
-            r0: 0.011,
-            r1: 0.006,
-            r: layer * 0.92,
-            g: layer * 1.02,
-            b: layer * 0.86,
-            rough: 0.45,
-            thick: 0.36,
-            ao: 0.62 + 0.34 * t,
-            z: 0.2 + t * 0.55 + (s === 0 ? 0.12 : 0),
-            tiltX: side * 0.4,
-            tiltY: 0.2
-          })
+          const angle = side * (0.44 + rand() * 0.58)
+          const length = 0.26 * (1 - 0.42 * y) * (0.8 + rand() * 0.35)
+          strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(angle) * length, y + Math.cos(angle) * length, 0.011, 0.0045, 0.72 + rand() * 0.32, false))
+        }
+      }
+    } else if (key === 'pine') {
+      // Stout woody twig emitting fascicle tufts of long slender pine needles.
+      strokes.push(makeStroke(0.5, 0.0, 0.5, 0.56, 0.018, 0.01, 0.46, true))
+      for (let f = 0; f < 10; f++) {
+        const y = 0.1 + f * 0.046
+        const side = f % 2 ? 1 : -1
+        const baseA = side * (0.45 + rand() * 0.35)
+        strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(baseA) * 0.04, y + Math.cos(baseA) * 0.04, 0.009, 0.007, 0.52, true))
+        for (let n = -1; n <= 1; n++) {
+          const a = baseA + n * 0.16 + (rand() - 0.5) * 0.06
+          const len = 0.38 * (0.85 + rand() * 0.25)
+          strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(a) * len, y + Math.cos(a) * len, 0.0075, 0.0035, 0.78 + rand() * 0.26, false))
+        }
+      }
+    } else if (key === 'redwood') {
+      // Flat two-ranked herringbone redwood spray along a reddish stem.
+      strokes.push(makeStroke(0.5, 0.0, 0.5, 0.94, 0.015, 0.006, 0.42, true))
+      for (let k = 0; k < 28; k++) {
+        const y = 0.06 + k * 0.031
+        const env = Math.sin(Math.PI * Math.min(1, y * 0.92 + 0.06)) ** 0.55
+        for (const side of [-1, 1]) {
+          const angle = side * 1.12 + (rand() - 0.5) * 0.08
+          const length = 0.36 * env * (0.88 + rand() * 0.18)
+          if (length < 0.04) continue
+          strokes.push(makeStroke(0.5, y, 0.5 + Math.sin(angle) * length, y + Math.cos(angle) * length, 0.012, 0.006, 0.76 + rand() * 0.24, false))
+        }
+      }
+    } else {
+      // Dense conifer needle spray on a woody reddish-brown shoot.
+      strokes.push(makeStroke(0.5, 0.0, 0.5, 0.96, 0.016, 0.008, 0.45, true))
+      for (let k = 0; k < 38; k++) {
+        const y = 0.02 + k * 0.025
+        for (const side of [-1, 1]) {
+          const angle = side * (0.52 + rand() * 0.48)
+          const length = 0.42 * (1 - 0.48 * y) * (0.82 + rand() * 0.32)
+          strokes.push(
+            makeStroke(
+              0.5,
+              y,
+              0.5 + Math.sin(angle) * length,
+              y + Math.cos(angle) * length,
+              0.013,
+              0.0085,
+              0.76 + rand() * 0.3,
+              false
+            )
+          )
         }
       }
     }
-    return
-  }
-
-  if (spray === 'palm' || spray === 'fern') {
-    const fern = spray === 'fern'
-    pushTwig(0.5, 0.0, 0.5, 0.98, 0.01, 0.012, 0.004, 0.15)
+  } else if (key === 'palm' || key === 'fern') {
+    const fern = key === 'fern'
+    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.98, 0.013, 0.005, 0.56, true))
     const count = fern ? 26 : 36
     for (let k = 0; k < count; k++) {
       const y = 0.03 + (k / count) * 0.94
       const env = Math.sin(Math.PI * Math.min(1, y * (fern ? 1 : 0.92) + (fern ? 0 : 0.06))) ** (fern ? 0.9 : 0.55)
       for (const side of [-1, 1]) {
-        const reach = 0.46 * env * (0.9 + rand() * 0.1)
+        const reach = 0.47 * env * (0.9 + rand() * 0.1)
         if (reach < 0.03) continue
+        const rise = fern ? 0.03 : 0.07
         if (fern) {
-          leaves.push({
-            ox: 0.5,
-            oy: y,
-            ax: side * Math.cos(0.25),
-            ay: Math.sin(0.25),
-            length: reach,
-            width: 0.052,
-            r: 0.86 + rand() * 0.16,
-            g: 0.9 + rand() * 0.15,
-            b: 0.78 + rand() * 0.12,
-            rough: 0.5,
-            thick: 0.22,
-            ao: 0.72 + 0.25 * (y / 0.95),
-            z: 0.3 + y * 0.4,
-            tiltX: side * 0.25,
-            tiltY: 0.15,
-            kind: 'fern'
-          })
+          blades.push(
+            makeBlade(
+              'fern',
+              0.5,
+              y,
+              side * (Math.PI * 0.5 - 0.25),
+              reach,
+              0.048,
+              0.85 + rand() * 0.2,
+              rand() * 2 - 1,
+              k * 13 + (side > 0 ? 1 : 2)
+            )
+          )
         } else {
-          const shade = 0.82 + rand() * 0.22
-          strokes.push({
-            ax: 0.5,
-            ay: y,
-            bx: 0.5 + side * reach,
-            by: y + 0.075,
-            curve: side * -0.015,
-            r0: 0.012,
-            r1: 0.005,
-            r: shade * 0.95,
-            g: shade * 1.02,
-            b: shade * 0.86,
-            rough: 0.42,
-            thick: 0.3,
-            ao: 0.75 + 0.22 * env,
-            z: 0.3 + y * 0.4,
-            tiltX: side * 0.35,
-            tiltY: 0.2
-          })
+          strokes.push(makeStroke(0.5, y, 0.5 + side * reach, y + rise, 0.012, 0.007, 0.8 + rand() * 0.25, false))
         }
       }
     }
   }
+
+  return { blades, strokes }
 }
 
 /**
- * Flood-fills RGB, normal, and surface bytes from interior seeds (`seedMask[i] === 1`) outward across all
- * border/transparent pixels in `O(size^2)` using an 8-neighbor BFS queue. Alpha (`data[i * 4 + 3]`) is preserved.
+ * Generates the full GLB-ready PBR texture set (`albedo`, `normal`, `metallicRoughness`, `transmission`) for `shape`.
+ * Deterministic, edge-dilated (zero dark mipmap halos), with soft alpha coverage ramps.
  */
-function dilateOutside(
-  size: number,
-  seedMask: Uint8Array,
-  data: Uint8Array,
-  normalData: Uint8Array,
-  surfaceData: Uint8Array
-): void {
-  const total = size * size
-  const visited = new Uint8Array(total)
-  const queue = new Int32Array(total)
-  let head = 0
-  let tail = 0
-  for (let i = 0; i < total; i++) {
-    if (seedMask[i]) {
-      visited[i] = 1
-      queue[tail++] = i
+export function drawLeafPBRTextures(shape: LeafShape | LeafStyle, size = 512): LeafPBRTextures {
+  const count = size * size
+  const albedo = new Uint8Array(count * 4)
+  const normal = new Uint8Array(count * 4)
+  const orm = new Uint8Array(count * 4)
+  const trans = new Uint8Array(count * 4)
+  const surfaceData = new Uint8Array(count * 4)
+  const heightField = new Float32Array(count)
+
+  if (shape === 'none') {
+    for (let i = 0; i < count; i++) {
+      const o = i * 4
+      normal[o] = 128
+      normal[o + 1] = 128
+      normal[o + 2] = 255
+      normal[o + 3] = 255
+      orm[o] = 255
+      orm[o + 1] = 128
+      orm[o + 2] = 0
+      orm[o + 3] = 255
+      surfaceData[o] = 128
+      surfaceData[o + 1] = 128
+      surfaceData[o + 2] = 255
+      surfaceData[o + 3] = 255
+    }
+    return {
+      albedo: { data: albedo, normalData: normal, surfaceData, size },
+      normal: { data: normal, normalData: normal, surfaceData, size },
+      metallicRoughness: { data: orm, normalData: normal, surfaceData, size },
+      transmission: { data: trans, normalData: normal, surfaceData, size }
     }
   }
-  if (tail === 0) return
 
-  const dirs = [-1, 1, -size, size, -size - 1, -size + 1, size - 1, size + 1]
-  while (head < tail) {
-    const idx = queue[head++]
-    const x = idx % size
-    const src = idx * 4
-    for (let d = 0; d < 8; d++) {
-      const next = idx + dirs[d]
-      if (next < 0 || next >= total || visited[next]) continue
-      const nx = next % size
-      if (Math.abs(nx - x) > 1) continue
-      visited[next] = 1
-      const dst = next * 4
-      data[dst] = data[src]
-      data[dst + 1] = data[src + 1]
-      data[dst + 2] = data[src + 2]
-      normalData[dst] = normalData[src]
-      normalData[dst + 1] = normalData[src + 1]
-      normalData[dst + 2] = normalData[src + 2]
-      surfaceData[dst] = surfaceData[src]
-      surfaceData[dst + 1] = surfaceData[src + 1]
-      surfaceData[dst + 2] = surfaceData[src + 2]
-      queue[tail++] = next
+  const { blades, strokes } = buildLayout(shape)
+  const px = 1 / size
+  const ramp = 1.6 * px
+
+  for (let j = 0; j < size; j++) {
+    const v = (j + 0.5) * px
+    for (let i = 0; i < size; i++) {
+      const u = (i + 0.5) * px
+      const idx = j * size + i
+
+      let bestD = Infinity
+      let bestR = 0.82
+      let bestG = 0.88
+      let bestB = 0.78
+      let bestH = 0.5
+      let bestRough = 0.45
+      let bestTrans = 0.82
+      let overlapAO = 1.0
+
+      if (shape === 'blade') {
+        const half = 0.46 * Math.sqrt(Math.max(0, 1 - v * v)) * (1 - v) ** 0.25
+        bestD = Math.max(Math.abs(u - 0.5) - half, -v)
+        const edge = clamp01(Math.abs(u - 0.5) / Math.max(half, 1e-3))
+        const mid = 1 - smoothstep(0.015, 0.05, Math.abs(u - 0.5))
+        const stripes = 0.04 * Math.sin(u * 90)
+        const shade = 0.82 + 0.18 * (1 - edge) + mid * 0.08 + stripes
+        bestR = shade * 1.0
+        bestG = shade * 1.02
+        bestB = shade * 0.94
+        bestH = 0.45 + 0.35 * (1 - edge * edge) - mid * 0.15
+        bestRough = 0.42 + 0.1 * edge
+        bestTrans = clamp01(0.85 - mid * 0.35)
+      }
+
+      // Evaluate strokes (woody twigs & conifer needles / palm leaflets).
+      for (let k = 0; k < strokes.length; k++) {
+        const s = strokes[k]
+        if (u < s.minU || u > s.maxU || v < s.minV || v > s.maxV) continue
+        const [dBase, t] = capsuleT(u, v, s.ax, s.ay, s.bx, s.by, 0)
+        const rRad = s.r0 + (s.r1 - s.r0) * t
+        const sd = dBase - rRad
+        if (sd < bestD) {
+          // Subtle overlap darkening when a needle crosses another needle.
+          if (bestD < 0.012 && !s.woody) overlapAO = Math.min(overlapAO, 0.86)
+          bestD = sd
+          const across = clamp01(dBase / Math.max(rRad, 1e-4))
+          const cyl = Math.sqrt(Math.max(0, 1 - across * across))
+          if (s.woody) {
+            const barkGrain = 0.9 + 0.2 * noise2(u * 60, v * 28, 7)
+            const sh = s.shade * (0.72 + 0.28 * cyl) * barkGrain
+            // Warm woody brown tint so vertexColor * stem reads woody brown-olive rather than green.
+            bestR = sh * 1.18
+            bestG = sh * 0.88
+            bestB = sh * 0.64
+            bestH = 0.35 + 0.38 * cyl
+            bestRough = 0.8
+            bestTrans = 0.0
+          } else {
+            const sh = s.shade * (0.78 + 0.26 * t) * (0.82 + 0.18 * cyl)
+            bestR = sh * 0.98
+            bestG = sh * 1.02
+            bestB = sh * 0.94
+            bestH = 0.4 + 0.42 * cyl
+            bestRough = 0.44 + 0.12 * across
+            bestTrans = 0.68 * (0.7 + 0.3 * t)
+          }
+        }
+      }
+
+      // Evaluate botanical leaf blades in back-to-front order (layered cluster depth + soft overlap AO).
+      for (let k = 0; k < blades.length; k++) {
+        const b = blades[k]
+        if (u < b.minU || u > b.maxU || v < b.minV || v > b.maxV) continue
+        const ev = evalBlade(u, v, b, bestD)
+        if (!ev) continue
+        if (ev.d < 0) {
+          // Inside this blade: if an earlier lower blade was already covered here, darken slightly at overlap edge.
+          if (bestD < 0) {
+            const edgeFade = smoothstep(-0.045, 0, ev.d)
+            overlapAO = Math.min(overlapAO, 0.78 + 0.22 * (1 - edgeFade))
+          }
+          bestD = Math.min(bestD, ev.d)
+          bestR = ev.r
+          bestG = ev.g
+          bestB = ev.b
+          bestH = ev.height + (k / Math.max(1, blades.length)) * 0.08
+          bestRough = ev.rough
+          bestTrans = ev.trans
+        } else {
+          // Soft drop shadow cast by upper blade onto an already-covered lower blade.
+          if (bestD < 0 && ev.d < 0.022) {
+            overlapAO = Math.min(overlapAO, 0.72 + 0.28 * (ev.d / 0.022))
+          }
+          // Edge dilation: track closest blade even outside the silhouette so mipmaps never get dark halos!
+          if (ev.d < bestD) {
+            bestD = ev.d
+            bestR = ev.r
+            bestG = ev.g
+            bestB = ev.b
+            bestH = ev.height
+            bestRough = ev.rough
+            bestTrans = ev.trans
+          }
+        }
+      }
+
+      const alpha = clamp01(0.5 - bestD / ramp)
+      const o = idx * 4
+      heightField[idx] = bestH
+      // Keep alpha-dilated RGB bright and clean outside edges (never black!).
+      albedo[o] = Math.round(clamp01(bestR * (0.35 + 0.65 * overlapAO)) * 255)
+      albedo[o + 1] = Math.round(clamp01(bestG * (0.35 + 0.65 * overlapAO)) * 255)
+      albedo[o + 2] = Math.round(clamp01(bestB * (0.35 + 0.65 * overlapAO)) * 255)
+      albedo[o + 3] = Math.round(alpha * 255)
+
+      orm[o] = Math.round(clamp01(overlapAO) * 255)
+      orm[o + 1] = Math.round(clamp01(bestRough) * 255)
+      orm[o + 2] = 0
+      orm[o + 3] = 255
+
+      const tByte = Math.round(clamp01(bestTrans) * 255)
+      trans[o] = tByte
+      trans[o + 1] = tByte
+      trans[o + 2] = tByte
+      trans[o + 3] = tByte
+
+      surfaceData[o] = orm[o + 1]
+      surfaceData[o + 1] = 255 - tByte
+      surfaceData[o + 2] = orm[o]
+      surfaceData[o + 3] = 255
     }
+  }
+
+  // Tangent-space OpenGL normal map from the leaf heightfield (clamped at card borders).
+  const nStrength = 2.4 * (size / 256)
+  for (let j = 0; j < size; j++) {
+    const jm = Math.max(0, j - 1) * size
+    const j0 = j * size
+    const jp = Math.min(size - 1, j + 1) * size
+    for (let i = 0; i < size; i++) {
+      const im = Math.max(0, i - 1)
+      const ip = Math.min(size - 1, i + 1)
+      const dx = (heightField[j0 + ip] - heightField[j0 + im]) * 0.5 * nStrength
+      const dy = (heightField[jp + i] - heightField[jm + i]) * 0.5 * nStrength
+      const nx = -dx
+      const ny = -dy
+      const nz = 1
+      const len = Math.hypot(nx, ny, nz) || 1
+      const o = (j0 + i) * 4
+      normal[o] = Math.round(clamp01((nx / len) * 0.5 + 0.5) * 255)
+      normal[o + 1] = Math.round(clamp01((ny / len) * 0.5 + 0.5) * 255)
+      normal[o + 2] = Math.round(clamp01((nz / len) * 0.5 + 0.5) * 255)
+      normal[o + 3] = 255
+    }
+  }
+
+  return {
+    albedo: { data: albedo, normalData: normal, surfaceData, size },
+    normal: { data: normal, normalData: normal, surfaceData, size },
+    metallicRoughness: { data: orm, normalData: normal, surfaceData, size },
+    transmission: { data: trans, normalData: normal, surfaceData, size }
   }
 }
 
 /**
- * Draws a leaf card for `shape` (optionally refined by species `style`) into `512×512` RGBA buffers, along with
- * companion tangent-space normal and surface (roughness, thickness, ridge/AO) maps. Shapes are evaluated as signed
- * distance fields with an anti-aliased edge ramp and clean RGB dilation into `alpha === 0` padding so mipmaps and
- * alpha-to-coverage stay crisp with zero border halos.
+ * Draws a leaf card for `shape` (optionally overridden by a species `style`) into an RGBA buffer, with no image
+ * files: shapes are evaluated as botanical distance fields with venation, woody twigs, chlorophyll variation,
+ * overlap AO and halo-free edge colour dilation.
  */
 export function drawLeafImage(shape: LeafShape | LeafStyle, size = 512, style?: LeafStyle): LeafImage {
-  const spray = resolveSpray(shape, style)
-  const total = size * size
-  const data = new Uint8Array(total * 4)
-  const normalData = new Uint8Array(total * 4)
-  const surfaceData = new Uint8Array(total * 4)
-  const rand = mulberry32(0x1eaf + spray.length * 131 + spray.charCodeAt(0) * 17)
-  const px = 1 / size
-  const ramp = 1.45 * px
-  const strokes: Stroke[] = []
-  const leaves: Leaf[] = []
-  buildSpray(spray, rand, strokes, leaves)
-
-  const distBuf = new Float32Array(total).fill(Infinity)
-  const zBuf = new Float32Array(total).fill(-1)
-  const rBuf = new Float32Array(total)
-  const gBuf = new Float32Array(total)
-  const bBuf = new Float32Array(total)
-  const hBuf = new Float32Array(total)
-  const txBuf = new Float32Array(total)
-  const tyBuf = new Float32Array(total)
-  const roughBuf = new Float32Array(total).fill(0.55)
-  const thickBuf = new Float32Array(total).fill(0.28)
-  const aoBuf = new Float32Array(total).fill(0.85)
-
-  if (spray === 'blade') {
-    for (let j = 0; j < size; j++) {
-      const v = (j + 0.5) * px
-      const half = 0.46 * Math.sqrt(Math.max(0, 1 - v * v)) * (1 - v) ** 0.25
-      for (let i = 0; i < size; i++) {
-        const u = (i + 0.5) * px
-        const idx = j * size + i
-        const dx = u - 0.5
-        const d = Math.max(Math.abs(dx) - half, -v)
-        distBuf[idx] = d
-        const edge = clamp(Math.abs(dx) / Math.max(half, 1e-3), 0, 1)
-        const keel = Math.exp(-((dx / 0.03) ** 2))
-        const stria = 0.03 * Math.cos(dx * 160)
-        const shade = 0.8 + 0.2 * (1 - edge) - keel * 0.08 + stria
-        rBuf[idx] = shade
-        gBuf[idx] = shade * 1.02
-        bBuf[idx] = shade * 0.9
-        hBuf[idx] = (1 - edge) * 0.26 + keel * 0.16 + stria * 0.6
-        txBuf[idx] = -Math.sign(dx) * 0.22 * edge
-        tyBuf[idx] = 0.08
-        roughBuf[idx] = 0.46 + keel * 0.15
-        thickBuf[idx] = 0.22 + keel * 0.45
-        aoBuf[idx] = 0.85 + 0.15 * v
-      }
-    }
-  } else {
-    const padPx = Math.ceil(ramp * size) + 2
-    const writePixel = (
-      idx: number,
-      d: number,
-      z: number,
-      r: number,
-      g: number,
-      b: number,
-      h: number,
-      tx: number,
-      ty: number,
-      rough: number,
-      thick: number,
-      ao: number
-    ) => {
-      const prevD = distBuf[idx]
-      const inside = d <= 0
-      const wasInside = prevD <= 0
-      const winsAppearance = inside ? !wasInside || z >= zBuf[idx] : !wasInside && d < prevD
-      if (d < prevD) distBuf[idx] = d
-      if (winsAppearance) {
-        zBuf[idx] = z
-        rBuf[idx] = r
-        gBuf[idx] = g
-        bBuf[idx] = b
-        hBuf[idx] = h
-        txBuf[idx] = tx
-        tyBuf[idx] = ty
-        roughBuf[idx] = rough
-        thickBuf[idx] = thick
-        aoBuf[idx] = ao
-      }
-    }
-
-    for (const s of strokes) {
-      const maxR = Math.max(s.r0, s.r1) + Math.abs(s.curve)
-      const i0 = Math.max(0, Math.floor((Math.min(s.ax, s.bx) - maxR) * size) - padPx)
-      const i1 = Math.min(size - 1, Math.ceil((Math.max(s.ax, s.bx) + maxR) * size) + padPx)
-      const j0 = Math.max(0, Math.floor((Math.min(s.ay, s.by) - maxR) * size) - padPx)
-      const j1 = Math.min(size - 1, Math.ceil((Math.max(s.ay, s.by) + maxR) * size) + padPx)
-      for (let j = j0; j <= j1; j++) {
-        const v = (j + 0.5) * px
-        for (let i = i0; i <= i1; i++) {
-          const u = (i + 0.5) * px
-          const [sd, along, sideNorm] = curvedCapsule(u, v, s.ax, s.ay, s.bx, s.by, s.curve, s.r0, s.r1)
-          const idx = j * size + i
-          if (sd > ramp && sd >= distBuf[idx]) continue
-          const cyl = Math.sqrt(Math.max(0, 1 - clamp(sideNorm, -1, 1) ** 2))
-          const shade = 0.8 + 0.24 * Math.min(1, along)
-          const tx = s.tiltX + clamp(sideNorm, -1, 1) * 0.45
-          writePixel(
-            idx,
-            sd,
-            s.z,
-            s.r * shade,
-            s.g * shade,
-            s.b * shade,
-            cyl * 0.3,
-            tx,
-            s.tiltY,
-            s.rough,
-            s.thick,
-            s.ao * (0.85 + 0.15 * along)
-          )
-        }
-      }
-    }
-
-    for (const l of leaves) {
-      let minU: number
-      let maxU: number
-      let minV: number
-      let maxV: number
-      if (l.kind === 'maple') {
-        const rad = l.length * 0.95
-        minU = Math.min(l.ox, l.ox + l.ax * l.length) - rad
-        maxU = Math.max(l.ox, l.ox + l.ax * l.length) + rad
-        minV = Math.min(l.oy, l.oy + l.ay * l.length) - rad * 0.45
-        maxV = Math.max(l.oy, l.oy + l.ay * l.length) + rad
-      } else {
-        const hw = l.width * 0.56
-        const pxX = Math.abs(l.ay) * hw
-        const pxY = Math.abs(l.ax) * hw
-        minU = Math.min(l.ox, l.ox + l.ax * l.length) - pxX
-        maxU = Math.max(l.ox, l.ox + l.ax * l.length) + pxX
-        minV = Math.min(l.oy, l.oy + l.ay * l.length) - pxY
-        maxV = Math.max(l.oy, l.oy + l.ay * l.length) + pxY
-      }
-      const i0 = Math.max(0, Math.floor(minU * size) - padPx)
-      const i1 = Math.min(size - 1, Math.ceil(maxU * size) + padPx)
-      const j0 = Math.max(0, Math.floor(minV * size) - padPx)
-      const j1 = Math.min(size - 1, Math.ceil(maxV * size) + padPx)
-      for (let j = j0; j <= j1; j++) {
-        const v = (j + 0.5) * px
-        const ry = v - l.oy
-        for (let i = i0; i <= i1; i++) {
-          const u = (i + 0.5) * px
-          const rx = u - l.ox
-          const y = rx * l.ax + ry * l.ay
-          const x = rx * l.ay - ry * l.ax
-          const res = evalLeafBlade(x, y, l)
-          if (!res) continue
-          const idx = j * size + i
-          if (res.ld > ramp && res.ld >= distBuf[idx]) continue
-          writePixel(idx, res.ld, l.z, res.cr, res.cg, res.cb, res.h, l.tiltX, l.tiltY, res.rough, res.thick, res.ao)
-        }
-      }
-    }
-  }
-
-  // Convert height field + macro tilt into tangent-space normals and pack RGBA8 textures.
-  const seedMask = new Uint8Array(total)
-  const fallbackMask = new Uint8Array(total)
-  const bumpGain = size * 0.08
-  let seedCount = 0
-  for (let j = 0; j < size; j++) {
-    for (let i = 0; i < size; i++) {
-      const idx = j * size + i
-      const d = distBuf[idx]
-      const a = clamp(0.5 - d / ramp, 0, 1)
-      const o = idx * 4
-      const alphaByte = Math.round(a * 255)
-      data[o] = Math.round(clamp(rBuf[idx], 0, 1) * 255)
-      data[o + 1] = Math.round(clamp(gBuf[idx], 0, 1) * 255)
-      data[o + 2] = Math.round(clamp(bBuf[idx], 0, 1) * 255)
-      data[o + 3] = alphaByte
-
-      const h0 = hBuf[idx]
-      const hl = i > 0 && distBuf[idx - 1] <= 0 ? hBuf[idx - 1] : h0
-      const hr = i + 1 < size && distBuf[idx + 1] <= 0 ? hBuf[idx + 1] : h0
-      const hd = j > 0 && distBuf[idx - size] <= 0 ? hBuf[idx - size] : h0
-      const hu = j + 1 < size && distBuf[idx + size] <= 0 ? hBuf[idx + size] : h0
-      const nx = txBuf[idx] - (hr - hl) * bumpGain
-      const ny = tyBuf[idx] - (hu - hd) * bumpGain
-      const nl = Math.hypot(nx, ny, 1)
-      normalData[o] = Math.round(((nx / nl) * 0.5 + 0.5) * 255)
-      normalData[o + 1] = Math.round(((ny / nl) * 0.5 + 0.5) * 255)
-      normalData[o + 2] = Math.round(((1 / nl) * 0.5 + 0.5) * 255)
-      normalData[o + 3] = 255
-
-      surfaceData[o] = Math.round(clamp(roughBuf[idx], 0, 1) * 255)
-      surfaceData[o + 1] = Math.round(clamp(thickBuf[idx], 0, 1) * 255)
-      surfaceData[o + 2] = Math.round(clamp(aoBuf[idx], 0, 1) * 255)
-      surfaceData[o + 3] = 255
-
-      if (alphaByte >= 144) {
-        seedMask[idx] = 1
-        seedCount++
-      }
-      if (alphaByte > 0) fallbackMask[idx] = 1
-    }
-  }
-
-  // Dilate pure leaf interior RGB, normals, and surface bytes cleanly outward across edges and alpha === 0 padding.
-  dilateOutside(size, seedCount > 0 ? seedMask : fallbackMask, data, normalData, surfaceData)
-  return { data, normalData, surfaceData, size }
+  const resolved = style && style !== 'default' ? style : shape === 'default' ? 'broad' : shape
+  return drawLeafPBRTextures(resolved, size).albedo
 }

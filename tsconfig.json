@@ -92,6 +92,15 @@
       ],
       "threejs-particles/react": [
         "./packages/particles/src/react.tsx"
+      ],
+      "threejs-wave-function-collapse": [
+        "./packages/wave-function-collapse/src/index.ts"
+      ],
+      "threejs-wave-function-collapse/core": [
+        "./packages/wave-function-collapse/src/core.ts"
+      ],
+      "threejs-wave-function-collapse/react": [
+        "./packages/wave-function-collapse/src/react.tsx"
       ]
     },
     "allowImportingTsExtensions": true,

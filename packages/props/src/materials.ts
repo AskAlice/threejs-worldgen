@@ -141,8 +141,8 @@ export function createPropMaterial(id: PropMaterialId, ctx: PropMaterialContext)
       bumpHeight = n(4).mul(0.0007).mul(bumpFade)
       break
     case 'plastic':
-      color = tint.mul(n(9).mul(0.02).add(1))
-      roughness = float(0.55)
+      color = tint.mul(n(9).mul(0.03).add(1))
+      roughness = n(8).mul(0.08).add(0.48)
       bumpHeight = n(16).mul(0.0008).mul(microFade)
       break
     case 'cable':
@@ -151,7 +151,15 @@ export function createPropMaterial(id: PropMaterialId, ctx: PropMaterialContext)
       break
     case 'lamp':
       color = tint.mul(0.25)
-      roughness = float(0.3)
+      roughness = float(0.28)
+      break
+    case 'foliage':
+      color = tint.mul(n(7).mul(0.14).add(n(23).mul(0.07)).add(0.96))
+      roughness = n(11).mul(0.12).add(0.68)
+      break
+    case 'soil':
+      color = tint.mul(n(14).mul(0.16).add(n(3.5).mul(0.08)).add(0.94))
+      roughness = float(0.95)
       break
   }
   const s = attribute('aStates', 'vec4') as N
@@ -169,6 +177,10 @@ export function createPropMaterial(id: PropMaterialId, ctx: PropMaterialContext)
   m.roughnessNode = roughness
   m.metalnessNode = metalness
   if (bumpHeight) m.normalNode = bump(normalView, bumpHeight)
+  if (id === 'glass') {
+    m.transparent = true
+    m.opacity = 0.36
+  }
   if (id === 'lamp') {
     const g = attribute('aGlow', 'vec2') as N
     const kind = g.x

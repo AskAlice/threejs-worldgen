@@ -1,8 +1,23 @@
 /** Envelope that attraction points are sampled in; it gives the crown its silhouette. */
-export type CrownShape = 'sphere' | 'ellipsoid' | 'hemisphere' | 'cone' | 'column' | 'umbrella' | 'vase'
+export type CrownShape = 'sphere' | 'ellipsoid' | 'hemisphere' | 'cone' | 'column' | 'flame' | 'umbrella' | 'vase'
 
 /** Pattern drawn on leaf cards (generated procedurally, no image files). `'none'` = no foliage. */
-export type LeafShape = 'broad' | 'needle' | 'palm' | 'fern' | 'blade' | 'none'
+export type LeafShape =
+  | 'broad'
+  | 'oak'
+  | 'maple'
+  | 'beech'
+  | 'birch'
+  | 'apple'
+  | 'cypress'
+  | 'needle'
+  | 'palm'
+  | 'fern'
+  | 'blade'
+  | 'none'
+
+/** Bark surface archetype used for procedural PBR bark texture synthesis. */
+export type BarkStyle = 'furrowed' | 'smooth' | 'birch' | 'fibrous' | 'plated' | 'ringed'
 
 /** Species-specific foliage spray style used by {@link drawLeafImage} and leaf materials. */
 export type LeafStyle =
@@ -47,12 +62,26 @@ export interface TreeParams {
   crownRadius: number
   /** Vertical extent of the crown envelope, ending at `height`. */
   crownHeight: number
-  /** Number of billowing sub-crown domes/lobes inside the envelope (0 = single sculpted crown). */
-  crownLobes?: number
   /** Number of horizontal branch whorl tiers along the crown (0 = continuous, >0 = layered boughs with gaps). */
   crownTiers?: number
   /** Mid-trunk bottle swelling as a fraction of radius (0 = straight taper, >0 = baobab-like bulge). */
   trunkBulge?: number
+  /** Per-seed crown asymmetry and radial/vertical lobe perturbation, 0..1. */
+  crownIrregularity: number
+  /** Number of asymmetric sub-crown foliage lobes/bough clusters sampled inside the envelope (0 = unlobed). */
+  crownLobes: number
+  /** Strength of sky gaps between lobes and vaulted interior clearance around scaffold limbs, 0..1. */
+  crownGaps: number
+  /** Number of pre-grown primary scaffold limbs forking from the top of the clear trunk (0 = colonisation only). */
+  scaffoldBranches: number
+  /** Horizontal reach of primary scaffold limbs as a fraction of `crownRadius`, 0..1. */
+  scaffoldSpread: number
+  /** Elevation angle of primary scaffold limbs above horizontal, in radians (low = wide oak/apple, high = beech/birch). */
+  scaffoldAngle: number
+  /** Outer-twig drooping / weeping strength, 0..1 (e.g. silver birch pendulous tips). */
+  pendulous: number
+  /** How strongly leaf cards clump onto outer twig tips (leaving thick scaffold limbs bare), 0..1. */
+  leafClump: number
   /** Attraction points sampled in the crown. More = denser, finer branching (and slower generation). */
   attractionPoints: number
   /** Length of one growth step (branch segment). */
@@ -103,10 +132,14 @@ export interface TreeParams {
   barkContrast: number
   /** Dark horizontal marks on the bark, 0..1 (birch). */
   barkMarks: number
+  /** Bark texture archetype (furrowed oak/maple, smooth beech, lenticel birch, fibrous cypress, plated pine, ringed palm). */
+  barkStyle: BarkStyle
   /** Leaf base colour, CSS. */
   leafColor: string
   /** Per-card variation of leaf brightness and hue, 0..1. */
   leafColorVariation: number
+  /** Diffuse light transmission / translucency factor of leaf blades, 0..1 (for glTF PBR materials). */
+  leafTranslucency: number
   /** Fruit (apples, berries) per leafy twig node, fractional = probability; flower heads per stalk; 0 = none. */
   fruit: number
   /** Fruit or flower-head diameter. */
@@ -167,9 +200,16 @@ export const DEFAULT_TREE_PARAMS: TreeParams = {
   crownShape: 'ellipsoid',
   crownRadius: 6,
   crownHeight: 10.5,
-  crownLobes: 0,
   crownTiers: 0,
   trunkBulge: 0,
+  crownIrregularity: 0.35,
+  crownLobes: 5,
+  crownGaps: 0.28,
+  scaffoldBranches: 0,
+  scaffoldSpread: 0.55,
+  scaffoldAngle: 0.72,
+  pendulous: 0,
+  leafClump: 0.45,
   attractionPoints: 2200,
   segmentLength: 0.35,
   killDistance: 0.7,
@@ -195,8 +235,10 @@ export const DEFAULT_TREE_PARAMS: TreeParams = {
   barkColor: '#5a4a3c',
   barkContrast: 0.6,
   barkMarks: 0,
+  barkStyle: 'furrowed',
   leafColor: '#4a6b2a',
   leafColorVariation: 0.15,
+  leafTranslucency: 0.26,
   fruit: 0,
   fruitSize: 0.08,
   fruitColors: ['#b3261e'],
@@ -213,73 +255,136 @@ const p = (overrides: Partial<TreeParams>): TreeParams => ({ ...DEFAULT_TREE_PAR
 /** Tuned parameters per species. Spread one and override fields to make your own: `{ ...species.oak, height: 20 }`. */
 export const species: Record<SpeciesName, TreeParams> = {
   oak: p({
-    height: 14,
-    trunkHeight: 3.2,
-    crownRadius: 7,
-    crownHeight: 11,
-    crownLobes: 3,
-    attractionPoints: 2500,
-    jitter: 0.35,
-    baseRadius: 0.45,
+    height: 14.5,
+    trunkHeight: 3.0,
+    crownShape: 'ellipsoid',
+    crownRadius: 7.8,
+    crownHeight: 11.2,
+    crownIrregularity: 0.6,
+    crownLobes: 6,
+    crownGaps: 0.4,
+    scaffoldBranches: 5,
+    scaffoldSpread: 0.72,
+    scaffoldAngle: 0.36,
+    leafClump: 0.58,
+    attractionPoints: 2600,
+    influenceDistance: 3.1,
+    jitter: 0.42,
+    radiusExponent: 1.98,
+    baseRadius: 0.48,
+    rootFlare: 0.55,
+    buttress: 0.22,
+    radialSegments: 12,
+    leafShape: 'oak',
     leafStyle: 'oak',
     leafSize: 0.9,
-    leafDensity: 2.7,
+    leafDensity: 3.6,
     leafDepth: 4,
+    leafColor: '#3b5922',
+    leafColorVariation: 0.22,
+    leafTranslucency: 0.22,
     barkColor: '#54463a',
-    barkContrast: 0.75
+    barkContrast: 0.78,
+    barkStyle: 'furrowed'
   }),
   beech: p({
     height: 19,
     trunkHeight: 5,
-    crownRadius: 7,
-    crownHeight: 14,
-    crownLobes: 2,
-    baseRadius: 0.4,
-    barkColor: '#8b8a82',
-    barkContrast: 0.2,
+    crownShape: 'ellipsoid',
+    crownRadius: 6.2,
+    crownHeight: 13.8,
+    crownIrregularity: 0.48,
+    crownLobes: 6,
+    crownGaps: 0.34,
+    scaffoldBranches: 5,
+    scaffoldSpread: 0.48,
+    scaffoldAngle: 0.92,
+    leafClump: 0.52,
+    radiusExponent: 2.1,
+    baseRadius: 0.44,
+    rootFlare: 0.5,
+    buttress: 0.18,
+    radialSegments: 12,
+    barkColor: '#86847c',
+    barkContrast: 0.22,
+    barkStyle: 'smooth',
+    leafShape: 'beech',
     leafStyle: 'beech',
-    leafColor: '#557a2e',
-    leafSize: 0.88,
-    leafDensity: 2.8,
+    leafColor: '#4a6b28',
+    leafColorVariation: 0.2,
+    leafSize: 0.92,
+    leafDensity: 3.6,
     leafDepth: 4,
+    leafTranslucency: 0.28,
     jitter: 0.18,
     tropism: [0, 0.08, 0],
     attractionPoints: 2900
   }),
   maple: p({
     height: 15,
-    trunkHeight: 3,
-    crownShape: 'sphere',
-    crownRadius: 6,
-    crownHeight: 12,
-    crownLobes: 2,
+    trunkHeight: 3.1,
+    crownShape: 'ellipsoid',
+    crownRadius: 5.3,
+    crownHeight: 11.4,
+    crownIrregularity: 0.48,
+    crownLobes: 7,
+    crownGaps: 0.32,
+    scaffoldBranches: 5,
+    scaffoldSpread: 0.48,
+    scaffoldAngle: 0.82,
+    leafClump: 0.55,
+    radiusExponent: 2.15,
+    baseRadius: 0.42,
+    rootFlare: 0.48,
+    buttress: 0.14,
+    radialSegments: 11,
     barkColor: '#5d544c',
-    barkContrast: 0.5,
+    barkContrast: 0.55,
+    barkStyle: 'furrowed',
+    leafShape: 'maple',
     leafStyle: 'maple',
-    leafColor: '#5d8a2c',
-    leafSize: 0.88,
-    leafDensity: 2.5,
-    leafDepth: 4
+    leafColor: '#487025',
+    leafColorVariation: 0.22,
+    leafSize: 0.86,
+    leafDensity: 3.0,
+    leafDepth: 4,
+    leafTranslucency: 0.3,
+    attractionPoints: 2350
   }),
   birch: p({
-    height: 16,
-    trunkHeight: 4,
-    crownRadius: 3.6,
-    crownHeight: 11.5,
-    crownLobes: 2,
-    baseRadius: 0.2,
+    height: 15.5,
+    trunkHeight: 3.4,
+    crownShape: 'ellipsoid',
+    crownRadius: 3.3,
+    crownHeight: 11.8,
+    crownIrregularity: 0.5,
+    crownLobes: 6,
+    crownGaps: 0.34,
+    scaffoldBranches: 4,
+    scaffoldSpread: 0.34,
+    scaffoldAngle: 1.08,
+    pendulous: 0.78,
+    leafClump: 0.46,
+    baseRadius: 0.23,
     tipRadius: 0.008,
-    tropism: [0, -0.12, 0],
-    attractionPoints: 1450,
-    influenceDistance: 2.2,
-    barkColor: '#dcd7cc',
-    barkContrast: 0.25,
-    barkMarks: 0.8,
+    rootFlare: 0.45,
+    buttress: 0.1,
+    radialSegments: 11,
+    tropism: [0, 0.02, 0],
+    attractionPoints: 2100,
+    influenceDistance: 2.4,
+    barkColor: '#dedad0',
+    barkContrast: 0.3,
+    barkMarks: 0.9,
+    barkStyle: 'birch',
+    leafShape: 'birch',
     leafStyle: 'birch',
-    leafColor: '#6c9136',
-    leafSize: 0.68,
-    leafDensity: 2.8,
-    leafDepth: 4,
+    leafColor: '#5c7e2f',
+    leafColorVariation: 0.22,
+    leafSize: 0.82,
+    leafDensity: 4.2,
+    leafDepth: 5,
+    leafTranslucency: 0.34,
     spacing: 6,
     segmentLength: 0.3,
     killDistance: 0.6
@@ -291,6 +396,10 @@ export const species: Record<SpeciesName, TreeParams> = {
     crownRadius: 4,
     crownHeight: 20.5,
     crownTiers: 5,
+    crownIrregularity: 0.18,
+    crownLobes: 0,
+    crownGaps: 0.08,
+    leafClump: 0.2,
     leader: true,
     attractionPoints: 1400,
     segmentLength: 0.35,
@@ -301,13 +410,15 @@ export const species: Record<SpeciesName, TreeParams> = {
     radiusExponent: 2.1,
     baseRadius: 0.36,
     tipRadius: 0.01,
-    radialSegments: 8,
+    radialSegments: 9,
     leafShape: 'needle',
     leafStyle: 'spruce',
     leafSize: 1.2,
     leafDensity: 2.4,
     leafDepth: 8,
+    leafTranslucency: 0.16,
     barkColor: '#4b3a2f',
+    barkStyle: 'plated',
     leafColor: '#2b4a2b',
     leafColorVariation: 0.1,
     spacing: 5
@@ -330,8 +441,10 @@ export const species: Record<SpeciesName, TreeParams> = {
     leafSize: 1.15,
     leafDensity: 2.6,
     leafDepth: 5,
+    leafTranslucency: 0.16,
     barkColor: '#7a4f35',
     barkContrast: 0.8,
+    barkStyle: 'plated',
     leafColor: '#3c5a2c',
     spacing: 7,
     segmentLength: 0.35,
@@ -355,14 +468,16 @@ export const species: Record<SpeciesName, TreeParams> = {
     radiusExponent: 2.1,
     baseRadius: 0.32,
     tipRadius: 0.01,
-    radialSegments: 8,
+    radialSegments: 9,
     leafShape: 'needle',
     leafStyle: 'spruce',
     leafSize: 1.1,
     leafDensity: 2.5,
     leafDepth: 9,
+    leafTranslucency: 0.16,
     barkColor: '#5b5149',
     barkContrast: 0.35,
+    barkStyle: 'plated',
     leafColor: '#264238',
     leafColorVariation: 0.08,
     spacing: 4.5
@@ -386,14 +501,16 @@ export const species: Record<SpeciesName, TreeParams> = {
     baseRadius: 1.5,
     tipRadius: 0.015,
     rootFlare: 0.55,
-    radialSegments: 12,
+    radialSegments: 14,
     leafShape: 'needle',
     leafStyle: 'redwood',
     leafSize: 1.75,
     leafDensity: 2.4,
     leafDepth: 6,
+    leafTranslucency: 0.18,
     barkColor: '#7b3f2a',
     barkContrast: 0.9,
+    barkStyle: 'fibrous',
     leafColor: '#33502d',
     spacing: 14
   }),
@@ -449,6 +566,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     leafDepth: 3,
     barkColor: '#9a8b7a',
     barkContrast: 0.3,
+    barkStyle: 'smooth',
     leafColor: '#5d7a2f',
     spacing: 30
   }),
@@ -463,6 +581,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     leafDensity: 14,
     barkColor: '#8a7560',
     barkContrast: 0.5,
+    barkStyle: 'ringed',
     leafColor: '#4f7a2a',
     spacing: 7
   }),
@@ -483,12 +602,13 @@ export const species: Record<SpeciesName, TreeParams> = {
     baseRadius: 1.0,
     rootFlare: 0.5,
     buttress: 0.9,
-    radialSegments: 12,
-    leafSize: 1.15,
-    leafDensity: 2.0,
-    leafDepth: 3,
+    radialSegments: 14,
+    leafSize: 1.1,
+    leafDensity: 1.6,
+    leafDepth: 2,
     barkColor: '#8d8270',
     barkContrast: 0.35,
+    barkStyle: 'smooth',
     leafColor: '#3e6a25',
     spacing: 18
   }),
@@ -517,33 +637,37 @@ export const species: Record<SpeciesName, TreeParams> = {
     spacing: 8
   }),
   cypress: p({
-    height: 24,
-    trunkHeight: 5,
-    crownShape: 'cone',
-    crownRadius: 4.6,
-    crownHeight: 19,
-    crownLobes: 2,
-    crownTiers: 4,
+    height: 22,
+    trunkHeight: 4.2,
+    crownShape: 'flame',
+    crownRadius: 2.3,
+    crownHeight: 17.8,
+    crownIrregularity: 0.32,
+    crownLobes: 9,
+    crownGaps: 0.16,
+    leafClump: 0.35,
     leader: true,
-    attractionPoints: 1500,
-    segmentLength: 0.45,
-    killDistance: 0.9,
-    influenceDistance: 2.6,
-    tropism: [0, -0.06, 0],
-    jitter: 0.2,
-    baseRadius: 0.6,
-    rootFlare: 0.9,
-    buttress: 0.7,
-    radialSegments: 11,
-    leafShape: 'needle',
-    leafStyle: 'redwood',
-    leafSize: 1.2,
-    leafDensity: 2.2,
+    attractionPoints: 2100,
+    segmentLength: 0.3,
+    killDistance: 0.56,
+    influenceDistance: 1.75,
+    tropism: [0, 0.52, 0],
+    jitter: 0.22,
+    baseRadius: 0.52,
+    rootFlare: 0.78,
+    buttress: 0.65,
+    radialSegments: 16,
+    leafShape: 'cypress',
+    leafSize: 0.82,
+    leafDensity: 3.4,
     leafDepth: 6,
-    barkColor: '#7a6a5c',
-    barkContrast: 0.5,
-    leafColor: '#5d7a3a',
-    spacing: 9
+    leafTranslucency: 0.18,
+    barkColor: '#736457',
+    barkContrast: 0.65,
+    barkStyle: 'fibrous',
+    leafColor: '#36522a',
+    leafColorVariation: 0.16,
+    spacing: 8
   }),
   mangrove: p({
     height: 7,
@@ -691,30 +815,43 @@ export const species: Record<SpeciesName, TreeParams> = {
     leanVariation: 0.15
   }),
   apple: p({
-    height: 5,
-    trunkHeight: 1.3,
-    crownShape: 'sphere',
-    crownRadius: 2.7,
-    attractionPoints: 900,
+    height: 5.8,
+    trunkHeight: 1.65,
+    crownShape: 'hemisphere',
+    crownRadius: 3.4,
+    crownHeight: 3.9,
+    crownIrregularity: 0.58,
+    crownLobes: 6,
+    crownGaps: 0.42,
+    scaffoldBranches: 5,
+    scaffoldSpread: 0.7,
+    scaffoldAngle: 0.3,
+    leafClump: 0.62,
+    attractionPoints: 1750,
     segmentLength: 0.22,
-    killDistance: 0.45,
-    influenceDistance: 1.7,
-    jitter: 0.45,
-    trunkLean: 0.15,
+    killDistance: 0.44,
+    influenceDistance: 1.85,
+    jitter: 0.54,
+    trunkLean: 0.16,
     tropism: [0, 0.02, 0],
-    radiusExponent: 2.2,
-    baseRadius: 0.18,
+    radiusExponent: 1.98,
+    baseRadius: 0.24,
     tipRadius: 0.007,
-    rootFlare: 0.2,
-    radialSegments: 7,
-    leafSize: 0.45,
-    leafDensity: 1.7,
-    leafDepth: 3,
-    barkColor: '#5e4b3c',
-    barkContrast: 0.7,
-    leafColor: '#5c8a34',
-    fruit: 0.3,
-    fruitSize: 0.08,
+    rootFlare: 0.45,
+    buttress: 0.14,
+    radialSegments: 10,
+    leafShape: 'apple',
+    leafSize: 0.6,
+    leafDensity: 3.5,
+    leafDepth: 4,
+    leafTranslucency: 0.26,
+    barkColor: '#5c493a',
+    barkContrast: 0.74,
+    barkStyle: 'furrowed',
+    leafColor: '#4a7029',
+    leafColorVariation: 0.22,
+    fruit: 0.48,
+    fruitSize: 0.095,
     fruitColors: ['#b3261e', '#c8412a', '#a51d2d', '#d9a23a', '#9fb33a'],
     spacing: 6,
     scaleRange: [0.85, 1.15]
@@ -806,6 +943,7 @@ export const species: Record<SpeciesName, TreeParams> = {
     leafDensity: 5,
     barkColor: '#7f9a3e',
     barkContrast: 0.2,
+    barkStyle: 'ringed',
     leafColor: '#5f8a35',
     spacing: 4,
     scaleRange: [0.75, 1.15],
@@ -826,4 +964,71 @@ export const species: Record<SpeciesName, TreeParams> = {
     scaleRange: [0.7, 1.4],
     leanVariation: 0
   })
+}
+
+/** Street-tree species names that have curated mature 10–18 m presets in {@link streetTrees}. */
+export type StreetTreeName = 'maple' | 'oak' | 'beech' | 'birch' | 'apple' | 'cypress'
+
+/**
+ * Mature urban/street-tree presets scaled to real-world 10–18 m heights with clear pedestrian trunks
+ * (`trunkHeight >= 2.4 m`) and smooth flared root collars, ready for GLB street exports.
+ */
+export const streetTrees: Record<StreetTreeName, TreeParams> = {
+  maple: {
+    ...species.maple,
+    height: 14.0,
+    trunkHeight: 2.9,
+    crownRadius: 4.9,
+    crownHeight: 10.8,
+    baseRadius: 0.42
+  },
+  oak: {
+    ...species.oak,
+    height: 15.5,
+    trunkHeight: 2.9,
+    crownRadius: 8.2,
+    crownHeight: 12.1,
+    baseRadius: 0.54
+  },
+  beech: {
+    ...species.beech,
+    height: 17.5,
+    trunkHeight: 3.0,
+    crownRadius: 5.9,
+    crownHeight: 14.0,
+    baseRadius: 0.46
+  },
+  birch: {
+    ...species.birch,
+    height: 13.5,
+    trunkHeight: 2.8,
+    crownRadius: 3.25,
+    crownHeight: 10.4,
+    baseRadius: 0.23
+  },
+  apple: {
+    ...species.apple,
+    height: 10.0,
+    trunkHeight: 2.65,
+    crownRadius: 5.5,
+    crownHeight: 7.0,
+    baseRadius: 0.34,
+    segmentLength: 0.28,
+    killDistance: 0.56,
+    influenceDistance: 2.3,
+    leafSize: 0.72,
+    fruitSize: 0.115
+  },
+  cypress: {
+    ...species.cypress,
+    height: 16.0,
+    trunkHeight: 2.75,
+    crownRadius: 1.95,
+    crownHeight: 13.1,
+    baseRadius: 0.38,
+    segmentLength: 0.26,
+    killDistance: 0.48,
+    influenceDistance: 1.45,
+    leafSize: 0.74
+  }
 }

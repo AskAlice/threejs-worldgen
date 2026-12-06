@@ -461,7 +461,7 @@ export function createLeafMaterial(
   const p = { ...DEFAULT_TREE_PARAMS, ...params }
   const u = treeUniforms
   const w = weatherOf(options)
-  const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.65, metalness: 0 })
+  const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.48, metalness: 0 })
   m.name = 'leaves'
   m.alphaToCoverage = true
   m.alphaTest = 0.45

@@ -7,18 +7,25 @@ import { BIOMES } from 'threejs-biomes'
 import {
   applyImpostorWeather,
   createBarkMaterial,
+  createGLBTreeMaterials,
   createLeafMaterial,
   createVegetationLayers,
+  drawBarkPBRTextures,
   drawLeafImage,
+  drawLeafPBRTextures,
   generateRock,
   generateTree,
   generateTreeLevels,
   getLeafTexture,
+  getTreePBRMaterialData,
   growSkeleton,
   impostorFoliageMask,
   rocks,
+  scaleTreeGeometry,
   species,
+  streetTrees,
   treeUniforms,
+  type LeafShape,
   type SpeciesName
 } from '../src/index.ts'
 
@@ -438,4 +445,312 @@ test('crown fullness, multi-tier/lobe silhouettes, baobab bulge and flared branc
   const [fullOak, simpleOak] = generateTreeLevels(species.oak, 1, [1, 0.35])
   assert.ok(positions(oak).length > positions(simpleOak.trunk).length, 'full detail keeps collar rings and fine twigs')
   assert.equal(positions(fullOak.trunk).length, positions(oak).length)
+})
+
+test('species leaf PBR textures: distinct species shapes, coverage, clear corners, normal/ORM/transmission & edge dilation', () => {
+  const shapes: LeafShape[] = ['oak', 'maple', 'beech', 'birch', 'apple', 'cypress']
+  const albedos: Uint8Array[] = []
+  for (const shape of shapes) {
+    const pbr = drawLeafPBRTextures(shape, 64)
+    const { data, size } = pbr.albedo
+    albedos.push(data)
+    let covered = 0
+    let dilatedNonBlack = 0
+    let transparentCount = 0
+    let normalZOk = 0
+    let transInBlade = 0
+    for (let i = 0; i < size * size; i++) {
+      const o = i * 4
+      const a = data[o + 3]
+      if (a >= 128) {
+        covered++
+        if (pbr.transmission.data[o] > 80) transInBlade++
+      } else if (a === 0) {
+        transparentCount++
+        if (data[o] + data[o + 1] + data[o + 2] > 60) dilatedNonBlack++
+      }
+      if (pbr.normal.data[o + 2] >= 128) normalZOk++
+      // Metallic channel in glTF ORM must stay 0 for foliage.
+      assert.equal(pbr.metallicRoughness.data[o + 2], 0, `${shape} non-metallic`)
+    }
+    const share = covered / (size * size)
+    assert.ok(share > 0.14 && share < 0.78, `${shape} coverage ${share.toFixed(3)}`)
+    assert.equal(data[3], 0, `${shape} bottom-left corner is clear`)
+    assert.equal(data[(size * size - 1) * 4 + 3], 0, `${shape} top-right corner is clear`)
+    assert.ok(dilatedNonBlack > transparentCount * 0.8, `${shape} edge-dilated RGB prevents black mip halos`)
+    assert.equal(normalZOk, size * size, `${shape} tangent-space normal Z is positive`)
+    assert.ok(transInBlade > covered * 0.5, `${shape} leaf lamina transmits light`)
+    // Deterministic repeat call.
+    assert.deepEqual(drawLeafImage(shape, 64).data, data)
+  }
+  // Species leaf cards must actually differ from one another.
+  for (let i = 0; i < albedos.length; i++) {
+    for (let j = i + 1; j < albedos.length; j++) {
+      assert.notDeepEqual(albedos[i], albedos[j], `${shapes[i]} differs from ${shapes[j]}`)
+    }
+  }
+})
+
+test('species bark PBR textures: seamless tiling, birch lenticels, normal relief and physical roughness', () => {
+  for (const name of ['oak', 'beech', 'birch', 'cypress', 'pine', 'palm'] as const) {
+    const tex = drawBarkPBRTextures(species[name], 64)
+    const { size } = tex.albedo
+    let minRough = 255
+    let maxRough = 0
+    let darkPixels = 0
+    let brightPixels = 0
+    for (let i = 0; i < size * size; i++) {
+      const o = i * 4
+      const r = tex.metallicRoughness.data[o + 1]
+      if (r < minRough) minRough = r
+      if (r > maxRough) maxRough = r
+      assert.equal(tex.metallicRoughness.data[o + 2], 0, `${name} bark metallic is 0`)
+      assert.ok(tex.normal.data[o + 2] >= 128, `${name} bark normal Z positive`)
+      const lum = (tex.albedo.data[o] + tex.albedo.data[o + 1] + tex.albedo.data[o + 2]) / 3
+      if (lum < 110) darkPixels++
+      if (lum > 210) brightPixels++
+    }
+    assert.ok(minRough / 255 >= 0.65 && maxRough / 255 <= 0.99, `${name} roughness range ${minRough}-${maxRough}`)
+    // Horizontal & vertical tiling continuity: border wrap difference must match average interior 1-pixel step.
+    let seamDiffU = 0
+    let interiorDiffU = 0
+    let seamDiffV = 0
+    let interiorDiffV = 0
+    for (let k = 0; k < size; k++) {
+      seamDiffU += Math.abs(tex.albedo.data[k * size * 4] - tex.albedo.data[(k * size + size - 1) * 4])
+      seamDiffV += Math.abs(tex.albedo.data[k * 4] - tex.albedo.data[((size - 1) * size + k) * 4])
+      for (let m = 1; m < size; m++) {
+        interiorDiffU += Math.abs(tex.albedo.data[(k * size + m) * 4] - tex.albedo.data[(k * size + m - 1) * 4])
+        interiorDiffV += Math.abs(tex.albedo.data[(m * size + k) * 4] - tex.albedo.data[((m - 1) * size + k) * 4])
+      }
+    }
+    const avgSeamU = seamDiffU / size
+    const avgIntU = interiorDiffU / (size * (size - 1))
+    const avgSeamV = seamDiffV / size
+    const avgIntV = interiorDiffV / (size * (size - 1))
+    assert.ok(
+      avgSeamU <= avgIntU * 1.4 + 4,
+      `${name} seamless U border (${avgSeamU.toFixed(1)} vs avg interior ${avgIntU.toFixed(1)})`
+    )
+    assert.ok(
+      avgSeamV <= avgIntV * 1.4 + 4,
+      `${name} seamless V border (${avgSeamV.toFixed(1)} vs avg interior ${avgIntV.toFixed(1)})`
+    )
+    if (name === 'birch') {
+      assert.equal(tex.style, 'birch')
+      assert.ok(brightPixels > size * size * 0.5, 'birch has chalky bright base')
+      assert.ok(darkPixels > size * size * 0.02, 'birch has dark horizontal lenticels')
+    }
+  }
+  assert.deepEqual(
+    drawBarkPBRTextures(species.birch, 64).albedo.data,
+    drawBarkPBRTextures(species.birch, 64).albedo.data
+  )
+})
+
+test('fuller birch & apple crowns, clear apple lower trunk, smooth trunk flares', () => {
+  const birch = generateTree(species.birch, 2, { detail: 0.6 })
+  const apple = generateTree(species.apple, 5, { detail: 0.6 })
+  assert.ok(positions(birch.leaves!).length / 12 > 500, 'birch has dense leaf cards even at detail 0.6')
+  assert.ok(positions(apple.leaves!).length / 12 > 500, 'apple has dense leaf cards even at detail 0.6')
+  // Apple foliage stays clear of the ground (no sidewalk-dragging lower branches).
+  const appleLeafY = positions(apple.leaves!)
+  let minLeafY = Infinity
+  for (let i = 1; i < appleLeafY.length; i += 3) if (appleLeafY[i] < minLeafY) minLeafY = appleLeafY[i]
+  assert.ok(minLeafY > 0.9, `apple lowest leaf ${minLeafY.toFixed(2)} m clears the ground`)
+
+  // Smooth trunk flares on broadleaf & cypress trees (flared base wider than mid-trunk, measured about slice centroid
+  // so trunk lean never skews the comparison).
+  const sliceRadius = (g: BufferGeometry, y0: number, y1: number) => {
+    const p = positions(g)
+    let minX = Infinity
+    let maxX = -Infinity
+    let minZ = Infinity
+    let maxZ = -Infinity
+    for (let i = 0; i < p.length; i += 3) {
+      if (p[i + 1] < y0 || p[i + 1] > y1) continue
+      if (p[i] < minX) minX = p[i]
+      if (p[i] > maxX) maxX = p[i]
+      if (p[i + 2] < minZ) minZ = p[i + 2]
+      if (p[i + 2] > maxZ) maxZ = p[i + 2]
+    }
+    return Math.max(maxX - minX, maxZ - minZ) * 0.5
+  }
+  for (const name of ['oak', 'maple', 'beech', 'birch', 'apple', 'cypress'] as const) {
+    const p = species[name]
+    const t = generateTree(p, 3, { detail: 0.6 }).trunk
+    const midLo = Math.min(1.3, p.trunkHeight * 0.45)
+    const midHi = Math.min(1.8, p.trunkHeight * 0.65)
+    assert.ok(
+      sliceRadius(t, -0.05, 0.15) > sliceRadius(t, midLo, midHi) * 1.15,
+      `${name} trunk flares smoothly towards y = 0`
+    )
+  }
+})
+
+test('mature streetTrees presets (10-18 m) and height/scale options are deterministic', () => {
+  for (const [name, params] of Object.entries(streetTrees)) {
+    assert.ok(params.height >= 10 && params.height <= 18, `streetTrees.${name} height ${params.height} in 10..18 m`)
+    assert.ok(params.trunkHeight >= 2.4, `streetTrees.${name} pedestrian clearance ${params.trunkHeight} m`)
+    const tree = generateTree(params, 7, { detail: 0.6, height: params.height })
+    assert.ok(
+      Math.abs(tree.bounds.max.y - params.height) < 1e-4,
+      `streetTrees.${name} exact target height ${tree.bounds.max.y}`
+    )
+  }
+  const scaledA = generateTree(species.oak, 4, { detail: 0.6, height: 15 })
+  const scaledB = generateTree(species.oak, 4, { detail: 0.6, height: 15 })
+  assert.deepEqual(positions(scaledA.trunk), positions(scaledB.trunk))
+  assert.ok(Math.abs(scaledA.bounds.max.y - 15) < 1e-4)
+
+  const doubled = scaleTreeGeometry(generateTree(species.apple, 5, { detail: 0.5 }), 2)
+  const base = generateTree(species.apple, 5, { detail: 0.5 })
+  assert.ok(Math.abs(doubled.bounds.max.y - base.bounds.max.y * 2) < 1e-4)
+})
+
+test('GLB PBR materials carry alpha mask, normal/ORM maps, bark detail and diffuse transmission metadata', () => {
+  const data = getTreePBRMaterialData(species.birch, { leafSize: 64, barkSize: 64 })
+  assert.equal(data.bark.textures.style, 'birch')
+  assert.equal(data.leaves.alphaMode, 'MASK')
+  assert.equal(data.leaves.alphaCutoff, 0.5)
+  assert.equal(data.leaves.doubleSided, true)
+  assert.ok(data.leaves.diffuseTransmission.diffuseTransmissionFactor > 0.15)
+  assert.ok(data.leaves.transmission.factor > 0.15)
+
+  const mats = createGLBTreeMaterials(species.maple, { leafSize: 64, barkSize: 64 })
+  try {
+    assert.ok(mats.bark.map && mats.bark.normalMap && mats.bark.roughnessMap && mats.bark.aoMap)
+    assert.ok(mats.leaves.map && mats.leaves.normalMap && mats.leaves.roughnessMap && mats.leaves.transmissionMap)
+    assert.equal(mats.leaves.alphaTest, 0.5)
+    assert.ok(mats.leaves.transmission > 0.15)
+    assert.ok(mats.leaves.userData.gltfExtensions?.KHR_materials_diffuse_transmission?.diffuseTransmissionFactor > 0.15)
+  } finally {
+    mats.dispose()
+  }
+})
+
+test('irregular lobed crowns: seed-perturbed asymmetry, measurable sky gaps, and exposed scaffold limbs', () => {
+  const sectorReaches = (tree: ReturnType<typeof generateTree>, bins = 16) => {
+    const p = positions(tree.leaves!)
+    const out = new Float64Array(bins)
+    for (let i = 0; i < p.length; i += 3) {
+      const r = Math.hypot(p[i], p[i + 2])
+      const bin = Math.floor(((Math.atan2(p[i + 2], p[i]) + Math.PI) / (Math.PI * 2)) * bins) % bins
+      if (r > out[bin]) out[bin] = r
+    }
+    return out
+  }
+
+  for (const name of ['oak', 'maple', 'beech', 'birch', 'apple'] as const) {
+    const a = generateTree(streetTrees[name], 4, { detail: 0.85, height: streetTrees[name].height })
+    const b = generateTree(streetTrees[name], 19, { detail: 0.85, height: streetTrees[name].height })
+    const rA = sectorReaches(a)
+    const rB = sectorReaches(b)
+    const minA = Math.min(...rA)
+    const maxA = Math.max(...rA)
+    assert.ok(
+      minA / maxA < 0.88,
+      `${name} crown is lobed/irregular rather than a smooth sphere (min/max reach ${(minA / maxA).toFixed(2)})`
+    )
+    // Different seeds perturb the lobe directions differently.
+    let maxDelta = 0
+    for (let i = 0; i < rA.length; i++) maxDelta = Math.max(maxDelta, Math.abs(rA[i] - rB[i]))
+    assert.ok(maxDelta > 0.4, `${name} crown lobes vary across seeds (maxDelta=${maxDelta.toFixed(2)}m)`)
+
+    // Measurable sky gaps: project leaf-card centres onto a 40x40 side-view grid inside the inscribed crown ellipse;
+    // real gaps let daylight and scaffold branches read through (and 3D voxel gaps beat a smooth unlobed crown).
+    const lp = positions(a.leaves!)
+    const box = a.leaves!.boundingBox!
+    const gridN = 40
+    const hit = new Uint8Array(gridN * gridN)
+    const spanX = Math.max(box.max.x - box.min.x, 1e-4)
+    const spanY = Math.max(box.max.y - box.min.y, 1e-4)
+    for (let i = 0; i < lp.length; i += 12) {
+      const qx = (lp[i] + lp[i + 3] + lp[i + 6] + lp[i + 9]) * 0.25
+      const qy = (lp[i + 1] + lp[i + 4] + lp[i + 7] + lp[i + 10]) * 0.25
+      const gx = Math.floor(((qx - box.min.x) / spanX) * gridN)
+      const gy = Math.floor(((qy - box.min.y) / spanY) * gridN)
+      if (gx >= 0 && gx < gridN && gy >= 0 && gy < gridN) hit[gy * gridN + gx] = 1
+    }
+    let inEllipse = 0
+    let emptyCells = 0
+    for (let gy = 0; gy < gridN; gy++) {
+      for (let gx = 0; gx < gridN; gx++) {
+        const ux = ((gx + 0.5) / gridN) * 2 - 1
+        const uy = ((gy + 0.5) / gridN) * 2 - 1
+        if (ux * ux + uy * uy <= 0.78 * 0.78) {
+          inEllipse++
+          if (!hit[gy * gridN + gx]) emptyCells++
+        }
+      }
+    }
+    const gapShare = emptyCells / Math.max(1, inEllipse)
+    assert.ok(gapShare > 0.12 && gapShare < 0.85, `${name} mid-crown sky-gap share ${(gapShare * 100).toFixed(1)}%`)
+  }
+
+  // Scaffold limbs: broadleaf street trees have substantial structural branches above trunkHeight.
+  for (const name of ['oak', 'maple', 'beech', 'apple'] as const) {
+    const p = streetTrees[name]
+    const sk = growSkeleton(p, mulberry32(42))
+    let thickCrownNodes = 0
+    for (let i = 1; i < sk.count; i++) {
+      if (sk.positions[i * 3 + 1] > p.trunkHeight + 0.5 && sk.radius[i] > p.baseRadius * 0.16) thickCrownNodes++
+    }
+    assert.ok(thickCrownNodes >= 10, `${name} grows visible thick scaffold limbs (${thickCrownNodes} nodes)`)
+  }
+
+  // Backward compatibility: disabling irregularity/scaffolds still works deterministically.
+  const smooth = generateTree(
+    { ...species.maple, crownIrregularity: 0, crownLobes: 0, crownGaps: 0, scaffoldBranches: 0 },
+    3
+  )
+  assert.ok(smooth.leaves && positions(smooth.leaves).length > 0)
+})
+
+test('streetTrees clear trunk heights (2.5-3 m) and species-distinct silhouettes', () => {
+  const seeds = { maple: 11, oak: 4, beech: 9, birch: 2, apple: 5, cypress: 3 } as const
+  const aspect: Record<string, number> = {}
+
+  for (const [name, params] of Object.entries(streetTrees) as [
+    keyof typeof streetTrees,
+    (typeof streetTrees)['oak']
+  ][]) {
+    assert.ok(
+      params.trunkHeight >= 2.5 && params.trunkHeight <= 3.1,
+      `streetTrees.${name} trunkHeight ${params.trunkHeight} in 2.5..3.1 m`
+    )
+    const tree = generateTree(params, seeds[name], { detail: 0.85, height: params.height })
+    const lp = positions(tree.leaves!)
+    let minLeafY = Infinity
+    for (let i = 1; i < lp.length; i += 3) if (lp[i] < minLeafY) minLeafY = lp[i]
+    assert.ok(
+      minLeafY >= 2.48 && minLeafY <= 3.6,
+      `streetTrees.${name} lowest foliage ${minLeafY.toFixed(2)} m clears pedestrian/vehicle zone`
+    )
+    const width = Math.max(tree.bounds.max.x - tree.bounds.min.x, tree.bounds.max.z - tree.bounds.min.z)
+    aspect[name] = width / tree.bounds.max.y
+  }
+
+  // Distinct species proportions: broad oak & apple > upright maple & beech > narrow birch > columnar cypress.
+  assert.ok(aspect.oak > 0.95, `oak is broad-spreading (W/H=${aspect.oak.toFixed(2)})`)
+  assert.ok(aspect.apple > 0.95, `apple is low and wide (W/H=${aspect.apple.toFixed(2)})`)
+  assert.ok(aspect.maple > 0.6 && aspect.maple < 0.92, `maple is oval/rounded (W/H=${aspect.maple.toFixed(2)})`)
+  assert.ok(aspect.beech > 0.55 && aspect.beech < 0.92, `beech is tall upright (W/H=${aspect.beech.toFixed(2)})`)
+  assert.ok(aspect.birch < 0.68, `birch is narrow (W/H=${aspect.birch.toFixed(2)})`)
+  assert.ok(aspect.cypress < 0.35, `cypress is narrow columnar/flame (W/H=${aspect.cypress.toFixed(2)})`)
+  assert.ok(aspect.oak > aspect.maple + 0.15, 'oak spreads distinctly wider than maple')
+  assert.ok(aspect.birch < aspect.maple - 0.1, 'birch is distinctly narrower than maple')
+  assert.ok(aspect.cypress < aspect.birch - 0.15, 'cypress is distinctly narrower than birch')
+
+  // Birch exhibits pendulous downward-pointing outer tips.
+  const birchSk = growSkeleton(streetTrees.birch, mulberry32(2))
+  const children = new Int32Array(birchSk.count)
+  for (let i = 1; i < birchSk.count; i++) children[birchSk.parent[i]]++
+  let weepingTips = 0
+  for (let i = 1; i < birchSk.count; i++) {
+    if (children[i] !== 0) continue
+    const p = birchSk.parent[i]
+    if (birchSk.positions[i * 3 + 1] < birchSk.positions[p * 3 + 1] - 0.05) weepingTips++
+  }
+  assert.ok(weepingTips >= 15, `birch has pendulous weeping tips (${weepingTips})`)
 })
