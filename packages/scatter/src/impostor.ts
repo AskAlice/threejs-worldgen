@@ -369,7 +369,8 @@ function createImpostorMaterial(albedo: Texture, normals: Texture, o: ImpostorOp
   )
 
   const inset = 0.5 / Math.max(1, o.size / N)
-  const atlasUv = vCell.add(clamp(uv() as any, inset, 1 - inset)).div(N)
+  const rawUv = vCell.add(clamp(uv() as any, inset, 1 - inset)).div(N)
+  const atlasUv = vec2(rawUv.x, float(1).sub(rawUv.y))
   const sample = texture(albedo, atlasUv)
   const normalSample = texture(normals, atlasUv)
   // The bake stores object-space normals; yaw is the only instance rotation, so turning it by yaw gives the world
