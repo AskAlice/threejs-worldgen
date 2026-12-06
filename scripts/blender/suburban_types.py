@@ -1401,22 +1401,22 @@ def _round_log_span(p, x0, x1, yc, zc, ry, rz, log_m, check_m, course_idx, span_
 
 
 def rv_office(P):
-    # 5 natural peeled-pine/cedar log wood materials for distinct per-log colour & tone variation
+    # 5 weathered peeled-pine/cedar log wood materials for distinct per-log colour & tone variation
     log_mats = (
-        mat("Lodge Log Honey", (0.37, 0.22, 0.112), rough=0.68, archetype="wood", weathering=0.36),
-        mat("Lodge Log Cedar", (0.29, 0.168, 0.088), rough=0.75, archetype="wood", weathering=0.46),
-        mat("Lodge Log Golden", (0.41, 0.252, 0.132), rough=0.66, archetype="wood", weathering=0.34),
-        mat("Lodge Log Aged", (0.25, 0.148, 0.082), rough=0.78, archetype="wood", weathering=0.52),
-        mat("Lodge Log Weathered", (0.33, 0.205, 0.118), rough=0.72, archetype="wood", weathering=0.44),
+        mat("Lodge Log Honey", (0.29, 0.215, 0.148), rough=0.78, archetype="wood", weathering=0.58),
+        mat("Lodge Log Cedar", (0.24, 0.175, 0.122), rough=0.83, archetype="wood", weathering=0.66),
+        mat("Lodge Log Golden", (0.32, 0.242, 0.168), rough=0.76, archetype="wood", weathering=0.56),
+        mat("Lodge Log Aged", (0.215, 0.172, 0.132), rough=0.86, archetype="wood", weathering=0.72),
+        mat("Lodge Log Weathered", (0.26, 0.212, 0.164), rough=0.82, archetype="wood", weathering=0.68),
     )
     logs = log_mats[0]
     log_check = mat("Log Check Crevice", (0.078, 0.046, 0.026), rough=0.94, archetype="bark", weathering=0.55)
-    gable_logs = mat("Lodge Gable Logs", (0.33, 0.195, 0.104), rough=0.72, archetype="lap_siding",
-                     siding=((0.10, 0.060, 0.032), 1.0), tile=(2.0, 2.0), weathering=0.44)
+    gable_logs = mat("Lodge Gable Logs", (0.26, 0.195, 0.136), rough=0.82, archetype="lap_siding",
+                     siding=((0.09, 0.068, 0.048), 1.0), tile=(2.0, 2.0), weathering=0.64)
     chink = mat("Log Chinking", (0.54, 0.50, 0.44), rough=0.90, archetype="stucco", weathering=0.35)
     log_ends = (
-        mat("Log End Grain A", (0.46, 0.32, 0.18), rough=0.80, archetype="wood", weathering=0.32),
-        mat("Log End Grain B", (0.38, 0.25, 0.14), rough=0.82, archetype="wood", weathering=0.40),
+        mat("Log End Grain A", (0.36, 0.29, 0.215), rough=0.85, archetype="wood", weathering=0.52),
+        mat("Log End Grain B", (0.30, 0.24, 0.178), rough=0.88, archetype="wood", weathering=0.60),
     )
     deck_m = mat("Lodge Porch Deck", (0.28, 0.18, 0.10), rough=0.74, archetype="wood", weathering=0.42)
     green = mat("Lodge Green", (0.11, 0.22, 0.14), rough=0.48, archetype="wood", weathering=0.28)

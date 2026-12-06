@@ -20,10 +20,10 @@ edits `gd_building.py` or `toon_kit.py`.
       painted block
 - [x] RV Park Office logs read as round logs (curved profile, checking and colour variation per log); shutters don't
       sit between log courses
-- [ ] `gd_building.make_building()` takes a per-type roof clutter density; Mid-Century (residential) gets about 0 so
-      it loses the commercial satellite dish, vents and AC units (deferred: shared file)
-- [ ] `toon_kit.shape("arch")` doesn't emit a duplicate closing vertex when `h <= w/2` (it inverted bevel normals);
-      remove the workaround in `suburban_types.py` once it's fixed (deferred: shared file)
+- [x] `gd_building.make_building()` takes a per-type roof clutter density; Mid-Century (residential) gets about 0 so
+      it loses the commercial satellite dish, vents and AC units (completed in ticket 52 / `1494414`)
+- [x] `toon_kit.shape("arch")` doesn't emit a duplicate closing vertex when `h <= w/2` (it inverted bevel normals);
+      remove the workaround in `suburban_types.py` once it's fixed (completed in ticket 52 / `1494414`)
 - [x] Before/after renders via `render_assets.py --only suburban`, and a GLB round trip
 
 ## Comments
@@ -57,3 +57,4 @@ edits `gd_building.py` or `toon_kit.py`.
   fascia, cedar shingle courses, round logs with proud shutters. Logs are still a little orange and clean (weathering
   nit). Items 4–5 moved to ticket 52, so this ticket is resolved. The GLB size growth (25–28 MB) is tracked on 39.
 - 2026-12-06: Deferred items 4–5 (`gd_building.make_building()` per-type `clutter_density=0.0` on Mid-Century and `toon_kit.shape("arch")` fix + workaround removal in `suburban_types.py`) completed in ticket 52.
+- 2026-12-06: Polished `rv_office` log materials in `scripts/blender/suburban_types.py` (desaturated orange cast and bumped roughness/weathering on `log_mats`, `gable_logs`, and `log_ends` to address coordinator review nit), verified items 1–3 (`576df1d`) and 4–5 (`1494414`), and checked off the remaining acceptance boxes.
