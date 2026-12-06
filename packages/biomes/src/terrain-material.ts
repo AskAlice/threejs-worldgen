@@ -11,6 +11,7 @@ import {
 import {
   Fn,
   If,
+  abs,
   asin,
   atan,
   attribute,
@@ -26,19 +27,25 @@ import {
   mix,
   modelWorldMatrix,
   mx_noise_float,
+  normalGeometry,
   normalView,
+  normalWorldGeometry,
   normalize,
   positionGeometry,
   positionLocal,
   positionView,
   positionWorld,
+  pow,
+  sin,
   smoothstep,
   texture,
   uniform,
+  varying,
   vec2,
   vec3,
   vec4
 } from 'three/tsl'
+import { CURVATURE_NORMAL_SCALE } from './chunk.ts'
 import { FAR_DETAIL_OCTAVES, MID_DETAIL_BAND, OCTAVE_FULL, OCTAVE_ZERO } from './detail.ts'
 import { SEA_BANDS } from './seabed.ts'
 
@@ -204,6 +211,16 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const climate = attribute<'vec4'>('climate', 'vec4')
   const biome = attribute<'vec3'>('biomeColor', 'vec3')
 
+  // Heightfield curvature packed into vertex normal length (`1 ± CURVATURE_NORMAL_SCALE`),
+  // evaluated in the vertex stage so triangles interpolate a smooth continuous scalar.
+  const curvature = clamp(
+    varying(normalGeometry.length(), 'v_terrainCurvature').sub(1).div(CURVATURE_NORMAL_SCALE),
+    -1,
+    1
+  )
+  const cavity = clamp(curvature.negate(), 0, 1)
+  const ridge = clamp(curvature, 0, 1)
+
   // Geomorph: a chunk starts on its parent level's surface and refines to its own as the camera closes in,
   // so a level swap morphs instead of snapping. `morphPosition` is the per-vertex offset to the parent
   // surface (see `ChunkData`). The blend uses the vertex's own distance, so neighbouring chunks of the same
@@ -270,6 +287,8 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const pxFootprint = dFdx(positionLocal).length().max(dFdy(positionLocal).length())
   const bodyDir = normalize(positionWorld.sub(u.planetCenter))
   const dBody = dFdx(bodyDir).length().max(dFdy(bodyDir).length())
+  const triRaw = pow(abs(normalWorldGeometry), 4)
+  const triW = triRaw.div(max(triRaw.x.add(triRaw.y).add(triRaw.z), 1e-4))
 
   const farOffset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.farOffset)
   const farDetail = Fn(() => {
@@ -298,6 +317,13 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     u.snowTemperature.sub(1.5),
     temperature.add(patches.mul(3)).add(farDetail.mul(3))
   ).mul(smoothstep(1.8, 1.2, slope))
+  // Talus scree aprons collect at cliff bases and steep gullies below the sheer rock threshold.
+  const talusSlope = smoothstep(
+    u.rockSlope.mul(0.42),
+    u.rockSlope.mul(0.78),
+    slope.add(cavity.mul(0.22)).add(patches.mul(0.16)).add(farDetail.mul(0.12))
+  )
+  const talus = talusSlope.mul(smoothstep(u.rockSlope.mul(1.35), u.rockSlope.mul(0.85), slope)).mul(snow.oneMinus())
   // Noise that breaks the sand and seabed band edges at every range, in metres. `patches` fades out
   // past `detailDistance` (its lookup is gated on `fade`), which left the aerial bands as bare
   // iso-height contours stepping along the mesh chords; `farDetail` is its world-anchored,
@@ -312,10 +338,6 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     .mul(sandFade)
   const wet = river.mul(0.85)
 
-  let ground = mix(base, u.mudColor, wet)
-  ground = mix(ground, u.sandColor, sand)
-  ground = mix(ground, u.rockColor, rock)
-  ground = mix(ground, u.snowColor, snow)
   // Below the waterline the ground reads turquoise → blue-green → dark with depth. Depth is evaluated
   // per fragment from that fragment's height above the sea (negative = below) plus the same
   // range-independent noise, so the smoothsteps are never a pure function of the interpolated vertex
@@ -329,6 +351,84 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const wSlope = submerge.mul(shelf).mul(abyss.oneMinus())
   const wDeep = submerge.mul(shelf).mul(abyss)
   const seabed = u.shelfColor.mul(wShallow).add(u.slopeColor.mul(wSlope)).add(u.abyssColor.mul(wDeep))
+
+  // Triplanar sedimentary rock strata, vertical fracture joints, and talus scree clasts,
+  // Nyquist-attenuated by `pxFootprint` so distant mountain ranges stay crisp without aliasing.
+  const strataDetail = Fn(() => {
+    const out = vec4(0, 0, 0, 0).toVar()
+    If(max(rock, talus).mul(submerge.oneMinus()).mul(u.detail).greaterThan(0.002), () => {
+      const warpedElev = aboveSea.add(farDetail.mul(16)).add(mid.mul(midFade).mul(3.5)).add(patches.mul(2.4))
+
+      const wMacro = smoothstep(14, 5.5, pxFootprint)
+      const wMed = smoothstep(3.2, 1.3, pxFootprint)
+      const wFine = smoothstep(0.75, 0.3, pxFootprint)
+
+      const macroBeds = sin(warpedElev.mul(0.26))
+        .mul(0.65)
+        .add(sin(warpedElev.mul(0.59).add(1.3)).mul(0.35))
+      const medBeds = sin(warpedElev.mul(1.12).add(macroBeds.mul(0.65)))
+        .mul(0.6)
+        .add(sin(warpedElev.mul(2.35)).mul(0.4))
+      const fineBeds = sin(warpedElev.mul(4.6).add(medBeds.mul(0.5)))
+
+      const strata = macroBeds.mul(wMacro).mul(0.46).add(medBeds.mul(wMed).mul(0.34)).add(fineBeds.mul(wFine).mul(0.2))
+
+      const triScale = smoothstep(45, 8, pxFootprint)
+      const tp = p.mul(0.22)
+      const bedX = mx_noise_float(vec3(tp.z.mul(0.55), warpedElev.mul(0.28), 1.3))
+      const bedY = mx_noise_float(vec3(tp.x.mul(0.9), 2.7, tp.z.mul(0.9)))
+      const bedZ = mx_noise_float(vec3(tp.x.mul(0.55), warpedElev.mul(0.28), 7.9))
+      const triBed = bedX.mul(triW.x).add(bedY.mul(triW.y)).add(bedZ.mul(triW.z)).mul(triScale)
+
+      const crackX = mx_noise_float(vec3(tp.z.mul(2.4), tp.y.mul(0.45), 4.1))
+      const crackY = mx_noise_float(vec3(tp.x.mul(1.6), 5.3, tp.z.mul(1.6)))
+      const crackZ = mx_noise_float(vec3(tp.x.mul(2.4), tp.y.mul(0.45), 11.7))
+      const crackField = crackX.mul(triW.x).add(crackY.mul(triW.y)).add(crackZ.mul(triW.z))
+      const crack = smoothstep(0.18, 0.0, abs(crackField)).mul(smoothstep(18, 2.5, pxFootprint))
+
+      const scree = float(0).toVar()
+      If(fade.mul(talus).greaterThan(0.002), () => {
+        const sp = p.mul(1.9)
+        const sx = mx_noise_float(vec3(sp.z, sp.y, 13.7))
+        const sy = mx_noise_float(vec3(sp.x, 17.1, sp.z))
+        const sz = mx_noise_float(vec3(sp.x, sp.y, 23.3))
+        const coarse = sx.mul(triW.x).add(sy.mul(triW.y)).add(sz.mul(triW.z))
+        const fineClast = mx_noise_float(p.mul(5.2))
+        scree.assign(abs(coarse).mul(1.4).sub(0.55).add(fineClast.mul(0.45)))
+      })
+
+      out.assign(vec4(strata, triBed, crack, scree))
+    })
+    return out
+  })()
+
+  const strata = strataDetail.x,
+    triBed = strataDetail.y,
+    crack = strataDetail.z,
+    scree = strataDetail.w
+
+  const warmRock = vec3(1.18, 1.03, 0.87).mul(u.rockColor)
+  const coolRock = vec3(0.79, 0.83, 0.89).mul(u.rockColor)
+  const seamRock = vec3(1.24, 1.2, 1.13).mul(u.rockColor)
+  const strataMix = smoothstep(-0.4, 0.45, strata.add(farDetail.mul(0.25)))
+  const seamMask = smoothstep(0.35, 0.82, strata)
+  let stratifiedRock = mix(coolRock, warmRock, strataMix)
+  stratifiedRock = mix(stratifiedRock, seamRock, seamMask.mul(0.45))
+  stratifiedRock = stratifiedRock.mul(float(1).add(triBed.mul(0.24))).mul(float(1).sub(crack.mul(0.38)))
+  const shadedRock = mix(u.rockColor, stratifiedRock, u.detail)
+
+  const talusTone = mix(
+    u.rockColor.mul(0.74),
+    u.rockColor.mul(1.12),
+    smoothstep(-0.35, 0.45, scree.add(patches.mul(0.3)))
+  )
+  const talusMask = talus.mul(rock.oneMinus()).mul(u.detail)
+
+  let ground = mix(base, u.mudColor, wet)
+  ground = mix(ground, u.sandColor, sand)
+  ground = mix(ground, talusTone, talusMask.mul(0.72))
+  ground = mix(ground, shadedRock, rock)
+  ground = mix(ground, u.snowColor, snow)
   ground = ground.mul(submerge.oneMinus()).add(seabed)
   const variation = float(1).add(patches.mul(0.22)).add(grain.mul(rock).mul(0.18)).add(ripple.mul(sand).mul(0.08))
   let color = ground.mul(mix(float(1), variation, fade))
@@ -355,6 +455,13 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const planetUv = equirect(bodyDir)
   const planetLod = explicitLod(u.planetMapWidth).mul(u.usePlanetMaps)
   const planetBlend = u.usePlanetMaps.mul(smoothstep(12, 90, pxFootprint))
+
+  // Ridge-valley cavity AO and sunlit ridge crest accentuation (tapered softly into orbital map range).
+  const cavityStrength = float(1).sub(planetBlend.mul(0.65))
+  const cavityAO = float(1).sub(cavity.mul(0.36).mul(cavityStrength))
+  const ridgeLit = smoothstep(-0.08, 0.45, dot(normalWorldGeometry, u.sunDirection))
+  const ridgeAccent = float(1).add(ridge.mul(0.18).mul(ridgeLit).mul(cavityStrength))
+  color = color.mul(cavityAO).mul(ridgeAccent)
   const albedoTex = u.albedoMap.sample(planetUv).level(planetLod)
   const maskTex = u.surfaceMaskMap.sample(planetUv).level(planetLod)
   const mapLum = albedoTex.rgb.dot(vec3(0.2126, 0.7152, 0.0722))
@@ -412,20 +519,33 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   setDebug(o.debug)
 
   const baseRoughness = clamp(
-    float(0.95).sub(wet.mul(0.45)).sub(snow.mul(0.2)).sub(sparkle.mul(snow).mul(0.4)),
+    float(0.95)
+      .sub(wet.mul(0.45))
+      .sub(snow.mul(0.2))
+      .sub(sparkle.mul(snow).mul(0.4))
+      .add(cavity.mul(0.05))
+      .add(crack.mul(rock).mul(0.05)),
     0.15,
     1
   )
   material.roughnessNode = clamp(mix(baseRoughness, maskTex.g, planetBlend), 0.1, 1)
   material.metalnessNode = float(0)
 
-  // Micro relief bump from the same noise, stronger on rock and sand, plus far-detail relief.
+  // Micro relief bump from the same noise, plus stratified rock ledges, fractures, and talus scree.
+  const rockRelief = strata
+    .mul(0.75)
+    .add(triBed.mul(0.55))
+    .sub(crack.mul(0.65))
+    .mul(rock)
+    .add(scree.mul(talus).mul(0.6))
+    .mul(submerge.oneMinus())
+    .mul(u.detail)
   const height = patches
     .mul(0.6)
     .add(grain.mul(rock.mul(0.5).add(0.15)))
     .add(ripple.mul(sand).mul(0.4))
   material.normalNode = perturbNormal(
-    height.mul(fade).add(mid.mul(midFade).mul(0.5)).add(farDetail.mul(0.25)),
+    height.mul(fade).add(mid.mul(midFade).mul(0.5)).add(farDetail.mul(0.25)).add(rockRelief),
     u.bump.mul(0.05)
   )
 

@@ -6,13 +6,13 @@
 **Photorealism Audit:** `threejs-biomes` (`terrain.ts`: 7.5/10 overall; 9.0/10 orbit, 6.0–7.5/10 close mountain & coast views)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Coastal and mountain planet views (`terrain.ts?view=coast`, `?view=aerial`) display smooth atmospheric distance haze across 0–1.5 km with zero fog dead zone and >50% clear coastline/ocean framing
-- [ ] `buildChunk` outputs 1-channel heightfield curvature / ridge-valley cavity AO packed into terrain vertex data without regressing chunk build speed
-- [ ] `createTerrainMaterial` renders triplanar sedimentary strata and fractured cliff detail on steep slopes (`slope > rockSlope`) instead of scalar-only `mx_noise_float`
-- [ ] `example/biomes/vanilla/terrain.ts` enables directional shadow casting near the camera, shares a live sky PMREM environment map with `scene.environment` and `Ocean`, and tunes coastal `WaterPrepass` / chunk build budget so shallow bays refine cleanly without coarse LOD blocks
-- [ ] `threejs-biomes` tests, options coverage, typecheck, and visual verification pass with zero console errors
+- [x] Coastal and mountain planet views (`terrain.ts?view=coast`, `?view=aerial`) display smooth atmospheric distance haze across 0–1.5 km with zero fog dead zone and >50% clear coastline/ocean framing
+- [x] `buildChunk` outputs 1-channel heightfield curvature / ridge-valley cavity AO packed into terrain vertex data without regressing chunk build speed
+- [x] `createTerrainMaterial` renders triplanar sedimentary strata and fractured cliff detail on steep slopes (`slope > rockSlope`) instead of scalar-only `mx_noise_float`
+- [x] `example/biomes/vanilla/terrain.ts` enables directional shadow casting near the camera, shares a live sky PMREM environment map with `scene.environment` and `Ocean`, and tunes coastal `WaterPrepass` / chunk build budget so shallow bays refine cleanly without coarse LOD blocks
+- [x] `threejs-biomes` tests, options coverage, typecheck, and visual verification pass with zero console errors
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `biomes #84` + `biomes #85` + `example/biomes/vanilla/terrain.ts` coast `WaterPrepass` budget from old `water #83` (`WeatherAtmosphere` limb seam moved to `weathering #01`; sunglint hairline moved to `water #82`).*
