@@ -1,8 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Frustum, Matrix4, PerspectiveCamera, Sphere } from 'three/webgpu'
-import { World } from 'threejs-biomes'
-import { isPlausible } from '../../worldgen/src/assets.ts'
+import { World, isPlausible } from 'threejs-biomes'
 import { FINISH, MeshBuilder, paint, rgb, type MeshData } from '../src/mesh.ts'
 import {
   buildVehicle,
@@ -509,7 +508,7 @@ test('placement: plausible routes for boats, planes, roads and pads', () => {
       assert.ok(isPlausible(world, frame, x, z, VEHICLE_PLACEMENT.car, 2))
       assert.ok(Math.abs(y - frame.height(x, z)) < 0.2)
     }
-  // Every rule is a valid threejs-worldgen PlacementRule.
+  // Every rule is a valid threejs-biomes PlacementRule (re-exported by threejs-worldgen).
   for (const type of VEHICLE_TYPES)
     assert.equal(typeof isPlausible(world, frame, 0, 0, VEHICLE_PLACEMENT[type]), 'boolean')
 })

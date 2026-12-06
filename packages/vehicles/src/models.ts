@@ -47,7 +47,7 @@ export type VehicleType =
 /** Where a vehicle moves. */
 export type VehicleDomain = 'land' | 'rail' | 'sea' | 'air' | 'space'
 
-/** One editable parameter of a vehicle, as JSON (same shape as `AssetParam` in threejs-worldgen). */
+/** One editable parameter of a vehicle, as JSON (alias of `AssetParam` in threejs-biomes). */
 export type ParamDef = AssetParam
 
 /** Parameter values of one vehicle (missing ones use the defaults in {@link VEHICLE_KINDS}). */
