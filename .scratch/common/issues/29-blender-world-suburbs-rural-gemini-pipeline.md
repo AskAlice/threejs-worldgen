@@ -66,3 +66,9 @@ Files: `scripts/blender/world.py` (entry), `suburbs.py`, `suburban_types.py`, `r
   little blobby. Filed common 40 to integrate the props, vehicles and trees bridge changes in one pass.
 - 2026-12-06: Ticket 30 (materials) landed; Claude accepted it from the before/after sheet (`/tmp/gdshots/sheet-t30-before-after.png`): real brick, siding and corrugated roofs, grounded albedo. The glass is still too opaque (31). Started 31, 37 and 38. 33, 34 and 35 wait on 32.
 - 2026-12-06: vehicles 02 (31/31) and trees 02 (19/19) landed. Claude accepted both from their contact sheets: the car silhouettes are distinct (sedan trunk step, tall SUV, short hatchback, cargo van), and the tree crowns are irregular with scaffold limbs and 2.65–3 m clear trunks. Remaining nits: the sedan glasshouse is boxy; foliage clusters are a little blobby up close. They reach the Blender world when ticket 40 re-runs the exporter.
+- 2026-12-06: All Gemini agents finished: 31, 32, 37, 38, 40, 41 and 42 done (the coordinator has not reviewed their
+  renders yet). Read the Phantom Brigade devlog (pages and images in `.scratch/common/research/phantom-brigade-wfc/`)
+  and wrote `.scratch/common/research/wfc-implementation-guide.md` (volume → 55 corner configurations →
+  detail WFC → R3F). Filed 45–47. Committed in 11 semantic commits and pushed branch
+  `t3/blender-gradient-descent-building-nodes`. Coordination handed off to a new T3 Code thread on alice-linux.
+
