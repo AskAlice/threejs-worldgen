@@ -1,22 +1,33 @@
 import * as THREE from 'three/webgpu'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
+import { Sky, type SkyImpl } from 'threejs-sky/react'
 import {
   ParticleGrid,
   ParticleLighting,
   Particles,
   merge,
   type ParticleGridImpl,
+  type ParticleInput,
   type ParticleSystemImpl
 } from 'threejs-particles/react'
-import { panels } from '../shared/particles.panel'
-import { Backdrop, Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import {
+  BONFIRE_SKY,
+  BONFIRE_VIEW,
+  configureBonfireSky,
+  createBonfireScene,
+  createFireLight,
+  panels,
+  updateFireLight,
+  type BonfireScene
+} from '../shared/particles.panel'
+import { Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { createGroundMaterial } from '../../shared/shared'
 
-// threejs-particles in React Three Fiber: the bonfire of the three.js sandbox (particles.ts) as three <Particles>
-// (blackbody flames, lit smoke, spark streaks) in a <ParticleGrid> plume, on a plain ground with bloom. Every option
-// is a control, from the same panel manifest (particles.panel.ts lists the few left out, and why), and every control
-// is a prop; the structural ones (capacity, shading, …) would rebuild a system, so they stay as the fire needs them.
+// threejs-particles in React Three Fiber: the grounded bonfire of particles.ts with <Particles> × 4 (premultiplied
+// blackbody flames, lit volumetric smoke, spark streaks, rising heat haze) in a <ParticleGrid> plume, under a dusk
+// <Sky> with PMREM IBL, charred logs, blackbody ember bed, stone ring, scorched earth, and shadowed firelight.
 const spec = panels['threejs-particles']
 const lighting = new ParticleLighting()
 
@@ -37,10 +48,11 @@ function Splats({
 }) {
   const gl = useThree((s) => s.gl) as unknown as THREE.WebGPURenderer
   useFrame(() => {
+    const isWebGPU = (gl.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
     const f = flames.current,
       s = smoke.current,
       g = grid.current
-    if (!f || !s || !g) return
+    if (!isWebGPU || !f || !s || !g) return
     const cell = g.cellSize()
     gl.compute([
       g.splat(f, 0, (p) => p.temperature.sub(400).max(0).div(1200).mul(0.02)), // heat per second
@@ -56,66 +68,84 @@ function Splats({
   return null
 }
 
-function Fire() {
+/** Updates the ember shader clock, noise-driven firelight shadows and particle sun/sky uniforms before particles step. */
+function StageSync({ sky, bonfire, fireLight }: { sky: SkyImpl; bonfire: BonfireScene; fireLight: THREE.PointLight }) {
+  const scene = useThree((s) => s.scene)
+  const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3 } | null
+  const elapsed = useRef(0)
+  useEffect(() => {
+    configureBonfireSky(sky, controls?.target)
+  }, [sky, controls])
+  useFrame((_, dt) => {
+    elapsed.current += Math.min(0.1, dt)
+    bonfire.time.value = elapsed.current % 1000
+    updateFireLight(fireLight, elapsed.current)
+    lighting.fromScene(scene)
+  })
+  return null
+}
+
+function Fire({ sky }: { sky: SkyImpl }) {
   const options = {
     flames: useSpec('flames', spec.flames),
     smoke: useSpec('smoke', spec.smoke),
-    sparks: useSpec('sparks', spec.sparks)
+    sparks: useSpec('sparks', spec.sparks),
+    haze: useSpec('haze', spec.haze)
   }
   const grid = useSpec('grid', spec.grid)
   // The panel leaves the structural settings out: they come from the manifest's starting values.
-  const props = (name: keyof typeof options) => merge(structuredClone(spec[name].target) as any, options[name])
+  const props = (name: keyof typeof options): ParticleInput =>
+    merge(structuredClone(spec[name].target ?? {}) as ParticleInput, options[name] as ParticleInput)
   const refs = {
-    flames: useRef<ParticleSystemImpl>(null),
+    haze: useRef<ParticleSystemImpl>(null),
     smoke: useRef<ParticleSystemImpl>(null),
+    flames: useRef<ParticleSystemImpl>(null),
     sparks: useRef<ParticleSystemImpl>(null),
     grid: useRef<ParticleGridImpl>(null)
   }
-  const ref = (name: keyof typeof options, renderOrder: number) => (impl: ParticleSystemImpl | null) => {
+  const ref = (name: keyof typeof refs, renderOrder: number) => (impl: ParticleSystemImpl | null) => {
     if (impl) impl.object.renderOrder = renderOrder
     refs[name].current = impl
   }
-  const light = useRef<THREE.PointLight>(null)
+  const bonfire = useMemo(() => createBonfireScene(createGroundMaterial), [])
+  useEffect(() => () => bonfire.dispose(), [bonfire])
+  const fireLight = useMemo(() => createFireLight(), [])
+  useEffect(() => () => fireLight.dispose(), [fireLight])
+
   const fps = useRef(60)
-  useFrame(({ clock }, dt) => {
-    const t = clock.elapsedTime
-    if (light.current) light.current.intensity = 40 * (1 + 0.2 * Math.sin(t * 13) + 0.1 * Math.sin(t * 23 + 1))
+  useFrame((_, dt) => {
     fps.current = fps.current * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
   })
-  useEffect(() => void Object.assign(window, refs), []) // for the console (flames.current, …)
+  useEffect(() => void Object.assign(window, { ...refs, sky, fireLight, bonfire }), [sky, fireLight, bonfire])
   useHud(
     () =>
-      `threejs-particles · <Particles> × 3 + <ParticleGrid>\n${fps.current.toFixed(0)} fps · ${[refs.flames, refs.smoke, refs.sparks].reduce((n, r) => n + (r.current?.capacity ?? 0), 0)} particle slots`
+      `threejs-particles · <Particles> × 4 + <ParticleGrid>\n${fps.current.toFixed(0)} fps · ${[refs.haze, refs.flames, refs.smoke, refs.sparks].reduce((n, r) => n + (r.current?.capacity ?? 0), 0)} particle slots`
   )
   return (
     <>
-      <Particles ref={ref('flames', 2)} {...props('flames')} lighting={lighting} />
-      {/* The smoke and sparks read the plume grid (heat lifts them, smoke density shadows the smoke); the flames don't. */}
-      <ParticleGrid ref={refs.grid} {...grid} resolution={spec.grid.target!.resolution}>
-        <Particles ref={ref('smoke', 1)} {...props('smoke')} lighting={lighting} />
-        <Particles ref={ref('sparks', 3)} {...props('sparks')} lighting={lighting} />
+      <StageSync sky={sky} bonfire={bonfire} fireLight={fireLight} />
+      <primitive object={bonfire.object} />
+      <primitive object={fireLight} />
+      <Particles ref={ref('haze', 1)} {...props('haze')} lighting={lighting} />
+      <Particles ref={ref('flames', 3)} {...props('flames')} lighting={lighting} />
+      {/* The smoke and sparks read the plume grid (heat lifts them, smoke density shadows the smoke); flames and haze don't. */}
+      <ParticleGrid ref={refs.grid} {...grid} resolution={spec.grid.target?.resolution}>
+        <Particles ref={ref('smoke', 2)} {...props('smoke')} lighting={lighting} />
+        <Particles ref={ref('sparks', 4)} {...props('sparks')} lighting={lighting} />
         <Splats flames={refs.flames} smoke={refs.smoke} grid={refs.grid} />
       </ParticleGrid>
-      <pointLight ref={light} color="#ff8a3a" intensity={40} distance={60} decay={1.6} position={[0, 2, 0]} />
     </>
   )
 }
 
 function Scene() {
-  const scene = useThree((s) => s.scene)
-  useFrame(() => void lighting.fromScene(scene))
+  const [sky, setSky] = useState<SkyImpl | null>(null)
   return (
     <>
-      <Backdrop color="#8fb1d6" fog={0.004} />
-      <directionalLight color="#fff1dc" intensity={3} position={[-30, 40, -20]} />
-      <hemisphereLight args={['#cfe3ff', '#4a4030', 0.8]} />
-      <mesh rotation-x={-Math.PI / 2}>
-        <planeGeometry args={[400, 400]} />
-        <meshStandardNodeMaterial color="#5d5446" roughness={0.95} />
-      </mesh>
-      <Fire />
-      <Post output={(color) => color.add(bloom(color, 0.2, 0.3, 1.5))} />
-      <View position={[14, 6, 18]} target={[0, 4, 0]} />
+      <Sky ref={setSky} {...BONFIRE_SKY} />
+      {sky && <Fire sky={sky} />}
+      <Post output={(color) => color.add(bloom(color, 0.22, 0.35, 1.35))} />
+      <View position={BONFIRE_VIEW.position} target={BONFIRE_VIEW.target} />
     </>
   )
 }
