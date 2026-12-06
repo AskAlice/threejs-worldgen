@@ -5,3 +5,4 @@
  * @module threejs-wave-function-collapse/core
  */
 export * from './core/index.ts'
+export * from './volume/core-index.ts'
