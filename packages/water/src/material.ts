@@ -23,6 +23,7 @@ import {
   cameraProjectionMatrix,
   cameraProjectionMatrixInverse,
   cameraViewMatrix,
+  clamp,
   cos,
   cross,
   dFdx,
@@ -30,12 +31,14 @@ import {
   dot,
   exp,
   float,
+  floor,
   fract,
   fwidth,
   getScreenPosition,
   getViewPosition,
   int,
   length,
+  log2,
   logarithmicDepthToViewZ,
   max,
   min,
@@ -43,6 +46,7 @@ import {
   modelWorldMatrix,
   mx_noise_float,
   mx_noise_vec3,
+  mx_worley_noise_vec2,
   normalize,
   perspectiveDepthToViewZ,
   pmremTexture,
@@ -405,12 +409,12 @@ export function foamTrail(now: number, older: number, decay = 0.5): number {
 
 /**
  * Shoreline foam over the shallow depth band: full at the waterline, easing to 0 by `foamWidth` (m).
- * `noise` (0 … 1) breaks up the band without moving its outer edge, so foam stays at the shore
- * instead of covering a shallow shelf. `slope` (m of depth per m across the surface, default ∞) gates
- * the foam to a real bank: over near-flat ground the whole shelf is shallow, and foam there would
- * read as a white sheet instead of a shoreline. `levelsPerPixel` (`fwidth` of the level) widens the
- * outer edge by its own screen-space change and, where the whole band is thinner than a pixel, dims it
- * rather than letting the edge alias into a hard ring.
+ * `noise` (0 … 1) breaks up the band into lacy filaments allowing 0 alpha in open gaps away from the
+ * immediate swash rim, without moving the outer edge. `slope` (m of depth per m across the surface,
+ * default ∞) gates the foam to a real bank: over near-flat ground the whole shelf is shallow, and
+ * foam there would read as a white sheet instead of a shoreline. `levelsPerPixel` (`fwidth` of the
+ * level) widens the outer edge by its own screen-space change and, where the whole band is thinner
+ * than a pixel, dims it rather than letting the edge alias into a hard ring.
  */
 export function shoreFoam(
   depth: number,
@@ -426,12 +430,30 @@ export function shoreFoam(
   const levelAA = Math.min(antiAlias(0.1, levelsPerPixel), 0.5)
   const levelSpan = FOAM_SPAN + 2 * levelAA
   const bandPixels = levelSpan / Math.max(levelsPerPixel, 1e-6)
+  const swashFloor = 0.55 * (1 - ease(levels / 0.25))
+  const pattern = swashFloor + (1 - swashFloor) * Math.min(1, Math.max(0, noise))
   return (
-    (1 - ease((levels - (0.15 - levelAA)) / levelSpan)) *
-    (0.55 + 0.45 * Math.min(1, Math.max(0, noise))) *
-    ease(bandPixels) *
-    (bank * bank * (3 - 2 * bank))
+    (1 - ease((levels - (0.15 - levelAA)) / levelSpan)) * pattern * ease(bandPixels) * (bank * bank * (3 - 2 * bank))
   )
+}
+
+/**
+ * Smooth taper for shallow refraction and wave-height jitter as vertical depth approaches zero:
+ * 0 at or below 5 cm, rising smoothly to 1 by 1.2 m so ultra-shallow zones never show blocky
+ * refraction jumps or diagonal surf striping.
+ */
+export function shallowDepthTaper(depth: number): number {
+  return ease((depth - 0.05) / (1.2 - 0.05))
+}
+
+/**
+ * Depth and solar-elevation envelope for underwater Voronoi caustics projected onto shallow beds:
+ * fades in smoothly past the 3 cm waterline, decays exponentially with water depth, and disappears
+ * when the sun drops below the horizon.
+ */
+export function causticAttenuation(depth: number, sunUp: number): number {
+  if (depth <= 0.03 || sunUp <= 0) return 0
+  return ease((depth - 0.03) / 0.22) * Math.exp(-depth * 0.45) * ease(sunUp / 0.22)
 }
 
 /** Copies the appearance settings into uniforms. */
@@ -536,7 +558,7 @@ const CONTACT_TAPS: readonly [x: number, y: number, weight: number][] = [
   [-3.5, -3.5, 0.6]
 ]
 
-/** View-space z of the opaque scene behind a screen position, for plain and logarithmic depth buffers. */
+/** View-space z of the opaque scene behind a screen position, for plain, reversed, and logarithmic depth buffers. */
 const sceneViewZ = (uv: any) =>
   Fn((builder) => {
     const d = viewportDepthTexture(uv).x
@@ -662,10 +684,13 @@ export function createWaterMaterial(
       nz = float(0).toVar()
     const lost = float(0).toVar() // slope variance of detail too small to draw → extra roughness
     const surfaceFoam = float(0).toVar()
+    const windRoughFactor = float(1).toVar()
 
     if (kind === 'waves') {
-      // Jacobian of the Gerstner displacement: 1 on flat water, → 0 as a crest folds over. Repeating
-      // it one foam lifetime ago gives the trail that fades behind a breaking crest.
+      // Organic domain-warped Gerstner crests + wave-group envelope so distant swells break
+      // out of uniform cross-hatched diamond lattices across wide coastal bays.
+      const drift = u.detailDirection.mul(u.time.mul(u.detailSpeed))
+      const pWave = p.add(mx_noise_vec3(vec3(p.div(42.0).sub(drift.mul(0.05)), u.time.mul(0.03))).xy.mul(9.5))
       const jxx = float(1).toVar(),
         jxz = float(0).toVar(),
         jzz = float(1).toVar()
@@ -676,7 +701,7 @@ export function createWaterMaterial(
         const a = u.waveA.element(i) as any
         const b = u.waveB.element(i) as any
         const fade = keep(float(TAU).div(a.z))
-        const ph = dot(a.xy, p).mul(a.z).add(b.y)
+        const ph = dot(a.xy, pWave).mul(a.z).add(b.y)
         const s = sin(ph),
           c = cos(ph)
         const ka = a.z.mul(a.w)
@@ -695,60 +720,129 @@ export function createWaterMaterial(
         oxz.subAssign(prev.mul(a.x).mul(a.y))
         ozz.subAssign(prev.mul(a.y.mul(a.y)))
       })
-      // Ripples: two drifting, slowly evolving noise layers.
-      const drift = u.detailDirection.mul(u.time.mul(u.detailSpeed))
+      const waveGroup = mx_noise_float(vec3(p.div(58.0).sub(drift.mul(0.06)), u.time.mul(0.035)))
+        .mul(0.5)
+        .add(0.5)
+      const groupGain = mix(float(0.28), float(1.42), waveGroup)
+      nx.mulAssign(groupGain)
+      nz.mulAssign(groupGain)
+
+      // Ripples: fine close-up capillary cascades + multi-scale wind-driven wavelets/gusts so coastal
+      // overlooks up to 450+ m retain organic surface breakup without sub-pixel aliasing.
+      const scale3 = u.detailScale.mul(0.17)
+      const scaleSwell = u.detailScale.mul(8.0)
+      const scaleWind = u.detailScale.mul(22.0)
+      const scaleGust = u.detailScale.mul(52.0)
+      const perpDir = vec2(u.detailDirection.y.negate(), u.detailDirection.x)
+      const perpDrift = vec2(drift.y.negate(), drift.x)
+      const pRot = vec2(p.x.mul(0.8).sub(p.y.mul(0.6)), p.x.mul(0.6).add(p.y.mul(0.8)))
+      const gustPatch = mx_noise_float(vec3(p.sub(drift.mul(0.2)).div(u.detailScale.mul(18.0)), u.time.mul(0.06)))
+        .mul(0.5)
+        .add(0.5)
       const n1 = mx_noise_vec3(vec3(p.add(drift).div(u.detailScale), u.time.mul(0.15)))
       const n2 = mx_noise_vec3(vec3(p.sub(drift.mul(0.6)).div(u.detailScale.mul(0.43)), u.time.mul(0.23).add(7.1)))
+      const n3 = mx_noise_vec3(
+        vec3(p.add(drift.mul(0.35)).add(perpDrift.mul(0.25)).div(scale3), u.time.mul(0.37).add(13.7))
+      )
+      const nSwell = mx_noise_vec3(vec3(pRot.add(drift.mul(0.4)).div(scaleSwell), u.time.mul(0.1).add(3.3)))
+      const nWind = mx_noise_vec3(vec3(p.sub(drift.mul(0.25)).div(scaleWind), u.time.mul(0.07).add(19.4)))
+      const nGust = mx_noise_vec3(vec3(pRot.add(drift.mul(0.15)).div(scaleGust), u.time.mul(0.05).add(27.1)))
       const f1 = keep(u.detailScale),
-        f2 = keep(u.detailScale.mul(0.43))
+        f2 = keep(u.detailScale.mul(0.43)),
+        f3 = keep(scale3),
+        fSwell = keep(scaleSwell),
+        fWind = keep(scaleWind),
+        fGust = keep(scaleGust)
+      const oceanSwell = smoothstep(0.06, 0.25, u.crest)
+      const swellGain = mix(float(0.32), float(1.0), oceanSwell)
+      const gustGain = mix(float(0.55), float(1.45), gustPatch)
       const ripple = n1.xy
         .mul(f1)
         .add(n2.xy.mul(f2.mul(0.5)))
+        .add(n3.xy.mul(f3.mul(0.25)))
+        .add(nSwell.xy.mul(fSwell.mul(1.15).mul(swellGain)))
+        .add(nWind.xy.mul(fWind.mul(0.95).mul(swellGain)))
+        .add(nGust.xy.mul(fGust.mul(0.65).mul(swellGain)))
         .mul(u.detail)
+        .mul(gustGain)
       nx.addAssign(ripple.x)
       nz.addAssign(ripple.y)
       lost.addAssign(
         u.detail
           .mul(u.detail)
-          .mul(float(2).sub(f1).sub(f2.mul(0.5)))
-          .mul(0.1)
+          .mul(
+            max(
+              float(1.75)
+                .add(float(2.75).mul(swellGain))
+                .sub(f1)
+                .sub(f2.mul(0.5))
+                .sub(f3.mul(0.25))
+                .sub(fSwell.mul(1.15).mul(swellGain))
+                .sub(fWind.mul(0.95).mul(swellGain))
+                .sub(fGust.mul(0.65).mul(swellGain)),
+              float(0)
+            )
+          )
+          .mul(0.08)
+          .mul(gustGain)
       )
-      // Whitecaps: only where the surface is squeezed past the whitecap threshold. The noise warps the
-      // threshold (not the foam) at a scale well below the crests, so crests break into ragged patches
-      // instead of a per-pixel speckle, and the mask one lifetime ago leaves a fading trail.
+      // Whitecaps: only where the surface is squeezed past the whitecap threshold. Breakup noise is
+      // stretched anisotropically along `u.detailDirection` so storm whitecaps elongate into wind-
+      // sheared foam streaks instead of round blobs, and the mask one lifetime ago leaves a fading trail.
       const fold = float(1).sub(jxx.mul(jzz).sub(jxz.mul(jxz)))
       const older = float(1).sub(oxx.mul(ozz).sub(oxz.mul(oxz)))
-      const breakup = mx_noise_float(vec3(p.div(u.detailScale.mul(3)), u.time.mul(0.25)))
-        .mul(keep(u.detailScale.mul(3)))
-        .mul(0.05)
+      const windCoord = vec2(
+        dot(p, u.detailDirection).sub(u.time.mul(u.detailSpeed).mul(0.6)).div(u.detailScale.mul(7.0)),
+        dot(p, perpDir).div(u.detailScale.mul(1.4))
+      )
+      const windSlick = mx_noise_float(vec3(windCoord.mul(0.28), u.time.mul(0.04)))
+        .mul(0.5)
+        .add(0.5)
+      windRoughFactor.assign(mix(float(0.75), float(1.38), windSlick))
+      const windFine = vec2(
+        dot(p, u.detailDirection).sub(u.time.mul(u.detailSpeed).mul(0.9)).div(u.detailScale.mul(2.8)),
+        dot(p, perpDir).div(u.detailScale.mul(0.65))
+      )
+      const fCapMacro = keep(u.detailScale.mul(1.4))
+      const fCapFine = keep(u.detailScale.mul(0.65))
+      const breakupMacro = mx_noise_float(vec3(windCoord, u.time.mul(0.22))).mul(fCapMacro)
+      const breakupFine = mx_noise_float(vec3(windFine, u.time.mul(0.31).add(4.3))).mul(fCapFine)
+      const breakup = breakupMacro.mul(0.065).add(breakupFine.mul(0.03))
+      const streakFilter = mix(float(1), smoothstep(-0.4, 0.35, breakupMacro.add(breakupFine.mul(0.6))), fCapMacro)
       const cut = float(WHITECAP_THRESHOLD.base).add(float(1).sub(u.whitecaps).mul(WHITECAP_THRESHOLD.range))
       // Widen the threshold upward only: anti-aliasing can make a crest fade in over a pixel or two,
       // but it can never make foam appear where the surface is not being squeezed.
       const foldAA = min(aa(0.06, fwidth(fold) as any), 0.25)
       const whitecap = smoothstep(cut, cut.add(foldAA.mul(2)), fold.add(breakup))
+        .mul(streakFilter)
         .mul(smoothstep(0.12, 0.4, u.crest)) // calm water cannot whitecap
         .mul(smoothstep(0, 0.02, u.whitecaps))
       const whitecapOlder = smoothstep(cut, cut.add(foldAA.mul(2)), older.add(breakup))
+        .mul(streakFilter)
         .mul(smoothstep(0.12, 0.4, u.crest))
         .mul(smoothstep(0, 0.02, u.whitecaps))
       surfaceFoam.assign(max(whitecap, whitecapOlder.mul(FOAM_DECAY)))
     } else {
-      // Flow map: two noise layers advected downstream, half a cycle apart, cross-faded so neither
+      // Flow map: three noise layers advected downstream, half a cycle apart, cross-faded so neither
       // stretches too far before it resets.
       const flow = aFlow! as any
       const t0 = fract(u.time.div(u.flowPeriod))
       const t1 = fract(u.time.div(u.flowPeriod).add(0.5))
       const w0 = float(1).sub(abs(t0.mul(2).sub(1)))
-      const f1 = keep(u.detailScale),
-        f2 = keep(u.detailScale.div(2.3))
+      const f0 = keep(u.detailScale.mul(5.0)),
+        f1 = keep(u.detailScale),
+        f2 = keep(u.detailScale.div(2.3)),
+        f3 = keep(u.detailScale.div(5.8))
       const layer = (t: any, offset: number) => {
         const q = p
           .sub(flow.mul(t.mul(u.flowPeriod)))
           .div(u.detailScale)
           .add(offset)
-        return mx_noise_vec3(vec3(q, 0.0))
-          .xy.mul(f1)
+        return mx_noise_vec3(vec3(q.div(5.0), 8.9))
+          .xy.mul(f0.mul(0.28))
+          .add(mx_noise_vec3(vec3(q, 0.0)).xy.mul(f1))
           .add(mx_noise_vec3(vec3(q.mul(2.3), 3.7)).xy.mul(f2.mul(0.5)))
+          .add(mx_noise_vec3(vec3(q.mul(5.8), 11.1)).xy.mul(f3.mul(0.25)))
       }
       const strength = u.detail.mul(float(1).add(length(flow).mul(0.3)))
       const ripple = mix(layer(t1, 17.3), layer(t0, 0), w0).mul(strength)
@@ -757,8 +851,8 @@ export function createWaterMaterial(
       lost.addAssign(
         strength
           .mul(strength)
-          .mul(float(2).sub(f1).sub(f2.mul(0.5)))
-          .mul(0.1)
+          .mul(max(float(1.98).sub(f0.mul(0.28)).sub(f1.mul(0.95)).sub(f2.mul(0.5)).sub(f3.mul(0.25)), float(0)))
+          .mul(0.08)
       )
       // Rapids: foam streaks where the water runs fast. The streak is filtered out once it is
       // sub-pixel (keep), and its threshold is widened by its screen derivative before that.
@@ -776,19 +870,27 @@ export function createWaterMaterial(
     }
 
     // Tangent-plane normal → model space (bent onto the sphere for oceans) → world.
-    const nTangent = normalize(vec3(nx, ny, nz))
+    const nTangent = normalize(vec3(nx, max(ny, 0.02), nz))
     const nModel = kind === 'waves' ? tilt(nTangent, p, u.radius) : nTangent
     const N = normalize(modelWorldMatrix.mul(vec4(nModel, 0)).xyz)
     const NdotV = max(dot(N, V), 1e-3)
     const L = u.sunDirection
     const sunUp = dot(L, U)
     const day = smoothstep(-0.12, 0.35, sunUp).mul(0.85).add(0.15)
-    const rough = min(sqrt(u.roughness.mul(u.roughness).add(lost.mul(SLOPE_VARIANCE_SCALE))), 1)
+    const rough = clamp(
+      sqrt(u.roughness.mul(u.roughness).add(lost.mul(SLOPE_VARIANCE_SCALE))).mul(windRoughFactor),
+      0.01,
+      1
+    )
 
     // Reflection: environment map, or a sky gradient around the local up.
     const R = reflect(V.negate(), N)
-    const skyGradient = mix(u.horizonColor, u.skyColor, smoothstep(0, 0.45, max(dot(R, U), 0))).mul(day)
-    const sky = environment ? pmremTexture(environment, R, rough).rgb.mul(u.environmentIntensity) : skyGradient
+    const RdotU = dot(R, U)
+    // Keep sky/environment lookups in the upper hemisphere so grazing wave back-slopes
+    // never sample the PMREM's dark olive ground hemisphere (single-bounce self-occlusion).
+    const Rsky = normalize(R.add(U.mul(max(float(0.03).sub(RdotU), float(0)))))
+    const skyGradient = mix(u.horizonColor, u.skyColor, smoothstep(0, 0.45, max(RdotU, 0))).mul(day)
+    const sky = environment ? pmremTexture(environment, Rsky, rough).rgb.mul(u.environmentIntensity) : skyGradient
     const F = u.reflectivity.add(
       float(1)
         .sub(u.reflectivity)
@@ -812,6 +914,7 @@ export function createWaterMaterial(
       })
       const hit = bool(false).toVar()
       const hitUv = vec2(0).toVar()
+      const hitRayZ = float(0).toVar()
       const from = float(0).toVar(),
         to = float(1).toVar()
       Loop({ start: int(1), end: int(REFLECTION_STEPS + 1), type: 'int', condition: '<' }, ({ i }: any) => {
@@ -827,6 +930,7 @@ export function createWaterMaterial(
           to.assign(s)
           hit.assign(true)
           hitUv.assign(uv)
+          hitRayZ.assign(rayPos.z)
           Break()
         })
       })
@@ -839,76 +943,131 @@ export function createWaterMaterial(
           const crossed = rayPos.z.lessThanEqual(prepass.viewZ(midUv))
           to.assign(select(crossed, s, to))
           hitUv.assign(select(crossed, midUv, hitUv))
+          hitRayZ.assign(select(crossed, rayPos.z, hitRayZ))
           from.assign(select(crossed, from, s))
         })
       })
       // Water reflects the air hemisphere only: a hit below the surface is the bed seen through the
       // water, not a reflection (the depth buffer has no water in it, so a ray passing above the
-      // bed still "crosses" it). Reconstruct the hit and fade it out towards the surface plane, so
-      // marginal hits do not speckle.
+      // bed still "crosses" it). Reconstruct the hit and reject thick false intersections against
+      // foreground banks far in front of the marched ray.
       const hitPos = getViewPosition(hitUv, prepass.depth(hitUv), cameraProjectionMatrixInverse)
       const above = dot(hitPos.sub(positionView), cameraViewMatrix.mul(vec4(U, 0)).xyz)
+      const zDiff = prepass.viewZ(hitUv).sub(hitRayZ)
+      const maxThick = max(float(2.0), dist.mul(0.06))
+      const validHit = hit.and(zDiff.greaterThanEqual(float(-0.25))).and(zDiff.lessThan(maxThick))
       // Weight by height above the water, distance to the frame's edge and roughness: a hit can
       // never pop against the environment, and rough water blurs into it.
       const edge = max(min(min(hitUv.x, float(1).sub(hitUv.x)), min(hitUv.y, float(1).sub(hitUv.y))), 0)
       const weight = max(smoothstep(0, 0.08, above), 0)
         .mul(smoothstep(0, 0.08, edge))
+        .mul(smoothstep(-0.02, 0.04, RdotU))
         .mul(smoothstep(0.08, 0.45, rough).oneMinus())
         .mul(smoothstep(6, 1.5, footprint))
-      const traced = select(hit, weight, float(0))
+      const traced = select(validHit, weight, float(0))
       reflection = mix(sky, prepass.colour(hitUv), traced)
     }
 
-    // Sun glint: GGX distribution with Schlick Fresnel.
-    const H = normalize(L.add(V))
-    const NdotH = max(dot(N, H), 0)
-    const a2 = rough.mul(rough).mul(rough).mul(rough).max(1e-6)
+    // Sun glint: GGX distribution with Schlick Fresnel, height-correlated Smith visibility, and
+    // screen-space normal-derivative roughness filtering to prevent 1 px specular aliasing hairlines.
+    const dNdx = dFdx(N)
+    const dNdy = dFdy(N)
+    const normalVariance = dot(dNdx, dNdx).add(dot(dNdy, dNdy))
+    const glintRough = min(sqrt(rough.mul(rough).add(min(normalVariance.mul(0.5), 0.16))), 1)
+    const hVec = L.add(V)
+    const H = hVec.div(max(length(hVec), 1e-5))
+    const NdotH = clamp(dot(N, H), 0, 1)
+    const NdotL = max(dot(N, L), 0)
+    const alpha = glintRough.mul(glintRough).max(1e-4)
+    const a2 = alpha.mul(alpha)
     const denom = NdotH.mul(NdotH).mul(a2.sub(1)).add(1)
     const D = a2.div(denom.mul(denom).mul(Math.PI))
+    const gv = NdotL.mul(sqrt(a2.add(float(1).sub(a2).mul(NdotV.mul(NdotV)))))
+    const gl = NdotV.mul(sqrt(a2.add(float(1).sub(a2).mul(NdotL.mul(NdotL)))))
+    const V_smith = float(0.5).div(max(gv.add(gl), 1e-5))
     const Fh = u.reflectivity.add(
       float(1)
         .sub(u.reflectivity)
-        .mul(pow(float(1).sub(max(dot(H, V), 0)), 5))
+        .mul(pow(float(1).sub(clamp(dot(H, V), 0, 1)), 5))
     )
-    const glint = u.sunColor
-      .mul(
-        D.mul(Fh)
-          .mul(max(dot(N, L), 0))
-          .div(NdotV.mul(4))
-          .mul(u.specular)
-      )
-      .mul(smoothstep(-0.02, 0.05, sunUp))
+    const glint = u.sunColor.mul(D.mul(Fh).mul(V_smith).mul(NdotL).mul(u.specular)).mul(smoothstep(-0.02, 0.05, sunUp))
 
-    // What is behind the surface: refract, but never pick up things in front of the water. View-space
-    // z is negative in front of the camera, so a sample is behind the surface when it is more negative.
+    // What is behind the surface: compute vertical depth first from screenUV, then taper refraction
+    // and wave-crest SSS smoothly to zero near the waterline so ultra-shallow beds never show blocky
+    // half-res jumps or diagonal cyan striping.
     const viewZ = positionView.z
+    const ownZ = sceneViewZ(screenUV)
+    const path = min(max(dist.mul(min(ownZ, viewZ).div(viewZ).sub(1)), 0), float(2000))
+    // The shoreline stays on the full-resolution depth, so it does not coarsen.
+    const depth = path.mul(max(dot(V, U), 0.02)) // ≈ vertical water depth
+    const shallowTaper = smoothstep(0.05, 1.2, depth)
     const bend = cameraViewMatrix.mul(vec4(N.sub(U), 0)).xy
     const offset = vec2(bend.x, bend.y.negate())
       .mul(u.refraction)
       .mul(min(float(1), float(10).div(dist)))
-    const refractedUv = screenUV.add(offset)
+      .mul(shallowTaper)
+    const refractedUv = clamp(screenUV.add(offset), vec2(0.001), vec2(0.999))
     const refractedZ = sceneViewZ(refractedUv)
-    const ownZ = sceneViewZ(screenUV)
     const useRefracted = refractedZ.lessThan(viewZ)
     const uv = select(useRefracted, refractedUv, screenUV)
-    // The thickness comes from the pixel's own depth, never the refracted sample's: the refracted
-    // sample is a different world point, so its depth steps by whatever the bed does across the bend,
-    // and `useRefracted` flips from pixel to pixel along the waterline. The thickness then alternated
-    // between 0 and the full water depth, which rings every shallow patch with a dashed contour.
-    // A depth read in front of the surface is the bed at the waterline, read a fraction of a pixel off
-    // (the depth buffer is coarser than the surface's own interpolated z), not an occluder: the water
-    // there has no thickness, and clamping the read to the surface lets it cross zero continuously.
-    const path = min(max(dist.mul(min(ownZ, viewZ).div(viewZ).sub(1)), 0), float(2000))
-    // The shoreline stays on the full-resolution depth, so it does not coarsen.
-    const depth = path.mul(max(dot(V, U), 0.02)) // ≈ vertical water depth
     const behind = viewportSharedTexture(uv).rgb
+    // Wet bed darkening + footprint-adaptive octave-snapped Voronoi caustics so both shoreline
+    // close-ups and 450 m coastal overlooks reveal crisp sunlit seabed caustic networks.
+    const wetBed = smoothstep(0, 0.06, depth).mul(exp(depth.negate().mul(0.32)))
+    const wetBehind = behind.mul(mix(float(1), float(0.54), wetBed))
+    const baseCScale = max(u.detailScale.mul(1.1), 0.5)
+    const targetCScale = max(baseCScale, footprint.mul(8.5))
+    const cOct = max(log2(targetCScale.div(baseCScale)), float(0))
+    const cLo = floor(cOct)
+    const cBlend = fract(cOct)
+    const cScaleA = baseCScale.mul(pow(float(2), cLo))
+    const cScaleB = cScaleA.mul(2)
+    const causticEnv = smoothstep(0.03, 0.2, depth)
+      .mul(exp(depth.negate().mul(0.13)))
+      .mul(smoothstep(0.0, 0.18, sunUp))
+      .mul(smoothstep(14, 2.5, footprint))
+    const caustic = float(0).toVar()
+    const evalVoronoiRidge = (scale: any, weight: any) => {
+      const pRot = vec2(p.x.mul(0.8).sub(p.y.mul(0.6)), p.x.mul(0.6).add(p.y.mul(0.8)))
+      const cUv1 = p.div(scale).add(u.detailDirection.mul(u.time.mul(0.24)))
+      const cUv2 = pRot
+        .div(scale.mul(0.77))
+        .sub(u.detailDirection.mul(u.time.mul(0.18)))
+        .add(vec2(5.3, 2.9))
+      const cw1 = mx_worley_noise_vec2(cUv1)
+      const cw2 = mx_worley_noise_vec2(cUv2)
+      const e1 = sqrt(max(cw1.y, 0)).sub(sqrt(max(cw1.x, 0)))
+      const e2 = sqrt(max(cw2.y, 0)).sub(sqrt(max(cw2.x, 0)))
+      const r1 = pow(float(1).sub(smoothstep(0, 0.32, e1)), 2.0)
+      const r2 = pow(float(1).sub(smoothstep(0, 0.32, e2)), 2.0)
+      return max(r1.mul(r2).mul(2.8), r1.add(r2).mul(0.32)).mul(weight)
+    }
+    If(causticEnv.greaterThan(0.005), () => {
+      const vA = evalVoronoiRidge(cScaleA, float(1))
+      const vB = evalVoronoiRidge(cScaleB, float(1))
+      caustic.assign(mix(vA, vB, cBlend).mul(causticEnv))
+    })
+    const litBehind = wetBehind.add(
+      wetBehind
+        .mul(0.75)
+        .add(vec3(0.18, 0.34, 0.38))
+        .mul(u.sunColor)
+        .mul(caustic)
+        .mul(1.25)
+    )
     // Beer–Lambert: each channel keeps exp(−σ·path) of the bed (red first), and the rest is light
     // scattered back out of the water body, so shallows show the bed tinted and deep water is scatter.
     const transmit = exp(path.negate().mul(u.absorption))
-    const crestMask = kind === 'waves' ? smoothstep(0.05, 0.45, vWaveH!).mul(smoothstep(10, 1.5, footprint)) : float(0)
+    const waveH = kind === 'waves' ? vWaveH!.mul(shallowTaper) : float(0)
+    const crestMask =
+      kind === 'waves'
+        ? smoothstep(0.05, 0.45, waveH)
+            .mul(shallowTaper)
+            .mul(smoothstep(10, 1.5, footprint))
+        : float(0)
     const sssView = pow(max(dot(V, normalize(L.negate().add(N.mul(0.35)))), 0), 3)
     const sss = vec3(0.04, 0.28, 0.24).mul(u.sunColor).mul(sssView.mul(0.6).add(0.15)).mul(crestMask)
-    const body = behind
+    const body = litBehind
       .mul(transmit)
       .add(u.scatterColor.mul(day).mul(float(1).sub(transmit)))
       .add(sss)
@@ -926,31 +1085,61 @@ export function createWaterMaterial(
     const shoreStep = fwidth(shoreDepth) as any
     const band = aa(u.foamWidth.mul(0.15), shoreStep, COVERAGE_AA_PIXELS)
     const coverage = smoothstep(0, band, depth)
-    // Shore foam: full at the waterline, gone by `foamWidth` of depth, broken up by a noise field and
-    // lapping in and out with time. Its outer edge is widened by its own screen-space change so it
-    // cannot alias; the noise only thins the foam, it never pushes it out into open water.
-    const foamNoise = mx_noise_float(vec3(p.div(u.detailScale.mul(0.8)), u.time.mul(0.3)))
-      .mul(keep(u.detailScale.mul(0.8)))
+    // Shore foam: footprint-adaptive octave-snapped lacy cellular foam web keeping >= 3.6 px/cell
+    // at any shoreline zoom, dropping cleanly to 0 alpha in open gaps away from a hairline swash rim.
+    const baseFScale = max(u.detailScale.mul(0.5), 0.35)
+    const targetFScale = max(baseFScale, footprint.mul(3.6))
+    const fOct = max(log2(targetFScale.div(baseFScale)), float(0))
+    const fLo = floor(fOct)
+    const fBlend = fract(fOct)
+    const fScaleA = baseFScale.mul(pow(float(2), fLo))
+    const fScaleB = fScaleA.mul(2)
+    const laceVis = smoothstep(12, 3, footprint)
+    const patchScale = max(u.detailScale.mul(7.5), footprint.mul(14.0))
+    const shorePatch = mx_noise_float(vec3(p.div(patchScale), u.time.mul(0.14)))
       .mul(0.5)
       .add(0.5)
+    const foamLace = float(0).toVar()
+    const evalFoamLace = (scale: any) => {
+      const warp = mx_noise_vec3(vec3(p.div(scale.mul(1.8)), u.time.mul(0.18))).xy.mul(0.32)
+      const w = mx_worley_noise_vec2(p.div(scale).add(warp))
+      const edge = sqrt(max(w.y, 0)).sub(sqrt(max(w.x, 0)))
+      return pow(float(1).sub(smoothstep(0.02, 0.24, edge)), 0.75)
+    }
+    If(laceVis.greaterThan(0.005), () => {
+      const lA = evalFoamLace(fScaleA)
+      const lB = evalFoamLace(fScaleB)
+      foamLace.assign(
+        mix(lA, lB, fBlend)
+          .mul(smoothstep(0.24, 0.76, shorePatch))
+          .clamp(0, 1)
+      )
+    })
+    const fallbackPatch = smoothstep(0.32, 0.78, shorePatch).mul(0.75)
+    const foamCellular = mix(fallbackPatch, foamLace, laceVis)
     const levels = depth.div(u.foamWidth)
-    const lap = sin(u.time.mul(1.3).sub(levels.mul(5)))
+    const laceLevels = depth.div(u.foamWidth.mul(1.6))
+    const lap = sin(u.time.mul(1.3).sub(laceLevels.mul(5)))
       .mul(0.12)
-      .mul(smoothstep(0.1, 0.5, levels))
-    const levelsPerPixel = fwidth(levels) as any
-    const levelAA = min(aa(0.1, levelsPerPixel), 0.5)
+      .add(shorePatch.sub(0.5).mul(0.28))
+      .mul(smoothstep(0.06, 0.45, laceLevels))
+    const laceLevelsPerPixel = fwidth(laceLevels) as any
+    const laceLevelAA = min(aa(0.1, laceLevelsPerPixel), 0.5)
     // The band's own width in pixels. Past this range the whole band is thinner than a pixel, no ramp
     // can keep it smooth, so it is dimmed by the fraction of a pixel it covers: otherwise the outer
     // edge of the foam aliases into a hard ring at aerial range.
-    const levelSpan = float(FOAM_SPAN).add(levelAA.mul(2))
-    const bandPixels = levelSpan.div(max(levelsPerPixel, 1e-6))
+    const laceLevelSpan = float(FOAM_SPAN).add(laceLevelAA.mul(2))
+    const laceBandPixels = laceLevelSpan.div(max(laceLevelsPerPixel, 1e-6))
     // Foam belongs to a bank, not a thin sheet over near-flat ground: require the bed to rise about
     // 0.5 … 3% across the surface, so a shallow flat shelf stays clear instead of foaming all over.
     const bank = smoothstep(0.005, 0.03, depthStep.div(max(footprint, 1e-4)))
+    const swashFloor = float(0.35)
+      .mul(float(1).sub(smoothstep(0, 0.06, levels)))
+      .mul(smoothstep(0.15, 0.7, shorePatch))
     const shore = float(1)
-      .sub(smoothstep(float(0.15).add(lap).sub(levelAA), float(1).add(lap).add(levelAA), levels))
-      .mul(mix(0.55, 1, foamNoise))
-      .mul(smoothstep(0, 1, bandPixels))
+      .sub(smoothstep(float(0.15).add(lap).sub(laceLevelAA), float(1).add(lap).add(laceLevelAA), laceLevels))
+      .mul(max(swashFloor, foamCellular))
+      .mul(smoothstep(0, 1, laceBandPixels))
       .mul(bank)
     // Contact foam: where geometry stands in front of the surface — banks, rocks, hulls — a few pixels
     // of foam gather. Compare each tap against the water plane's linearly extrapolated depth at that
@@ -967,7 +1156,7 @@ export function createWaterMaterial(
       contact.assign(max(contact, smoothstep(0.02, 0.25, front).mul(weight)))
     }
     const contactScale = smoothstep(u.foamWidth.mul(4), u.foamWidth.mul(1.2), footprint)
-    const contactFoam = contact.mul(smoothstep(0.15, 0.85, foamNoise)).mul(contactScale)
+    const contactFoam = contact.mul(smoothstep(0.15, 0.85, max(shorePatch, foamCellular))).mul(contactScale)
     const foam = max(max(shore, contactFoam), surfaceFoam).mul(u.foam).clamp(0, 1)
 
     const lit = mix(body, reflection, F.mul(coverage)).add(glint.mul(coverage))

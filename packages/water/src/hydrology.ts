@@ -442,16 +442,130 @@ export function computeHydrology(
 export type ModifierFrame = Pick<LocalFrame, 'origin' | 'up' | 'basePoint'>
 
 /**
- * Height modifiers that carve the rivers into a world: `path` modifiers along each river with
- * descending bed heights. Add them with `world.addModifier(m)` (or `world.set({ modifiers })`). Pass
- * the frame the heights were sampled in; on a planet, points are projected onto the sphere and
- * heights converted to elevations, as the world expects.
+ * Height modifiers that depress shallow lake basins below their water level so terrain mesh
+ * interpolation and ground detail never poke through or z-fight with the lake surface.
+ * Interior basin cells get at least `clearance` metres of depth (default `0.25 m`) while dry rim
+ * cells outside the lake mask stay untouched.
+ */
+export function lakeModifiers(result: HydrologyResult, frame?: ModifierFrame, clearance = 0.45): FlattenPath[] {
+  const { cols, rows, cellSize: cs, x0, z0, heights } = result.grid
+  const cSafe = Math.max(0.15, clearance)
+  const depthCutoff = Math.max(1.0, cSafe * 3)
+  const out: FlattenPath[] = []
+
+  const emitRuns = (
+    bw: number,
+    bh: number,
+    c0: number,
+    r0: number,
+    selected: Uint8Array,
+    target: number,
+    width: number,
+    falloff: number
+  ) => {
+    const pushRun = (pts: [number, number, number, number][]) => {
+      if (pts.length === 1) {
+        const p = pts[0]
+        // FlattenPath requires at least two points to form a segment.
+        const eps = cs * 0.01
+        const pA = toModifierPoint(frame, p[0] - eps, p[2], p[3])
+        const pB = toModifierPoint(frame, p[0] + eps, p[2], p[3])
+        out.push({ type: 'path', points: [pA, pB], width, falloff })
+      } else if (pts.length >= 2) {
+        out.push({ type: 'path', points: pts, width, falloff })
+      }
+    }
+    // Horizontal runs
+    for (let r = 0; r < bh; r++) {
+      let c = 0
+      while (c < bw) {
+        while (c < bw && !selected[r * bw + c]) c++
+        if (c >= bw) break
+        const pts: [number, number, number, number][] = []
+        const z = z0 + (r0 + r) * cs
+        while (c < bw && selected[r * bw + c]) {
+          const x = x0 + (c0 + c) * cs
+          pts.push([x, 0, z, target])
+          c++
+        }
+        if (pts.length === 1) {
+          pushRun(pts)
+        } else {
+          out.push({
+            type: 'path',
+            points: pts.map((p) => toModifierPoint(frame, p[0], p[2], p[3])),
+            width,
+            falloff
+          })
+        }
+      }
+    }
+    // Vertical runs (bridges consecutive rows across cell midpoints; skip 1-cell runs already emitted horizontally)
+    for (let c = 0; c < bw; c++) {
+      let r = 0
+      while (r < bh) {
+        while (r < bh && !selected[r * bw + c]) r++
+        if (r >= bh) break
+        const rStart = r
+        while (r < bh && selected[r * bw + c]) r++
+        if (r - rStart < 2) continue
+        const x = x0 + (c0 + c) * cs
+        const pts: [number, number, number, number][] = []
+        for (let rr = rStart; rr < r; rr++) {
+          pts.push(toModifierPoint(frame, x, z0 + (r0 + rr) * cs, target))
+        }
+        out.push({ type: 'path', points: pts, width, falloff })
+      }
+    }
+  }
+
+  for (const lake of result.lakes) {
+    const [c0, r0, bw, bh] = lake.bounds
+    const centre = (r0 + ((bh - 1) >> 1)) * cols + c0 + ((bw - 1) >> 1)
+    const topHead = result.geoid ? lake.level + result.geoid[centre] : lake.level
+    const boundary = new Uint8Array(bw * bh)
+    const interior = new Uint8Array(bw * bh)
+    for (let r = 0; r < bh; r++) {
+      for (let c = 0; c < bw; c++) {
+        if (!lake.mask[r * bw + c]) continue
+        const gc = c0 + c,
+          gr = r0 + r
+        if (gc < 0 || gr < 0 || gc >= cols || gr >= rows) continue
+        const gi = gr * cols + gc
+        const cellLevel = result.geoid ? Math.min(lake.level, topHead - result.geoid[gi]) : lake.level
+        if (heights[gi] <= cellLevel - depthCutoff) continue
+        let allNeighbors = true
+        for (let dr = -1; dr <= 1 && allNeighbors; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const rr = r + dr,
+              cc = c + dc
+            if (rr < 0 || cc < 0 || rr >= bh || cc >= bw || !lake.mask[rr * bw + cc]) {
+              allNeighbors = false
+              break
+            }
+          }
+        }
+        if (allNeighbors) interior[r * bw + c] = 1
+        else boundary[r * bw + c] = 1
+      }
+    }
+    emitRuns(bw, bh, c0, r0, boundary, lake.level - Math.max(0.18, cSafe * 0.85), cs * 0.52, cs * 0.62)
+    emitRuns(bw, bh, c0, r0, interior, lake.level - cSafe, cs * 0.64, cs * 0.44)
+  }
+  return out
+}
+
+/**
+ * Height modifiers that carve the rivers and shallow lake basins into a world: `path` modifiers
+ * along each lakebed and river with descending bed heights. Add them with `world.addModifier(m)`
+ * (or `world.set({ modifiers })`). Pass the frame the heights were sampled in; on a planet, points
+ * are projected onto the sphere and heights converted to elevations, as the world expects.
  * @param chunk Points per modifier. Each modifier has one width, so rivers are split to widen downstream.
  */
 export function riverModifiers(result: HydrologyResult, frame?: ModifierFrame, chunk = 8): FlattenPath[] {
   const o = result.options
   const cs = result.grid.cellSize
-  const out: FlattenPath[] = []
+  const out: FlattenPath[] = lakeModifiers(result, frame)
   const step = Math.max(2, Math.floor(chunk))
   for (const river of result.rivers) {
     for (let a = 0; a < river.points.length - 1; a += step - 1) {

@@ -6,13 +6,13 @@
 **Photorealism Audit:** `threejs-water` (`example/water/vanilla/water.ts`: 4.0/10 standalone demo vs 7.5/10 in integrated biomes; `planet-coast`: 6.5/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `water.html?planet` renders black space, tight Rayleigh limb, clouds, and `earthLike` continents/bathymetry (no flat baby-blue `#9cc4e4` backdrop), and `storm` preset synchronizes overcast dark clouds, wind waves, and dim diffuse lighting
-- [ ] Flat/coastal views pass live sky PMREM `environment` to `Ocean`, `Rivers`, and `Lakes`, with `WorldTerrain` (or smooth noise-blended coastal geometry) replacing sharp 90° square table-edge cutoffs
-- [ ] Hydrology lakes in `water.html` render contiguous translucent water with zero white/green scanline Z-fighting against the bed (verified by unit test on interior lake basin clearance below `lake.level`)
-- [ ] Close-up coastal water (`terrain.html?view=coast`) renders smooth turquoise depth absorption gradients with zero coarse foreground pixel blocks, diagonal cyan zebra striping, or bottom-right 1 px diagonal sunglint hairline
-- [ ] Shoreline foam (`material.ts:945-955`) uses a cellular lacy pattern dropping cleanly to `0` alpha in gaps; storm whitecaps elongate along `u.detailDirection`; shallow beds show animated Voronoi caustics + wet sand darkening; and open water adds capillary detail breaking periodic Gerstner stripes while passing `foam.test.ts` and `shoreline.test.ts`
+- [x] `water.html?planet` renders black space, tight Rayleigh limb, clouds, and `earthLike` continents/bathymetry (no flat baby-blue `#9cc4e4` backdrop), and `storm` preset synchronizes overcast dark clouds, wind waves, and dim diffuse lighting
+- [x] Flat/coastal views pass live sky PMREM `environment` to `Ocean`, `Rivers`, and `Lakes`, with `WorldTerrain` (or smooth noise-blended coastal geometry) replacing sharp 90° square table-edge cutoffs
+- [x] Hydrology lakes in `water.html` render contiguous translucent water with zero white/green scanline Z-fighting against the bed (verified by unit test on interior lake basin clearance below `lake.level`)
+- [x] Close-up coastal water (`terrain.html?view=coast`) renders smooth turquoise depth absorption gradients with zero coarse foreground pixel blocks, diagonal cyan zebra striping, or bottom-right 1 px diagonal sunglint hairline
+- [x] Shoreline foam (`material.ts:945-955`) uses a cellular lacy pattern dropping cleanly to `0` alpha in gaps; storm whitecaps elongate along `u.detailDirection`; shallow beds show animated Voronoi caustics + wet sand darkening; and open water adds capillary detail breaking periodic Gerstner stripes while passing `foam.test.ts` and `shoreline.test.ts`
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `water #82`, `water #83`, `water #84`, plus `packages/water/src/material.ts` sunglint hairline check from old `biomes #84` (`example/biomes/vanilla/terrain.ts` `WaterPrepass` budget moved to `biomes #84`).*

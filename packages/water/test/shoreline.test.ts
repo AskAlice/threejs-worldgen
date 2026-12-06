@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { COVERAGE_AA_PIXELS, antiAlias, shoreCoverage } from '../src/material.ts'
+import { COVERAGE_AA_PIXELS, antiAlias, causticAttenuation, shallowDepthTaper, shoreCoverage } from '../src/material.ts'
 
 /** Largest coverage step between samples `step / 2` apart (fwidth sums both screen axes). */
 function maxStep(band: number, step: number): number {
@@ -110,4 +110,26 @@ test('shoreCoverage: clamping shore depth keeps open water opaque beside horizon
   const beachStep = Math.abs(Math.min(0.8, maxShore) - Math.min(0.3, maxShore))
   const beachBand = antiAlias(base, beachStep, COVERAGE_AA_PIXELS)
   assert.ok(shoreCoverage(0.3, beachBand) > 0 && shoreCoverage(0.3, beachBand) < 0.6)
+})
+
+test('shallowDepthTaper: refraction and wave jitter taper smoothly to 0 as vertical depth -> 0', () => {
+  assert.equal(shallowDepthTaper(0), 0)
+  assert.equal(shallowDepthTaper(0.05), 0)
+  assert.equal(shallowDepthTaper(1.2), 1)
+  assert.equal(shallowDepthTaper(5), 1)
+  let prev = 0
+  for (let d = 0.05; d <= 1.2; d += 0.02) {
+    const t = shallowDepthTaper(d)
+    assert.ok(t >= prev - 1e-12 && t <= 1, `monotone shallow taper at ${d} m`)
+    prev = t
+  }
+})
+
+test('causticAttenuation: present on shallow sunlit beds, decays with depth and vanishes in darkness or dry ground', () => {
+  assert.equal(causticAttenuation(0, 0.8), 0)
+  assert.equal(causticAttenuation(0.02, 0.8), 0)
+  assert.equal(causticAttenuation(0.5, 0), 0)
+  assert.equal(causticAttenuation(0.5, -0.2), 0)
+  assert.ok(causticAttenuation(0.5, 0.8) > 0.5, 'bright caustics in sunlit half-metre water')
+  assert.ok(causticAttenuation(10, 0.8) < 0.02, 'exponentially absorbed in deep water')
 })
