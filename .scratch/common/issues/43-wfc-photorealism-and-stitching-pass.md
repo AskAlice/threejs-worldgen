@@ -31,3 +31,11 @@ GLB-retainable asset changes.
 
 - 2026-12-06: Extra reference from the user: https://forums.tigsource.com/index.php?topic=54424.msg1232002 (Phantom Brigade devlog by bac9). The pages, with images, are now saved in `.scratch/common/research/phantom-brigade-wfc/`. Read the implementation guide `.scratch/common/research/wfc-implementation-guide.md`.
 - 2026-12-06: Scope widened to cover both tilesets (41's socket tiles and 45's corner-configuration tiles); see the implementation guide section 6.
+- 2026-12-06: Ticket 45 landed. Coordinator review of its renders (`renders/45/` in the coordinator scratchpad):
+  - Accepted: closed seams, the test buildings read as real.
+  - Fix here: (1) the rusticated base uses a small-brick ashlar texture inside large block joints, so masonry shows at
+    two scales; use a dressed-stone texture at block scale, or drop the modelled joints. (2) Awnings are flat uniform
+    stripes; add fabric sag, valance and wear. (3) The corbel band repeats on every floor; vary it per tier, or use a
+    belt course on intermediate floors and corbels only under the cornice.
+  - The coordinator's diff of 45's `configset.json` symmetry table against the TS `CONFIG_TABLE` found 0 mismatches
+    in 256.

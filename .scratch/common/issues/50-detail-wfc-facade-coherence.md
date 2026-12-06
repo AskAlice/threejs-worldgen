@@ -18,7 +18,7 @@ test, and load the real GLB configset in the volume-editor demo.
 **Files:** `packages/wave-function-collapse/src/volume/**` (mostly `detail-wfc.ts`, `configset.ts`), its tests, and
 `example/wave-function-collapse/vanilla/volume-editor.*`
 
-**Blocked by:** 45 (Blender configset, for the diff test and the real assets). Ticket 47 runs in parallel in
+**Blocked by:** 45 (landed 2026-12-06). Ticket 47 runs in parallel in
 `src/react*/**`; don't edit those files.
 
 **Status:** ready-for-agent
