@@ -32,7 +32,7 @@ const params = $<HTMLDivElement>('params')
 const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: url.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
+renderer.toneMapping = THREE.AgXToneMapping
 renderer.shadowMap.enabled = true
 document.body.appendChild(renderer.domElement)
 await renderer.init()
@@ -57,6 +57,9 @@ scene.add(sun, sun.target, new THREE.HemisphereLight('#cfe3ff', '#5a5040', 1.1))
 const world = new World({ seed })
 const frame = world.frame
 const C: [number, number] = [-3000, 2000]
+const cHeight = world.height(C[0], C[1])
+sun.target.position.set(C[0], cHeight, C[1])
+sun.position.set(C[0] + 180, cHeight + 260, C[1] + 140)
 const ground = worldGround(world, [C[0], C[1] + 150], 1400, 200)
 const terrain = new THREE.Mesh(
   ground.terrain,
