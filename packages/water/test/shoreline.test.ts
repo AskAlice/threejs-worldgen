@@ -95,3 +95,19 @@ test('shoreCoverage: the fade spans at least 4 pixels at every range', () => {
     assert.ok(band / step >= COVERAGE_AA_PIXELS - 1e-9, `the ${step} m/pixel fade spans ${(band / step).toFixed(2)} px`)
   }
 })
+
+test('shoreCoverage: clamping shore depth keeps open water opaque beside horizon discontinuities', () => {
+  const base = 0.6 * 0.15
+  const maxShore = Math.max(0.6 * 2, 1.5)
+  // Simulate a 2x2 quad in 80 m water beside a 2000 m horizon depth jump: clamped derivative stays 0.
+  const openDepth = 80
+  const horizonDepth = 2000
+  const unclampedStep = Math.abs(horizonDepth - openDepth)
+  const clampedStep = Math.abs(Math.min(horizonDepth, maxShore) - Math.min(openDepth, maxShore))
+  assert.ok(shoreCoverage(openDepth, antiAlias(base, unclampedStep, COVERAGE_AA_PIXELS)) < 0.05)
+  assert.equal(shoreCoverage(openDepth, antiAlias(base, clampedStep, COVERAGE_AA_PIXELS)), 1)
+  // Shallow beaches (< 1.5 m) keep full 4-pixel smoothing untouched.
+  const beachStep = Math.abs(Math.min(0.8, maxShore) - Math.min(0.3, maxShore))
+  const beachBand = antiAlias(base, beachStep, COVERAGE_AA_PIXELS)
+  assert.ok(shoreCoverage(0.3, beachBand) > 0 && shoreCoverage(0.3, beachBand) < 0.6)
+})

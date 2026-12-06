@@ -25,6 +25,8 @@ import {
   cameraViewMatrix,
   cos,
   cross,
+  dFdx,
+  dFdy,
   dot,
   exp,
   float,
@@ -204,7 +206,9 @@ export function createWaterUniforms() {
     /** Surface distance beyond which vertices are clamped (the horizon on planets). */
     maxArc: uniform(1e30),
     /** Seconds per flow-map cycle (rivers). */
-    flowPeriod: uniform(2)
+    flowPeriod: uniform(2),
+    /** Master surface opacity multiplier (1 = full; fade out smoothly at orbital altitude). */
+    opacity: uniform(1)
   }
 }
 
@@ -299,6 +303,16 @@ export function antiAlias(base: number, step: number, pixels = 2): number {
  * 0.375. The shoreline coverage uses this; {@link antiAlias}'s 2-pixel default suits the other masks.
  */
 export const COVERAGE_AA_PIXELS = 4
+
+/**
+ * Contact-foam attenuation at aerial and orbital altitudes: 1 near the camera, easing to 0 once
+ * a single screen pixel spans more than ~4× `foamWidth` (where 2–3.5 px screen-space depth taps
+ * would read tens of metres across open water and turn shallow shelves into white sheets).
+ */
+export function contactFoamFactor(footprint: number, foamWidth: number): number {
+  const w = Math.max(foamWidth, 1e-4)
+  return 1 - ease((footprint - w * 1.2) / (w * 2.8))
+}
 
 /** Width of the shore-foam ramp in units of `depth / foamWidth`: full at level 0.15, gone by 1. */
 const FOAM_SPAN = 0.85
@@ -581,6 +595,7 @@ export function createWaterMaterial(
   material.userData.prepass = prepass
 
   const vP = varyingProperty('vec2', 'vWaterP')
+  const vWaveH = kind === 'waves' ? varyingProperty('float', 'vWaveH') : null
   if (kind === 'waves') {
     material.positionNode = Fn(() => {
       const local = positionGeometry.xz.mul(u.gridScale)
@@ -602,6 +617,7 @@ export function createWaterMaterial(
         dz.addAssign(a.y.mul(c))
         dy.addAssign(a.w.mul(sin(ph)).mul(fade))
       })
+      vWaveH!.assign(dy)
       // Bend onto the sphere. For small angles the series keep float32 exact (R·sinθ and R(1 − cosθ)
       // would lose metres to cancellation on an Earth-sized planet).
       const q = p.add(vec2(dx, dz))
@@ -838,6 +854,7 @@ export function createWaterMaterial(
       const weight = max(smoothstep(0, 0.08, above), 0)
         .mul(smoothstep(0, 0.08, edge))
         .mul(smoothstep(0.08, 0.45, rough).oneMinus())
+        .mul(smoothstep(6, 1.5, footprint))
       const traced = select(hit, weight, float(0))
       reflection = mix(sky, prepass.colour(hitUv), traced)
     }
@@ -881,14 +898,20 @@ export function createWaterMaterial(
     // A depth read in front of the surface is the bed at the waterline, read a fraction of a pixel off
     // (the depth buffer is coarser than the surface's own interpolated z), not an occluder: the water
     // there has no thickness, and clamping the read to the surface lets it cross zero continuously.
-    const path = max(dist.mul(min(ownZ, viewZ).div(viewZ).sub(1)), 0)
+    const path = min(max(dist.mul(min(ownZ, viewZ).div(viewZ).sub(1)), 0), float(2000))
     // The shoreline stays on the full-resolution depth, so it does not coarsen.
     const depth = path.mul(max(dot(V, U), 0.02)) // ≈ vertical water depth
     const behind = viewportSharedTexture(uv).rgb
     // Beer–Lambert: each channel keeps exp(−σ·path) of the bed (red first), and the rest is light
     // scattered back out of the water body, so shallows show the bed tinted and deep water is scatter.
     const transmit = exp(path.negate().mul(u.absorption))
-    const body = behind.mul(transmit).add(u.scatterColor.mul(day).mul(float(1).sub(transmit)))
+    const crestMask = kind === 'waves' ? smoothstep(0.05, 0.45, vWaveH!).mul(smoothstep(10, 1.5, footprint)) : float(0)
+    const sssView = pow(max(dot(V, normalize(L.negate().add(N.mul(0.35)))), 0), 3)
+    const sss = vec3(0.04, 0.28, 0.24).mul(u.sunColor).mul(sssView.mul(0.6).add(0.15)).mul(crestMask)
+    const body = behind
+      .mul(transmit)
+      .add(u.scatterColor.mul(day).mul(float(1).sub(transmit)))
+      .add(sss)
 
     // Shoreline: the surface's coverage fades out over a depth band that is never thinner than a few
     // pixels of the depth buffer's own change across a pixel. The water/bed crossing is a
@@ -897,7 +920,11 @@ export function createWaterMaterial(
     // `COVERAGE_AA_PIXELS` and not 2 because a smoothstep's peak slope is 1.5 / width: at 2 pixels the
     // alpha would still step by 0.75 of its range between adjacent pixels, which reads as a hard edge.
     const depthStep = fwidth(depth) as any
-    const band = aa(u.foamWidth.mul(0.15), depthStep, COVERAGE_AA_PIXELS)
+    // Clamp depth before taking the screen derivative for shoreline AA: deep open-water pixels or
+    // 2x2 quads straddling a horizon / seabed-cliff edge must not inflate `band` to thousands of metres.
+    const shoreDepth = min(depth, max(u.foamWidth.mul(2), float(1.5)))
+    const shoreStep = fwidth(shoreDepth) as any
+    const band = aa(u.foamWidth.mul(0.15), shoreStep, COVERAGE_AA_PIXELS)
     const coverage = smoothstep(0, band, depth)
     // Shore foam: full at the waterline, gone by `foamWidth` of depth, broken up by a noise field and
     // lapping in and out with time. Its outer edge is widened by its own screen-space change so it
@@ -926,19 +953,25 @@ export function createWaterMaterial(
       .mul(smoothstep(0, 1, bandPixels))
       .mul(bank)
     // Contact foam: where geometry stands in front of the surface — banks, rocks, hulls — a few pixels
-    // of foam gather. Obstacles reach the water only through the depth buffer, so this is what keeps
-    // the waterline marked and puts foam around a hull instead of spreading it over the whole shelf.
-    const pixel = fwidth(screenUV) as any
+    // of foam gather. Compare each tap against the water plane's linearly extrapolated depth at that
+    // screen offset (`viewZ + dZdx·tx + dZdy·ty`) so oblique open water doesn't trigger false hits,
+    // and fade out once pixel footprint exceeds a few `foamWidth`s so aerial views stay clean.
+    const pxStep = vec2(dFdx(screenUV.x), dFdy(screenUV.y))
+    const dZdx = dFdx(viewZ)
+    const dZdy = dFdy(viewZ)
     const contact = float(0).toVar()
     for (const [tx, ty, weight] of CONTACT_TAPS) {
-      const front = sceneViewZ(screenUV.add(pixel.mul(vec2(tx, ty)))).sub(viewZ)
+      const tapZ = sceneViewZ(screenUV.add(pxStep.mul(vec2(tx, ty))))
+      const expectedZ = viewZ.add(dZdx.mul(tx)).add(dZdy.mul(ty))
+      const front = tapZ.sub(expectedZ)
       contact.assign(max(contact, smoothstep(0.02, 0.25, front).mul(weight)))
     }
-    const contactFoam = contact.mul(mix(0.45, 1, foamNoise))
+    const contactScale = smoothstep(u.foamWidth.mul(4), u.foamWidth.mul(1.2), footprint)
+    const contactFoam = contact.mul(smoothstep(0.15, 0.85, foamNoise)).mul(contactScale)
     const foam = max(max(shore, contactFoam), surfaceFoam).mul(u.foam).clamp(0, 1)
 
     const lit = mix(body, reflection, F.mul(coverage)).add(glint.mul(coverage))
-    return vec4(mix(lit, u.foamColor.mul(day), foam), coverage)
+    return vec4(mix(lit, u.foamColor.mul(day), foam), coverage.mul(u.opacity))
   })()
 
   return material

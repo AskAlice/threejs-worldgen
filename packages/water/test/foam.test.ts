@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { foamTrail, shoreFoam, whitecapFoam } from '../src/material.ts'
+import { contactFoamFactor, foamTrail, shoreFoam, whitecapFoam } from '../src/material.ts'
 import { createWaves, crestSharpness, waveJacobian, type WaveOptions } from '../src/waves.ts'
 
 const sea: WaveOptions = {
@@ -135,4 +135,13 @@ test('foamTrail: a crest leaves a fading trail, then no foam at all', () => {
   assert.ok(foamTrail(0, 1, 0.3) < foamTrail(0, 1, 0.5), 'the decay is configurable')
   assert.ok(foamTrail(0.9, 1) > foamTrail(0.4, 1), 'a strong current crest dominates a faded trail')
   assert.equal(foamTrail(0, 0), 0, 'past the lifetime there is no lagged sample and no foam')
+})
+
+test('contactFoamFactor: full near camera, zero at aerial/orbital footprints', () => {
+  const w = 0.6
+  assert.equal(contactFoamFactor(0.1, w), 1, 'close-up retains full contact foam')
+  assert.equal(contactFoamFactor(0.7, w), 1, 'still active within 1.2x foamWidth')
+  const mid = contactFoamFactor(1.5, w)
+  assert.ok(mid > 0 && mid < 1, `smooth fade in transition (${mid})`)
+  assert.equal(contactFoamFactor(10, w), 0, '9 km aerial footprint has zero false contact foam')
 })
