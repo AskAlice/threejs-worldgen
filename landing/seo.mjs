@@ -200,6 +200,16 @@ export const DEMOS = {
     'sky',
     'threejs-sky demo · Day/night cycle, clouds and stars in three.js',
     'Live sandbox for threejs-sky: a day/night cycle with sun and moon phases, clouds, the Milky Way, shooting stars and a Keplerian solar system.'
+  ],
+  'wave-function-collapse/vanilla/wfc.html': [
+    'wave-function-collapse',
+    'threejs-wave-function-collapse demo · 3D socket-based WFC buildings in three.js',
+    'Live sandbox for threejs-wave-function-collapse: seeded 3D tile-based Wave Function Collapse building synthesis with socket matching, footprint masks and instanced meshes.'
+  ],
+  'wave-function-collapse/react/wfc-r3f.html': [
+    'wave-function-collapse',
+    'threejs-wave-function-collapse React Three Fiber demo · <WFCBuilding /> in R3F',
+    'The threejs-wave-function-collapse <WFCBuilding /> component in React Three Fiber: seeded 3D Wave Function Collapse synthesis with live controls.'
   ]
 }
 

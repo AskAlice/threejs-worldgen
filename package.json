@@ -22,6 +22,7 @@
     "packages/vehicles",
     "packages/sky",
     "packages/grass",
+    "packages/wave-function-collapse",
     "packages/worldgen"
   ],
   "scripts": {

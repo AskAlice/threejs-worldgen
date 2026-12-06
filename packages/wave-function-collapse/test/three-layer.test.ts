@@ -1,0 +1,195 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { BoxGeometry, Group, InstancedMesh, Mesh, MeshStandardNodeMaterial } from 'three/webgpu'
+import {
+  AssetLibrary,
+  InstancedSynthesisView,
+  WFCModel,
+  createSyntheticBuildingAssetLibrary,
+  createSyntheticBuildingTileset,
+  loadAssetLibrary,
+  type GLTFLoaderLike,
+  type SynthesisPlacement,
+  type TilesetManifest
+} from '../src/index.ts'
+
+describe('Three.js layer: instancing, GLB loading & disposal', () => {
+  it('builds one InstancedMesh per (tile, material) with explicit bounding spheres and disposes cleanly', () => {
+    const manifest = createSyntheticBuildingTileset()
+    const library = createSyntheticBuildingAssetLibrary(manifest)
+    const model = new WFCModel(manifest, library, {
+      seed: 7,
+      size: [6, 4, 6],
+      footprint: (x, z) => x >= 1 && x <= 4 && z >= 1 && z <= 4
+    })
+
+    const res = model.result()
+    assert.ok(res && res.status === 'solved')
+    assert.ok(res.placements.length > 0)
+
+    const meshes = model.view.meshes
+    assert.ok(meshes.length > 0)
+
+    // Verify strictly one InstancedMesh per (tileId, material) across placed tiles.
+    const placedAssetIds = new Set(res.placements.map((p) => p.assetId))
+    let expectedDrawCalls = 0
+    for (const id of placedAssetIds) {
+      expectedDrawCalls += library.get(id)?.parts.length ?? 0
+    }
+    assert.equal(meshes.length, expectedDrawCalls)
+    assert.equal(model.object.children.length, expectedDrawCalls)
+
+    for (const mesh of meshes) {
+      assert.ok(mesh instanceof InstancedMesh)
+      assert.ok(mesh.boundingSphere !== null && mesh.boundingSphere.radius > 0)
+      assert.ok(mesh.boundingBox !== null && !mesh.boundingBox.isEmpty())
+      assert.equal(mesh.castShadow, true)
+      assert.equal(mesh.receiveShadow, true)
+    }
+
+    // Render-only set() updates flags without re-solving.
+    const prevResult = model.result()
+    model.set({ castShadow: false, receiveShadow: false })
+    assert.equal(model.result(), prevResult)
+    for (const mesh of model.view.meshes) {
+      assert.equal(mesh.castShadow, false)
+      assert.equal(mesh.receiveShadow, false)
+    }
+
+    // Solver option set() triggers re-solve.
+    model.set({ seed: 99 })
+    assert.notEqual(model.result(), prevResult)
+
+    // Model does not own caller's library -> disposing model leaves library intact.
+    model.dispose()
+    assert.equal(model.disposed, true)
+    assert.equal(model.object.children.length, 0)
+    assert.equal(model.view.drawCallCount, 0)
+    assert.equal(library.disposed, false)
+
+    // Idempotent double dispose.
+    model.dispose()
+    library.dispose()
+    assert.equal(library.disposed, true)
+    library.dispose()
+  })
+
+  it('loads a manifest and GLBs via WFCModel.create(), merges sub-meshes by material, and disposes owned library', async () => {
+    const manifest: TilesetManifest = {
+      name: 'mock-glb-tileset',
+      version: 1,
+      cellSize: [3, 3.2, 3],
+      tiles: [
+        {
+          id: 'air',
+          mesh: null,
+          rotations: [0],
+          sockets: { px: '-1', nx: '-1', pz: '-1', nz: '-1', py: '-1', ny: '-1' },
+          tags: ['air']
+        },
+        {
+          id: 'block',
+          mesh: 'tiles/block.glb',
+          rotations: [0, 1, 2, 3],
+          sockets: { px: 's', nx: 's', pz: 's', nz: 's', py: 'vb_i', ny: 'vb_i' },
+          tags: ['solid']
+        }
+      ]
+    }
+
+    const loadedUrls: string[] = []
+    const mockLoader: GLTFLoaderLike = {
+      async loadAsync(url: string) {
+        loadedUrls.push(url)
+        const root = new Group()
+        const sharedMat = new MeshStandardNodeMaterial({ color: '#cccccc' })
+        const accentMat = new MeshStandardNodeMaterial({ color: '#335577' })
+        // Two sub-meshes sharing sharedMat should merge into ONE geometry part; plus 1 accentMat part = 2 parts total.
+        const m1 = new Mesh(new BoxGeometry(3, 1.6, 3), sharedMat)
+        m1.position.y = 0.8
+        const m2 = new Mesh(new BoxGeometry(3, 1.6, 3), sharedMat)
+        m2.position.y = 2.4
+        const m3 = new Mesh(new BoxGeometry(1, 1, 0.2), accentMat)
+        m3.position.set(0, 1.6, 1.4)
+        root.add(m1, m2, m3)
+        return { scene: root }
+      }
+    }
+
+    const mockFetch = (async () =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => manifest
+      }) as Response) as typeof fetch
+
+    const model = await WFCModel.create(
+      'https://example.test/assets/wfc/tileset.json',
+      {
+        seed: 5,
+        size: [2, 2, 2],
+        boundary: {},
+        requireSolidGround: true
+      },
+      { loader: mockLoader, fetch: mockFetch }
+    )
+
+    assert.deepEqual(loadedUrls, ['https://example.test/assets/wfc/tiles/block.glb'])
+    assert.equal(model.result()?.status, 'solved')
+    // 2 merged material parts for 'block' -> 2 InstancedMesh draw calls, regardless of 3 source sub-meshes.
+    assert.equal(model.library.get('block')?.parts.length, 2)
+    assert.equal(model.view.drawCallCount, 2)
+
+    // WFCModel.create() owns its library, so disposing model also disposes the library.
+    model.dispose()
+    assert.equal(model.disposed, true)
+    assert.equal(model.library.disposed, true)
+  })
+
+  it('InstancedSynthesisView renders arbitrary continuous grid-free placements (ticket 44 extension point)', async () => {
+    const manifest: TilesetManifest = {
+      name: 'edge-details',
+      version: 1,
+      cellSize: [1, 1, 1],
+      tiles: [
+        {
+          id: 'air',
+          mesh: null,
+          rotations: [0],
+          sockets: { px: '-1', nx: '-1', pz: '-1', nz: '-1', py: '-1', ny: '-1' },
+          tags: ['air']
+        },
+        {
+          id: 'wall_segment',
+          mesh: 'wall.glb',
+          rotations: [0],
+          sockets: { px: '-1', nx: '-1', pz: '-1', nz: '-1', py: '-1', ny: '-1' },
+          tags: ['edge']
+        }
+      ]
+    }
+    const loader: GLTFLoaderLike = {
+      async loadAsync() {
+        const g = new Group()
+        g.add(new Mesh(new BoxGeometry(1, 3, 0.3), new MeshStandardNodeMaterial({ color: '#ddd' })))
+        return { scene: g }
+      }
+    }
+    const lib: AssetLibrary = await loadAssetLibrary(manifest, { loader })
+
+    // Non-orthogonal continuous placements (e.g. from a Merrell graph grammar).
+    const placements: SynthesisPlacement[] = [
+      { assetId: 'wall_segment', position: [1.37, 0, -2.14], rotation: [0, 0.63, 0], scale: [2.4, 1, 1] },
+      { assetId: 'wall_segment', position: [4.12, 0, 0.88], rotation: [0, 2.15, 0], scale: [1.75, 1, 1] }
+    ]
+
+    const view = new InstancedSynthesisView()
+    view.setPlacements(placements, lib)
+    assert.equal(view.drawCallCount, 1)
+    assert.equal(view.instanceCount, 2)
+    assert.ok(view.meshes[0].boundingSphere !== null && view.meshes[0].boundingSphere.radius > 1)
+
+    view.dispose()
+    lib.dispose()
+  })
+})

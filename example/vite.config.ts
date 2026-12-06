@@ -99,6 +99,7 @@ const packages = [
   'vehicles',
   'sky',
   'grass',
+  'wave-function-collapse',
   'worldgen'
 ]
 const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threejs-${dir}`)
@@ -109,6 +110,7 @@ export default defineConfig({
   resolve: {
     alias: [
       { find: /^threejs-biomes\/worker(\?worker)?$/, replacement: src('biomes/src/worker.ts') + '$1' },
+      { find: /^threejs-wave-function-collapse\/core$/, replacement: src('wave-function-collapse/src/core.ts') },
       ...packages.flatMap((dir) => [
         { find: new RegExp(`^${name(dir)}/react$`), replacement: src(`${dir}/src/react.tsx`) },
         { find: new RegExp(`^${name(dir)}$`), replacement: src(`${dir}/src/index.ts`) }
