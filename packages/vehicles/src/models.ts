@@ -1,6 +1,6 @@
 import { mulberry32, seedOf, type AssetParam } from 'threejs-biomes'
 import { MeshBuilder, paint, type MeshData, type Paint, type Vec3 } from './mesh.ts'
-import { LOOKALIKE_STYLES, lookalikeCar, type LookalikeStyle } from './cars.ts'
+import { LOOKALIKE_STYLES, lookalikeCar, standardCar, type LookalikeStyle, type StandardCarStyle } from './cars.ts'
 import { PICKUP_STYLES, pickup } from './pickups.ts'
 import { TRAILER_KINDS, truck } from './trucks.ts'
 import { TRACTOR_FAMILIES, TRACTOR_IMPLEMENTS, tractor } from './tractor.ts'
@@ -217,6 +217,8 @@ function car(p: VehicleParams, rand: Rand): VehicleModel {
   let style = str(p, 'style')
   if (!(style in CAR_STYLES) && !(LOOKALIKE_STYLES as readonly string[]).includes(style)) style = pick(rand, MIXED_CARS)
   if ((LOOKALIKE_STYLES as readonly string[]).includes(style)) return lookalikeCar(style as LookalikeStyle, p, rand)
+  if (style === 'sedan' || style === 'hatchback' || style === 'suv' || style === 'van')
+    return standardCar(style as StandardCarStyle, p, rand)
   if (style === 'truck')
     return {
       ...pickup({ ...defaultParams('pickup'), style: 'fullSize', size: p.size }, rand),

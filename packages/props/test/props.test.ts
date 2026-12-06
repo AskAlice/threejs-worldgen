@@ -334,3 +334,126 @@ test('RoadSurface: marking options reach the uniforms, per-edge inputs override 
   assert.equal(edge.uniforms.centre.value, 0)
   edge.dispose()
 })
+
+test('ticket 01 photoreal street props: signal state, visors, stop border/text, hydrant nuts, lamp/bench/bin/bus-stop/fence details', () => {
+  // R38: Traffic light has exactly ONE lit lens per head (1 for post, 2 matching for mast), visors, and base bolts.
+  for (const seed of [1, 2, 3, 7, 15]) {
+    const post = buildProp({ kind: 'traffic-light', variant: 'post', seed })
+    const postLit = post.parts.filter((p) => p.glow && p.glow[0] > 0)
+    const postUnlit = post.parts.filter((p) => p.shape === 'sphere' && p.material === 'glass' && !p.glow)
+    assert.equal(postLit.length, 1, `post seed ${seed}: expected 1 lit lens, got ${postLit.length}`)
+    assert.equal(postUnlit.length, 2, `post seed ${seed}: expected 2 unlit dark glass lenses`)
+    assert.equal(post.parts.filter((p) => p.shape === 'visor').length, 3, 'post missing 3 visors')
+    assert.ok(post.parts.some((p) => p.shape === 'cylinder6'), 'post missing anchor bolts')
+
+    const mast = buildProp({ kind: 'traffic-light', variant: 'mast', seed })
+    const mastLit = mast.parts.filter((p) => p.glow && p.glow[0] > 0)
+    assert.equal(mastLit.length, 2, `mast seed ${seed}: expected 2 lit lenses (1 per head), got ${mastLit.length}`)
+    assert.equal(mastLit[0].glow![0], mastLit[1].glow![0], 'mast heads should share active signal state')
+    assert.equal(mast.parts.filter((p) => p.shape === 'visor').length, 6, 'mast missing 6 visors')
+  }
+
+  // R39: Stop sign has U-channel post, inset white border ring8 proud of red face, and raised geometric STOP lettering.
+  const stop = buildProp({ kind: 'sign', variant: 'stop', seed: 1 })
+  assert.ok(stop.parts.some((p) => p.shape === 'u-channel'), 'stop sign missing U-channel post')
+  const border = stop.parts.find((p) => p.shape === 'ring8')
+  const redOct = stop.parts.find((p) => p.shape === 'cylinder8' && p.material === 'paint')
+  assert.ok(border && redOct, 'stop sign missing border or red octagon')
+  assert.ok(border.p[2] > redOct.p[2], 'stop sign white border must sit in front of red face')
+  const textBoxes = stop.parts.filter((p) => p.shape === 'box' && p.material === 'paint' && p.p[2] > redOct.p[2])
+  assert.ok(textBoxes.length >= 12, `stop sign missing STOP lettering strokes (got ${textBoxes.length})`)
+
+  // R40: Hydrant has smooth dome bonnet, pentagonal nuts (top + 3 nozzles), hex flange bolts, and retaining chains.
+  const hydrant = buildProp({ kind: 'hydrant', variant: 'us', seed: 1 })
+  assert.ok(hydrant.parts.some((p) => p.shape === 'dome'), 'hydrant missing smooth dome bonnet')
+  assert.equal(hydrant.parts.filter((p) => p.shape === 'cylinder5').length, 4, 'hydrant needs 4 pentagonal nuts')
+  assert.ok(hydrant.parts.filter((p) => p.shape === 'cylinder6').length >= 14, 'hydrant needs base + bonnet flange bolts')
+
+  // R41: Street lamp has tapered pole, anchor bolts, cooling fins, photocell, and prismatic glass refractor.
+  const lamp = buildProp({ kind: 'street-light', variant: 'cobra', seed: 2 })
+  assert.ok(lamp.parts.some((p) => p.shape === 'taper'), 'street lamp missing tapered pole')
+  assert.ok(lamp.parts.some((p) => p.shape === 'cylinder6'), 'street lamp missing base anchor bolts')
+  assert.ok(lamp.parts.some((p) => p.material === 'glass'), 'street lamp missing glass refractor')
+
+  // R42: Mailbox has arched barrel, door pull handle, red flag, and post brace.
+  const mb = buildProp({ kind: 'mailbox-us', variant: 'post', seed: 1 })
+  assert.ok(mb.parts.filter((p) => p.shape === 'arch').length >= 2, 'mailbox missing body + front door arch')
+  assert.ok(mb.parts.some((p) => p.color[0] > 0.65 && p.color[1] < 0.25), 'mailbox missing red outgoing flag')
+
+  // R43: Bench has bevelled wood slats and steel carriage bolts.
+  const bench = buildProp({ kind: 'bench', variant: 'wood', seed: 1 })
+  assert.ok(bench.parts.filter((p) => p.shape === 'bevel-box' && p.material === 'wood').length >= 9, 'bench missing bevelled slats')
+  assert.ok(bench.parts.some((p) => p.shape === 'cylinder8' && p.material === 'steel'), 'bench missing carriage bolts')
+
+  // R44: Metal bin has hooded rain dome, slatted body, and interior liner.
+  const bin = buildProp({ kind: 'bin', variant: 'metal', seed: 1 })
+  assert.ok(bin.parts.some((p) => p.shape === 'dome'), 'bin missing hooded rain dome')
+  assert.ok(bin.parts.filter((p) => p.shape === 'bevel-box').length >= 16, 'bin missing slatted body')
+
+  // R45: Bus stop has glass panels, route sign lettering, and slatted shelter bench.
+  const bus = buildProp({ kind: 'bus-stop', variant: 'shelter', seed: 1 })
+  assert.ok(bus.parts.filter((p) => p.material === 'glass').length >= 5, 'bus stop missing glass panels')
+  assert.ok(bus.parts.some((p) => p.material === 'wood'), 'bus stop missing slatted bench')
+
+  // R46: Picket fence uses dog-eared pickets and weathered organic variation; rail fence has per-rail variation.
+  const picketFence = buildProp({ kind: 'fence', variant: 'picket', seed: 4, length: 3 })
+  assert.ok(picketFence.parts.filter((p) => p.shape === 'picket').length >= 15, 'picket fence missing dog-eared pickets')
+  const railFence = buildProp({ kind: 'fence', variant: 'rail', seed: 3, length: 3 })
+  const railCols = new Set(railFence.parts.filter((p) => p.material === 'wood').map((p) => p.color.join(',')))
+  assert.ok(railCols.size >= 4, 'rail fence should vary wood tint across posts and rails')
+})
+
+test('ticket 02 street-clutter props: all new kinds, variants, transformer pole, and Props instancing', () => {
+  const expectedNewKinds = [
+    'storm-drain',
+    'manhole',
+    'street-name-sign',
+    'speed-limit-sign',
+    'curbside-bin',
+    'hedge-block',
+    'garden-bed'
+  ] as const
+  for (const kind of expectedNewKinds) {
+    assert.ok(PROP_KIND_IDS.includes(kind), `missing kind ${kind}`)
+    const info = PROP_KINDS[kind]
+    assert.ok(info.variants.length >= 2, `${kind} should have at least 2 variants`)
+    const variantShapes = new Set(
+      info.variants.map((v) => JSON.stringify(buildProp({ kind, variant: v, seed: 5 }).parts.length))
+    )
+    assert.ok(variantShapes.size >= 1)
+    for (const variant of info.variants) {
+      const m = buildProp({ kind, variant, seed: 5 })
+      assert.ok(m.parts.length >= 8, `${kind}/${variant}: expected detailed geometry, got ${m.parts.length} parts`)
+    }
+  }
+  // Power pole extended with transformer variant (always mounts transformer, keeps 3 wire attach points).
+  assert.ok(PROP_KINDS['power-pole'].variants.includes('transformer'))
+  const poleX = buildProp({ kind: 'power-pole', variant: 'transformer', seed: 1 })
+  assert.equal(poleX.attach.length, 3)
+  assert.ok(poleX.parts.some((p) => p.material === 'cable'), 'transformer pole missing jumper cables')
+  assert.ok(poleX.parts.some((p) => p.shape === 'taper'), 'transformer pole missing HV bushings')
+
+  // Hedge block and garden bed honour length and use foliage/soil materials.
+  const hedgeShort = buildProp({ kind: 'hedge-block', variant: 'trimmed', seed: 2, length: 1.5 })
+  const hedgeLong = buildProp({ kind: 'hedge-block', variant: 'trimmed', seed: 2, length: 4.0 })
+  assert.ok(hedgeLong.parts.length > hedgeShort.parts.length, 'longer hedge should have more clusters')
+  assert.ok(hedgeShort.parts.some((p) => p.material === 'foliage'))
+  const bed = buildProp({ kind: 'garden-bed', variant: 'stone', seed: 3, length: 2.4 })
+  assert.ok(bed.parts.some((p) => p.material === 'soil'))
+  assert.ok(bed.parts.some((p) => p.material === 'foliage'))
+
+  // Every new kind instantiates cleanly through Props with zero errors.
+  const placements: PropPlacement[] = expectedNewKinds.map((kind, i) => ({
+    kind,
+    x: i * 4,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    seed: i + 10
+  }))
+  placements.push({ kind: 'power-pole', variant: 'transformer', x: 40, y: 0, z: 0, yaw: 0, seed: 99, line: 7 })
+  const props = new Props({ placements })
+  assert.equal(props.count, placements.length)
+  assert.ok(props.meshes.size > 0)
+  props.dispose()
+})

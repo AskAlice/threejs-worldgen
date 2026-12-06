@@ -131,7 +131,7 @@ Six car styles match the proportions and silhouettes of well-known cars, under g
 
 | Style | Looks like | Signature details |
 |---|---|---|
-| `compact` | a current compact sedan | wedge profile, long sloping rear glass, slim swept lamps, wide lower grille |
+| `compact` | a city compact | short overhangs, wheels pushed to the corners, upright cabin, optional contrast roof |
 | `retroWagon` | a 2000s retro wagon | tall upright glasshouse, separate front wings, upright chrome grille |
 | `vintage` | a 1910s touring car | upright radiator, open tub under a folding top, wooden-spoked wheels, running boards, bucket lamps |
 | `electricSaloon` | a large electric liftback | no grille, glass roof, flush handles, aero wheel covers, no tailpipe |

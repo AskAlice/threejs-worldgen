@@ -1,0 +1,298 @@
+# threejs-wave-function-collapse
+
+Tile-based 3D Wave Function Collapse (WFC) solver, dual-grid volume configuration & detail WFC pipeline, and instanced
+three.js renderer, structured around shared procedural synthesis abstractions designed to also host grid-free
+graph-grammar generators.
+
+- **Zero-three.js core (`threejs-wave-function-collapse/core`):**
+  - Ticket 42 socket-based 3D WFC solver (`WaveFunctionCollapseSolver`): deterministic seeded PRNG, socket matching,
+    rotation expansion, bitset AC-3 propagation, lazy min-heap entropy collapse, undo-trail backtracking + bounded
+    restarts, and declarative constraints (fixed cells, boundary sockets, tag/level rules, 2D footprint masks).
+  - Ticket 46 dual-grid volume pipeline: `VolumeGrid`, precomputed 256-entry `CONFIG_TABLE` (55 canonical classes),
+    incremental `ConfigurationLayer`, `configset.json` validation & synthetic configset, multi-block pattern stamping,
+    detail WFC domain-builder adapter over subtypes + cosmetic transforms, incremental local re-solve, `16×8×16`
+    chunking, greedy 3D box colliders, and a transferable Web Worker protocol with sync fallback.
+- **three.js layer (`threejs-wave-function-collapse`):** `GLTFLoader`-backed `AssetLibrary` (bounded concurrency +
+  shared named/textured material deduplication), `InstancedSynthesisView`, imperative `WFCModel` (with
+  `createWithFallback()`), plus `VolumeInstancedView` (per-material merged chunk batching so draw calls scale strictly
+  with material count, per-placement `aTint`/`aWear`/`aEmission` attributes via TSL / `onBeforeCompile` with zero
+  material branching, mirrored-winding safety, and `faceIndex`/`instanceId` picking), `VolumeBuildingModel`, and
+  plain-grey architectural synthetic meshes.
+- **React Three Fiber (`threejs-wave-function-collapse/react`):** StrictMode-safe `<WFCBuilding />` and
+  generator-agnostic `<SynthesisView />`. `react` and `@react-three/fiber` are optional peer dependencies.
+
+```bash
+npm i threejs-wave-function-collapse three
+```
+
+## Four-layer dual-grid architecture (volume → configuration → detail WFC → instances & colliders)
+
+```text
+Massing (GD scalar field / 2D footprint / voxel editor)  →  VolumeGrid (Uint8Array per point)
+  →  ConfigurationLayer (byte per dual spot, 256 → 55 canonical class + D4 transform via CONFIG_TABLE)
+  →  Multi-block stamping (seeded volume-pattern matching, weights, min spacing, spot reservation)
+  →  Detail WFC (subtypes × cosmetic transforms, facade coherence, sockets, tags, region rules via WaveFunctionCollapseSolver)
+  →  Instanced rendering (16×8×16 chunks, per-instance tint/wear/emission) + greedy box colliders
+```
+
+Shape comes from **corner occupancy** rather than WFC adjacency, guaranteeing closed, seam-free building envelopes by
+construction; WFC runs strictly where there is architectural detail choice (windows, storefronts, balconies, fire
+escapes, rooftop HVAC/skylights/hatches).
+
+### Facade coherence & Blender configset parity
+
+The detail WFC layer applies architectural coherence constraints (`facadeCoherence`, enabled by default) directly inside
+`WaveFunctionCollapseSolver`:
+
+- **Per-floor / per-facade-run window alignment:** every upper-floor facade run selects a single window subtype (shared
+  window style and sill height) deterministically per `(seed, facing, plane, floorY)` with classical elevation tiering
+  (piano nobile at `y = 1`, uniform upper shaft at `y >= 2`), and rebalances weights so plain wall + window rhythm
+  dominates while keeping mechanical louvers/vents off primary street facades unless explicitly requested.
+- **Vertical stacking & level roles:** doors/entrances and storefronts stay on `y = 0`; balconies, bay windows, fire
+  escapes, service ladders, and corner quoins/downspouts stack vertically across contiguous upper floors via oriented
+  vertical sockets that start cleanly above the ground floor/setbacks and terminate at parapets/air.
+- **Continuous street storefronts:** horizontal `storefront_s` sockets keep ground-floor storefront bands unbroken
+  between building corners and civic entrances while keeping industrial loading docks off street-facing storefront rules.
+- **Architectural plausibility:** socket WFC (`preventFloating`, `enforceGroundTag`, `enforceClosedRoofs`,
+  `verifyGridPlausibility()`) and dual-grid volume (`VolumeGrid.pruneFloatingPoints()`, `ensureClosedRoof()`,
+  `verifyVolumePlausibility()`) prevent floating pieces, keep ground floors grounded with consistent plinths, and close
+  every roof with balanced plain-membrane dominance.
+- **Blender ticket-45 manifest support:** `normalizeConfigSetManifest()` accepts both TS-native multi-blocks
+  (`spotSize` / `pointPattern`) and Blender-exported multi-blocks (`size` / `pattern: { dims, points }`),
+  `diffConfigSetSymmetryTable()` verifies 256-byte parity between `configset.json.symmetry` and `CONFIG_TABLE`, and
+  `loadConfigSetAssetLibrary()` loads external-texture GLBs with bounded concurrency, in-flight `ImageBitmap` caching,
+  and shared named PBR material deduplication.
+
+### Fixed dual-grid conventions
+
+- **Axes & spot size:** three.js / glTF metres, `+Y` up, default spot pitch `[3.0, 3.2, 3.0]`. Spot mesh origin sits at
+  horizontal center with `y = 0` at bottom corners (`x, z ∈ [-1.5, 1.5]`, `y ∈ [0, 3.2]`). Each of the 8 corners owns
+  one `1.5 × 1.6 × 1.5` octant.
+- **Corner bit index:** `b = x + 2·z + 4·y` for `(x, y, z) ∈ {0, 1}³` relative to the spot's min corner. Bit strings are
+  MSB-first (`b7...b0`), e.g. `00001111` (flat roof/floor deck), `00110011` (straight wall facing `+Z`).
+- **D4 group & canonical table (`CONFIG_TABLE`):** `R: (x, z) → (1 - z, x)` (quarter-turn), `M: (x, z) → (1 - x, z)`
+  (mirror X), group `G = { R^k, M · R^k }` (`k = 0..3`, 8 elements). Canonical byte is the minimum over `G` (**55**
+  canonical classes under `G`; **70** under rotations only). Every entry stores `{ canonical, k, mirror, symmetryMask }`
+  satisfying `transformByte(canonical, k, mirror) === byte`.
+- **Naming & `configset.json`:** `cfg_<bits8>__<category>_<index>` (category `base` is the default). Manifest schema:
+  `{ cellSize, configurations: [{ bits, canonical, symmetry, subtypes: [{ id, category, mesh, weight, sockets?, tags?, levels? }] }], multiBlocks? }`.
+
+### Quick start: dual-grid volume pipeline
+
+```ts
+import {
+  VolumeBuildingModel,
+  VolumeGrid,
+  createSyntheticConfigSet,
+  createSyntheticConfigSetAssetLibrary
+} from 'threejs-wave-function-collapse'
+
+const grid = new VolumeGrid([16, 10, 16])
+grid.fillBox([3, 0, 3], [12, 4, 12])
+grid.carve([6, 0, 6], [9, 4, 9]) // courtyard
+
+// Load real configset.json + GLBs when present, or use the synthetic grey architectural fallback:
+const { model } = await VolumeBuildingModel.createWithFallback(
+  grid,
+  '/assets/cfg/configset.json',
+  createSyntheticConfigSet()
+)
+scene.add(model.object)
+
+// Live 1-point incremental edit (recomputes <= 8 config spots and re-solves locally in < 2 ms):
+model.setPoint(5, 5, 5, 1)
+
+// Greedy-merged 3D box colliders (ready for Rapier <CuboidCollider />):
+const colliders = model.getColliders()
+
+model.dispose()
+```
+
+### Pure core volume pipeline (Node / Web Workers, zero three.js)
+
+```ts
+import {
+  CONFIG_TABLE,
+  VolumeDetailSession,
+  VolumeGrid,
+  VolumeSolverClient,
+  buildGreedyColliders,
+  createSyntheticConfigSet
+} from 'threejs-wave-function-collapse/core'
+
+const grid = VolumeGrid.fromFootprint(
+  [[2, 2], [12, 2], [12, 10], [2, 10]],
+  (x) => (x < 7 ? 5 : 3),
+  [16, 8, 16]
+)
+const configSet = createSyntheticConfigSet()
+
+// Synchronous stateful session with incremental local re-solve:
+const session = new VolumeDetailSession(grid, configSet, {
+  seed: 7,
+  regionRules: [{ min: [0, 0, 0], max: [14, 0, 14], facing: ['pz'], requireTags: ['storefront'] }]
+})
+const sol = session.solveFull()
+grid.set(5, 5, 5, 1)
+const { recomputedConfigSpots } = session.solveIncremental() // recomputedConfigSpots <= 8
+
+// Or run asynchronously via Web Worker with transferable typed arrays (auto-falls back to sync in Node):
+const client = new VolumeSolverClient()
+const asyncSol = await client.solve(grid, configSet, { seed: 7 })
+const colliders = buildGreedyColliders(grid)
+client.dispose()
+```
+
+## Quick start (socket-based WFC, three.js)
+
+```ts
+import {
+  WFCModel,
+  createSyntheticBuildingAssetLibrary,
+  createSyntheticBuildingTileset
+} from 'threejs-wave-function-collapse'
+
+// 1. From a real tileset.json + GLB files:
+const model = await WFCModel.create('/assets/wfc/tileset.json', {
+  seed: 42,
+  size: [10, 5, 10]
+})
+scene.add(model.object)
+
+// 2. Or synchronously with the built-in synthetic building tileset:
+const manifest = createSyntheticBuildingTileset()
+const library = createSyntheticBuildingAssetLibrary(manifest)
+const synth = new WFCModel(manifest, library, { seed: 7, size: [10, 5, 10] })
+scene.add(synth.object)
+
+// Live updates and cleanup:
+synth.set({ seed: 8 })
+synth.dispose()
+library.dispose()
+```
+
+## Pure core socket solver (Node / Web Workers, no three.js)
+
+```ts
+import {
+  WaveFunctionCollapseSolver,
+  createSyntheticBuildingTileset,
+  validateTileset
+} from 'threejs-wave-function-collapse/core'
+
+const manifest = createSyntheticBuildingTileset()
+const check = validateTileset(manifest)
+if (!check.valid) throw new Error(check.errors.map((e) => e.message).join('\n'))
+
+const solver = new WaveFunctionCollapseSolver(manifest, {
+  seed: 7,
+  size: [12, 6, 12],
+  footprint: (x, z) => x >= 1 && x <= 10 && z >= 1 && z <= 10
+})
+const result = solver.solve()
+```
+
+## React Three Fiber
+
+`threejs-wave-function-collapse/react` provides a native React Three Fiber API for the dual-grid volume pipeline alongside the socket-based `<WFCBuilding />` and generator-agnostic `<SynthesisView />`. `react`, `@react-three/fiber`, and `@react-three/rapier` are optional peer dependencies.
+
+### Declarative CSG volumes & voxel editor
+
+Compose occupancy declaratively with `<Volume>`, `<Fill>`, `<Carve>`, and `<Footprint>`, load assets via Suspense `<ConfigSet src>`, and wire native pointer picking (`instanceId` mapped back to `spot` and `point`, with per-instance `aTint` hover highlight and zero material swaps):
+
+```tsx
+import { Suspense } from 'react'
+import {
+  BuildingColliders,
+  Carve,
+  ConfigSet,
+  Fill,
+  Footprint,
+  Volume,
+  WFCBuilding,
+  useConfigSet,
+  useVolume
+} from 'threejs-wave-function-collapse/react'
+
+useConfigSet.preload('/assets/cfg/configset.json')
+
+function EditableBuilding() {
+  const volume = useVolume()
+  return (
+    <>
+      <WFCBuilding
+        onPointPick={(p) => volume.toggle(p)}
+        animateCollapse={false}
+        variant="concrete"
+      />
+      <BuildingColliders />
+    </>
+  )
+}
+
+export function Scene({ lot }: { lot: readonly (readonly [number, number])[] }) {
+  return (
+    <Suspense fallback={null}>
+      <ConfigSet src="/assets/cfg/configset.json">
+        <Volume cell={[3, 3.2, 3]} seed={7}>
+          <Fill box={[[1, 0, 1], [8, 5, 6]]} />
+          <Carve box={[[3, 3, 2], [6, 5, 4]]} />
+          <Footprint polygon={lot} floors={[3, 6]} />
+          <EditableBuilding />
+        </Volume>
+      </ConfigSet>
+    </Suspense>
+  )
+}
+```
+
+### One-line `<Building />`
+
+Run the full massing → `VolumeGrid` → `ConfigurationLayer` → detail WFC → instanced rendering pipeline in one line:
+
+```tsx
+import { Building } from 'threejs-wave-function-collapse/react'
+
+<Building lot={polygon} style="brownstone" floors={[3, 6]} seed={3} />
+```
+
+### Hooks, worker concurrency & StrictMode disposal
+
+- `useVolume()` — imperative editing on the enclosing `<Volume>` (`set`, `fillBox`, `carve`, `toggle`, `undo`, `redo`, `reset`).
+- `useConfigSet(src?)` / `useConfigSet.preload(url)` — read the active `<ConfigSet>` context or suspend-load a `configset.json` + GLB library (falls back to the plain-grey synthetic configset when `src` is omitted).
+- `useWFC(volume, configSet, options)` — runs full and incremental solves via `VolumeSolverClient` (Web Worker with transferable typed arrays in browsers, deterministic sync fallback in Node/SSR) and commits updates via `startTransition`, returning `{ placements, chunks, solution, status, progress, stats, solve }`.
+- `useBuildingColliders()` & `<BuildingColliders />` — returns greedy-merged `{ center, halfExtents }` boxes and optionally mounts `@react-three/rapier` `<CuboidCollider>`s when the optional peer dependency is installed.
+- `ref` on `<WFCBuilding>` / `<VolumeBuilding>` / `<Building>` exposes `{ solve, volume, stats, view, placements, colliders }`.
+- All GPU resources (`AssetLibrary`, `VolumeInstancedView`, `VolumeSolverClient`) are created and disposed within a single effect lifecycle for React StrictMode safety.
+
+### Socket-based `<WFCBuilding />` (ticket 42)
+
+```tsx
+import { WFCBuilding } from 'threejs-wave-function-collapse/react'
+
+<WFCBuilding manifestUrl="/assets/wfc/tileset.json" seed={7} size={[10, 5, 10]} />
+```
+
+## Binding tileset contract (socket layer)
+
+- **Axes & units:** three.js / glTF convention, metres, `+Y` up.
+- **Cell:** `cellSize = [3.0, 3.2, 3.0]` (horizontal `sx === sz` required for rotated tiles).
+- **Faces:** `px` (`+X`), `nx` (`-X`), `pz` (`+Z`), `nz` (`-Z`), `py` (`+Y`, top), `ny` (`-Y`, bottom).
+- **Rotation:** `r ∈ {0, 1, 2, 3}` quarter-turns CCW about `+Y` (`px → nz → nx → pz → px`).
+- **Horizontal socket matching:** `"-1"` matches only `"-1"`; `"*s"` is symmetric; `"N"` matches `"Nf"`.
+- **Vertical socket matching:** `"-1"`, `"v<name>_i"` (invariant), or `"v<name>_<0..3>"` (oriented).
+
+## Extension points for grid-free graph grammars (ticket 44)
+
+| Shared layer | Export | How tile/detail WFC (42/46) uses it | How graph grammars (44) extend it |
+|---|---|---|---|
+| Seeded RNG & weights | `SeededRng`, `hashSeed`, `pickWeightedIndex` | Weighted min-entropy collapse, multi-block stamping, deterministic tie-breaking | Weighted production rule derivation and continuous null-space sampling |
+| Asset abstraction | `PrimitiveAsset`, `AssetCatalog`, `tilesetToCatalog`, `configSetToCatalog` | `TileDefinition` and `ConfigSetManifest` load into one `AssetLibrary` | Register edge/face/corner/prop decorative meshes alongside GLBs |
+| Generator base | `BaseSynthesisGenerator<TOptions, TPayload>`, `SynthesisGenerator`, `SynthesisResult<TPayload>` | `WaveFunctionCollapseSolver` drives both socket WFC and detail WFC | Implement `GraphGrammarGenerator extends BaseSynthesisGenerator` |
+| Pluggable constraints | `SynthesisConstraint<TContext>` | `WFCConstraintContext` domain-builder adapter for dual-grid detail WFC | Define `GraphGrammarConstraintContext` |
+| Placement output | `SynthesisPlacement` | `gridResultToPlacements()` and `detailSolutionToPlacements()` | `graphResultToPlacements()` |
+| Instanced rendering | `AssetLibrary`, `InstancedSynthesisView`, `VolumeInstancedView`, `<SynthesisView />` | Shared instancing + per-instance `aTint`/`aWear`/`aEmission` attributes | Feed `result.placements` directly into `InstancedSynthesisView` / `VolumeInstancedView` |
+
+## License
+
+Apache-2.0

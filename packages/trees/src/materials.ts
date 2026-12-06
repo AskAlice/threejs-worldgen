@@ -359,13 +359,13 @@ export function createLeafMaterial(
   const p = { ...DEFAULT_TREE_PARAMS, ...params }
   const u = treeUniforms
   const w = weatherOf(options)
-  const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.7, metalness: 0 })
+  const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.48, metalness: 0 })
   m.name = 'leaves'
   m.alphaTest = 0.5
   const sample = texture(getLeafTexture(p.leafShape === 'none' ? 'broad' : p.leafShape), uv())
   const base = varied(vertexColor().rgb.mul(sample.rgb), p)
   const albedo = scorched(base, w) // untinted: the back-lit glow below never had the instance tint
-  const look = weathered(scorched(tinted(base), w), 0.7, w)
+  const look = weathered(scorched(tinted(base), w), 0.48, w)
   m.colorNode = vec4(look.color, sample.a)
   m.roughnessNode = look.roughness
   m.normalNode = normalViewGeometry

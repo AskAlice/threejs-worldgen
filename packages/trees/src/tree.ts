@@ -36,6 +36,31 @@ export interface TreeDetailOptions {
    * place fewer, larger leaf cards, while keeping the same skeleton and silhouette.
    */
   detail?: number
+  /**
+   * Uniformly rescale the generated tree so its above-ground height (`bounds.max.y`) equals this target in metres
+   * (e.g. `14` for a mature 14 m street tree). Keeps the trunk base anchored at `y = 0`.
+   */
+  height?: number
+  /** Uniform scale multiplier applied after generation (and after `height`, if both are set). */
+  scale?: number
+}
+
+/** Uniformly scales a {@link TreeGeometry} in place around the origin `(0, 0, 0)` and updates its bounds. */
+export function scaleTreeGeometry(tree: TreeGeometry, factor: number): TreeGeometry {
+  if (!Number.isFinite(factor) || factor <= 0 || factor === 1) return tree
+  for (const g of [tree.trunk, tree.leaves, tree.fruit]) {
+    if (!g) continue
+    const pos = g.getAttribute('position').array as Float32Array
+    for (let i = 0; i < pos.length; i++) pos[i] *= factor
+    g.getAttribute('position').needsUpdate = true
+    g.computeBoundingBox()
+    g.computeBoundingSphere()
+  }
+  const bounds = tree.trunk.boundingBox!.clone()
+  if (tree.leaves) bounds.union(tree.leaves.boundingBox!)
+  if (tree.fruit) bounds.union(tree.fruit.boundingBox!)
+  tree.bounds.copy(bounds)
+  return tree
 }
 
 /**
@@ -50,7 +75,7 @@ export interface TreeDetailOptions {
  * ```
  */
 export function generateTree(params: Partial<TreeParams>, seed = 1, options: TreeDetailOptions = {}): TreeGeometry {
-  return generateTreeLevels(params, seed, [options.detail ?? 1])[0]
+  return generateTreeLevels(params, seed, [options.detail ?? 1], options)[0]
 }
 
 /**
@@ -60,7 +85,8 @@ export function generateTree(params: Partial<TreeParams>, seed = 1, options: Tre
 export function generateTreeLevels(
   params: Partial<TreeParams>,
   seed: number,
-  details: readonly number[]
+  details: readonly number[],
+  options: Omit<TreeDetailOptions, 'detail'> = {}
 ): TreeGeometry[] {
   const p: TreeParams = { ...DEFAULT_TREE_PARAMS, ...params }
   const skeleton = p.kind === 'colonization' ? growSkeleton(p, mulberry32(hash(seed, 0x7ee5))) : null
@@ -113,7 +139,11 @@ export function generateTreeLevels(
     const bounds = trunkGeometry.boundingBox!.clone()
     if (leafGeometry) bounds.union(leafGeometry.boundingBox!)
     if (fruitGeometry) bounds.union(fruitGeometry.boundingBox!)
-    return { trunk: trunkGeometry, leaves: leafGeometry, fruit: fruitGeometry, bounds }
+    const built: TreeGeometry = { trunk: trunkGeometry, leaves: leafGeometry, fruit: fruitGeometry, bounds }
+    let factor = 1
+    if (options.height !== undefined && options.height > 0 && bounds.max.y > 1e-4) factor *= options.height / bounds.max.y
+    if (options.scale !== undefined && options.scale > 0) factor *= options.scale
+    return factor === 1 ? built : scaleTreeGeometry(built, factor)
   })
 }
 
@@ -130,10 +160,12 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
   const prune = detail >= 1 ? 0 : p.tipRadius * (1 + (1 - detail) * 5)
   const bark = linearColor(p.barkColor)
   const at = (i: number): Vec3 => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]
-  const trunkSegs = Math.max(
-    3,
-    Math.round((p.buttress > 0 ? Math.max(p.radialSegments, 16) : p.radialSegments) * (0.45 + 0.55 * detail))
-  )
+  const trunkSegs =
+    p.buttress > 0
+      ? Math.max(20, Math.round(Math.max(p.radialSegments, 24) * (0.65 + 0.35 * detail)))
+      : p.rootFlare > 0
+        ? Math.max(10, Math.round(Math.max(p.radialSegments, 12) * (0.6 + 0.4 * detail)))
+        : Math.max(3, Math.round(p.radialSegments * (0.45 + 0.55 * detail)))
   const lobePhase = (P[3] * 7.1 + P[5] * 3.3) % (Math.PI * 2)
 
   const queue: [from: number, first: number][] = [[-1, 0]]
@@ -154,24 +186,36 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
     const pts = nodes.map(at)
     const radii = nodes.map((n, k) => (k === 0 && from >= 0 ? sk.radius[nodes[1]] : sk.radius[n]))
     const isTrunk = chainIndex++ === 0
-    if (isTrunk) {
-      // Reach below the ground (hides the base on slopes) and add rings near the ground for the flare.
-      const r0 = pts[0]
-      const b1 = pts[1]
-      const lerp = (t: number): Vec3 => [
-        r0[0] + (b1[0] - r0[0]) * t,
-        r0[1] + (b1[1] - r0[1]) * t,
-        r0[2] + (b1[2] - r0[2]) * t
-      ]
-      const head: Vec3[] = [[r0[0], r0[1] - 0.4, r0[2]], r0, lerp(0.12), lerp(0.3), lerp(0.6)]
-      pts.splice(0, 1, ...head)
-      radii.splice(0, 1, ...head.map(() => radii[0]))
-    }
     const base = sk.radius[0]
+    if (isTrunk) {
+      // Reach below the ground (hides the base on slopes) and smoothly subdivide the entire root-flare zone so
+      // exponential trunk flares and buttress flutes have silky vertical curvature with no abrupt knee.
+      const flareSpan = Math.max(1.2, base * 4.5 + 0.4)
+      const subPts: Vec3[] = [[pts[0][0], pts[0][1] - 0.35, pts[0][2]], pts[0]]
+      const subRadii: number[] = [radii[0], radii[0]]
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i]
+        const b = pts[i + 1]
+        const ra = radii[i]
+        const rb = radii[i + 1]
+        const subs = a[1] < flareSpan * 0.45 ? 4 : a[1] < flareSpan ? 2 : 1
+        for (let step = 1; step <= subs; step++) {
+          const t = step / subs
+          subPts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t])
+          subRadii.push(ra + (rb - ra) * t)
+        }
+      }
+      pts.length = 0
+      pts.push(...subPts)
+      radii.length = 0
+      radii.push(...subRadii)
+    }
     const segments = isTrunk
       ? trunkSegs
       : Math.max(3, Math.round(p.radialSegments * Math.sqrt(radii[0] / Math.max(base, 1e-4)) * (0.45 + 0.55 * detail)))
     const shade = 0.88 + 0.12 * ((nodes[0] * 0.6180339) % 1)
+    const flareH = base * 1.45 + 0.14
+    const buttressH = base * 2.4 + 0.25
     addTube(out, pts, radii, {
       segments,
       // Side branches carry a random number so materials can break some off per instance; the trunk never breaks.
@@ -181,19 +225,50 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
       shape: isTrunk
         ? (_k, theta, q) => {
             const y = Math.max(0, q[1])
-            const flare = 1 + p.rootFlare * Math.exp(-y / (base * 1.2 + 0.05))
+            const flare = 1 + p.rootFlare * Math.exp(-y / flareH)
+            const shoulder =
+              p.rootFlare > 0
+                ? 1 +
+                  0.14 *
+                    p.rootFlare *
+                    (0.5 + 0.5 * Math.cos(theta * 4 + lobePhase + 0.4 * Math.sin(theta * 2 - lobePhase))) *
+                    Math.exp(-y / (flareH * 0.85))
+                : 1
             const lobes =
               p.buttress > 0
                 ? 1 +
                   p.buttress *
-                    1.6 *
-                    Math.max(0, Math.cos(theta * 5 + lobePhase)) ** 3 *
-                    Math.exp(-y / (base * 2.2 + 0.1))
+                    1.35 *
+                    (0.86 + 0.14 * Math.sin(theta * 2 + lobePhase * 1.7)) *
+                    Math.pow(0.5 + 0.5 * Math.cos(theta * 5 + lobePhase + 0.25 * Math.sin(theta * 2)), 2.4) *
+                    Math.exp(-y / buttressH)
                 : 1
-            return flare * lobes
+            return flare * shoulder * lobes
           }
         : undefined,
-      shade: isTrunk ? (_k, q) => 0.7 + 0.3 * Math.min(1, Math.max(0, q[1]) / 1.5) : undefined
+      shade: isTrunk
+        ? (_k, q) => {
+            const y = Math.max(0, q[1])
+            // Root-collar soil-splash & ground AO darkening near y = 0, plus dark fissured basal collar on birches.
+            const collar = 0.56 + 0.44 * Math.min(1, y / 1.55)
+            const birchBase = p.barkMarks > 0 ? 1 - p.barkMarks * 0.42 * Math.exp(-y / 0.6) : 1
+            return collar * birchBase
+          }
+        : undefined,
+      vertexShade:
+        isTrunk && (p.buttress > 0 || p.rootFlare > 0.25)
+          ? (_k, theta, q) => {
+              const y = Math.max(0, q[1])
+              const nearGround = Math.exp(-y / (buttressH * 0.7))
+              if (nearGround < 0.02) return 1
+              const crest =
+                p.buttress > 0
+                  ? 0.5 + 0.5 * Math.cos(theta * 5 + lobePhase + 0.25 * Math.sin(theta * 2))
+                  : 0.5 + 0.5 * Math.cos(theta * 4 + lobePhase + 0.4 * Math.sin(theta * 2 - lobePhase))
+              // Subtle ambient occlusion darkening in the concave valleys between root flares.
+              return 1 - (1 - crest) * nearGround * (0.08 + 0.14 * p.buttress)
+            }
+          : undefined
     })
   }
 }

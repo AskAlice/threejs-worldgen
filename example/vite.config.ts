@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
+import { cpSync, createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 
 /** Every source .html under `dir`, recursively, as absolute paths (Rollup accepts a list of HTML entries). */
@@ -65,6 +65,8 @@ const TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.json': 'application/json',
+  '.glb': 'model/gltf-binary',
+  '.bin': 'application/octet-stream',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -156,6 +158,52 @@ const devSite = (): Plugin => ({
   }
 })
 
+/**
+ * Blender-exported WFC tilesets (gitignored, built by scripts/blender/cfg_export.py and wfc_tiles.py) served at
+ * /assets/cfg/ and /assets/wfc/ in dev, so the WFC demos find them without the /@fs/ fallback.
+ */
+const BLENDER_ASSETS: Record<string, string> = {
+  '/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
+  '/demo/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
+  '/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url)),
+  '/demo/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url))
+}
+const ASSET_TYPES: Record<string, string> = {
+  '.json': 'application/json',
+  '.glb': 'model/gltf-binary',
+  '.bin': 'application/octet-stream',
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg'
+}
+const devBlenderAssets = (): Plugin => ({
+  name: 'dev-blender-assets',
+  apply: 'serve',
+  configureServer(server) {
+    for (const [mount, dir] of Object.entries(BLENDER_ASSETS)) {
+      server.middlewares.use(mount, (req, res, next) => {
+        const path = decodeURIComponent((req.url ?? '').split('?')[0])
+        const type = ASSET_TYPES[extname(path).toLowerCase()]
+        const file = type && resolve(dir, `.${path}`)
+        if (!file || !file.startsWith(dir) || !existsSync(file)) return next()
+        res.setHeader('Content-Type', type)
+        res.setHeader('Content-Length', statSync(file).size)
+        createReadStream(file).pipe(res)
+      })
+    }
+  }
+})
+const copyBlenderAssets = (): Plugin => ({
+  name: 'copy-blender-assets',
+  apply: 'build',
+  closeBundle() {
+    const srcDir = BLENDER_ASSETS['/assets/cfg']
+    if (existsSync(srcDir)) {
+      cpSync(srcDir, join(root, 'dist', 'assets', 'cfg'), { recursive: true })
+    }
+  }
+})
+
 const src = (p: string) => fileURLToPath(new URL(`../packages/${p}`, import.meta.url))
 const packages = [
   'heightfield',
@@ -171,6 +219,7 @@ const packages = [
   'vehicles',
   'sky',
   'grass',
+  'wave-function-collapse',
   'worldgen'
 ]
 const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threejs-${dir}`)
@@ -178,11 +227,12 @@ const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threej
 export default defineConfig(({ command }) => ({
   // The site serves the demos at /demo/, so the dev server does too (the build sets its own relative base).
   base: command === 'serve' ? '/demo/' : undefined,
-  plugins: [react(), flatRedirects(), devSite()],
+  plugins: [react(), flatRedirects(), devBlenderAssets(), copyBlenderAssets(), devSite()],
   // Demos run straight from each package's src/, so edits show up without a build.
   resolve: {
     alias: [
       { find: /^threejs-biomes\/worker(\?worker)?$/, replacement: src('biomes/src/worker.ts') + '$1' },
+      { find: /^threejs-wave-function-collapse\/core$/, replacement: src('wave-function-collapse/src/core.ts') },
       ...packages.flatMap((dir) => [
         { find: new RegExp(`^${name(dir)}/react$`), replacement: src(`${dir}/src/react.tsx`) },
         { find: new RegExp(`^${name(dir)}$`), replacement: src(`${dir}/src/index.ts`) }
