@@ -3,71 +3,125 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createHeightSampler, raycastHeight, slopeAt, type HeightFn } from 'threejs-heightfield'
 import { createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/heightfield.panel'
-import { SIZE, hills, slopeColor, surface } from '../shared/heightfield-scene'
+import {
+  CAMERA_POSITION,
+  CAMERA_TARGET,
+  PATCH_SIZE,
+  SIZE,
+  countSurveyHits,
+  createHeightfieldEnvironment,
+  createHorizonSkirt,
+  createReticle,
+  createRockOutcrop,
+  createStoneArchBridge,
+  createSurveyMeshGeometry,
+  createSurveyOverlayMaterial,
+  createSurveyState,
+  createTerrainMaterial,
+  hills,
+  slopeColor,
+  surface
+} from '../shared/heightfield-scene'
 
 // threejs-heightfield sandbox: the two sources it supports, a height function (used as-is) and meshes baked into a
-// heightfield, sampled on a grid of instanced markers coloured by slopeAt, with raycastHeight under the pointer.
-// Every parameter default of the package is in the shared panel (heightfield.panel.ts), with share-by-URL.
-const hud = document.getElementById('hud')!
-const renderer = new THREE.WebGPURenderer({ antialias: true })
+// heightfield (a 140 m highland terrain patch, a weathered stone masonry arch bridge and a stratified rock outcrop),
+// visualised with terrain-projected elevation contours, a translucent slope heatmap, a surface-aligned raycastHeight
+// reticle, and optional instanced slope markers. Every parameter default of the package is in the shared panel
+// (heightfield.panel.ts), with share-by-URL.
+const hudEl = document.getElementById('hud')
+if (!hudEl) throw new Error('threejs-heightfield sandbox: missing #hud element')
+const hud: HTMLElement = hudEl
+
+const params = new URLSearchParams(location.search)
+const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  forceWebGL: params.has('webgl') || !hasWebGPU
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#9cb8cc')
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 5000)
-camera.position.set(150, 110, 150)
+camera.position.set(...CAMERA_POSITION)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
-const sun = new THREE.DirectionalLight('#fff1dc', 2.6)
-sun.position.set(80, 140, 40)
-scene.add(sun, new THREE.HemisphereLight('#cfe3ff', '#5a5040', 1.1))
+controls.target.set(...CAMERA_TARGET)
+controls.maxDistance = 600
+controls.update()
 
-const ground = new THREE.MeshStandardNodeMaterial({ color: '#7d8659', roughness: 0.95 })
-const stone = new THREE.MeshStandardNodeMaterial({ color: '#a59d90', roughness: 0.85 })
+const env = createHeightfieldEnvironment(renderer, scene)
+const survey = createSurveyState()
+const terrainMat = createTerrainMaterial(survey)
+const skirt = createHorizonSkirt()
 
-// Function source: drawn as a mesh, sampled straight from `hills`.
-const fnSource = new THREE.Mesh(surface(SIZE, 160), ground)
-// Mesh source: a 140 m patch (NaN outside it), a rotated block on it and an arch over it (the highest surface wins).
+// Function source: drawn as a 200 m terrain mesh, sampled straight from `hills`.
+const fnGeo = surface(SIZE, 160)
+const fnSource = new THREE.Mesh(fnGeo, terrainMat)
+fnSource.castShadow = true
+fnSource.receiveShadow = true
+
+// Mesh source: a 140 m patch (NaN outside it), a stratified rock outcrop and a stone masonry arch bridge.
+const patchGeo = surface(PATCH_SIZE, 112)
+const patchMesh = new THREE.Mesh(patchGeo, terrainMat)
+patchMesh.castShadow = true
+patchMesh.receiveShadow = true
+const outcrop = createRockOutcrop(survey)
+const bridge = createStoneArchBridge(survey)
+
 const meshSource = new THREE.Group()
-const block = new THREE.Mesh(new THREE.BoxGeometry(18, 12, 30), stone)
-block.position.set(-35, hills(-35, 10) + 3, 10)
-block.rotation.y = 0.6
-const arch = new THREE.Mesh(new THREE.TorusGeometry(22, 2.5, 12, 48, Math.PI), stone)
-arch.position.set(-5, hills(-5, -40), -40)
-meshSource.add(new THREE.Mesh(surface(140, 140), ground), block, arch)
-scene.add(fnSource, meshSource)
+meshSource.add(patchMesh, outcrop.mesh, bridge.group)
+
+const surveyGhostMat = createSurveyOverlayMaterial(survey)
+const surveyGhost = new THREE.Mesh(new THREE.BufferGeometry(), surveyGhostMat)
+surveyGhost.visible = false
+
+const reticle = createReticle()
+scene.add(skirt.outerSkirt, skirt.meshApron, fnSource, meshSource, surveyGhost, reticle.object)
 
 const spec = panels['threejs-heightfield']
-const sampler = structuredClone(spec.createHeightSampler.target!)
-const slopeOptions = structuredClone(spec.slopeAt.target!)
-const ray = structuredClone(spec.raycastHeight.target!)
-const view = { source: 'mesh', markers: 96, showSource: true }
+const sampler = structuredClone(spec.createHeightSampler.target ?? { maxResolution: 1024 })
+const slopeOptions = structuredClone(spec.slopeAt.target ?? { e: 0.25 })
+const ray = structuredClone(spec.raycastHeight.target ?? { maxDistance: 2000, step: 0.5 })
+const view = {
+  source: 'mesh',
+  contours: true,
+  slopeHeatmap: true,
+  markers: false,
+  markerGrid: 96,
+  showSource: true
+}
 
-// Markers: one instanced sphere per grid sample, at the sampled height, hidden where the sampler gives NaN.
+// Optional instanced sphere markers: one per grid sample, hidden where the sampler gives NaN.
 const markerGeometry = new THREE.SphereGeometry(0.45, 8, 6)
 const markerMaterial = new THREE.MeshStandardNodeMaterial({ roughness: 0.5 })
 let markers: THREE.InstancedMesh | null = null
 let sample: HeightFn = hills
-let bakeMs = 0,
-  hits = 0
+let bakeMs = 0
+let hits = 0
 
-// Re-bakes the sampler: only the source and createHeightSampler's options change it.
-function build() {
-  const t0 = performance.now()
-  sample = createHeightSampler(view.source === 'mesh' ? meshSource : hills, sampler.maxResolution)
-  bakeMs = performance.now() - t0
-  showSource()
-  placeMarkers()
-  cast()
+function syncOverlayUniforms() {
+  survey.showContours.value = view.contours ? 1 : 0
+  survey.showHeatmap.value = view.slopeHeatmap ? 1 : 0
 }
 
 function showSource() {
-  fnSource.visible = view.showSource && view.source === 'function'
-  meshSource.visible = view.showSource && view.source === 'mesh'
+  const showFn = view.showSource && view.source === 'function'
+  const showMesh = view.showSource && view.source === 'mesh'
+  fnSource.visible = showFn
+  meshSource.visible = showMesh
+  skirt.outerSkirt.visible = view.showSource
+  skirt.meshApron.visible = showMesh
+  surveyGhost.visible = !view.showSource && (view.contours || view.slopeHeatmap)
+}
+
+function rebuildSurveyGhost() {
+  surveyGhost.geometry.dispose()
+  surveyGhost.geometry = createSurveyMeshGeometry(sample, SIZE, 160)
 }
 
 // slopeAt is NaN where one of its probes falls off the baked patch (near its edge): no slope there, not a guess.
@@ -76,8 +130,18 @@ function slope(x: number, z: number): number | null {
   return Number.isFinite(s) ? s : null
 }
 
-function placeMarkers() {
-  const n = view.markers
+function updateSurveyAndMarkers() {
+  survey.updateSurvey(sample, slopeOptions.e)
+  syncOverlayUniforms()
+
+  const n = view.markerGrid
+  if (!view.markers) {
+    if (markers) markers.visible = false
+    hits = countSurveyHits(sample, n, SIZE)
+    showHud()
+    return
+  }
+
   if (markers?.count !== n * n) {
     if (markers) {
       scene.remove(markers)
@@ -86,13 +150,14 @@ function placeMarkers() {
     markers = new THREE.InstancedMesh(markerGeometry, markerMaterial, n * n)
     scene.add(markers)
   }
-  const m = new THREE.Matrix4(),
-    c = new THREE.Color()
+  markers.visible = true
+  const m = new THREE.Matrix4()
+  const c = new THREE.Color()
   hits = 0
   for (let j = 0, k = 0; j < n; j++) {
     for (let i = 0; i < n; i++, k++) {
-      const x = (i / (n - 1) - 0.5) * SIZE,
-        z = (j / (n - 1) - 0.5) * SIZE
+      const x = (i / (n - 1) - 0.5) * SIZE
+      const z = (j / (n - 1) - 0.5) * SIZE
       const y = sample(x, z)
       if (y !== y) {
         markers.setMatrixAt(k, m.makeScale(0, 0, 0))
@@ -100,8 +165,7 @@ function placeMarkers() {
       }
       hits++
       markers.setMatrixAt(k, m.makeTranslation(x, y + 0.3, z))
-      const s = slope(x, z) // rise / run: 1 = 45°
-      markers.setColorAt(k, slopeColor(s, c))
+      markers.setColorAt(k, slopeColor(slope(x, z), c))
     }
   }
   markers.instanceMatrix.needsUpdate = true
@@ -110,31 +174,38 @@ function placeMarkers() {
   showHud()
 }
 
-// raycastHeight under the pointer.
-const cursor = new THREE.Mesh(
-  new THREE.SphereGeometry(1.4, 16, 12),
-  new THREE.MeshStandardNodeMaterial({ color: '#ffffff', emissive: '#ff5a1f' })
-)
-cursor.visible = false
-scene.add(cursor)
+// Re-bakes the sampler: only the source and createHeightSampler's options change it.
+function build() {
+  const t0 = performance.now()
+  sample = createHeightSampler(view.source === 'mesh' ? meshSource : hills, sampler.maxResolution)
+  bakeMs = performance.now() - t0
+  showSource()
+  rebuildSurveyGhost()
+  updateSurveyAndMarkers()
+  cast()
+}
+
+// raycastHeight under the pointer with surface-aligned reticle.
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2(0, 0)
-let hit: THREE.Vector3 | null = null,
-  castUs = 0
+let hit: THREE.Vector3 | null = null
+let castUs = 0
 function cast() {
   camera.updateMatrixWorld()
   raycaster.setFromCamera(pointer, camera)
   const t0 = performance.now()
   hit = raycastHeight(sample, raycaster.ray.origin, raycaster.ray.direction, ray.maxDistance, ray.step)
   castUs = (performance.now() - t0) * 1000
-  cursor.visible = !!hit
-  if (hit) cursor.position.copy(hit)
+  survey.updateHit(hit)
+  reticle.update(hit, sample, slopeOptions.e)
   showHud()
 }
-renderer.domElement.addEventListener('pointermove', (e) => {
+
+const onPointerMove = (e: PointerEvent) => {
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1)
   cast()
-})
+}
+renderer.domElement.addEventListener('pointermove', onPointerMove)
 
 function showHud() {
   const source =
@@ -146,7 +217,7 @@ function showHud() {
     ? `hit (${hit.x.toFixed(1)}, ${hit.y.toFixed(2)}, ${hit.z.toFixed(1)}) · slope ${s?.toFixed(2) ?? '—'}`
     : 'no hit'
   hud.textContent = `threejs-heightfield — ${source}
-${hits.toLocaleString()} / ${(view.markers ** 2).toLocaleString()} samples on terrain (NaN elsewhere)
+${hits.toLocaleString()} / ${(view.markerGrid ** 2).toLocaleString()} samples on terrain (NaN elsewhere)
 raycastHeight: ${at} · ${castUs.toFixed(0)} µs`
 }
 
@@ -156,7 +227,7 @@ createPanel(
       name: 'threejs-heightfield',
       classes: [
         { name: 'createHeightSampler', target: sampler, onChange: build, ...specOptions(spec.createHeightSampler) },
-        { name: 'slopeAt', target: slopeOptions, onChange: placeMarkers, ...specOptions(spec.slopeAt) },
+        { name: 'slopeAt', target: slopeOptions, onChange: updateSurveyAndMarkers, ...specOptions(spec.slopeAt) },
         { name: 'raycastHeight', target: ray, onChange: cast, ...specOptions(spec.raycastHeight) }
       ]
     },
@@ -167,9 +238,15 @@ createPanel(
           name: 'view',
           target: view,
           choices: { source: ['function', 'mesh'] },
-          ranges: { markers: [8, 256, 1] },
-          // Only a new source re-bakes; markers re-place on the same sampler, showSource only toggles the meshes.
-          onChange: ([key]) => (key === 'source' ? build() : key === 'markers' ? placeMarkers() : showSource())
+          ranges: { markerGrid: [8, 256, 1] },
+          onChange: ([key]) => {
+            if (key === 'source') build()
+            else if (key === 'markers' || key === 'markerGrid') updateSurveyAndMarkers()
+            else if (key === 'contours' || key === 'slopeHeatmap') {
+              syncOverlayUniforms()
+              showSource()
+            } else showSource()
+          }
         }
       ]
     }
@@ -178,13 +255,44 @@ createPanel(
 )
 build()
 
-addEventListener('resize', () => {
+const onResize = () => {
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
   renderer.setSize(innerWidth, innerHeight)
-})
+}
+addEventListener('resize', onResize)
+
 renderer.setAnimationLoop(() => {
   controls.update()
   renderer.render(scene, camera)
 })
-Object.assign(globalThis, { sample: () => sample, scene, camera }) // for poking at it from the console
+
+const dispose = () => {
+  renderer.setAnimationLoop(null)
+  removeEventListener('resize', onResize)
+  renderer.domElement.removeEventListener('pointermove', onPointerMove)
+  controls.dispose()
+  // Dispose renderer first so WebGPU attribute deletion doesn't touch an already-dropped device on page unload.
+  try {
+    renderer.dispose()
+    if (markers) markers.dispose()
+    markerGeometry.dispose()
+    markerMaterial.dispose()
+    surveyGhost.geometry.dispose()
+    surveyGhostMat.dispose()
+    fnGeo.dispose()
+    patchGeo.dispose()
+    terrainMat.dispose()
+    outcrop.dispose()
+    bridge.dispose()
+    skirt.dispose()
+    reticle.dispose()
+    survey.dispose()
+    env.dispose()
+  } catch {
+    // Ignore errors when GPUDevice was already lost during page navigation.
+  }
+}
+addEventListener('pagehide', dispose)
+
+Object.assign(globalThis, { sample: () => sample, scene, camera, dispose }) // for poking at it from the console
