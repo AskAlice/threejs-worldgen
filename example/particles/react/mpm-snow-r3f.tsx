@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu'
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { useEffect, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
@@ -6,14 +7,25 @@ import {
   DEFAULT_SNOW_SURFACE,
   MPM,
   MPMSnowSurface,
+  Particles,
   SNOW_PRESETS,
   resolveMPMOptions,
   type MPMSnowSurfaceImpl,
-  type MPMSolverImpl
+  type MPMSolverImpl,
+  type ParticleSystemImpl
 } from 'threejs-particles/react'
 import { panels } from '../shared/mpm-snow.panel'
-import { Walker, check, snowScene, snowStage, type SceneName } from '../shared/mpm-snow-scene'
-import { View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
+import {
+  SPINDRIFT,
+  Walker,
+  check,
+  refreshSpindrift,
+  snowScene,
+  snowStage,
+  spindriftLighting,
+  type SceneName
+} from '../shared/mpm-snow-scene'
+import { Post, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 // threejs-particles MPM snow in React Three Fiber: the snow sandbox of mpm-snow.ts with <MPM> and <MPMSnowSurface>
 // (Stomakhin et al. 2013 snow on the MLS-MPM core). Same two scenes and URL parameters: `?scene=footprints` (default),
@@ -31,6 +43,7 @@ const panel = panels['threejs-particles']
 const solverSpec = { ...panel.MPMSolver, target: resolveMPMOptions(config) }
 const surfaceSpec = { ...panel.MPMSnowSurface, target: { ...DEFAULT_SNOW_SURFACE, ...snow.surface } }
 const walker = new Walker(spec)
+const spindriftLight = spindriftLighting(spec)
 /** A leva `onChange` that reloads the page with the search `search(value)` (not on the initial value). */
 const reload =
   (search: (value: string) => string) =>
@@ -58,16 +71,23 @@ function Walking({ mpm, demo, start }: { mpm: MPMSolverImpl | null; demo: Demo; 
 }
 
 function Snow() {
+  const gl = useThree((s) => s.gl) as unknown as THREE.WebGPURenderer
   const solver = useSpec('MPMSolver', solverSpec)
   const surfaceOptions = useSpec('MPMSnowSurface', surfaceSpec)
   const [mpm, setMpm] = useState<MPMSolverImpl | null>(null)
   const [surface, setSurface] = useState<MPMSnowSurfaceImpl | null>(null)
+  const spindrift = useRef<ParticleSystemImpl>(null)
   const start = useRef(Infinity)
+  const read = useRef({ busy: false, last: performance.now() })
   const latest = useRef({ mpm, releaseFriction: 0.2 })
   const reset = () => {
     const m = latest.current.mpm
     if (!m) return
     snow.reset(m)
+    if (spindrift.current) {
+      if (m.supported) spindrift.current.clear(gl)
+      spindrift.current.setSources(new Float32Array(0), 0)
+    }
     start.current = name === 'footprints' ? m.time + 0.6 : Infinity // let the cover settle first
   }
   const walk = () => void (latest.current.mpm && (start.current = latest.current.mpm.time))
@@ -104,8 +124,22 @@ function Snow() {
   useEffect(reset, [mpm])
   useEffect(() => void (mpm && (mpm.object.visible = demo.showParticles)), [mpm, demo.showParticles])
 
+  useEffect(() => {
+    if (spindrift.current) spindrift.current.object.renderOrder = 2
+  })
   const fps = useRef(60)
-  useFrame((_, dt) => void (fps.current = fps.current * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05))
+  useFrame((_, dt) => {
+    fps.current = fps.current * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
+    const sp = spindrift.current
+    if (name !== 'avalanche' || !mpm || !sp || !mpm.supported) return
+    const now = performance.now(),
+      r = read.current
+    if (!r.busy && mpm.time > 0.2 && now - r.last > 150) {
+      r.last = now
+      r.busy = true
+      void refreshSpindrift(mpm, sp).finally(() => (r.busy = false))
+    }
+  })
   useHud(() =>
     mpm
       ? `threejs-particles · <MPM> + <MPMSnowSurface>\n${fps.current.toFixed(0)} fps · ${mpm.count.toLocaleString()} snow particles · ${mpm.substeps} substeps · t ${mpm.time.toFixed(1)} s\n` +
@@ -114,12 +148,12 @@ function Snow() {
           : `"release the slab" in the panel (bed friction ${mpm.options.friction.toFixed(2)})`)
       : 'starting…'
   )
-  const gl = useThree((s) => s.gl) as unknown as THREE.WebGPURenderer
   useEffect(
     () =>
       void Object.assign(window, {
         mpm,
         surface,
+        spindrift: spindrift.current,
         walk,
         release,
         reset,
@@ -144,6 +178,7 @@ function Snow() {
         timeStep={1 / 60}
       />
       {mpm && <MPMSnowSurface ref={setSurface} solver={mpm} {...surfaceOptions} detail={surfaceSpec.target.detail} />}
+      {name === 'avalanche' && <Particles ref={spindrift} {...SPINDRIFT} lighting={spindriftLight} />}
     </>
   )
 }
@@ -153,6 +188,8 @@ function Scene() {
     <>
       <Stage />
       <Snow />
+      {/* Subtle HDR bloom: keeps diffuse sunlit snow below threshold while catching specular ice-grain glints. */}
+      <Post output={(color) => color.add(bloom(color, 0.14, 0.3, 2.5))} />
       <View position={spec.camera as V3} target={spec.target as V3} />
     </>
   )

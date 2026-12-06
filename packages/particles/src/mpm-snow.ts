@@ -58,8 +58,9 @@ import {
   vec4,
   vertexIndex
 } from 'three/tsl'
+import { SOURCE_STRIDE, MOTION_STRIDE } from './emitter.ts'
 import { registerMPMMaterial, type Mat3, type MPMMaterial } from './mpm-materials.ts'
-import { MPM_FIXED } from './mpm-reference.ts'
+import { MPM_FIXED, type MPMParticleData } from './mpm-reference.ts'
 import type { MPMSolver } from './mpm.ts'
 import { NODE_OPS, NUMBER_OPS, mat3Scalars, scalarsMat3, svd3Generic, usvGeneric, type MPMOps } from './mpm-svd.ts'
 
@@ -366,11 +367,40 @@ export function setSnowShading(s: SnowShading, o: SnowSurfaceOptions): SnowShadi
 }
 
 /**
- * A lit snow material (three.js `MeshSSSNodeMaterial`): white, rough, faintly translucent, greyer and smoother where
- * compacted. `Jp` is a float node (the plastic volume ratio; 1 = fresh, e.g. a varying from the particles). Use it for
- * static snow cover around a simulated patch so the two match.
+ * Heightfield curvature cavity (0 on flat/tilted planes and convex rims, rising towards 1 inside compressed
+ * footprint walls and avalanche trenches) from column height `h0`, 1/2/4-column neighbour averages (`avg1`, `avg2`,
+ * `avg4`), column spacing `hs`, and snow depth `depth` (fades out below `minDepth`). On any {@link MPMOps}.
  */
-export function snowMaterial(s: SnowShading, Jp: any = float(1), normal: any = normalWorld): MeshSSSNodeMaterial {
+export function snowCavityGeneric<T>(o: MPMOps<T>, h0: T, avg1: T, avg2: T, avg4: T, hs: T, depth: T, minDepth: T): T {
+  const zero = o.num(0),
+    one = o.num(1)
+  const h = o.v(h0)
+  const step = o.v(o.max(hs, o.num(1e-6)))
+  const clamp01 = (x: T) => o.min(o.max(x, zero), one)
+  const smooth = (a: T, b: T, x: T) => {
+    const t = o.v(clamp01(o.div(o.sub(x, a), o.max(o.sub(b, a), o.num(1e-6)))))
+    return o.mul(o.mul(t, t), o.sub(o.num(3), o.mul(o.num(2), t)))
+  }
+  const c1 = o.max(o.div(o.sub(avg1, h), step), zero)
+  const c2 = o.max(o.div(o.sub(avg2, h), o.mul(o.num(2), step)), zero)
+  const c4 = o.max(o.div(o.sub(avg4, h), o.mul(o.num(4), step)), zero)
+  const raw = o.v(o.add(o.add(o.mul(c1, o.num(0.5)), o.mul(c2, o.num(0.45))), o.mul(c4, o.num(0.35))))
+  const mask = smooth(o.mul(minDepth, o.num(0.2)), o.max(minDepth, o.num(1e-4)), depth)
+  return o.mul(smooth(o.num(0.04), o.num(0.85), raw), mask)
+}
+
+/**
+ * A lit snow material (three.js `MeshSSSNodeMaterial`): white, rough, faintly translucent, greyer and smoother where
+ * compacted, with heightfield curvature cavity AO inside compressed footprint walls and avalanche trenches. `Jp` is a
+ * float node (the plastic volume ratio; 1 = fresh, e.g. a varying from the particles), `cavity` is a 0…1 concavity node.
+ * Use it for static snow cover around a simulated patch so the two match.
+ */
+export function snowMaterial(
+  s: SnowShading,
+  Jp: any = float(1),
+  normal: any = normalWorld,
+  cavity: any = float(0)
+): MeshSSSNodeMaterial {
   const m = new MeshSSSNodeMaterial()
   m.name = 'Snow'
   const packed = smoothstep(1, s.packedJp, Jp)
@@ -415,7 +445,7 @@ export function snowMaterial(s: SnowShading, Jp: any = float(1), normal: any = n
     .mul(smoothstep(0.45, 0.2, length(local)))
     .mul(smoothstep(0.6, 0.25, fw.div(cellSize)))
     .toVar()
-  const tilt = vec3(r2.sub(0.5), 0, hash(r2.mul(1048576)).sub(0.5)).mul(0.9)
+  const tilt = vec3(r2.sub(0.5), 0, hash(r2.mul(1048576)).sub(0.5)).mul(1.05)
   const n = normalize(normal).toVar()
   const tangential = (v: any) => v.sub(n.mul(dot(n, v)))
   m.normalNode = transformNormalToView(normalize(n.sub(tangential(grad))))
@@ -423,11 +453,18 @@ export function snowMaterial(s: SnowShading, Jp: any = float(1), normal: any = n
   // the snow's diffuse shading keeps the grain-free normal (a tilt there would darken them into specks).
   m.clearcoat = 1
   m.clearcoatNode = glint
-  m.clearcoatRoughnessNode = float(0.1)
+  m.clearcoatRoughnessNode = float(0.08)
   m.clearcoatNormalNode = transformNormalToView(normalize(n.sub(tangential(grad.sub(tilt)))))
   m.colorNode = mix(s.color, s.packedColor, packed)
   m.roughnessNode = mix(s.roughness, s.packedRoughness, packed)
   m.metalnessNode = float(0)
+  // Cavity AO: heightfield curvature inside concave trenches & footprint floors plus steep compacted wall creases,
+  // darkened subtly in sky-bounce shading while keeping albedo clean.
+  const cav = clamp(cavity, 0, 1)
+  const wallCrease = packed.mul(smoothstep(0.94, 0.6, n.y)).mul(0.38)
+  const occ = clamp(max(cav, cav.mul(0.72).add(wallCrease)), 0, 1)
+  const rippleAO = max(h0.negate(), 0).mul(fresh).mul(s.relief).mul(35)
+  m.aoNode = clamp(float(1).sub(occ.mul(0.58)).sub(rippleAO), 0.38, 1)
   m.thicknessColorNode = s.translucencyColor.mul(s.translucency)
   m.thicknessDistortionNode = float(0.4)
   m.thicknessPowerNode = float(3)
@@ -681,8 +718,22 @@ export class MPMSnowSurface {
       return surf.element(kk.mul(cx).add(ii)).x
     }
     const normal = vec3(at(-1, 0).sub(at(1, 0)), 2 * hs, at(0, -1).sub(at(0, 1))).normalize()
+    const h0 = at(0, 0)
+    const avg1 = at(-1, 0).add(at(1, 0)).add(at(0, -1)).add(at(0, 1)).mul(0.25)
+    const avg2 = at(-2, 0).add(at(2, 0)).add(at(0, -2)).add(at(0, 2)).mul(0.25)
+    const avg4 = at(-4, 0).add(at(4, 0)).add(at(0, -4)).add(at(0, 4)).mul(0.25)
+    const cavity = snowCavityGeneric(
+      NODE_OPS,
+      h0,
+      avg1,
+      avg2,
+      avg4,
+      float(hs),
+      surf.element(vi).y,
+      this.uniforms.minDepth
+    )
     this.shading = snowShading(this.options)
-    const material = snowMaterial(this.shading, varying(surf.element(vi).z), varying(normal))
+    const material = snowMaterial(this.shading, varying(surf.element(vi).z), varying(normal), varying(cavity))
     material.positionNode = vec3(positionGeometry.x, surf.element(vi).x, positionGeometry.z)
     this.object = new Mesh(geo, material)
     this.object.name = 'MPM snow surface'
@@ -741,6 +792,89 @@ export class MPMSnowSurface {
     this.object.geometry.dispose()
     this.object.material.dispose()
   }
+}
+
+/**
+ * Emission sources for airborne avalanche spindrift (`ParticleSystem` with `emitter.shape: 'sources'`) from a
+ * read-back of the solver ({@link MPMSolver.read}): snow particles moving faster than `minSpeed`, weighted by speed
+ * in the `SOURCE_STRIDE` (8-float) layout (`x, y, z, weight, size, lift, tint, temperatureScale`), alongside matching
+ * `MOTION_STRIDE` (4-float) entries (`vx, vy, vz, opacity`) so powder inherits avalanche momentum. At most `max`
+ * sources, evenly thinned.
+ */
+export function snowSpindriftSources(
+  data: MPMParticleData,
+  origin: readonly number[],
+  {
+    material = 0,
+    minSpeed = 1.6,
+    refSpeed = 8,
+    max = 1024,
+    lift = 0.45,
+    inheritVelocity = 0.45,
+    upwardKick = 0.18
+  }: {
+    material?: number
+    minSpeed?: number
+    refSpeed?: number
+    max?: number
+    lift?: number
+    inheritVelocity?: number
+    upwardKick?: number
+  } = {}
+): { sources: Float32Array; motion: Float32Array; count: number; maxSpeed: number } {
+  const fast: number[] = [],
+    speeds: number[] = []
+  let maxSpeed = 0
+  for (let q = 0; q < data.count; q++) {
+    if (data.material[q] !== material) continue
+    const sp = Math.hypot(data.velocity[q * 3], data.velocity[q * 3 + 1], data.velocity[q * 3 + 2])
+    if (sp > maxSpeed) maxSpeed = sp
+    if (sp > minSpeed) {
+      fast.push(q)
+      speeds.push(sp)
+    }
+  }
+  const k = Math.min(max, fast.length),
+    stride = fast.length / Math.max(k, 1)
+  const sources = new Float32Array(k * SOURCE_STRIDE)
+  const motion = new Float32Array(k * MOTION_STRIDE)
+  const span = Math.max(1e-3, refSpeed - minSpeed)
+  for (let s = 0; s < k; s++) {
+    const j = Math.floor(s * stride),
+      q = fast[j],
+      sp = speeds[j]
+    const intensity = Math.min(1, Math.max(0, (sp - minSpeed) / span))
+    const weight = (0.15 + 0.85 * intensity * intensity) * stride
+    const sizeScale = 0.65 + 0.6 * intensity
+    const srcLift = lift * (0.5 + 0.8 * intensity)
+    const tint = Math.max(0, Math.min(0.35, (1 - data.Jp[q]) * 0.4))
+    sources.set(
+      [
+        data.position[q * 3] + origin[0],
+        data.position[q * 3 + 1] + origin[1] + 0.12,
+        data.position[q * 3 + 2] + origin[2],
+        weight,
+        sizeScale,
+        srcLift,
+        tint,
+        1
+      ],
+      s * SOURCE_STRIDE
+    )
+    const vx = data.velocity[q * 3],
+      vy = data.velocity[q * 3 + 1],
+      vz = data.velocity[q * 3 + 2]
+    motion.set(
+      [
+        vx * inheritVelocity,
+        Math.max(0.25, vy * 0.25 + sp * upwardKick),
+        vz * inheritVelocity,
+        0.45 + 0.55 * intensity
+      ],
+      s * MOTION_STRIDE
+    )
+  }
+  return { sources, motion, count: k, maxSpeed }
 }
 
 export * from './mpm-svd.ts'

@@ -1,9 +1,20 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { MPMSnowSurface, MPMSolver, SNOW_PRESETS } from 'threejs-particles'
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import { pass } from 'three/tsl'
+import { MPMSnowSurface, MPMSolver, ParticleSystem, SNOW_PRESETS } from 'threejs-particles'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/mpm-snow.panel'
-import { Walker, check, snowScene, snowStage, type SceneName } from '../shared/mpm-snow-scene'
+import {
+  SPINDRIFT,
+  Walker,
+  check,
+  refreshSpindrift,
+  snowScene,
+  snowStage,
+  spindriftLighting,
+  type SceneName
+} from '../shared/mpm-snow-scene'
 
 // threejs-particles MPM snow sandbox (Stomakhin et al. 2013 snow on the MLS-MPM core), two scenes:
 // - `?scene=footprints` (default): 0.35 m of fresh powder on rolling ground (Δx = 0.07 m, ~97k particles); a walker
@@ -15,7 +26,7 @@ import { Walker, check, snowScene, snowStage, type SceneName } from '../shared/m
 // simulated domain. `?check` instead runs a tiny snow scene on the GPU and the CPU reference and compares them.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const renderer = new THREE.WebGPURenderer({ antialias: true })
+const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -38,6 +49,12 @@ async function sandbox(name: SceneName) {
   scene.add(mpm.object)
   const surface = new MPMSnowSurface(renderer, mpm, surfaceOptions)
   scene.add(surface.object)
+  const spindrift =
+    name === 'avalanche' ? new ParticleSystem({ ...SPINDRIFT, lighting: spindriftLighting(spec) }) : null
+  if (spindrift) {
+    spindrift.object.renderOrder = 2
+    scene.add(spindrift.object)
+  }
 
   const view = {
     preset: (preset && Object.hasOwn(SNOW_PRESETS, preset)
@@ -57,6 +74,10 @@ async function sandbox(name: SceneName) {
   let walkStart = Infinity
   const reset = () => {
     lay(mpm)
+    if (spindrift) {
+      if (mpm.supported) spindrift.clear(renderer)
+      spindrift.setSources(new Float32Array(0), 0)
+    }
     walkStart = name === 'footprints' ? mpm.time + 0.6 : Infinity // let the cover settle first
   }
   const walk = () => {
@@ -70,6 +91,10 @@ async function sandbox(name: SceneName) {
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.target.fromArray(spec.target)
   controls.enableDamping = true
+  // Subtle HDR bloom: keeps diffuse sunlit snow below threshold while catching specular ice-grain glints.
+  const pipeline = new THREE.RenderPipeline(renderer)
+  const color = pass(scene, camera).getTextureNode('output')
+  pipeline.outputNode = color.add(bloom(color, 0.14, 0.3, 2.5))
 
   const gui = createPanel(
     [
@@ -123,6 +148,7 @@ async function sandbox(name: SceneName) {
   Object.assign(window, {
     mpm,
     surface,
+    spindrift,
     camera,
     controls,
     renderer,
@@ -137,6 +163,8 @@ async function sandbox(name: SceneName) {
   })
 
   let last = performance.now(),
+    lastRead = performance.now(),
+    reading = false,
     fps = 60
   renderer.setAnimationLoop(() => {
     const now = performance.now()
@@ -147,9 +175,19 @@ async function sandbox(name: SceneName) {
     const t = mpm.time - walkStart
     mpm.setColliders(name === 'footprints' && t >= 0 ? walker.colliders(t, view.walker, view.walkSpeed, view.sink) : [])
     walker.object.visible = view.showWalker && t >= 0 && walker.active
-    mpm.step(1 / 60) // fixed step: deterministic, and slow motion rather than instability when frames drop
-    surface.update()
-    renderer.render(scene, camera)
+    const passes = [
+      ...mpm.prepare(1 / 60), // fixed step: deterministic, and slow motion rather than instability when frames drop
+      ...surface.prepare(),
+      ...(spindrift ? spindrift.prepare(renderer, dt, camera) : [])
+    ]
+    if (passes.length) renderer.compute(passes)
+    spindrift?.sort(renderer)
+    if (spindrift && !reading && mpm.supported && mpm.time > 0.2 && now - lastRead > 150) {
+      lastRead = now
+      reading = true
+      void refreshSpindrift(mpm, spindrift).finally(() => (reading = false))
+    }
+    pipeline.render()
     hud.textContent =
       `${fps.toFixed(0)} fps · ${mpm.count.toLocaleString()} snow particles · ${mpm.substeps} substeps · t ${mpm.time.toFixed(1)} s\n` +
       (name === 'footprints'
