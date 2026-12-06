@@ -1,29 +1,96 @@
 import * as THREE from 'three/webgpu'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
 import { raycastHeight, slopeAt, useHeightSampler } from 'threejs-heightfield/react'
 import { panels } from '../shared/heightfield.panel'
-import { SIZE, hills, slopeColor, surface } from '../shared/heightfield-scene'
-import { Backdrop, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import {
+  CAMERA_POSITION,
+  CAMERA_TARGET,
+  PATCH_SIZE,
+  SIZE,
+  countSurveyHits,
+  createHeightfieldEnvironment,
+  createHorizonSkirt,
+  createReticle,
+  createRockOutcrop,
+  createStoneArchBridge,
+  createSurveyMeshGeometry,
+  createSurveyOverlayMaterial,
+  createSurveyState,
+  createTerrainMaterial,
+  hills,
+  slopeColor,
+  surface
+} from '../shared/heightfield-scene'
+import { View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-heightfield in React Three Fiber: the sandbox of heightfield.ts with useHeightSampler. The two sources the
-// package supports, a height function (used as-is) and meshes baked into a heightfield (a 140 m patch, a rotated block
-// and an arch: the highest surface wins), sampled on a grid of instanced markers coloured by slopeAt, with
-// raycastHeight under the pointer. Every parameter default of the package is a control, from the same panel manifest
+// package supports, a height function (used as-is) and meshes baked into a heightfield (a 140 m highland patch, a
+// stratified rock outcrop and a weathered stone masonry arch bridge: the highest surface wins), visualised with
+// terrain-projected elevation contours, translucent slope heatmap, surface-aligned raycastHeight reticle, and optional
+// instanced slope markers. Every parameter default of the package is a control, from the same panel manifest
 // (heightfield.panel.ts).
 const spec = panels['threejs-heightfield']
-const fnSurface = surface(SIZE, 160),
-  patch = surface(140, 140)
-const markerGeometry = new THREE.SphereGeometry(0.45, 8, 6)
 
-function Sandbox() {
+function createSandboxAssets() {
+  const survey = createSurveyState()
+  const terrainMat = createTerrainMaterial(survey)
+  const fnGeo = surface(SIZE, 160)
+  const patchGeo = surface(PATCH_SIZE, 112)
+  const skirt = createHorizonSkirt()
+  const outcrop = createRockOutcrop(survey)
+  const bridge = createStoneArchBridge(survey)
+  const surveyGhostMat = createSurveyOverlayMaterial(survey)
+  const reticle = createReticle()
+  const markerGeo = new THREE.SphereGeometry(0.45, 8, 6)
+  const markerMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.5 })
+  return {
+    survey,
+    terrainMat,
+    fnGeo,
+    patchGeo,
+    skirt,
+    outcrop,
+    bridge,
+    surveyGhostMat,
+    reticle,
+    markerGeo,
+    markerMat,
+    dispose() {
+      fnGeo.dispose()
+      patchGeo.dispose()
+      terrainMat.dispose()
+      skirt.dispose()
+      outcrop.dispose()
+      bridge.dispose()
+      surveyGhostMat.dispose()
+      reticle.dispose()
+      markerGeo.dispose()
+      markerMat.dispose()
+      survey.dispose()
+    }
+  }
+}
+
+type SandboxAssets = ReturnType<typeof createSandboxAssets>
+
+function Stage() {
+  const { gl, scene } = useThree()
+  useEffect(() => createHeightfieldEnvironment(gl as unknown as THREE.WebGPURenderer, scene).dispose, [gl, scene])
+  return null
+}
+
+function Sandbox({ assets }: { assets: SandboxAssets }) {
   const { maxResolution } = useSpec('createHeightSampler', spec.createHeightSampler)
   const { e } = useSpec('slopeAt', spec.slopeAt)
   const { maxDistance, step } = useSpec('raycastHeight', spec.raycastHeight)
   const view = useControls('view', {
     source: { value: 'mesh', options: ['function', 'mesh'] },
-    markers: { value: 96, min: 8, max: 256, step: 1 },
+    contours: true,
+    slopeHeatmap: true,
+    markers: false,
+    markerGrid: { value: 96, min: 8, max: 256, step: 1 },
     showSource: true
   })
 
@@ -40,19 +107,33 @@ function Sandbox() {
     return Number.isFinite(s) ? s : null
   }
 
-  // Markers: one instanced sphere per grid sample, at the sampled height, hidden where the sampler gives NaN.
-  const n = view.markers
-  const markers = useRef<THREE.InstancedMesh>(null)
+  useEffect(() => {
+    assets.survey.showContours.value = view.contours ? 1 : 0
+    assets.survey.showHeatmap.value = view.slopeHeatmap ? 1 : 0
+  }, [assets, view.contours, view.slopeHeatmap])
+
+  const ghostGeo = useMemo(() => createSurveyMeshGeometry(sample, SIZE, 160), [sample])
+  useEffect(() => () => ghostGeo.dispose(), [ghostGeo])
+
+  // Survey texture + optional instanced sphere markers: hidden where the sampler gives NaN.
+  const n = view.markerGrid
+  const markersRef = useRef<THREE.InstancedMesh>(null)
   const hits = useRef(0)
   useLayoutEffect(() => {
-    const mesh = markers.current!
-    const m = new THREE.Matrix4(),
-      c = new THREE.Color()
+    assets.survey.updateSurvey(sample, e)
+    if (!view.markers) {
+      hits.current = countSurveyHits(sample, n, SIZE)
+      return
+    }
+    const mesh = markersRef.current
+    if (!mesh) return
+    const m = new THREE.Matrix4()
+    const c = new THREE.Color()
     hits.current = 0
     for (let j = 0, k = 0; j < n; j++) {
       for (let i = 0; i < n; i++, k++) {
-        const x = (i / (n - 1) - 0.5) * SIZE,
-          z = (j / (n - 1) - 0.5) * SIZE
+        const x = (i / (n - 1) - 0.5) * SIZE
+        const z = (j / (n - 1) - 0.5) * SIZE
         const y = sample(x, z)
         if (y !== y) {
           mesh.setMatrixAt(k, m.makeScale(0, 0, 0))
@@ -66,10 +147,9 @@ function Sandbox() {
     mesh.instanceMatrix.needsUpdate = true
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
     mesh.computeBoundingSphere()
-  }, [sample, e, n])
+  }, [assets, sample, e, n, view.markers])
 
   // raycastHeight under the pointer, every frame.
-  const cursor = useRef<THREE.Mesh>(null)
   const raycaster = useMemo(() => new THREE.Raycaster(), [])
   const ray = useRef<{ hit: THREE.Vector3 | null; us: number }>({ hit: null, us: 0 })
   useFrame(({ camera, pointer }) => {
@@ -77,8 +157,8 @@ function Sandbox() {
     const t = performance.now()
     const hit = raycastHeight(sample, raycaster.ray.origin, raycaster.ray.direction, maxDistance, step)
     ray.current = { hit, us: (performance.now() - t) * 1000 }
-    cursor.current!.visible = !!hit
-    if (hit) cursor.current!.position.copy(hit)
+    assets.survey.updateHit(hit)
+    assets.reticle.update(hit, sample, e)
   })
   useEffect(() => void Object.assign(window, { sample }), [sample]) // for the console
 
@@ -95,47 +175,59 @@ function Sandbox() {
     return `threejs-heightfield · useHeightSampler — ${source}\n${hits.current.toLocaleString()} / ${(n ** 2).toLocaleString()} samples on terrain (NaN elsewhere)\nraycastHeight: ${at} · ${us.toFixed(0)} µs`
   })
 
+  const showFn = view.showSource && view.source === 'function'
+  const showMesh = view.showSource && view.source === 'mesh'
+
   return (
     <>
-      {/* Function source: drawn as a mesh, sampled straight from `hills`. */}
-      <mesh geometry={fnSurface} visible={view.showSource && view.source === 'function'}>
-        <meshStandardNodeMaterial color="#7d8659" roughness={0.95} />
-      </mesh>
-      {/* Mesh source: a 140 m patch (NaN outside it), a rotated block on it and an arch over it. */}
-      <group ref={setMeshSource} visible={view.showSource && view.source === 'mesh'}>
-        <mesh geometry={patch}>
-          <meshStandardNodeMaterial color="#7d8659" roughness={0.95} />
-        </mesh>
-        <mesh position={[-35, hills(-35, 10) + 3, 10]} rotation-y={0.6}>
-          <boxGeometry args={[18, 12, 30]} />
-          <meshStandardNodeMaterial color="#a59d90" roughness={0.85} />
-        </mesh>
-        <mesh position={[-5, hills(-5, -40), -40]}>
-          <torusGeometry args={[22, 2.5, 12, 48, Math.PI]} />
-          <meshStandardNodeMaterial color="#a59d90" roughness={0.85} />
-        </mesh>
+      <primitive object={assets.skirt.outerSkirt} visible={view.showSource} />
+      <primitive object={assets.skirt.meshApron} visible={showMesh} />
+      {/* Function source: drawn as a 200 m terrain mesh, sampled straight from `hills`. */}
+      <mesh geometry={assets.fnGeo} material={assets.terrainMat} visible={showFn} castShadow receiveShadow />
+      {/* Mesh source: a 140 m patch (NaN outside it), a stratified rock outcrop and a stone masonry arch bridge. */}
+      <group ref={setMeshSource} visible={showMesh}>
+        <mesh geometry={assets.patchGeo} material={assets.terrainMat} castShadow receiveShadow />
+        <primitive object={assets.outcrop.mesh} />
+        <primitive object={assets.bridge.group} />
       </group>
-      <instancedMesh key={n} ref={markers} args={[markerGeometry, undefined, n * n]}>
-        <meshStandardNodeMaterial roughness={0.5} />
-      </instancedMesh>
-      <mesh ref={cursor} visible={false}>
-        <sphereGeometry args={[1.4, 16, 12]} />
-        <meshStandardNodeMaterial color="#ffffff" emissive="#ff5a1f" />
-      </mesh>
+      <mesh
+        geometry={ghostGeo}
+        material={assets.surveyGhostMat}
+        visible={!view.showSource && (view.contours || view.slopeHeatmap)}
+      />
+      <instancedMesh
+        key={n}
+        ref={markersRef}
+        args={[assets.markerGeo, assets.markerMat, n * n]}
+        visible={view.markers}
+      />
+      <primitive object={assets.reticle.object} />
     </>
   )
 }
 
 function Scene() {
+  const [assets, setAssets] = useState<SandboxAssets | null>(null)
+  useEffect(() => {
+    const a = createSandboxAssets()
+    setAssets(a)
+    return () => {
+      a.dispose()
+      setAssets(null)
+    }
+  }, [])
+
   return (
     <>
-      <Backdrop color="#9cb8cc" />
-      <directionalLight color="#fff1dc" intensity={2.6} position={[80, 140, 40]} />
-      <hemisphereLight args={['#cfe3ff', '#5a5040', 1.1]} />
-      <Sandbox />
-      <View position={[150, 110, 150]} target={[0, 0, 0]} />
+      <Stage />
+      {assets && <Sandbox assets={assets} />}
+      <View position={CAMERA_POSITION} target={CAMERA_TARGET} />
     </>
   )
 }
 
-mount(<Scene />, { fov: 50, near: 0.5, far: 5000 }, { toneMapping: THREE.ACESFilmicToneMapping })
+mount(
+  <Scene />,
+  { fov: 50, near: 0.5, far: 5000 },
+  { toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.54 }
+)
