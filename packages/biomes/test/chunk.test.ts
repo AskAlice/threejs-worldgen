@@ -1,7 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { World } from '../src/world.ts'
-import { buildChunk, chunkSize, cubeToSphere, sphereToFace, type ChunkData, type ChunkKey } from '../src/chunk.ts'
+import {
+  CURVATURE_NORMAL_SCALE,
+  buildChunk,
+  chunkSize,
+  cubeToSphere,
+  sphereToFace,
+  type ChunkData,
+  type ChunkKey
+} from '../src/chunk.ts'
 
 const settings = { resolution: 9, rootSize: 2048, skirt: 0.02 }
 
@@ -261,5 +269,106 @@ test('chunk elevation, biome weights and colour do not depend on the LOD level',
       `${planet ? 'planet' : 'plane'} filtered-vs-authoritative delta ${maxDirect} m`
     )
     assert.ok(maxColor < 1e-4, `${planet ? 'planet' : 'plane'} colour delta ${maxColor}`)
+  }
+})
+
+test('buildChunk packs bounded heightfield curvature / cavity AO into normal length', () => {
+  const n = settings.resolution
+  // Completely flat terrain produces exact unit normals (curvature = 0 -> normalScale = 1).
+  const flatWorld = new World({
+    seed: 1,
+    continents: {
+      curve: [
+        [-1, 12],
+        [1, 12]
+      ]
+    },
+    mountains: { height: 0 },
+    hills: { height: 0 },
+    detail: { height: 0 },
+    micro: { height: 0 },
+    rivers: { enabled: false },
+    volcanoes: { chance: 0 }
+  })
+  const flat = buildChunk(flatWorld, { face: -1, level: 2, x: 0, y: 0 }, settings)
+  for (let v = 0; v < flat.normals.length / 3; v++) {
+    const len = Math.hypot(flat.normals[v * 3], flat.normals[v * 3 + 1], flat.normals[v * 3 + 2])
+    assert.ok(Math.abs(len - 1) < 1e-5, `flat vertex ${v} expected unit normal, got ${len}`)
+  }
+
+  // Rugged plane and spherical planet produce concave cavities (< 1) and convex ridges (> 1) within bounds.
+  const border = borderLoop(n)
+  for (const planet of [false, true]) {
+    const world = planet
+      ? new World({ seed: 7, surface: 'sphere', radius: 60_000, mountains: { height: 2200, threshold: 0.1 } })
+      : new World({ seed: 7, mountains: { height: 1400, threshold: 0.1 } })
+    const m = 17
+    const chunk = buildChunk(world, { face: planet ? 0 : -1, level: 3, x: 1, y: 1 }, { ...settings, resolution: m })
+    const b17 = borderLoop(m)
+    let minLen = Infinity,
+      maxLen = -Infinity
+    for (let v = 0; v < m * m; v++) {
+      const len = Math.hypot(chunk.normals[v * 3], chunk.normals[v * 3 + 1], chunk.normals[v * 3 + 2])
+      assert.ok(Number.isFinite(len), 'normal length must be finite')
+      assert.ok(
+        len >= 1 - CURVATURE_NORMAL_SCALE - 1e-5 && len <= 1 + CURVATURE_NORMAL_SCALE + 1e-5,
+        `normal length ${len} out of bounds`
+      )
+      minLen = Math.min(minLen, len)
+      maxLen = Math.max(maxLen, len)
+    }
+    assert.ok(minLen < 0.9, `${planet ? 'planet' : 'plane'} expected concave valleys (< 0.9), min=${minLen}`)
+    assert.ok(maxLen > 1.1, `${planet ? 'planet' : 'plane'} expected convex ridges (> 1.1), max=${maxLen}`)
+
+    // Verify interior vertex normal lengths match the sign of (center - neighborAverage).
+    if (!planet) {
+      let checked = 0
+      for (let j = 1; j < m - 1; j++) {
+        for (let i = 1; i < m - 1; i++) {
+          const v = j * m + i
+          const h = (ii: number, jj: number) => chunk.center[1] + chunk.positions[(jj * m + ii) * 3 + 1]
+          const avg =
+            0.2 * (h(i - 1, j) + h(i + 1, j) + h(i, j - 1) + h(i, j + 1)) +
+            0.05 * (h(i - 1, j - 1) + h(i + 1, j - 1) + h(i - 1, j + 1) + h(i + 1, j + 1))
+          const diff = h(i, j) - avg
+          const len = Math.hypot(chunk.normals[v * 3], chunk.normals[v * 3 + 1], chunk.normals[v * 3 + 2])
+          if (diff > 1) {
+            assert.ok(len > 1, `convex vertex (${i},${j}) diff=${diff} should have len > 1, got ${len}`)
+            checked++
+          } else if (diff < -1) {
+            assert.ok(len < 1, `concave vertex (${i},${j}) diff=${diff} should have len < 1, got ${len}`)
+            checked++
+          }
+        }
+      }
+      assert.ok(checked > 20, `expected >20 curved interior vertices checked, got ${checked}`)
+    }
+
+    // Skirts must inherit their border vertex's exact packed normal length.
+    for (let k = 0; k < b17.length; k++) {
+      const si = m * m + k
+      const vi = b17[k]
+      const sLen = Math.hypot(chunk.normals[si * 3], chunk.normals[si * 3 + 1], chunk.normals[si * 3 + 2])
+      const vLen = Math.hypot(chunk.normals[vi * 3], chunk.normals[vi * 3 + 1], chunk.normals[vi * 3 + 2])
+      assert.ok(Math.abs(sLen - vLen) < 1e-6, 'skirt copies border packed normal length')
+    }
+  }
+  assert.ok(border.length > 0)
+})
+
+test('neighbouring plane chunks agree on curvature-packed normals across seams', () => {
+  const world = new World({ seed: 9, mountains: { height: 1200 } })
+  const a = buildChunk(world, { face: -1, level: 2, x: 0, y: 0 }, settings)
+  const b = buildChunk(world, { face: -1, level: 2, x: 1, y: 0 }, settings)
+  const n = settings.resolution
+  for (let j = 0; j < n; j++) {
+    const va = j * n + n - 1
+    const vb = j * n
+    for (let c = 0; c < 3; c++) {
+      assert.ok(
+        Math.abs(a.normals[va * 3 + c] - b.normals[vb * 3 + c]) < 1e-5,
+        `seam normal component ${c} mismatch at row ${j}`
+      )
+    }
   }
 })

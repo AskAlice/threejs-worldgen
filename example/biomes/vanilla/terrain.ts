@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu'
+import { dot, float, max, mix, normalize, positionLocal, pow, smoothstep, uniform, vec3 } from 'three/tsl'
 import {
   World,
   WorldTerrain,
@@ -39,6 +40,8 @@ const renderer = new THREE.WebGPURenderer({
 })
 renderer.toneMapping = THREE.AgXToneMapping
 renderer.toneMappingExposure = 1.05
+renderer.shadowMap.enabled = true
+renderer.shadowMap.type = THREE.PCFShadowMap
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 // Size after init, so the first presented frame is already at the final resolution.
@@ -62,18 +65,11 @@ const controls = new SurfaceControls(camera, renderer.domElement, world, {
   distance: initialDistance,
   minElevation: 0.05
 })
-const terrain = await WorldTerrain.create({
-  world,
-  camera,
-  scene,
-  createWorker: () => new TerrainWorker(),
-  origin: controls.origin
-})
 
 // Sunlight placed ~94 deg from the camera meridian so ~60% of the globe shows sunlit continents,
 // turquoise continental shelves, specular ocean glint and clouds, while ~40% transitions across a
 // warm terminator into night-side city light constellations.
-const sunState = { azimuth: Number.isFinite(urlSun) ? urlSun : -45, elevation: -5 }
+const sunState = { azimuth: Number.isFinite(urlSun) ? urlSun : -45, elevation: planet ? -5 : 32 }
 const sunDir = new THREE.Vector3()
 const updateSunDir = () => {
   const az = THREE.MathUtils.degToRad(sunState.azimuth)
@@ -84,9 +80,16 @@ const updateSunDir = () => {
 updateSunDir()
 
 const sun = new THREE.DirectionalLight('#fff5e6', 3.1)
-sun.position.copy(sunDir)
-scene.add(sun, new THREE.HemisphereLight('#a9cbff', '#2b241c', 0.55))
-const skyDay = new THREE.Color('#9ec3e6'),
+sun.castShadow = true
+sun.shadow.mapSize.set(2048, 2048)
+sun.shadow.bias = -0.0005
+sun.shadow.normalBias = 0.08
+Object.assign(sun.shadow.camera, { left: -400, right: 400, top: 400, bottom: -400, near: 50, far: 6000 })
+sun.position.copy(sunDir).multiplyScalar(2000)
+scene.add(sun, sun.target, new THREE.HemisphereLight('#a9cbff', '#2b241c', 0.25))
+const skyDay = new THREE.Color('#8bb8e8'),
+  skyTwilight = new THREE.Color('#db8956'),
+  skyNight = new THREE.Color('#070d1c'),
   space = new THREE.Color('#010207')
 scene.background = space.clone()
 scene.fog = new THREE.FogExp2(skyDay.getHex(), 0)
@@ -94,7 +97,7 @@ scene.fog = new THREE.FogExp2(skyDay.getHex(), 0)
 // Spherical planetary textures, global population night lights, weather clouds, and atmosphere.
 let planetTex: PlanetTextures | null = null
 let nightLightsTex: THREE.DataTexture | null = null
-const weather = new Weather({ seed: world.options.seed, fronts: { coverage: -0.05 } }, world)
+const weather = new Weather({ seed: world.options.seed, fronts: { coverage: -0.12 } }, world)
 const atmosphere = new WeatherAtmosphere({
   weather,
   camera,
@@ -108,14 +111,119 @@ const clouds = planet
   ? new WeatherClouds({
       weather,
       camera,
-      altitude: 1650,
-      coverage: -0.12,
-      opacity: 0.84,
+      altitude: 1800,
+      coverage: -0.16,
+      opacity: 0.8,
       mapWidth: 2048,
       mapHeight: 1024
     })
   : null
 if (clouds) scene.add(clouds.object)
+
+const sampleCloudAt = (latDeg: number, lonDeg: number): number => {
+  if (!clouds) return 0
+  const w = clouds.cloudMap.image.width
+  const h = clouds.cloudMap.image.height
+  const u = ((((lonDeg + 180) / 360) % 1) + 1) % 1
+  const v = THREE.MathUtils.clamp((latDeg + 90) / 180, 0, 0.9999)
+  const i = Math.floor(u * w) % w
+  const j = Math.floor(v * h)
+  return clouds.cloudData[(j * w + i) * 4] / 255
+}
+
+const findCoast = (): [number, number] => {
+  const probe = createSample()
+  let best: [number, number] = [originLat, originLon]
+  let bestScore = -Infinity
+  const sea = world.options.seaLevel
+  for (let lat = 35; lat >= -35; lat -= 3) {
+    for (let lon = -160; lon <= 160; lon += 3) {
+      const f = world.frameAt(lat, lon)
+      const len = Math.hypot(f.origin[0], f.origin[1], f.origin[2]) || 1
+      const ndotl = (f.origin[0] * sunDir.x + f.origin[1] * sunDir.y + f.origin[2] * sunDir.z) / len
+      if (ndotl < 0.35) continue
+      world.sampleAt(f.origin[0], f.origin[1], f.origin[2], probe)
+      if (probe.elevation <= sea + 1 || probe.elevation >= 55 || probe.continentalness >= 0.08) continue
+
+      const cloud = sampleCloudAt(lat, lon)
+      const cloudNeighbors =
+        (sampleCloudAt(lat + 2.5, lon) +
+          sampleCloudAt(lat - 2.5, lon) +
+          sampleCloudAt(lat, lon + 2.5) +
+          sampleCloudAt(lat, lon - 2.5)) *
+        0.25
+      let hasSea = false
+      let peakNear = probe.elevation
+      for (const [dx, dz] of [
+        [1500, 0],
+        [-1500, 0],
+        [0, 1500],
+        [0, -1500]
+      ]) {
+        const h = f.height(dx, dz)
+        if (h < sea - 6) hasSea = true
+        if (h > peakNear) peakNear = h
+      }
+      const relief = THREE.MathUtils.clamp((peakNear - sea) / 250, 0, 1)
+      const score = ndotl * 1.4 - cloud * 2.5 - cloudNeighbors * 1.8 + (hasSea ? 1.2 : 0) + relief * 0.9
+      if (score > bestScore) {
+        bestScore = score
+        best = [lat, lon]
+      }
+    }
+  }
+  return best
+}
+
+const jumpView = (name: string) => {
+  if (!planet) {
+    if (name === 'orbit' || name === 'aerial') controls.lookAt([0, 0, 0], 2500)
+    else controls.lookAt([0, 0, 0], 350)
+    return
+  }
+  switch (name) {
+    case 'orbit':
+      controls.lookAt(world.frameAt(16, -14).origin, 148_000)
+      break
+    case 'terminator':
+      sunState.azimuth = -50
+      sunState.elevation = -8
+      updateSunDir()
+      controls.lookAt(world.frameAt(14, -4).origin, 148_000)
+      break
+    case 'aerial': {
+      const [cLat, cLon] = findCoast()
+      controls.lookAt(world.frameAt(cLat, cLon).origin, 9000)
+      break
+    }
+    case 'coast': {
+      const [cLat, cLon] = findCoast()
+      controls.lookAt(world.frameAt(cLat, cLon).origin, 450)
+      break
+    }
+    case 'night':
+      sunState.azimuth = 215
+      updateSunDir()
+      controls.lookAt(world.frameAt(18, -14).origin, 142_000)
+      break
+  }
+}
+
+if (urlView) jumpView(urlView)
+controls.update()
+
+// Create streaming terrain after initial view selection so coast/aerial URLs stream the target bay immediately.
+const terrain = await WorldTerrain.create({
+  world,
+  camera,
+  scene,
+  createWorker: () => new TerrainWorker(),
+  origin: controls.origin,
+  lodFactor: 2.5,
+  buildBudget: 16,
+  jobsPerWorker: 4,
+  castShadow: true
+})
 
 const buildPlanetSurfaceMaps = () => {
   if (!planet) return
@@ -136,7 +244,7 @@ const buildPlanetSurfaceMaps = () => {
     cloudMap: clouds?.cloudMap ?? null,
     nightLightsIntensity: 3.4,
     cloudShadowStrength: 0.78,
-    cloudAltitude: clouds?.options.altitude ?? 1650
+    cloudAltitude: clouds?.options.altitude ?? 1800
   })
 
   if (oldPlanetTex) {
@@ -148,9 +256,95 @@ const buildPlanetSurfaceMaps = () => {
 
 if (planet) buildPlanetSurfaceMaps()
 
+// Live procedural sky PMREM shared by `scene.environment` (IBL on terrain) and `Ocean`/`Rivers`/`Lakes`.
+const createSkyEnvironment = () => {
+  const pmrem = new THREE.PMREMGenerator(renderer)
+  const envScene = new THREE.Scene()
+  const uUp = uniform(new THREE.Vector3(0, 1, 0))
+  const uSun = uniform(sunDir.clone())
+  const uDay = uniform(1)
+  const uTwilight = uniform(0)
+
+  const dir = normalize(positionLocal)
+  const upDot = dot(dir, uUp)
+  const sunDot = dot(dir, uSun)
+
+  const dayZenith = vec3(0.2, 0.48, 0.9)
+  const dayHorizon = vec3(0.68, 0.82, 0.95)
+  const nightSky = vec3(0.012, 0.02, 0.045)
+  const twilightHorizon = mix(vec3(0.55, 0.36, 0.42), vec3(0.95, 0.52, 0.24), pow(max(sunDot, 1e-4), 3))
+
+  const zenith = mix(nightSky, dayZenith, uDay)
+  const horizon = mix(
+    nightSky.mul(1.3),
+    mix(dayHorizon, twilightHorizon, uTwilight.mul(0.65)),
+    max(uDay, uTwilight.mul(0.8))
+  )
+  const sky = mix(horizon, zenith, pow(max(smoothstep(float(-0.02), float(0.68), upDot), 1e-4), float(0.75)))
+  const ground = mix(vec3(0.01, 0.014, 0.022), vec3(0.08, 0.13, 0.17), uDay)
+  const solarGlow = vec3(1.0, 0.88, 0.72)
+    .mul(pow(max(sunDot, 1e-4), 18))
+    .mul(0.55)
+    .mul(uDay)
+    .mul(smoothstep(float(-0.08), float(0.12), upDot))
+
+  const envMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false })
+  envMat.colorNode = mix(ground, sky.add(solarGlow), smoothstep(float(-0.12), float(0.02), upDot))
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), envMat)
+  envScene.add(dome)
+
+  let target: THREE.RenderTarget | null = null
+  const lastUp = new THREE.Vector3()
+  const lastSun = new THREE.Vector3()
+
+  const bake = (up: THREE.Vector3, sunDirection: THREE.Vector3): THREE.RenderTarget => {
+    lastUp.copy(up)
+    lastSun.copy(sunDirection)
+    const ndotl = up.dot(sunDirection)
+    uUp.value.copy(up)
+    uSun.value.copy(sunDirection)
+    uDay.value = THREE.MathUtils.smoothstep(ndotl, -0.08, 0.28)
+    uTwilight.value =
+      THREE.MathUtils.smoothstep(ndotl, -0.14, 0.0) * (1 - THREE.MathUtils.smoothstep(ndotl, 0.04, 0.26))
+    target = pmrem.fromScene(envScene, 0, 0.1, 200, { size: 128, renderTarget: target })
+    target.texture.pmremVersion++
+    scene.environment = target.texture
+    return target
+  }
+
+  const update = (up: THREE.Vector3, sunDirection: THREE.Vector3) => {
+    if (target && lastUp.angleTo(up) < 0.07 && lastSun.angleTo(sunDirection) < 0.035) return
+    bake(up, sunDirection)
+  }
+
+  const upInit = new THREE.Vector3(0, 1, 0)
+  if (planet) {
+    const len = Math.hypot(controls.origin[0], controls.origin[1], controls.origin[2])
+    if (len > 0) upInit.set(controls.origin[0] / len, controls.origin[1] / len, controls.origin[2] / len)
+  }
+  const initialTarget = bake(upInit, sunDir)
+
+  return {
+    texture: initialTarget.texture,
+    update,
+    dispose: () => {
+      dome.geometry.dispose()
+      envMat.dispose()
+      target?.dispose()
+      pmrem.dispose()
+    }
+  }
+}
+
+const skyEnv = createSkyEnvironment()
+scene.environmentIntensity = planet
+  ? THREE.MathUtils.lerp(0.45, 0.03, THREE.MathUtils.smoothstep(controls.altitude, 8_000, 22_000))
+  : 0.45
+addEventListener('beforeunload', () => skyEnv.dispose())
+
 // The sea, from the water package: it reads sea level and radius from the world every frame and follows
 // the camera, so it works on the flat world and on the 60 km planet alike.
-const prepass = new WaterPrepass({ camera, resolutionScale: 0.5 })
+const prepass = new WaterPrepass({ camera, resolutionScale: 0.75 })
 const ocean = await Ocean.create({
   camera,
   scene,
@@ -161,6 +355,7 @@ const ocean = await Ocean.create({
   skyColor: '#9ec3e6',
   horizonColor: '#dfeaf2',
   scatterColor: '#0b3247',
+  environment: skyEnv.texture,
   prepass
 })
 
@@ -172,6 +367,7 @@ const rivers = await Rivers.create({
   sun,
   origin: controls.origin,
   maxDistance: 3000,
+  environment: skyEnv.texture,
   prepass
 })
 
@@ -210,12 +406,13 @@ const modes: MapMode[] = [
   'rivers',
   'ground'
 ]
+const validViews = ['orbit', 'terminator', 'aerial', 'coast', 'night']
 const ui = {
   surface: planet ? 'sphere' : 'plane',
   map: 'biomes' as MapMode,
   mapSize: 40_000,
   fog: true,
-  view: planet ? 'orbit' : 'aerial'
+  view: planet ? (urlView && validViews.includes(urlView) ? urlView : 'orbit') : 'aerial'
 }
 let mapDirty = true
 
@@ -223,64 +420,6 @@ let pending: ReturnType<typeof setTimeout> | undefined
 const worldOptions = structuredClone(world.options) as Record<string, any>
 const terrainOptions = structuredClone(terrain.options) as Record<string, any>
 delete terrainOptions.origin
-
-const findCoast = (): [number, number] => {
-  const probe = createSample()
-  let fallback: [number, number] = [originLat, originLon]
-  let foundFallback = false
-  for (let lat = 35; lat >= -35; lat -= 5) {
-    for (let lon = -160; lon <= 160; lon += 5) {
-      const f = world.frameAt(lat, lon)
-      const len = Math.hypot(f.origin[0], f.origin[1], f.origin[2]) || 1
-      const ndotl = (f.origin[0] * sunDir.x + f.origin[1] * sunDir.y + f.origin[2] * sunDir.z) / len
-      world.sampleAt(f.origin[0], f.origin[1], f.origin[2], probe)
-      if (probe.elevation > world.options.seaLevel + 1 && probe.elevation < 45 && probe.continentalness < 0.08) {
-        if (ndotl > 0.55) return [lat, lon]
-        if (!foundFallback) {
-          fallback = [lat, lon]
-          foundFallback = true
-        }
-      }
-    }
-  }
-  return fallback
-}
-
-const jumpView = (name: string) => {
-  if (!planet) {
-    if (name === 'orbit' || name === 'aerial') controls.lookAt([0, 0, 0], 2500)
-    else controls.lookAt([0, 0, 0], 350)
-    return
-  }
-  switch (name) {
-    case 'orbit':
-      controls.lookAt(world.frameAt(16, -14).origin, 148_000)
-      break
-    case 'terminator':
-      sunState.azimuth = -50
-      sunState.elevation = -8
-      updateSunDir()
-      controls.lookAt(world.frameAt(14, -4).origin, 148_000)
-      break
-    case 'aerial': {
-      const [cLat, cLon] = findCoast()
-      controls.lookAt(world.frameAt(cLat, cLon).origin, 9000)
-      break
-    }
-    case 'coast': {
-      const [cLat, cLon] = findCoast()
-      controls.lookAt(world.frameAt(cLat, cLon).origin, 450)
-      break
-    }
-    case 'night':
-      sunState.azimuth = 215
-      updateSunDir()
-      controls.lookAt(world.frameAt(18, -14).origin, 142_000)
-      break
-  }
-}
-
-if (urlView) jumpView(urlView)
 
 const gui = createPanel([
   {
@@ -353,7 +492,11 @@ sandbox
   .onChange((v: string) => {
     location.search = `?surface=${v === 'sphere' ? 'sphere' : 'plane'}`
   })
-if (planet) sandbox.add(ui, 'view', ['orbit', 'terminator', 'aerial', 'coast', 'night']).onChange(jumpView)
+if (planet)
+  sandbox.add(ui, 'view', ['orbit', 'terminator', 'aerial', 'coast', 'night']).onChange((name: string) => {
+    jumpView(name)
+    for (const c of gui.controllersRecursive()) c.updateDisplay()
+  })
 sandbox.add(sunState, 'azimuth', 0, 360, 1).name('sun longitude').onChange(updateSunDir)
 sandbox.add(sunState, 'elevation', -20, 60, 1).name('sun tilt').onChange(updateSunDir)
 sandbox.add(ui, 'map', modes).onChange(() => (mapDirty = true))
@@ -385,7 +528,18 @@ function requestLakes(focus: readonly number[]) {
       { seaLevel: world.options.seaLevel, gravity }
     )
     if (lakes) lakes.setHydrology(hydrology, frame)
-    else lakes = new Lakes({ hydrology, frame, camera, scene, sun, origin: controls.origin, prepass, rivers: false })
+    else
+      lakes = new Lakes({
+        hydrology,
+        frame,
+        camera,
+        scene,
+        sun,
+        origin: controls.origin,
+        environment: skyEnv.texture,
+        prepass,
+        rivers: false
+      })
     Object.assign(window, { lakes })
   }, 50)
 }
@@ -424,6 +578,8 @@ let weatherTime = 0
 let lastTick = performance.now()
 let readySent = false
 let playing = true
+const focusUp = new THREE.Vector3(0, 1, 0)
+const fogDayColor = new THREE.Color()
 
 const loop = () => {
   const now = performance.now()
@@ -448,9 +604,53 @@ const loop = () => {
   rivers.setOrigin(controls.origin)
   lakes?.setOrigin(controls.origin)
 
-  sun.position.copy(sunDir)
+  if (planet) {
+    const len = Math.hypot(controls.origin[0], controls.origin[1], controls.origin[2])
+    if (len > 0) focusUp.set(controls.origin[0] / len, controls.origin[1] / len, controls.origin[2] / len)
+  } else {
+    focusUp.set(0, 1, 0)
+  }
+
+  const alt = controls.altitude
+  const focusNdotL = focusUp.dot(sunDir)
+  sun.intensity = planet ? 3.1 : 3.1 * THREE.MathUtils.smoothstep(focusNdotL, -0.08, 0.05)
+  const castLocalShadows = terrain.options.castShadow && controls.distance < 12_000 && focusNdotL > 0.02
+  const shadowRadius = THREE.MathUtils.clamp(controls.distance * 1.4, 80, 2400)
+  sun.castShadow = castLocalShadows
+  if (castLocalShadows) {
+    const sc = sun.shadow.camera
+    if (Math.abs(sc.right - shadowRadius) > shadowRadius * 0.05) {
+      sc.left = -shadowRadius
+      sc.right = shadowRadius
+      sc.top = shadowRadius
+      sc.bottom = -shadowRadius
+      sc.near = 50
+      sc.far = shadowRadius * 5 + 6000
+      sc.updateProjectionMatrix()
+    }
+    sun.shadow.normalBias = Math.max(0.04, shadowRadius * 0.0003)
+    sun.target.position.set(0, 0, 0)
+    sun.target.updateMatrixWorld()
+    sun.position.copy(sunDir).multiplyScalar(shadowRadius * 2.5 + 3000)
+  } else {
+    sun.position.copy(sunDir).multiplyScalar(2000)
+  }
+
+  const maxShadowDist = shadowRadius * 2.4
+  for (const child of terrain.object.children) {
+    const mesh = child as THREE.Mesh
+    const r = mesh.geometry?.boundingSphere?.radius ?? 0
+    mesh.castShadow = castLocalShadows && mesh.position.length() - r <= maxShadowDist
+  }
+
+  skyEnv.update(focusUp, sunDir)
+  scene.environmentIntensity = planet
+    ? THREE.MathUtils.lerp(0.45, 0.03, THREE.MathUtils.smoothstep(alt, 8_000, 22_000))
+    : 0.45
+
   clouds?.setOrigin(controls.origin).setSunDirection(sunDir).update(weatherTime)
   atmosphere.setOrigin(controls.origin).setSunDirection(sunDir).update()
+  terrain.uniforms.sunDirection.value.copy(sunDir)
   if (planet) {
     terrain.setPlanetFrame([-controls.origin[0], -controls.origin[1], -controls.origin[2]], world.options.radius, [
       sunDir.x,
@@ -462,7 +662,6 @@ const loop = () => {
 
   // Smoothly crossfade live 3D Ocean into orbital bathymetric + specular planet maps above 10-20 km altitude,
   // avoiding sub-pixel horizon wave aliasing & far-distance prepass depth quantization flicker.
-  const alt = controls.altitude
   const oceanOpacity = planet ? 1 - THREE.MathUtils.smoothstep(alt, 10_000, 20_000) : 1
   ocean.uniforms.opacity.value = oceanOpacity
   ocean.object.visible = oceanOpacity > 0.005
@@ -478,13 +677,22 @@ const loop = () => {
       requestLakes(controls.focus)
   }
 
+  // Bridge Rayleigh-tinted ground fog smoothly across 0 -> H * 1.1 as WeatherAtmosphere.aerialVeil
+  // fades in (H * 0.55 -> H * 1.35), eliminating the 0-1.2 km low-altitude haze dead zone.
+  const atmoHeight = Math.max(100, atmosphere.options.height)
+  const veilBridge = planet && atmosphere.options.enabled ? THREE.MathUtils.smoothstep(alt, 0, atmoHeight * 1.1) : 0
   const thin = THREE.MathUtils.smoothstep(Math.log10(alt + 1), 3.1, 4.1)
+  const day = THREE.MathUtils.smoothstep(focusNdotL, -0.08, 0.28)
+  const twilight =
+    THREE.MathUtils.smoothstep(focusNdotL, -0.14, 0.0) * (1 - THREE.MathUtils.smoothstep(focusNdotL, 0.04, 0.26))
+  fogDayColor
+    .copy(skyNight)
+    .lerp(skyDay, day)
+    .lerp(skyTwilight, twilight * 0.55)
   const fog = scene.fog as THREE.FogExp2
-  fog.color.copy(skyDay).lerp(space, thin)
-  fog.density =
-    ui.fog && (!planet || !atmosphere.options.enabled)
-      ? (1 - thin) * Math.min(0.002, 2 / Math.max(500, controls.distance * 8))
-      : 0
+  fog.color.copy(fogDayColor).lerp(space, thin)
+  const baseFogDensity = Math.min(0.0012, 1.1 / Math.max(650, controls.distance * 6))
+  fog.density = ui.fog ? (1 - veilBridge) * (1 - thin) * baseFogDensity : 0
 
   if (oceanOpacity > 0.005 || controls.distance < 3500) prepass.update(renderer, scene)
   renderer.render(scene, camera)

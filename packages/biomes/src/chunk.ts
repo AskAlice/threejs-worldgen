@@ -34,6 +34,12 @@ export interface ChunkSettings {
   skirt: number
 }
 
+/**
+ * Peak fractional normal-length offset used to pack signed heightfield curvature (`[-1, +1]`) into
+ * `ChunkData.normals`: flat = `1.0`, concave gullies = `1 - scale`, convex ridges = `1 + scale`.
+ */
+export const CURVATURE_NORMAL_SCALE = 0.25
+
 /** A built chunk: plain typed arrays, transferable from a worker. Positions are relative to `center`. */
 export interface ChunkData {
   /** Which chunk this is. */
@@ -232,7 +238,8 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const biomeN = new Uint8Array(n * n)
   const temp = new Float32Array(n * n)
   const river = new Float32Array(n * n)
-  const elev = new Float32Array(n * n)
+  // Full [-1..n] ring of elevations so curvature/cavity AO uses the same 1-vertex apron as normals.
+  const elev = new Float32Array(g * g)
   const s = createSample(Math.max(8, maxB))
   let minE = Infinity,
     maxE = -Infinity
@@ -242,7 +249,9 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       cellBase(i, j)
       world.sampleAt(base[0], base[1], base[2], s, minWavelength)
       const e = s.elevation
-      const gi = ((j + 1) * g + (i + 1)) * 3
+      const gridIdx = (j + 1) * g + (i + 1)
+      const gi = gridIdx * 3
+      elev[gridIdx] = e
       if (sphere) {
         pos[gi] = up[0] * (R + e)
         pos[gi + 1] = up[1] * (R + e)
@@ -257,7 +266,6 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       }
       if (i >= 0 && j >= 0 && i < n && j < n) {
         const vi = j * n + i
-        elev[vi] = e
         temp[vi] = s.temperature
         river[vi] = s.river
         biomeN[vi] = s.count
@@ -280,12 +288,14 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const biomeRgb = world.options.biomes.map((b) => hexToRgb(b.color))
   const weights = new Float32Array(GROUND_MATERIALS.length)
   const color = new Float32Array(3)
+  const stepMeters = Math.max(1e-3, size / Math.max(1, n - 1))
   let radius = 0
 
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++) {
       const vi = j * n + i
-      const gi = ((j + 1) * g + (i + 1)) * 3
+      const gridIdx = (j + 1) * g + (i + 1)
+      const gi = gridIdx * 3
       const px = pos[gi] - center[0],
         py = pos[gi + 1] - center[1],
         pz = pos[gi + 2] - center[2]
@@ -320,14 +330,23 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       nx /= len
       ny /= len
       nz /= len
-      normals[vi * 3] = nx
-      normals[vi * 3 + 1] = ny
-      normals[vi * 3 + 2] = nz
       const cos = Math.max(1e-3, nx * ux + ny * uy + nz * uz)
       const slope = Math.sqrt(Math.max(0, 1 - cos * cos)) / cos
 
+      // Isotropic 9-point heightfield curvature normalized by vertex spacing: negative in gullies/valleys,
+      // positive on ridges/crests. Packed into normal length so workers and shaders get it zero-copy.
+      const eC = elev[gridIdx]
+      const avgNeighbor =
+        0.2 * (elev[gridIdx - 1] + elev[gridIdx + 1] + elev[gridIdx - g] + elev[gridIdx + g]) +
+        0.05 * (elev[gridIdx - g - 1] + elev[gridIdx - g + 1] + elev[gridIdx + g - 1] + elev[gridIdx + g + 1])
+      const curvature = Math.tanh(((eC - avgNeighbor) / stepMeters) * 4.5)
+      const normalScale = 1 + curvature * CURVATURE_NORMAL_SCALE
+      normals[vi * 3] = nx * normalScale
+      normals[vi * 3 + 1] = ny * normalScale
+      normals[vi * 3 + 2] = nz * normalScale
+
       // Ground colour and splat.
-      s.elevation = elev[vi]
+      s.elevation = eC
       s.temperature = temp[vi]
       s.river = river[vi]
       s.count = biomeN[vi]
@@ -347,7 +366,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       colors[vi * 3] = srgbToLinear(color[0])
       colors[vi * 3 + 1] = srgbToLinear(color[1])
       colors[vi * 3 + 2] = srgbToLinear(color[2])
-      climate[vi * 4] = elev[vi] - world.options.seaLevel
+      climate[vi * 4] = eC - world.options.seaLevel
       climate[vi * 4 + 1] = temp[vi]
       climate[vi * 4 + 2] = river[vi]
       climate[vi * 4 + 3] = slope
