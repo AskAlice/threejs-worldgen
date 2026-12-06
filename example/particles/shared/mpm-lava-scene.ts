@@ -1,4 +1,27 @@
-import type * as THREE from 'three/webgpu'
+import * as THREE from 'three/webgpu'
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import {
+  clamp,
+  dFdx,
+  dFdy,
+  distance,
+  dot,
+  float,
+  max,
+  mix,
+  mx_noise_float,
+  mx_worley_noise_vec2,
+  normalView,
+  normalWorld,
+  positionView,
+  positionWorld,
+  saturation,
+  select,
+  smoothstep,
+  uniform,
+  vec2,
+  vec3
+} from 'three/tsl'
 import { World, createSample } from 'threejs-biomes'
 import { DEFAULT_LIGHTING } from 'threejs-sky'
 import {
@@ -7,6 +30,7 @@ import {
   MPMLava,
   MPMReference,
   MPMSolver,
+  SOURCE_STRIDE,
   lavaCrust,
   lavaHeatSources,
   lavaThermalStep,
@@ -21,8 +45,9 @@ import {
 } from 'threejs-particles'
 
 // The scene of the MPM lava sandboxes (mpm-lava.ts and mpm-lava-r3f.tsx): a vent on the flank of a volcano in a
-// threejs-biomes world, the solver and lava settings, the vent's outflow, the heat haze and sparks, the read-back
-// statistics, and the GPU vs CPU check behind `?check`.
+// threejs-biomes world, the solver and lava settings, the vent's outflow and sculpted basalt breakout fissure, the
+// volcanic fume, heat haze and sparks, smoothed glow light read-back statistics, scoped HDR post-processing, and the
+// GPU vs CPU check behind `?check`.
 
 /** A vent: where it is (world) and the downhill direction it pours in. */
 export interface Vent {
@@ -118,6 +143,289 @@ export const SPARKS: ParticleInput = {
   curves: { size: [1], opacity: [0, 1, 1, 0], color: ['#ffffff'] },
   render: { shading: 'spark', blending: 'additive', size: 0.012, stretch: 0.03, intensity: 3, blackbody: true }
 }
+// Wispy backlit volcanic SO2/steam plume rising from the vent fissure and hot flow margins.
+export const FUME: ParticleInput = {
+  capacity: 900,
+  rate: 16,
+  life: [2.8, 5.6],
+  emitter: {
+    shape: 'sources',
+    size: [0.35, 0.12, 0.35],
+    velocity: [0, 0.75, 0],
+    spread: 0.28,
+    temperature: [460, 620]
+  },
+  forces: {
+    gravity: 0,
+    buoyancy: 0.38,
+    ambientTemperature: 295,
+    cooling: 0.85,
+    wind: [0.45, 0, -0.25],
+    windShear: 0.4,
+    drag: 0.75,
+    turbulence: 1.1,
+    turbulenceScale: 2.0,
+    turbulenceSpeed: 0.35
+  },
+  curves: { size: [0.45, 1.0, 1.85, 2.8], opacity: [0, 0.65, 0.38, 0], color: ['#ffffff'] },
+  render: {
+    shading: 'smoke',
+    blending: 'alpha',
+    sort: true,
+    size: 1.05,
+    opacity: 0.3,
+    softness: 0.6,
+    detail: 0.9,
+    detailDistance: 250,
+    shadowSteps: 2,
+    absorption: 0.95,
+    anisotropy: 0.72,
+    silverLining: 0.9,
+    albedo: ['#dce2e8', '#7c756e'],
+    glow: '#ff6e26',
+    glowStrength: 1.5
+  }
+}
+
+/**
+ * Builds weighted emission sources for volcanic fume: a steady source inside the vent fissure throat plus subtle wisps
+ * along the hottest exposed lava surfaces.
+ */
+export function fumeSources(v: Vent, lavaSrc?: ArrayLike<number>, ventActive = true): Float32Array {
+  const maxLava = 64
+  const lavaCount = lavaSrc ? Math.floor(lavaSrc.length / SOURCE_STRIDE) : 0
+  const take = Math.min(maxLava, lavaCount)
+  const out = new Float32Array((1 + take) * SOURCE_STRIDE)
+  out.set(
+    [
+      v.at[0] + v.dir[0] * 0.12,
+      v.at[1] + 0.22,
+      v.at[2] + v.dir[2] * 0.12,
+      ventActive ? 1.2 : 0.15,
+      0.9,
+      0.28,
+      0.16,
+      1.0
+    ],
+    0
+  )
+  if (take > 0 && lavaSrc) {
+    const step = lavaCount / take
+    for (let k = 0; k < take; k++) {
+      const s = Math.floor(k * step) * SOURCE_STRIDE
+      out.set(
+        [lavaSrc[s], lavaSrc[s + 1] + 0.08, lavaSrc[s + 2], lavaSrc[s + 3] * 0.03, 0.65, 0.2, 0.08, lavaSrc[s + 7]],
+        (1 + k) * SOURCE_STRIDE
+      )
+    }
+  }
+  return out
+}
+
+/**
+ * Post-processing output node for lava scenes: adds HDR bloom and scopes the saturation lift strictly to warm HDR
+ * emissives so neutral basalt rock and blue sky keep their natural colour balance into AgX.
+ */
+export function lavaPost(color: Parameters<typeof bloom>[0]) {
+  const glowBloom = bloom(color, 0.35, 0.5, 0.6)
+  const hdr = color.add(glowBloom).rgb
+  const peak = max(hdr.r, max(hdr.g, hdr.b))
+  const warm = smoothstep(0.02, 0.22, hdr.r.sub(hdr.b))
+  const glowMask = smoothstep(0.55, 1.25, peak).mul(warm)
+  return mix(hdr, saturation(hdr, 1.35), glowMask)
+}
+
+function seededPrng(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+function hash3(ix: number, iy: number, iz: number, seed: number): number {
+  let h =
+    (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 1274126177) + Math.imul(seed, 1597334677)) | 0
+  h = Math.imul(h ^ (h >>> 13), 1274126177)
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296
+}
+
+function rockNoise3(x: number, y: number, z: number, seed: number): number {
+  const ix = Math.floor(x),
+    iy = Math.floor(y),
+    iz = Math.floor(z)
+  const fx = x - ix,
+    fy = y - iy,
+    fz = z - iz
+  const ux = fx * fx * (3 - 2 * fx),
+    uy = fy * fy * (3 - 2 * fy),
+    uz = fz * fz * (3 - 2 * fz)
+  const l = (a: number, b: number, t: number) => a + (b - a) * t
+  const c = (dx: number, dy: number, dz: number) => hash3(ix + dx, iy + dy, iz + dz, seed)
+  return (
+    l(
+      l(l(c(0, 0, 0), c(1, 0, 0), ux), l(c(0, 1, 0), c(1, 1, 0), ux), uy),
+      l(l(c(0, 0, 1), c(1, 0, 1), ux), l(c(0, 1, 1), c(1, 1, 1), ux), uy),
+      uz
+    ) *
+      2 -
+    1
+  )
+}
+
+function sculptBasaltRock(sx: number, sy: number, sz: number, seed: number): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(1, 2)
+  const pos = geo.attributes.position
+  const rng = seededPrng(seed)
+  // Three random cleavage planes flatten sides into angular basalt fractures instead of smooth spheres.
+  const planes = Array.from({ length: 3 }, () => {
+    const v = new THREE.Vector3(rng() * 2 - 1, rng() * 2 - 1, rng() * 2 - 1).normalize()
+    return { v, cut: 0.62 + rng() * 0.24 }
+  })
+  const p = new THREE.Vector3()
+  for (let i = 0; i < pos.count; i++) {
+    p.fromBufferAttribute(pos, i)
+    const ridge = 1 - Math.abs(rockNoise3(p.x * 1.9, p.y * 1.9, p.z * 1.9, seed))
+    const detail = rockNoise3(p.x * 4.2, p.y * 4.2, p.z * 4.2, seed + 17)
+    let r = 0.72 + 0.34 * ridge + 0.1 * detail
+    for (const pl of planes) {
+      const d = p.dot(pl.v)
+      if (d > pl.cut) r *= pl.cut / d
+    }
+    pos.setXYZ(i, p.x * sx * r, p.y * sy * r, p.z * sz * r)
+  }
+  geo.computeVertexNormals()
+  return geo
+}
+
+function perturbRockNormal(height: THREE.Node<'float'>, strength: number): THREE.Node<'vec3'> {
+  const sx = dFdx(positionView),
+    sy = dFdy(positionView),
+    n = normalView
+  const r1 = sy.cross(n),
+    r2 = n.cross(sx),
+    det = sx.dot(r1)
+  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const perturbed = det.abs().mul(n).sub(grad)
+  return select(det.abs().greaterThan(1e-7), perturbed.normalize(), n)
+}
+
+/**
+ * Sculpts grounded, fractured basalt breakout geometry around `v.at`: an overhanging breached fissure wall uphill of
+ * the vent mouth and jagged spatter/levee ramparts flanking the channel (keeping the foreground side lower so cameras
+ * look into the throat), with vesicular basalt PBR detail and warm throat glow.
+ */
+export function createVentFissure(world: World, v: Vent) {
+  const group = new THREE.Group()
+  group.name = 'LavaVentFissure'
+  const fwd = new THREE.Vector3(v.dir[0], 0, v.dir[2]).normalize()
+  const side = new THREE.Vector3(-fwd.z, 0, fwd.x)
+  const yaw = Math.atan2(fwd.x, fwd.z)
+
+  const uVent = uniform(new THREE.Vector3(v.at[0], v.at[1], v.at[2]))
+  const uFwd = uniform(fwd.clone())
+  const uGlow = uniform(1)
+
+  const wp = positionWorld
+  const grain = mx_noise_float(wp.mul(3.6))
+  const fine = mx_noise_float(wp.mul(14.0))
+  const cells = mx_worley_noise_vec2(wp.mul(2.4))
+  const fracture = smoothstep(0.0, 0.12, cells.y.sub(cells.x))
+  const distVent = distance(wp, uVent)
+  const mineral = smoothstep(2.4, 0.45, distVent).mul(clamp(grain.mul(0.6).add(0.5), 0, 1))
+  const darkBasalt = vec3(0.028, 0.025, 0.024)
+  const weatheredBasalt = vec3(0.068, 0.058, 0.054)
+  const sulfurCrust = vec3(0.14, 0.075, 0.032)
+  let baseCol = mix(darkBasalt, weatheredBasalt, grain.mul(0.5).add(0.5))
+  baseCol = mix(baseCol, sulfurCrust, mineral.mul(0.45))
+  baseCol = baseCol.mul(mix(float(0.45), float(1.08), fracture)).mul(fine.mul(0.16).add(0.94))
+
+  const mat = new THREE.MeshStandardNodeMaterial()
+  mat.name = 'VentBasalt'
+  mat.colorNode = baseCol
+  mat.roughnessNode = clamp(float(0.88).sub(mineral.mul(0.26)).add(fine.mul(0.08)), 0.45, 0.98)
+  mat.metalnessNode = float(0)
+  mat.normalNode = perturbRockNormal(grain.mul(0.6).add(fine.mul(0.35)).add(fracture.mul(0.75)), 0.045)
+
+  // Warm radiant glow on the inner/underside faces of the overhanging fissure throat nearest the magma breakout.
+  const inward = smoothstep(0.35, -0.55, dot(normalWorld, uFwd)).max(smoothstep(0.25, -0.5, normalWorld.y))
+  const throat = smoothstep(1.25, 0.25, distVent).mul(inward).mul(uGlow)
+  mat.emissiveNode = vec3(1.0, 0.22, 0.03).mul(throat.mul(0.75))
+
+  const geos: THREE.BufferGeometry[] = []
+  const rng = seededPrng(7403)
+  const addRock = (
+    along: number,
+    across: number,
+    lift: number,
+    scale: [number, number, number],
+    tiltForward = 0.2,
+    tiltSide = 0
+  ) => {
+    const geo = sculptBasaltRock(scale[0], scale[1], scale[2], Math.floor(rng() * 1e6) + 1)
+    geos.push(geo)
+    const mesh = new THREE.Mesh(geo, mat)
+    const x = v.at[0] + fwd.x * along + side.x * across
+    const z = v.at[2] + fwd.z * along + side.z * across
+    mesh.position.set(x, world.height(x, z) + lift, z)
+    mesh.rotation.order = 'YXZ'
+    mesh.rotation.set(tiltForward, yaw + (rng() - 0.5) * 0.7, tiltSide)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    group.add(mesh)
+  }
+
+  // Uphill breached fissure wall and overhanging basalt cap stones behind the vent mouth (along <= -0.15).
+  addRock(-0.35, 0.0, 0.48, [0.78, 0.42, 0.52], 0.38, 0.05)
+  addRock(-0.42, -0.48, 0.34, [0.62, 0.48, 0.54], 0.28, -0.22)
+  addRock(-0.4, 0.48, 0.3, [0.58, 0.42, 0.5], 0.26, 0.2)
+  addRock(-0.88, -0.18, 0.32, [0.82, 0.55, 0.68], 0.18, -0.08)
+  addRock(-0.92, 0.38, 0.26, [0.75, 0.48, 0.62], 0.14, 0.12)
+  addRock(-1.35, -0.55, 0.18, [0.72, 0.45, 0.64], 0.1, -0.15)
+  addRock(-1.38, 0.15, 0.22, [0.88, 0.52, 0.74], 0.12, 0.04)
+
+  // Far-side (-side) basalt levee wall & ramparts framing the emerging lava stream.
+  addRock(0.15, -0.88, 0.22, [0.52, 0.42, 0.62], 0.15, -0.25)
+  addRock(0.75, -0.96, 0.14, [0.48, 0.34, 0.58], 0.12, -0.18)
+  addRock(1.4, -1.05, 0.08, [0.46, 0.28, 0.55], 0.08, -0.12)
+  addRock(-0.2, -1.38, 0.16, [0.62, 0.46, 0.7], 0.1, -0.14)
+
+  // Camera-side (+side) fractured spatter rim kept low so both views look cleanly into the glowing breakout.
+  addRock(0.12, 0.86, 0.08, [0.44, 0.24, 0.54], 0.12, 0.22)
+  addRock(0.72, 0.94, 0.04, [0.4, 0.19, 0.5], 0.08, 0.16)
+  addRock(1.38, 1.05, 0.0, [0.38, 0.16, 0.46], 0.05, 0.12)
+  addRock(-0.55, 1.15, 0.1, [0.54, 0.28, 0.6], 0.14, 0.18)
+
+  // Grounded basalt talus & spatter clasts around the fissure apron.
+  for (let k = 0; k < 7; k++) {
+    const a = (k / 7) * Math.PI * 1.4 + 0.55 * Math.PI
+    const rad = 1.6 + rng() * 1.1
+    addRock(
+      Math.cos(a) * rad,
+      Math.sin(a) * rad,
+      -0.06,
+      [0.24 + rng() * 0.2, 0.14 + rng() * 0.12, 0.26 + rng() * 0.2],
+      (rng() - 0.5) * 0.3,
+      (rng() - 0.5) * 0.3
+    )
+  }
+
+  return {
+    group,
+    update(time: number, erupting: boolean) {
+      const pulse = 0.92 + 0.08 * Math.sin(time * 5.2) + 0.04 * Math.sin(time * 11.7)
+      uGlow.value = erupting ? pulse : 0.25
+    },
+    dispose() {
+      group.removeFromParent()
+      for (const g of geos) g.dispose()
+      mat.dispose()
+    }
+  }
+}
 
 /**
  * One layer of the vent: a half-disc of particles (radius `radius` m) across the downhill direction at the ground (a
@@ -140,8 +448,8 @@ export function emitLayer(lava: MPMLava, world: World, v: Vent, radius: number, 
 }
 
 /**
- * Read-back of the lava (every 1.5 s in the sandboxes): heat haze and spark sources over the hottest lava, a light over
- * each of the brightest clusters of glowing surface (`glows`), and flow statistics for the HUD (`hud(fps, label)`).
+ * Read-back of the lava (every 1.5 s in the sandboxes): heat haze, spark and fume sources over the hottest lava, smooth
+ * per-frame targets for the glow `PointLight`s (`updateLights(dt)`), and flow statistics for the HUD (`hud(fps, label)`).
  */
 export function lavaStats(
   renderer: THREE.WebGPURenderer,
@@ -150,12 +458,21 @@ export function lavaStats(
   haze: ParticleSystem,
   sparks: ParticleSystem,
   glows: THREE.PointLight[],
-  v: Vent
+  v: Vent,
+  fume?: ParticleSystem,
+  isVentActive?: () => boolean
 ) {
   const DX = mpm.options.cellSize
   const stats = { crust: NaN, molten: NaN, front: NaN, frontSpeed: NaN, interiorSpeed: NaN, hottest: NaN }
   let lastFront = NaN,
     lastFrontTime = 0
+  const lightTargets = glows.map(() => ({ x: 0, y: 0, z: 0, intensity: 0, active: false }))
+  const lightBase = glows.map(() => 0)
+  const warmGlow = new THREE.Color('#ff8a3c')
+  const hotGlow = new THREE.Color('#ffab5a')
+  const targetPos = new THREE.Vector3()
+  let flickerClock = 0
+
   const measure = async () => {
     const d = await mpm.read()
     const S = new Float32Array(await renderer.getArrayBufferAsync(mpm.buffers.state.value))
@@ -165,6 +482,7 @@ export function lavaStats(
     const src = lavaHeatSources(d, o, { minTemperature: 900, max: 1024, ages, airTemperature: p.airTemperature })
     haze.setSources(src)
     sparks.setSources(src)
+    if (fume) fume.setSources(fumeSources(v, src, isVentActive ? isVentActive() : true))
     let crust = 0,
       surface = 0,
       molten = 0,
@@ -172,7 +490,6 @@ export function lavaStats(
       interior = 0,
       hottest = 0,
       gw = 0
-    const c = [0, 0, 0]
     for (let q = 0; q < d.count; q++) {
       const s = lavaCrust(d.temperature[q], p)
       if (ages[q] > 0) {
@@ -188,7 +505,7 @@ export function lavaStats(
     }
     // A Lambertian emitter of radiance L and area A has intensity L·A: the surface particles' skin glow (the sources'
     // weights sum it) × their splat area, at the shader's emission scale, binned into 1 m cells; the 4 brightest cells
-    // get a light each, 0.4 m above their glow-weighted centre.
+    // drive smoothed targets for `glows`, 0.4 m above their glow-weighted centre.
     const bins = new Map<string, number[]>()
     for (let s = 0; s < src.length; s += 8) {
       const key = `${Math.floor(src[s])},${Math.floor(src[s + 2])}`
@@ -198,12 +515,53 @@ export function lavaStats(
       gw += src[s + 3]
     }
     const top = [...bins.values()].sort((a, b) => b[3] - a[3]).slice(0, glows.length)
-    glows.forEach((light, k) => {
-      const b = top[k]
-      light.intensity = b ? LAVA_GLOW_1400 * lava.options.render.intensity * b[3] * (DX / 2) ** 2 : 0
-      if (b) light.position.set(b[0] / b[3], b[1] / b[3] + 0.4, b[2] / b[3])
-    })
-    void c
+    // Match active lights to the nearest top bins first so lights glide steadily instead of swapping across the flow.
+    const usedBins = new Set<number>()
+    const assigned = new Array<number>(glows.length).fill(-1)
+    for (let k = 0; k < glows.length; k++) {
+      if (!lightTargets[k].active) continue
+      let bestJ = -1,
+        bestD2 = 16
+      for (let j = 0; j < top.length; j++) {
+        if (usedBins.has(j)) continue
+        const b = top[j]
+        const dx = b[0] / b[3] - lightTargets[k].x,
+          dz = b[2] / b[3] - lightTargets[k].z
+        const d2 = dx * dx + dz * dz
+        if (d2 < bestD2) {
+          bestD2 = d2
+          bestJ = j
+        }
+      }
+      if (bestJ >= 0) {
+        assigned[k] = bestJ
+        usedBins.add(bestJ)
+      }
+    }
+    for (let k = 0; k < glows.length; k++) {
+      if (assigned[k] >= 0) continue
+      const nextJ = top.findIndex((_, j) => !usedBins.has(j))
+      if (nextJ >= 0) {
+        assigned[k] = nextJ
+        usedBins.add(nextJ)
+      }
+    }
+    const scale = LAVA_GLOW_1400 * lava.options.render.intensity * (DX / 2) ** 2
+    for (let k = 0; k < glows.length; k++) {
+      const b = assigned[k] >= 0 ? top[assigned[k]] : undefined
+      const t = lightTargets[k]
+      if (b) {
+        t.x = b[0] / b[3]
+        t.y = b[1] / b[3] + 0.4
+        t.z = b[2] / b[3]
+        t.intensity = scale * b[3]
+        t.active = true
+      } else {
+        t.intensity = 0
+        t.active = false
+      }
+    }
+    void gw
     const now = mpm.time
     const frontSpeed =
       Number.isFinite(lastFront) && now > lastFrontTime ? (front - lastFront) / (now - lastFrontTime) : NaN
@@ -218,6 +576,29 @@ export function lavaStats(
       hottest
     })
   }
+  const updateLights = (dt: number) => {
+    const step = Math.min(0.1, Math.max(0, dt))
+    flickerClock += step
+    const blend = 1 - Math.exp(-step * 2.5)
+    for (let k = 0; k < glows.length; k++) {
+      const light = glows[k],
+        t = lightTargets[k]
+      if (t.active) {
+        if (lightBase[k] <= 1e-4) light.position.set(t.x, t.y, t.z)
+        else light.position.lerp(targetPos.set(t.x, t.y, t.z), blend)
+        lightBase[k] += (t.intensity - lightBase[k]) * blend
+      } else {
+        lightBase[k] += (0 - lightBase[k]) * blend
+      }
+      const flicker =
+        1 +
+        0.055 * Math.sin(flickerClock * 6.7 + k * 2.09) +
+        0.03 * Math.sin(flickerClock * 13.3 + k * 4.18) +
+        0.015 * Math.sin(flickerClock * 23.9 + k * 1.37)
+      light.intensity = Math.max(0, lightBase[k] * flicker)
+      light.color.copy(warmGlow).lerp(hotGlow, THREE.MathUtils.clamp((flicker - 0.92) / 0.16, 0, 1))
+    }
+  }
   const hud = (fps: number, label: string) => {
     const pct = (x: number) => (Number.isFinite(x) ? `${(x * 100).toFixed(0)} %` : '…')
     const ms = (x: number) => (Number.isFinite(x) ? `${(x * 100).toFixed(1)} cm/s` : '…')
@@ -227,7 +608,7 @@ export function lavaStats(
       `front ${ms(stats.frontSpeed)} · molten interior ${ms(stats.interiorSpeed)}${mpm.count + 200 >= mpm.capacity ? ' · pool full: vent paused' : ''}`
     )
   }
-  return { stats, measure, hud }
+  return { stats, measure, updateLights, hud }
 }
 
 // The volcanic-biome flank within 1.5 km of `near` whose relief over the domain is closest to 6 m (~20°: lava runs), as a site centre.
