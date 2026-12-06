@@ -20,8 +20,10 @@ import {
   mx_worley_noise_vec2,
   normalView,
   normalWorld,
+  normalize,
   positionView,
   positionWorld,
+  sin,
   smoothstep,
   step,
   time,
@@ -266,6 +268,8 @@ export interface StateContext {
   position?: Node<'vec3'>
   /** World-space normal deciding up-facing (snow, puddles) and vertical (streaks). Default `normalWorld`. */
   worldNormal?: Node<'vec3'>
+  /** World-space unit up vector (default `(0, 1, 0)`; pass `normalize(positionWorld - planetCenter)` on spheres). */
+  upDirection?: Node<'vec3'>
   /** View-space geometric normal (no normal map): snow and puddles smooth the surface towards it. Default `normalView`. */
   geometryNormal?: Node<'vec3'>
   /** Seconds, animating drips and embers. Default: the TSL `time` node; pass a uniform for scrubbable time. */
@@ -324,7 +328,7 @@ export function applyMaterialStates(
   const nWorld = ctx.worldNormal ?? normalWorld
   const nGeo = ctx.geometryNormal ?? normalView
   const t = ctx.time ?? time
-  const up = nWorld.y
+  const up = ctx.upDirection ? dot(nWorld, normalize(ctx.upDirection)) : nWorld.y
 
   let color: Node<'vec3'> = surface.color
   let roughness = asFloat(surface.roughness)
@@ -427,7 +431,7 @@ export function applyMaterialStates(
     const lum = dot(color, vec3(0.2126, 0.7152, 0.0722))
     const soaked = mix(vec3(lum), color, u.wetSaturation).mul(u.wetDarkening.oneMinus())
     color = mix(color, soaked, wet)
-    roughness = mix(roughness, u.wetRoughness, wet.mul(0.9))
+    roughness = mix(roughness, u.wetRoughness, wet.mul(0.82))
     if (ctx.streaks !== false) {
       const vertical = smoothstep(0.75, 0.3, up.abs())
       const s = mx_noise_float(
@@ -442,21 +446,29 @@ export function applyMaterialStates(
       roughness = roughness.mul(streak.mul(0.6).oneMinus())
     }
     if (ctx.puddles !== false) {
-      // Puddles collect on flat ground in broad, warped low spots (not a blotch pattern).
-      const flat = smoothstep(0.9, 0.98, up)
+      // Puddles collect on flat ground in broad, warped low spots (not a blotch pattern),
+      // with subtle animated concentric rain ripples when wetness is high.
+      const flat = smoothstep(0.88, 0.97, up)
       const scale = float(1).div(max(u.puddleScale, 1e-3))
       const low = warped([12, 4], [0.7, 0.3], 19.1).mul(scale.div(3).min(1)).add(0.5)
-      // Only properly wet ground pools water; puddles darken a little and mostly turn glossy.
       const puddle = flat.mul(aaStep(low, wet.mul(u.puddles).sub(0.35)))
-      color = mix(color, color.mul(0.72), puddle)
-      roughness = mix(roughness, float(0.03), puddle)
-      normal = mix(normal, nGeo, puddle).normalize()
+      color = mix(color, color.mul(0.78), puddle)
+      roughness = mix(roughness, float(0.04), puddle)
+      const ripple = sin(
+        length(mx_worley_noise_vec2(p.mul(2.8)))
+          .mul(18)
+          .sub(t.mul(10))
+      )
+        .mul(wet.sub(0.3).max(0))
+        .mul(0.025)
+      normal = mix(normal, bump(nGeo, ripple), puddle).normalize()
     }
   }
 
   if (snow) {
     const edge = warped([3, 0.8], [0.7, 0.3], 23.9).mul(2)
-    const threshold = snow.mul(u.snowReach.add(1)).oneMinus()
+    // Threshold maps `snow=1, snowReach=0.55` -> `0.45` so vertical walls (`up = 0`) shed snow.
+    const threshold = float(1).sub(snow.mul(u.snowReach.clamp(0, 0.92)))
     const cover = smoothstep(threshold, threshold.add(0.12), up.add(edge.mul(u.snowBreakup))).mul(
       smoothstep(0, 0.08, snow)
     )
@@ -464,9 +476,11 @@ export function applyMaterialStates(
       .mul(cover)
       .mul(u.sparkle)
       .mul(resolved(float(1).div(u.sparkleScale)))
-    color = mix(color, u.snowColor.mul(up.mul(0.12).add(0.88)), cover).add(sparkle)
+    const snowGrain = mx_noise_float(p.mul(6))
+    const snowShade = mix(vec3(0.84, 0.9, 1.0), vec3(1.0), up.mul(0.5).add(0.5))
+    color = mix(color, vec3(u.snowColor.r, u.snowColor.g, u.snowColor.b).mul(snowShade), cover).add(sparkle)
     roughness = mix(roughness, u.snowRoughness, cover).sub(sparkle.mul(0.4)).clamp(0.02, 1)
-    normal = mix(normal, nGeo, cover.mul(0.85)).normalize()
+    normal = mix(normal, bump(nGeo, snowGrain.mul(0.03)), cover.mul(0.85)).normalize()
     metalness = metalness.mul(cover.oneMinus())
     emissive = emissive.mul(cover.oneMinus())
   }

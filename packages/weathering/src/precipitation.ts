@@ -144,6 +144,8 @@ export interface PrecipitationConfig extends PrecipitationInput {
   camera: Camera
   /** Ground height `(x, z) => y` in frame coordinates for splashes. Default: the weather's world. */
   ground?: ((x: number, z: number) => number) | null
+  /** Spherical planet centre in planet-centred or render coordinates (enables radial gravity/splashes). */
+  planetCenter?: [number, number, number]
 }
 
 /** Seconds after which the particle animation clock wraps (keeps float32 shader maths precise). */
@@ -195,10 +197,15 @@ export class Precipitation {
     /** Snow colour. */ snowColor: uniform(new Color()),
     /** Snow opacity. */ snowOpacity: uniform(0.9),
     /** Splash size. */ splashSize: uniform(0.2),
-    /** Splash opacity. */ splashOpacity: uniform(0.4)
+    /** Splash opacity. */ splashOpacity: uniform(0.4),
+    /** Local radial up axis (world +Y on flat worlds). */ up: uniform(new Vector3(0, 1, 0)),
+    /** Local tangent east axis. */ east: uniform(new Vector3(1, 0, 0)),
+    /** Local tangent south axis. */ south: uniform(new Vector3(0, 0, 1)),
+    /** Ambient scene light & flash tint factor. */ lightFactor: uniform(new Color('#ffffff'))
   }
 
   private origin: [number, number, number] = [0, 0, 0]
+  private planetCenter: [number, number, number] | null = null
   private rainMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial> | null = null
   private snowMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial> | null = null
   private splashMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial> | null = null
@@ -210,10 +217,11 @@ export class Precipitation {
   private splashPos = new Float64Array(0)
 
   /** Creates precipitation; settings not given use {@link DEFAULT_PRECIPITATION}. */
-  constructor({ weather, camera, ground, ...input }: PrecipitationConfig) {
+  constructor({ weather, camera, ground, planetCenter, ...input }: PrecipitationConfig) {
     this.weather = weather
     this.camera = camera
     this.ground = ground !== undefined ? ground : weather.frame ? weather.frame.height : null
+    if (planetCenter) this.planetCenter = [...planetCenter]
     this.object.name = 'Precipitation'
     this.reset(input)
   }
@@ -233,6 +241,20 @@ export class Precipitation {
   /** Sets the frame position at render-space zero (floating origin), `[x, y, z]`. */
   setOrigin(origin: readonly number[]): this {
     this.origin = [origin[0], origin[1] ?? 0, origin[2] ?? 0]
+    return this
+  }
+
+  /** Overrides the planet centre (default: automatic when `weather.world` uses `'sphere'`). */
+  setPlanet(center: readonly number[] | null): this {
+    this.planetCenter = center ? [center[0], center[1] ?? 0, center[2] ?? 0] : null
+    return this
+  }
+
+  /** Multiplies particle colour by scene light + lightning flash tint. */
+  setLighting(color: Color | string, intensity = 1): this {
+    if (typeof color === 'string') this.uniforms.lightFactor.value.set(color)
+    else this.uniforms.lightFactor.value.copy(color)
+    this.uniforms.lightFactor.value.multiplyScalar(Math.max(0.08, intensity))
     return this
   }
 
@@ -282,13 +304,37 @@ export class Precipitation {
     const fx = cam.x + this.origin[0],
       fy = cam.y + this.origin[1],
       fz = cam.z + this.origin[2]
+    const sphere = this.planetCenter !== null || this.weather.world?.options.surface === 'sphere'
+    if (sphere) {
+      const cx = this.planetCenter ? cam.x - this.planetCenter[0] : fx
+      const cy = this.planetCenter ? cam.y - this.planetCenter[1] : fy
+      const cz = this.planetCenter ? cam.z - this.planetCenter[2] : fz
+      const len = Math.hypot(cx, cy, cz) || 1
+      const ux = cx / len,
+        uy = cy / len,
+        uz = cz / len
+      const el = Math.hypot(uz, -ux)
+      const ex = el > 1e-4 ? uz / el : 1
+      const ez = el > 1e-4 ? -ux / el : 0
+      u.up.value.set(ux, uy, uz)
+      u.east.value.set(ex, 0, ez)
+      u.south.value.set(-ez * uy, ez * ux - ex * uz, ex * uy)
+    } else {
+      u.up.value.set(0, 1, 0)
+      u.east.value.set(1, 0, 0)
+      u.south.value.set(0, 0, 1)
+    }
     const s = this.sample
     if (o.override) {
       s.precipitation = o.override.precipitation
       s.snowFraction = o.override.snowFraction
       s.windX = o.override.wind[0]
       s.windZ = o.override.wind[1]
-    } else this.weather.at(fx, fz, time, s)
+    } else if (sphere) {
+      this.weather.atPoint(fx, fy, fz, time, s)
+    } else {
+      this.weather.at(fx, fz, time, s)
+    }
 
     // Wind drift is integrated (so gusts don't make particles jump) and kept inside the box.
     const dt = this.lastTime === null ? 0 : Math.max(-1, Math.min(1, time - this.lastTime))
@@ -298,26 +344,42 @@ export class Precipitation {
     u.drift.value.set(this.driftX, 0, this.driftZ)
     u.wind.value.set(s.windX, 0, s.windZ)
     u.camera.value.copy(cam)
-    u.anchor.value.set(mod(fx, o.radius * 2), mod(fy, o.height), mod(fz, o.radius * 2))
+    const radialAlt = sphere ? Math.hypot(fx, fy, fz) - (this.weather.world?.options.radius ?? 60_000) : fy
+    u.anchor.value.set(
+      mod(sphere ? Math.atan2(fx, fz) * 60_000 : fx, o.radius * 2),
+      mod(radialAlt, o.height),
+      mod(sphere ? Math.asin(Math.max(-1, Math.min(1, fy / (Math.hypot(fx, fy, fz) || 1)))) * 60_000 : fz, o.radius * 2)
+    )
     u.cycle.value = mod(time, PERIOD)
 
     const density = Math.min(1, Math.max(0, s.precipitation / o.heavyRate)) ** 0.7
     this.rainMesh!.geometry.instanceCount = Math.round(o.maxRain * density * (1 - s.snowFraction))
     this.snowMesh!.geometry.instanceCount = Math.round(o.maxSnow * density * s.snowFraction)
-    this.updateSplashes(time, fx, fz, density * (1 - s.snowFraction))
+    this.updateSplashes(time, fx, fy, fz, sphere, density * (1 - s.snowFraction))
   }
 
   // Each slot replays a short splash with its own period; a new cycle puts it somewhere new.
-  private updateSplashes(time: number, fx: number, fz: number, amount: number) {
+  private updateSplashes(time: number, fx: number, fy: number, fz: number, sphere: boolean, amount: number) {
     const o = this.options.splashes
     const mesh = this.splashMesh!
-    const count = o.enabled && this.ground ? Math.round(o.count * amount) : 0
+    const hasSurface = sphere ? this.weather.world !== null : this.ground !== null
+    const count = o.enabled && hasSurface ? Math.round(o.count * amount) : 0
     mesh.geometry.instanceCount = count
     if (!count) return
     const rand = (mesh.geometry.getAttribute('aRand') as InstancedBufferAttribute).array as Float32Array
     const data = mesh.geometry.getAttribute('aData') as InstancedBufferAttribute
     const out = data.array as Float32Array
     const seed = seedOf(this.options.seed)
+    const u = this.uniforms
+    const ux = u.up.value.x,
+      uy = u.up.value.y,
+      uz = u.up.value.z
+    const ex = u.east.value.x,
+      ez = u.east.value.z
+    const sx = u.south.value.x,
+      sy = u.south.value.y,
+      sz = u.south.value.z
+    const R = this.weather.world?.options.radius ?? 60_000
     for (let i = 0; i < count; i++) {
       const period = o.lifetime * (0.8 + 0.4 * rand[i * 4])
       const t = time + rand[i * 4 + 1] * period
@@ -326,15 +388,29 @@ export class Precipitation {
         this.splashCycle[i] = cycle
         const a = hash01(i, cycle, seed, 1) * Math.PI * 2,
           r = Math.sqrt(hash01(i, cycle, seed, 2)) * o.radius
-        const x = fx + Math.cos(a) * r,
-          z = fz + Math.sin(a) * r
-        this.splashPos[i * 3] = x
-        this.splashPos[i * 3 + 1] = this.ground!(x, z)
-        this.splashPos[i * 3 + 2] = z
+        const dx = Math.cos(a) * r
+        const dz = Math.sin(a) * r
+        if (sphere && this.weather.world) {
+          const px = fx + ex * dx + sx * dz
+          const py = fy + sy * dz
+          const pz = fz + ez * dx + sz * dz
+          const s = this.weather.world.sampleAt(px, py, pz)
+          const rad = R + s.elevation
+          const len = Math.hypot(px, py, pz) || 1
+          this.splashPos[i * 3] = (px / len) * rad
+          this.splashPos[i * 3 + 1] = (py / len) * rad
+          this.splashPos[i * 3 + 2] = (pz / len) * rad
+        } else {
+          const x = fx + dx,
+            z = fz + dz
+          this.splashPos[i * 3] = x
+          this.splashPos[i * 3 + 1] = this.ground!(x, z)
+          this.splashPos[i * 3 + 2] = z
+        }
       }
-      out[i * 4] = this.splashPos[i * 3] - this.origin[0]
-      out[i * 4 + 1] = this.splashPos[i * 3 + 1] - this.origin[1]
-      out[i * 4 + 2] = this.splashPos[i * 3 + 2] - this.origin[2]
+      out[i * 4] = this.splashPos[i * 3] - this.origin[0] + ux * 0.02
+      out[i * 4 + 1] = this.splashPos[i * 3 + 1] - this.origin[1] + uy * 0.02
+      out[i * 4 + 2] = this.splashPos[i * 3 + 2] - this.origin[2] + uz * 0.02
       out[i * 4 + 3] = t / period - cycle
     }
     data.clearUpdateRanges()
@@ -342,7 +418,7 @@ export class Precipitation {
     data.needsUpdate = true
   }
 
-  // Box-wrapped particle position relative to the camera, and an edge fade.
+  // Box-wrapped particle position relative to the camera, oriented along the local radial tangent frame.
   private particle(rand: Node<'vec4'>, velocity: Node<'vec3'>, extra: Node<'vec3'> = vec3(0)) {
     const u = this.uniforms
     const p = rand.xyz
@@ -359,7 +435,8 @@ export class Precipitation {
         smoothstep(u.box.y.mul(0.5), u.box.y.mul(0.35), abs(rel.y))
       )
     )
-    return { center: u.camera.add(rel), fade }
+    const relWorld = u.east.mul(rel.x).add(u.up.mul(rel.y)).add(u.south.mul(rel.z))
+    return { center: u.camera.add(relWorld), fade }
   }
 
   private rainMaterial(geometry: InstancedBufferGeometry) {
@@ -371,17 +448,19 @@ export class Precipitation {
       'vec4'
     ) as Node<'vec4'>
     const speed = u.rainSpeed.mul(rand.w.mul(0.3).add(0.85))
-    const velocity = vec3(u.wind.x, speed.negate(), u.wind.z)
-    const { center, fade } = this.particle(rand, velocity)
+    const localVel = vec3(u.wind.x, speed.negate(), u.wind.z)
+    const worldVel = u.east.mul(u.wind.x).add(u.up.mul(speed.negate())).add(u.south.mul(u.wind.z))
+    const { center, fade } = this.particle(rand, localVel)
     m.positionNode = axisBillboard(
       center,
-      normalize(velocity),
+      normalize(worldVel),
       positionGeometry,
       u.rainWidth,
-      length(velocity).mul(u.shutter)
+      length(worldVel).mul(u.shutter)
     )
     const across = float(1).sub(abs(uv().x.mul(2).sub(1)))
-    m.colorNode = u.rainColor
+    const lightVec = vec3(u.lightFactor.r, u.lightFactor.g, u.lightFactor.b)
+    m.colorNode = vec3(u.rainColor.r, u.rainColor.g, u.rainColor.b).mul(lightVec)
     m.opacityNode = u.rainOpacity
       .mul(fade)
       .mul(across)
@@ -404,7 +483,8 @@ export class Precipitation {
     )
     const { center, fade } = this.particle(rand, velocity, flutter)
     m.positionNode = sphereBillboard(center, positionGeometry, u.snowSize.mul(rand.y.mul(0.8).add(0.6)))
-    m.colorNode = u.snowColor
+    const lightVec = vec3(u.lightFactor.r, u.lightFactor.g, u.lightFactor.b)
+    m.colorNode = vec3(u.snowColor.r, u.snowColor.g, u.snowColor.b).mul(lightVec)
     m.opacityNode = smoothstep(0.5, 0.15, length(uv().sub(0.5)))
       .mul(u.snowOpacity)
       .mul(fade)
@@ -421,12 +501,12 @@ export class Precipitation {
     ) as Node<'vec4'>
     const age = data.w
     const corner = positionGeometry
-    m.positionNode = data.xyz
-      .add(vec3(corner.x, 0, corner.y).mul(u.splashSize.mul(age.mul(0.8).add(0.3))))
-      .add(vec3(0, 0.02, 0))
+    const spreadSpan = u.splashSize.mul(age.mul(0.8).add(0.3))
+    m.positionNode = data.xyz.add(u.east.mul(corner.x).add(u.south.mul(corner.y)).mul(spreadSpan))
     const d = length(uv().sub(0.5)).mul(2)
     const ring = smoothstep(0.55, 0.85, d).mul(smoothstep(1, 0.85, d))
-    m.colorNode = u.rainColor
+    const lightVec = vec3(u.lightFactor.r, u.lightFactor.g, u.lightFactor.b)
+    m.colorNode = vec3(u.rainColor.r, u.rainColor.g, u.rainColor.b).mul(lightVec)
     m.opacityNode = ring.mul(age.oneMinus()).mul(u.splashOpacity)
     return m
   }

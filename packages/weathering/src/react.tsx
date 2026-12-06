@@ -30,6 +30,8 @@ import {
 import { StateField, type StateFieldOptions } from './state-field.ts'
 import { Precipitation as PrecipitationImpl, type PrecipitationInput } from './precipitation.ts'
 import { Lightning as LightningImpl, type LightningInput } from './lightning.ts'
+import { WeatherClouds as WeatherCloudsImpl, type WeatherCloudInput } from './clouds.ts'
+import { WeatherAtmosphere as WeatherAtmosphereImpl, type WeatherAtmosphereInput } from './atmosphere.ts'
 import { Wildfire as WildfireImpl, type WildfireInput } from './fire-render.ts'
 import type { FireLandscape } from './fire-sim.ts'
 
@@ -40,6 +42,10 @@ export { Weather as WeatherImpl } from './weather.ts'
 export { Precipitation as PrecipitationImpl } from './precipitation.ts'
 /** The imperative {@link LightningImpl | Lightning} class. */
 export { Lightning as LightningImpl } from './lightning.ts'
+/** The imperative {@link WeatherCloudsImpl | WeatherClouds} class. */
+export { WeatherClouds as WeatherCloudsImpl } from './clouds.ts'
+/** The imperative {@link WeatherAtmosphereImpl | WeatherAtmosphere} class. */
+export { WeatherAtmosphere as WeatherAtmosphereImpl } from './atmosphere.ts'
 /** The imperative {@link WildfireImpl | Wildfire} class. */
 export { Wildfire as WildfireImpl } from './fire-render.ts'
 
@@ -250,6 +256,72 @@ export function Lightning({ onStrike, ground, ref, ...options }: LightningProps)
   strike.current = onStrike
   useEffect(() => impl?.onStrike((s) => strike.current?.(s)), [impl])
   useFrame(() => impl?.setOrigin(origin).update(clock.time))
+  useImperativeHandle(ref, () => impl!, [impl])
+  return impl ? <primitive object={impl.object} /> : null
+}
+
+/** Props of `<WeatherClouds>`: every {@link WeatherCloudInput} setting plus `sunDirection` and `ref`. */
+export interface WeatherCloudsProps extends WeatherCloudInput {
+  /** Unit direction towards the sun. */
+  sunDirection?: Vector3 | readonly [number, number, number]
+  /** Receives the {@link WeatherCloudsImpl} instance. */
+  ref?: Ref<WeatherCloudsImpl | null>
+}
+
+/** Spherical or planar weather cloud layer driven by the nearest `<Weather>`. */
+export function WeatherClouds({ sunDirection, ref, ...options }: WeatherCloudsProps): React.JSX.Element | null {
+  const { weather, clock, origin } = useWeather()
+  const { camera } = useThree()
+  const latest = useRef(options)
+  latest.current = options
+  const [impl, setImpl] = useState<WeatherCloudsImpl | null>(null)
+  useEffect(() => {
+    const c = new WeatherCloudsImpl({ weather, camera, time: clock.time, ...latest.current })
+    setImpl(c)
+    return () => {
+      c.dispose()
+      setImpl(null)
+    }
+  }, [weather, camera])
+  useEffect(() => void impl?.reset(options))
+  useFrame(() => {
+    if (!impl) return
+    if (sunDirection) impl.setSunDirection(sunDirection)
+    impl.setOrigin(origin).update(clock.time)
+  })
+  useImperativeHandle(ref, () => impl!, [impl])
+  return impl ? <primitive object={impl.object} /> : null
+}
+
+/** Props of `<WeatherAtmosphere>`: every {@link WeatherAtmosphereInput} setting plus `sunDirection` and `ref`. */
+export interface WeatherAtmosphereProps extends WeatherAtmosphereInput {
+  /** Unit direction towards the sun. */
+  sunDirection?: Vector3 | readonly [number, number, number]
+  /** Receives the {@link WeatherAtmosphereImpl} instance. */
+  ref?: Ref<WeatherAtmosphereImpl | null>
+}
+
+/** Rayleigh + Mie + Ozone sky dome, orbital limb halo, starfield, and aerial haze. */
+export function WeatherAtmosphere({ sunDirection, ref, ...options }: WeatherAtmosphereProps): React.JSX.Element | null {
+  const { weather, origin } = useWeather()
+  const { camera } = useThree()
+  const latest = useRef(options)
+  latest.current = options
+  const [impl, setImpl] = useState<WeatherAtmosphereImpl | null>(null)
+  useEffect(() => {
+    const a = new WeatherAtmosphereImpl({ weather, camera, ...latest.current })
+    setImpl(a)
+    return () => {
+      a.dispose()
+      setImpl(null)
+    }
+  }, [weather, camera])
+  useEffect(() => void impl?.reset(options))
+  useFrame(() => {
+    if (!impl) return
+    if (sunDirection) impl.setSunDirection(sunDirection)
+    impl.setOrigin(origin).update()
+  })
   useImperativeHandle(ref, () => impl!, [impl])
   return impl ? <primitive object={impl.object} /> : null
 }

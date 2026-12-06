@@ -3,6 +3,7 @@ import {
   fbm,
   hash01,
   hash4,
+  lerp,
   noise3,
   seedOf,
   smoothstep,
@@ -315,6 +316,7 @@ export class Weather {
   private readonly climateScratch: ClimatePoint = { temperature: 0, moisture: 0, elevation: 0, water: false }
   private readonly stormClimate: ClimatePoint = { temperature: 0, moisture: 0, elevation: 0, water: false }
   private readonly historySample = createWeatherSample()
+  private readonly spherePos: [number, number, number] = [0, 0, 0]
   private stormIntensity = 0
   private stormLightning = 0
 
@@ -399,7 +401,93 @@ export class Weather {
   }
 
   /**
-   * The weather at local (x, z) at `time` seconds.
+   * Static climate at any 3D planet-centred position `(x, y, z)` (spherical worlds) or `(x, z)`
+   * (flat worlds).
+   */
+  climateAtPoint(
+    x: number,
+    y: number,
+    z: number,
+    out: ClimatePoint = { temperature: 0, moisture: 0, elevation: 0, water: false }
+  ): ClimatePoint {
+    if (!this.world) return this.climateAt(x, z, out)
+    const s = this.world.sampleAt(x, y, z, this.worldSample)
+    out.temperature = s.temperature
+    out.moisture = s.moisture
+    out.elevation = s.elevation
+    out.water = s.waterLevel > s.elevation
+    return out
+  }
+
+  /**
+   * Cloud cover `0…1` at a 3D world-space point `(x, y, z)` and time `time` (seconds).
+   * On spherical planets, evaluates Rossby-wave sheared 3D spherical fronts and planetary storm belts;
+   * on flat worlds, matches the planar advected front field.
+   */
+  cloudCoverAtPoint(x: number, y: number, z: number, time: number, climate?: ClimatePoint): number {
+    const o = this.options
+    const seed = this.seed
+    const evolve = time / o.fronts.evolution
+    const c = climate ?? this.climateAtPoint(x, y, z, this.climateScratch)
+    if (this.world?.options.surface === 'sphere') {
+      const R = Math.max(100, this.world.options.radius)
+      const len = Math.hypot(x, y, z) || 1
+      const nx = x / len
+      const ny = clamp(y / len, -1, 1)
+      const nz = z / len
+      const lat = Math.asin(ny)
+      const absLat = Math.abs(lat)
+
+      // Differential zonal flow: easterly trades near equator, westerly jet in mid-latitudes.
+      const driftAngle = ((time * o.fronts.speed) / R) * (0.65 - 0.85 * Math.cos(lat * 2))
+      const cd = Math.cos(driftAngle)
+      const sd = Math.sin(driftAngle)
+      const ax = (nx * cd + nz * sd) * R
+      const ay = ny * R
+      const az = (-nx * sd + nz * cd) * R
+
+      // Cyclonic curl warp for natural comma-cloud spirals & fronts.
+      const curlFreq = 1 / Math.max(100, o.fronts.scale * 1.4)
+      const warpAmp = o.fronts.scale * 0.45
+      const wx =
+        ax +
+        warpAmp *
+          fbm(seed + 13, ax, ay + evolve * 400, az, { frequency: curlFreq, octaves: 2, lacunarity: 2, gain: 0.5 })
+      const wz =
+        az +
+        warpAmp *
+          fbm(seed + 14, az, ay - evolve * 400, ax, { frequency: curlFreq, octaves: 2, lacunarity: 2, gain: 0.5 })
+      const n = fbm(seed + 10, wx, ay + evolve * o.fronts.scale * 0.55, wz, this.cloudFractal)
+
+      // ITCZ rainforest clouds (~0 deg), dry subtropical sinking air (~28 deg), mid-latitude storm track (~50 deg).
+      const itcz = Math.exp(-((absLat / 0.24) ** 2)) * 0.22
+      const subtropic = Math.exp(-(((absLat - 0.48) / 0.2) ** 2)) * 0.22
+      const stormTrack = Math.exp(-(((absLat - 0.86) / 0.25) ** 2)) * 0.24
+      const beltBias = itcz - subtropic + stormTrack
+
+      const raw =
+        0.5 + 0.52 * spread(n) + o.fronts.coverage * 0.5 + o.fronts.climate * ((c.moisture - 0.45) * 0.55 + beltBias)
+      return smoothstep(0.18, 0.98, raw)
+    }
+
+    const ax = x - this.frontX * time
+    const az = z - this.frontZ * time
+    const n = fbm(seed + 10, ax, evolve * o.fronts.scale, az, this.cloudFractal)
+    const raw = 0.5 + 0.5 * spread(n) + o.fronts.coverage * 0.5 + o.fronts.climate * (c.moisture - 0.45) * 0.6
+    return smoothstep(0.15, 1.0, raw)
+  }
+
+  /** Convenience helper: cloud cover `0…1` at planetary `[latitudeDeg, longitudeDeg]` and `time` seconds. */
+  cloudCoverAtLatLon(latDeg: number, lonDeg: number, time: number): number {
+    const R = Math.max(100, this.world?.options.radius ?? 60_000)
+    const lat = (latDeg * Math.PI) / 180
+    const lon = (lonDeg * Math.PI) / 180
+    const cl = Math.cos(lat)
+    return this.cloudCoverAtPoint(cl * Math.sin(lon) * R, Math.sin(lat) * R, cl * Math.cos(lon) * R, time)
+  }
+
+  /**
+   * The weather at local `(x, z)` at `time` seconds.
    * @param climate Pass a cached {@link ClimatePoint} for this position to skip sampling the world
    *   (the climate never changes with time, so per-texel or per-instance caches are exact).
    */
@@ -410,19 +498,64 @@ export class Weather {
     out: WeatherSample = createWeatherSample(),
     climate?: ClimatePoint
   ): WeatherSample {
+    if (this.world?.options.surface === 'sphere' && this.frame) {
+      const p = this.frame.basePoint(x, z, this.spherePos)
+      return this.atPoint(p[0], p[1], p[2], time, out, climate)
+    }
     const o = this.options
     const c = climate ?? this.climateAt(x, z, this.climateScratch)
-    const seed = this.seed
-    // Weather systems drift with the prevailing wind: sample the noise in advected coordinates.
     const ax = x - this.frontX * time
     const az = z - this.frontZ * time
-    const evolve = time / o.fronts.evolution
+    const cloud = this.cloudCoverAtPoint(x, 0, z, time, c)
+    return this.finalizeSample(x, z, ax, az, cloud, time, c, out)
+  }
 
-    // Clouds: advected fBm, shifted by coverage and the local climate. With the default threshold this
-    // rains ~0 / 3 / 10 / 30 / 44 % of hours at moisture 0.04 / 0.3 / 0.5 / 0.78 / 0.93 (desert → rainforest).
-    const n = fbm(seed + 10, ax, evolve * o.fronts.scale, az, this.cloudFractal)
-    const raw = 0.5 + 0.5 * spread(n) + o.fronts.coverage * 0.5 + o.fronts.climate * (c.moisture - 0.45) * 0.6
-    let cloud = smoothstep(0.15, 1.0, raw)
+  /**
+   * The weather at a 3D planet-centred point `(x, y, z)` at `time` seconds (works everywhere on a
+   * spherical planet without tangent-plane distortion).
+   */
+  atPoint(
+    x: number,
+    y: number,
+    z: number,
+    time: number,
+    out: WeatherSample = createWeatherSample(),
+    climate?: ClimatePoint
+  ): WeatherSample {
+    if (!this.world || this.world.options.surface !== 'sphere') {
+      const c = climate ?? this.climateAt(x, z, this.climateScratch)
+      const ax = x - this.frontX * time
+      const az = z - this.frontZ * time
+      return this.finalizeSample(x, z, ax, az, this.cloudCoverAtPoint(x, 0, z, time, c), time, c, out)
+    }
+    const c = climate ?? this.climateAtPoint(x, y, z, this.climateScratch)
+    const R = Math.max(100, this.world.options.radius)
+    const len = Math.hypot(x, y, z) || 1
+    const lon = Math.atan2(x / len, z / len)
+    const lat = Math.asin(clamp(y / len, -1, 1))
+    const tx = lon * R * Math.max(0.25, Math.cos(lat))
+    const tz = -lat * R
+    const ax = tx - this.frontX * time
+    const az = tz - this.frontZ * time
+    const cloud = this.cloudCoverAtPoint(x, y, z, time, c)
+    return this.finalizeSample(tx, tz, ax, az, cloud, time, c, out, lat)
+  }
+
+  private finalizeSample(
+    x: number,
+    z: number,
+    ax: number,
+    az: number,
+    initialCloud: number,
+    time: number,
+    c: ClimatePoint,
+    out: WeatherSample,
+    lat?: number
+  ): WeatherSample {
+    const o = this.options
+    const seed = this.seed
+    const evolve = time / o.fronts.evolution
+    let cloud = initialCloud
 
     // Thunderstorms.
     this.evaluateStorms(ax, az, time)
@@ -438,6 +571,11 @@ export class Weather {
 
     // Wind: prevailing direction with slow veering, speed varying with the systems, gusts riding the wind.
     const w = o.wind
+    const dirX = lat !== undefined ? (Math.cos(lat * 2) > 0 ? -1 : 1) : this.dirX
+    const dirZ = lat !== undefined ? Math.sin(lat * 2) * 0.25 : this.dirZ
+    const dl = Math.hypot(dirX, dirZ) || 1
+    const dx = dirX / dl
+    const dz = dirZ / dl
     const veer =
       w.veer *
       (spread(noise3(seed + 20, time / w.veerPeriod, 0.37, 0.71)) +
@@ -449,8 +587,8 @@ export class Weather {
         1 + w.variability * spread(fbm(seed + 22, ax + 913.7, evolve * o.fronts.scale, az - 377.1, this.windFractal))
       ) *
       (0.75 + 0.5 * cloud)
-    const gx = x - this.dirX * w.speed * time
-    const gz = z - this.dirZ * w.speed * time
+    const gx = x - dx * w.speed * time
+    const gz = z - dz * w.speed * time
     const gustNoise = Math.max(0, spread(noise3(seed + 23, gx / w.gustScale, time / w.gustPeriod, gz / w.gustScale)))
     const gust = w.gustiness * base * 1.6 * gustNoise + o.storms.wind * storm * (0.6 + 0.4 * gustNoise)
     const speed = base + gust
@@ -482,8 +620,8 @@ export class Weather {
     out.type = precipitation < 0.05 ? 'none' : snowFraction > 0.85 ? 'snow' : snowFraction < 0.15 ? 'rain' : 'sleet'
     out.temperature = temperature
     out.humidity = humidity
-    out.windX = (this.dirX * cos - this.dirZ * sin) * speed
-    out.windZ = (this.dirX * sin + this.dirZ * cos) * speed
+    out.windX = (dx * cos - dz * sin) * speed
+    out.windZ = (dx * sin + dz * cos) * speed
     out.windSpeed = speed
     out.gust = gust
     out.storm = storm
