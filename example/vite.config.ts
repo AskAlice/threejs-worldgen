@@ -84,6 +84,40 @@ const devMedia = (): Plugin => ({
   }
 })
 
+/**
+ * Blender-exported WFC tilesets (gitignored, built by scripts/blender/cfg_export.py and wfc_tiles.py) served at
+ * /assets/cfg/ and /assets/wfc/ in dev, so the WFC demos find them without the /@fs/ fallback.
+ */
+const BLENDER_ASSETS: Record<string, string> = {
+  '/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
+  '/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url))
+}
+const ASSET_TYPES: Record<string, string> = {
+  '.json': 'application/json',
+  '.glb': 'model/gltf-binary',
+  '.bin': 'application/octet-stream',
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg'
+}
+const devBlenderAssets = (): Plugin => ({
+  name: 'dev-blender-assets',
+  apply: 'serve',
+  configureServer(server) {
+    for (const [mount, dir] of Object.entries(BLENDER_ASSETS)) {
+      server.middlewares.use(mount, (req, res, next) => {
+        const path = decodeURIComponent((req.url ?? '').split('?')[0])
+        const type = ASSET_TYPES[extname(path).toLowerCase()]
+        const file = type && resolve(dir, `.${path}`)
+        if (!file || !file.startsWith(dir) || !existsSync(file)) return next()
+        res.setHeader('Content-Type', type)
+        res.setHeader('Content-Length', statSync(file).size)
+        createReadStream(file).pipe(res)
+      })
+    }
+  }
+})
+
 const src = (p: string) => fileURLToPath(new URL(`../packages/${p}`, import.meta.url))
 const packages = [
   'heightfield',
@@ -105,7 +139,7 @@ const packages = [
 const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threejs-${dir}`)
 
 export default defineConfig({
-  plugins: [react(), flatRedirects(), devMedia()],
+  plugins: [react(), flatRedirects(), devMedia(), devBlenderAssets()],
   // Demos run straight from each package's src/, so edits show up without a build.
   resolve: {
     alias: [
