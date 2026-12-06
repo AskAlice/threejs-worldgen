@@ -15,6 +15,7 @@ import {
   FACES,
   OPPOSITE_FACE,
   RESERVED_TAGS,
+  parseVerticalSocket,
   socketsMatch,
   type Face,
   type HorizontalFace,
@@ -39,7 +40,12 @@ import {
 } from './config-table.ts'
 import {
   EMPTY_CONFIG_BYTE,
+  INNER_CORNER_CONFIG_BYTE,
   OPEN_DETAIL_SOCKET,
+  OUTER_CORNER_CONFIG_BYTE,
+  ROOF_CONFIG_BYTE,
+  WALL_CONFIG_BYTE,
+  normalizeConfigSetManifest,
   normalizeSubtypeSockets,
   transformDetailSockets,
   type ConfigSetManifest,
@@ -70,6 +76,79 @@ export interface DetailRegionRule extends Partial<RegionTagRule> {
   readonly filterMode?: 'matching-only' | 'strict'
 }
 
+/**
+ * Architectural facade coherence constraints applied at the detail WFC layer (ticket 50).
+ * All flags default to `true` when `facadeCoherence` is omitted or `true`.
+ */
+export interface FacadeCoherenceOptions {
+  /** Master enable flag (default `true`). */
+  readonly enabled?: boolean
+  /** Share one window subtype & sill height per floor of each facade run with floor-to-floor rhythm (default `true`). */
+  readonly unifyFloorWindows?: boolean
+  /** Stack balconies, bay windows, fire escapes, ladders, corners, and window columns vertically (default `true`). */
+  readonly verticalStacking?: boolean
+  /** Keep doors/entrances on `y === 0`, balconies/bays on `y >= 1`, and roofs off ground decks (default `true`). */
+  readonly enforceLevelRoles?: boolean
+  /** Keep storefront bands continuous along ground-floor wall runs and avoid mixing doors/storefronts (default `true`). */
+  readonly continuousStorefronts?: boolean
+  /** Suppress louvered vents / mechanical grilles on primary facades unless explicitly requested by a rule (default `true`). */
+  readonly suppressMixedLouvers?: boolean
+  /** Rebalance subtype weights so plain wall and window rhythm dominate (default `true`). */
+  readonly rebalanceWeights?: boolean
+}
+
+/** Resolved non-optional facade coherence configuration. */
+interface ResolvedFacadeCoherence {
+  readonly enabled: boolean
+  readonly unifyFloorWindows: boolean
+  readonly verticalStacking: boolean
+  readonly enforceLevelRoles: boolean
+  readonly continuousStorefronts: boolean
+  readonly suppressMixedLouvers: boolean
+  readonly rebalanceWeights: boolean
+}
+
+function resolveFacadeCoherence(opt?: boolean | FacadeCoherenceOptions): ResolvedFacadeCoherence {
+  if (opt === false) {
+    return {
+      enabled: false,
+      unifyFloorWindows: false,
+      verticalStacking: false,
+      enforceLevelRoles: false,
+      continuousStorefronts: false,
+      suppressMixedLouvers: false,
+      rebalanceWeights: false
+    }
+  }
+  if (opt === undefined || opt === true) {
+    return {
+      enabled: true,
+      unifyFloorWindows: true,
+      verticalStacking: true,
+      enforceLevelRoles: true,
+      continuousStorefronts: true,
+      suppressMixedLouvers: true,
+      rebalanceWeights: true
+    }
+  }
+  const enabled = opt.enabled ?? true
+  return {
+    enabled,
+    unifyFloorWindows: enabled && (opt.unifyFloorWindows ?? true),
+    verticalStacking: enabled && (opt.verticalStacking ?? true),
+    enforceLevelRoles: enabled && (opt.enforceLevelRoles ?? true),
+    continuousStorefronts: enabled && (opt.continuousStorefronts ?? true),
+    suppressMixedLouvers: enabled && (opt.suppressMixedLouvers ?? true),
+    rebalanceWeights: enabled && (opt.rebalanceWeights ?? true)
+  }
+}
+
+/** Options controlling {@link compileConfigSet}. */
+export interface CompileConfigSetOptions {
+  /** Compile architectural facade coherence sockets, level roles, and balanced weights (default `true`). */
+  readonly facadeCoherence?: boolean | FacadeCoherenceOptions
+}
+
 /** Options controlling detail WFC solving and placement generation. */
 export interface DetailSolveOptions {
   /** Deterministic seed (default `1`). */
@@ -80,6 +159,8 @@ export interface DetailSolveOptions {
   readonly centerFootprint?: boolean
   /** Restrict subtypes tagged `'ground'` to `y === 0` unless `levels.max` is set (default `true`). */
   readonly enforceGroundTag?: boolean
+  /** Facade coherence constraints (per-floor window style, vertical stacking, storefront continuity; default `true`). */
+  readonly facadeCoherence?: boolean | FacadeCoherenceOptions
   /** Additional y-level tag rules. */
   readonly levelRules?: readonly LevelTagRule[]
   /** Additional 3D box / street-facing / category region rules. */
@@ -142,6 +223,23 @@ export interface CompiledConfigSubtype {
   readonly isGround: boolean
 }
 
+/** Semantic level restriction for a compiled detail prototype. */
+type PrototypeLevelMode = 'any' | 'ground-only' | 'upper-only'
+
+/** Semantic facade role inferred for wall subtypes across synthetic and Blender configsets. */
+type WallSubtypeRole =
+  | 'storefront'
+  | 'door'
+  | 'balcony'
+  | 'bay'
+  | 'fire_escape'
+  | 'ladder'
+  | 'mechanical'
+  | 'ground_plinth'
+  | 'upper_window'
+  | 'plain'
+  | 'other'
+
 /** Mapping from a `WaveFunctionCollapseSolver` prototype index back to subtype + transform semantics. */
 interface DetailPrototypeMeta {
   readonly protoIndex: number
@@ -151,6 +249,7 @@ interface DetailPrototypeMeta {
   readonly cosmeticTransform: TransformId
   readonly isWorldOriented: boolean
   readonly worldTransform: TransformId
+  readonly levelMode: PrototypeLevelMode
 }
 
 /**
@@ -158,7 +257,7 @@ interface DetailPrototypeMeta {
  * via {@link WaveFunctionCollapseSolver}.
  */
 export interface CompiledConfigSet {
-  /** Source manifest. */
+  /** Source manifest (normalized so multi-blocks always expose `spotSize` and `pointPattern`). */
   readonly manifest: ConfigSetManifest
   /** Flat list of all subtypes across all declared canonical configurations. */
   readonly subtypes: readonly CompiledConfigSubtype[]
@@ -183,6 +282,16 @@ export interface CompiledConfigSet {
   readonly byteIsTrivial: Uint8Array
   /** Reusable `WaveFunctionCollapseSolver` bound to {@link wfcTileset}. */
   readonly solver: WaveFunctionCollapseSolver
+  /** Ordered global subtype indices of upper-floor window variants for straight wall `00110011`. */
+  readonly wallUpperWindowSubtypes: readonly number[]
+  /** Prototype bitmask per upper-floor wall window subtype index. */
+  readonly wallWindowProtoMasksBySub: ReadonlyMap<number, Uint32Array>
+  /** Union prototype bitmask of all upper-floor wall window variants. */
+  readonly wallAllUpperWindowProtoMask: Uint32Array
+  /** Prototype bitmask of mechanical / louvered vent / ladder wall variants. */
+  readonly wallMechanicalProtoMask: Uint32Array
+  /** Whether this compiled configset includes architectural facade coherence sockets and roles. */
+  readonly coherenceCompiled: boolean
 }
 
 /** Concrete collapsed detail state across all dual spots of a volume. */
@@ -252,13 +361,108 @@ export function spotByteFacesDirection(byte: number, face: HorizontalFace): bool
   }
 }
 
-/** Symmetric detail socket compatibility between prototype `p` (face `face`) and `q` (opposite face). */
-function detailSocketsMatch(face: Face, pIsAir: boolean, sA: string, qIsAir: boolean, sB: string): boolean {
-  if (pIsAir && qIsAir) return true
-  if (pIsAir) return sB === OPEN_DETAIL_SOCKET || sB === EMPTY_SOCKET
-  if (qIsAir) return sA === OPEN_DETAIL_SOCKET || sA === EMPTY_SOCKET
+/** Internal sentinel socket on `py` of ground-floor wall/corner prototypes allowing uncapped upper columns to start. */
+const OPEN_GROUND_TOP = '__ground_top__'
+/** Internal sentinel socket on `py` of a vertical cap subtype (e.g. fire escape top) meeting upper windows/plain walls. */
+const OPEN_CAP_TOP = '__cap_top__'
+/** Horizontal ground-floor socket for continuous storefront bands. */
+const STOREFRONT_SOCKET = 'storefront_s'
+/** Horizontal ground-floor socket for non-storefront masonry/plinth ground runs. */
+const GWALL_SOCKET = 'gwall_s'
+/** Horizontal ground-floor socket for entrance doors (matches `gwall_s`, never adjacent doors or storefronts). */
+const GDOOR_SOCKET = 'gdoor_s'
+
+/** Infer the architectural facade role of a straight-wall (`00110011`) subtype from its tags and category. */
+function classifyWallSubtypeRole(sub: CompiledConfigSubtype): WallSubtypeRole {
+  const tags = sub.tagSet
+  const cat = sub.def.category.toLowerCase()
+  if (tags.has('storefront') || cat.includes('storefront')) return 'storefront'
+  if (tags.has('entrance') || tags.has('door') || cat.includes('door')) return 'door'
+  if (tags.has('balcony') || cat.includes('balcony')) return 'balcony'
+  if (tags.has('bay') || cat.includes('bay')) return 'bay'
+  if (tags.has('fire_escape') || cat.includes('fire_escape')) return 'fire_escape'
+  if (tags.has('ladder') || cat.includes('ladder')) return 'ladder'
+  if (tags.has('mechanical') || tags.has('industrial') || tags.has('vent') || cat.includes('vent')) return 'mechanical'
+  if (tags.has('ground')) return 'ground_plinth'
+  if (tags.has('window')) return 'upper_window'
+  if (cat === 'base' || tags.has('plain')) return 'plain'
+  return 'other'
+}
+
+function canSocketTerminateAtForeign(
+  face: Face,
+  s: string,
+  upCappedSockets: ReadonlySet<string>,
+  downCappedSockets: ReadonlySet<string>
+): boolean {
+  if (s === OPEN_DETAIL_SOCKET || s === EMPTY_SOCKET || s === OPEN_GROUND_TOP || s === OPEN_CAP_TOP) return true
+  if (face === 'py') {
+    const pv = parseVerticalSocket(s)
+    return !pv || pv.kind === 'empty' || !upCappedSockets.has(pv.name)
+  }
+  if (face === 'ny') {
+    const pv = parseVerticalSocket(s)
+    return !pv || pv.kind === 'empty' || !downCappedSockets.has(pv.name)
+  }
+  return true
+}
+
+/**
+ * Symmetric detail socket compatibility between prototype `p` (face `face`) and `q` (opposite face).
+ *
+ * Distinguishes same-configuration continuity (e.g. wall-to-wall storefront bands, stacked balconies/fire escapes)
+ * from foreign-configuration boundaries (e.g. wall meeting outer corner, parapet, setback, or air).
+ */
+function detailSocketsMatch(
+  face: Face,
+  p: ExpandedPrototype,
+  pMeta: DetailPrototypeMeta,
+  q: ExpandedPrototype,
+  qMeta: DetailPrototypeMeta,
+  upCappedSockets: ReadonlySet<string>,
+  downCappedSockets: ReadonlySet<string>
+): boolean {
+  if (p.isAir && q.isAir) return true
+  const opp = OPPOSITE_FACE[face]
+  const sA = p.sockets[face]
+  const sB = q.sockets[opp]
+
+  if (p.isAir || q.isAir || pMeta.canonical !== qMeta.canonical) {
+    return (
+      canSocketTerminateAtForeign(face, sA, upCappedSockets, downCappedSockets) &&
+      canSocketTerminateAtForeign(opp, sB, upCappedSockets, downCappedSockets)
+    )
+  }
+
+  // Same canonical configuration: enforce strict vertical/horizontal continuity rules.
+  if (face === 'py' || face === 'ny') {
+    const botS = face === 'py' ? sA : sB
+    const topS = face === 'py' ? sB : sA
+    if (botS === OPEN_GROUND_TOP) {
+      if (topS === OPEN_DETAIL_SOCKET || topS === EMPTY_SOCKET) return true
+      const pv = parseVerticalSocket(topS)
+      return pv !== null && (pv.kind === 'empty' || !downCappedSockets.has(pv.name))
+    }
+    if (botS === OPEN_CAP_TOP) {
+      return topS === OPEN_DETAIL_SOCKET || topS.startsWith('vwin_col_') || topS.startsWith('vplain_col_')
+    }
+    if (botS === OPEN_DETAIL_SOCKET && topS === OPEN_DETAIL_SOCKET) return true
+    if (
+      botS === OPEN_DETAIL_SOCKET ||
+      topS === OPEN_DETAIL_SOCKET ||
+      topS === OPEN_GROUND_TOP ||
+      topS === OPEN_CAP_TOP
+    ) {
+      return false
+    }
+    return socketsMatch('py', botS, topS)
+  }
+
+  // Horizontal same-canonical faces:
   if (sA === OPEN_DETAIL_SOCKET && sB === OPEN_DETAIL_SOCKET) return true
   if (sA === OPEN_DETAIL_SOCKET || sB === OPEN_DETAIL_SOCKET) return false
+  if ((sA === GDOOR_SOCKET && sB === GWALL_SOCKET) || (sA === GWALL_SOCKET && sB === GDOOR_SOCKET)) return true
+  if (sA === GDOOR_SOCKET && sB === GDOOR_SOCKET) return false
   return socketsMatch(face, sA, sB)
 }
 
@@ -280,15 +484,47 @@ const ALL_AIR_SOCKETS: TileSockets = {
   ny: EMPTY_SOCKET
 }
 
-const compiledCache = new WeakMap<ConfigSetManifest, CompiledConfigSet>()
+const compiledCoherentCache = new WeakMap<ConfigSetManifest, CompiledConfigSet>()
+const compiledRawCache = new WeakMap<ConfigSetManifest, CompiledConfigSet>()
+
+/** Emit specification for one logical prototype variant before D4 orientation expansion. */
+interface SubtypeEmitVariant {
+  readonly suffix: string
+  readonly sockets: TileSockets
+  readonly weight: number
+  readonly levelMode: PrototypeLevelMode
+  readonly hasEffectiveSockets: boolean
+  readonly allowCosmetic: boolean
+  readonly rotationsOnlyCosmetic: boolean
+  readonly isUpperWindow: boolean
+  readonly isMechanical: boolean
+}
 
 /**
  * Compile a {@link ConfigSetManifest} into a compact {@link CompiledConfigSet} (cached per manifest object)
  * that drives ticket 42's {@link WaveFunctionCollapseSolver}.
  */
-export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet {
-  const cached = compiledCache.get(manifest)
-  if (cached) return cached
+export function compileConfigSet(
+  rawManifest: ConfigSetManifest,
+  compileOptions?: CompileConfigSetOptions
+): CompiledConfigSet {
+  const coherence = resolveFacadeCoherence(compileOptions?.facadeCoherence)
+  const useCoherenceCache =
+    coherence.enabled &&
+    coherence.verticalStacking &&
+    coherence.enforceLevelRoles &&
+    coherence.continuousStorefronts &&
+    coherence.rebalanceWeights
+  const useRawCache = !coherence.enabled
+
+  const manifest = normalizeConfigSetManifest(rawManifest)
+  if (useCoherenceCache) {
+    const cached = compiledCoherentCache.get(rawManifest) ?? compiledCoherentCache.get(manifest)
+    if (cached) return cached
+  } else if (useRawCache) {
+    const cached = compiledRawCache.get(rawManifest) ?? compiledRawCache.get(manifest)
+    if (cached) return cached
+  }
 
   const subtypes: CompiledConfigSubtype[] = []
   const subtypesByCanonical = new Map<number, number[]>()
@@ -320,6 +556,22 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
       }
     }
     subtypesByCanonical.set(cfg.canonical, list)
+  }
+
+  // Detect explicitly capped vertical sockets in the manifest (e.g. synthetic `vfire_0` with `_base` and `_top`).
+  const upCappedSockets = new Set<string>()
+  const downCappedSockets = new Set<string>()
+  for (const sub of subtypes) {
+    const py = sub.sockets.py
+    const ny = sub.sockets.ny
+    if (py === OPEN_DETAIL_SOCKET && ny !== OPEN_DETAIL_SOCKET) {
+      const pv = parseVerticalSocket(ny)
+      if (pv && pv.kind !== 'empty') upCappedSockets.add(pv.name)
+    }
+    if (ny === OPEN_DETAIL_SOCKET && py !== OPEN_DETAIL_SOCKET) {
+      const pv = parseVerticalSocket(py)
+      if (pv && pv.kind !== 'empty') downCappedSockets.add(pv.name)
+    }
   }
 
   // Build compact prototype list for WaveFunctionCollapseSolver:
@@ -372,7 +624,8 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
     subtypeGlobalIndex: -1,
     cosmeticTransform: 0,
     isWorldOriented: false,
-    worldTransform: 0
+    worldTransform: 0,
+    levelMode: 'any'
   })
 
   const neutralProtoIndex = addProto('__detail_neutral__', 1, ALL_OPEN_SOCKETS, [], false, false, {
@@ -381,14 +634,14 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
     subtypeGlobalIndex: -1,
     cosmeticTransform: 0,
     isWorldOriented: false,
-    worldTransform: 0
+    worldTransform: 0,
+    levelMode: 'any'
   })
 
-  // Track which bytes need non-trivial WFC prototypes vs fast-path neutral/air.
   const byteProtoLists: number[][] = Array.from({ length: 256 }, () => [])
   const byteIsTrivial = new Uint8Array(256)
 
-  // First determine which canonical classes need dedicated WFC prototypes.
+  // Determine which canonical classes need dedicated WFC prototypes.
   const canonicalNeedsWfc = new Uint8Array(256)
   for (const [canonical, subIndices] of subtypesByCanonical) {
     if (canonical === EMPTY_CONFIG_BYTE) continue
@@ -398,82 +651,512 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
     const anySocket = subIndices.some((i) => subtypes[i].hasSockets)
     const anyCosmeticChoice =
       symCount > 1 &&
-      subIndices.some((i) => subtypes[i].def.allowCosmeticTransforms !== false && subtypes[i].def.mesh !== null)
+      subIndices.some((i) => {
+        const sub = subtypes[i]
+        if (sub.def.mesh === null) return false
+        if (sub.def.allowCosmeticTransforms !== undefined) return sub.def.allowCosmeticTransforms
+        return canonical === ROOF_CONFIG_BYTE && sub.def.category !== 'base'
+      })
     if (subIndices.length > 1 || anySocket || anyCosmeticChoice) {
       canonicalNeedsWfc[canonical] = 1
     }
   }
 
-  // Create prototypes per (subtype, transform) for canonical classes needing WFC.
-  // For non-socketed subtypes: one proto per allowed cosmetic transform c (or just c=0 if allowCosmeticTransforms===false).
-  // For socketed subtypes: one proto per distinct world TransformId h in 0..7 reachable by any byte in canonical's orbit.
-  const nonSocketProtosBySub = new Map<number, number[]>()
-  const socketProtoBySubAndWorldT = new Map<string, number>()
+  // Track wall window and mechanical prototype indices for fast per-floor facade coherence filtering.
+  const wallUpperWindowSubtypes: number[] = []
+  const wallWindowProtoIndicesBySub = new Map<number, number[]>()
+  const wallMechanicalProtoIndices: number[] = []
+
+  // Per-subtype variant emitters (handles wall coherence roles, corner vertical stacking, and roof/deck level roles).
+  const buildEmitVariants = (canonical: number, subIdx: number, siblings: readonly number[]): SubtypeEmitVariant[] => {
+    const sub = subtypes[subIdx]
+    const defaultCosmetic =
+      sub.def.allowCosmeticTransforms !== undefined
+        ? sub.def.allowCosmeticTransforms
+        : canonical === ROOF_CONFIG_BYTE && sub.def.category !== 'base'
+    const rotationsOnlyCosmetic = sub.def.allowCosmeticTransforms === undefined && canonical === ROOF_CONFIG_BYTE
+
+    if (!coherence.enabled) {
+      return [
+        {
+          suffix: '',
+          sockets: sub.sockets,
+          weight: sub.weight,
+          levelMode: 'any',
+          hasEffectiveSockets: sub.hasSockets,
+          allowCosmetic: defaultCosmetic,
+          rotationsOnlyCosmetic,
+          isUpperWindow: false,
+          isMechanical: false
+        }
+      ]
+    }
+
+    // 1. Straight vertical walls (`00110011`): full architectural facade coherence sockets, level roles, & balanced weights.
+    if (canonical === WALL_CONFIG_BYTE) {
+      const role = classifyWallSubtypeRole(sub)
+      const stack = coherence.verticalStacking
+      const roles = coherence.enforceLevelRoles
+      const contSf = coherence.continuousStorefronts
+      const rebal = coherence.rebalanceWeights
+
+      if (role === 'plain') {
+        const groundSockets: TileSockets = {
+          ...ALL_OPEN_SOCKETS,
+          px: contSf ? GWALL_SOCKET : OPEN_DETAIL_SOCKET,
+          nx: contSf ? GWALL_SOCKET : OPEN_DETAIL_SOCKET,
+          py: stack ? OPEN_GROUND_TOP : OPEN_DETAIL_SOCKET
+        }
+        const upperSockets: TileSockets = {
+          ...ALL_OPEN_SOCKETS,
+          py: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET,
+          ny: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET
+        }
+        if (roles || stack || contSf) {
+          return [
+            {
+              suffix: '__g',
+              sockets: groundSockets,
+              weight: rebal ? Math.max(sub.weight, 2.4) : sub.weight,
+              levelMode: 'ground-only',
+              hasEffectiveSockets: contSf || stack,
+              allowCosmetic: false,
+              rotationsOnlyCosmetic: false,
+              isUpperWindow: false,
+              isMechanical: false
+            },
+            {
+              suffix: '__u',
+              sockets: upperSockets,
+              weight: rebal ? Math.max(sub.weight, 2.2) : sub.weight,
+              levelMode: 'upper-only',
+              hasEffectiveSockets: stack,
+              allowCosmetic: false,
+              rotationsOnlyCosmetic: false,
+              isUpperWindow: false,
+              isMechanical: false
+            }
+          ]
+        }
+      }
+
+      if (role === 'storefront') {
+        const sfPx = sub.sockets.px !== OPEN_DETAIL_SOCKET ? sub.sockets.px : STOREFRONT_SOCKET
+        const sfNx = sub.sockets.nx !== OPEN_DETAIL_SOCKET ? sub.sockets.nx : STOREFRONT_SOCKET
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          px: contSf ? sfPx : sub.sockets.px,
+          nx: contSf ? sfNx : sub.sockets.nx,
+          py: stack ? OPEN_GROUND_TOP : sub.sockets.py
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.min(Math.max(sub.weight, 1.5), 2.0) : sub.weight,
+            levelMode: roles ? 'ground-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || contSf || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'door') {
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          px: contSf ? GDOOR_SOCKET : sub.sockets.px,
+          nx: contSf ? GDOOR_SOCKET : sub.sockets.nx,
+          py: stack ? OPEN_GROUND_TOP : sub.sockets.py
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.min(sub.weight, 0.9) : sub.weight,
+            levelMode: roles ? 'ground-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || contSf || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'ground_plinth') {
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          px: contSf ? GWALL_SOCKET : sub.sockets.px,
+          nx: contSf ? GWALL_SOCKET : sub.sockets.nx,
+          py: stack ? OPEN_GROUND_TOP : sub.sockets.py
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.max(sub.weight, 3.0) : sub.weight,
+            levelMode: roles ? 'ground-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || contSf || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'upper_window') {
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vwin_col_0' : sub.sockets.py,
+          ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vwin_col_0' : sub.sockets.ny
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.max(sub.weight, 6.2) : sub.weight,
+            levelMode: roles ? 'upper-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: true,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'balcony') {
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vbalcony_0' : sub.sockets.py,
+          ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vbalcony_0' : sub.sockets.ny
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.min(sub.weight, 0.8) : sub.weight,
+            levelMode: roles ? 'upper-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'bay') {
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vbay_0' : sub.sockets.py,
+          ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vbay_0' : sub.sockets.ny
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.min(sub.weight, 0.55) : sub.weight,
+            levelMode: roles ? 'upper-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'fire_escape') {
+        const isGroundFe = sub.isGround || sub.def.levels?.max === 0
+        const isTopCap = !isGroundFe && sub.sockets.py === OPEN_DETAIL_SOCKET && sub.sockets.ny !== OPEN_DETAIL_SOCKET
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          px: isGroundFe && contSf ? GWALL_SOCKET : sub.sockets.px,
+          nx: isGroundFe && contSf ? GWALL_SOCKET : sub.sockets.nx,
+          py: isTopCap && stack ? OPEN_CAP_TOP : sub.sockets.py
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.min(sub.weight, isGroundFe ? 0.35 : 0.45) : sub.weight,
+            levelMode: roles ? (isGroundFe ? 'ground-only' : 'upper-only') : 'any',
+            hasEffectiveSockets: sub.hasSockets || (isGroundFe && contSf) || (isTopCap && stack),
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+
+      if (role === 'ladder') {
+        return [
+          {
+            suffix: '',
+            sockets: sub.sockets,
+            weight: rebal ? Math.min(sub.weight, 0.2) : sub.weight,
+            levelMode: roles ? 'upper-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: true
+          }
+        ]
+      }
+
+      if (role === 'mechanical') {
+        const sockets: TileSockets = {
+          ...sub.sockets,
+          py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vmech_col_0' : sub.sockets.py,
+          ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vmech_col_0' : sub.sockets.ny
+        }
+        return [
+          {
+            suffix: '',
+            sockets,
+            weight: rebal ? Math.min(sub.weight, 0.15) : sub.weight,
+            levelMode: roles ? 'upper-only' : 'any',
+            hasEffectiveSockets: sub.hasSockets || stack,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: true
+          }
+        ]
+      }
+    }
+
+    // 2. Outer & inner vertical corners (`00010001`, `01110111`): stack quoins & downspouts vertically.
+    if (
+      coherence.verticalStacking &&
+      (canonical === OUTER_CORNER_CONFIG_BYTE || canonical === INNER_CORNER_CONFIG_BYTE)
+    ) {
+      const hasGroundCorner = siblings.some((i) => subtypes[i].isGround || subtypes[i].def.levels?.max === 0)
+      const isGroundCorner = sub.isGround || sub.def.levels?.max === 0
+      if (isGroundCorner) {
+        return [
+          {
+            suffix: '',
+            sockets: { ...sub.sockets, py: OPEN_GROUND_TOP },
+            weight: sub.weight,
+            levelMode: coherence.enforceLevelRoles ? 'ground-only' : 'any',
+            hasEffectiveSockets: true,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
+          }
+        ]
+      }
+      const sock = `vcor_${canonical}_${subIdx}_0`
+      return [
+        {
+          suffix: '',
+          sockets: {
+            ...sub.sockets,
+            py: sub.sockets.py === OPEN_DETAIL_SOCKET ? sock : sub.sockets.py,
+            ny: sub.sockets.ny === OPEN_DETAIL_SOCKET ? sock : sub.sockets.ny
+          },
+          weight: sub.weight,
+          levelMode: hasGroundCorner && coherence.enforceLevelRoles ? 'upper-only' : 'any',
+          hasEffectiveSockets: true,
+          allowCosmetic: false,
+          rotationsOnlyCosmetic: false,
+          isUpperWindow: false,
+          isMechanical: false
+        }
+      ]
+    }
+
+    // 3. Flat roofs & ground decks (`00001111`): keep roof equipment off ground decks and let plain membrane dominate.
+    if (canonical === ROOF_CONFIG_BYTE) {
+      const hasGroundDeck = siblings.some((i) => subtypes[i].tagSet.has('ground_deck'))
+      const isGroundDeck = sub.tagSet.has('ground_deck') || sub.isGround
+      const isPlainRoof = sub.def.category === 'base'
+      const weight =
+        coherence.rebalanceWeights && isPlainRoof
+          ? Math.max(sub.weight, 6.5)
+          : coherence.rebalanceWeights && !isGroundDeck
+            ? Math.min(sub.weight, 0.85)
+            : sub.weight
+      return [
+        {
+          suffix: '',
+          sockets: sub.sockets,
+          weight,
+          levelMode:
+            coherence.enforceLevelRoles && hasGroundDeck && !isGroundDeck && !isPlainRoof
+              ? 'upper-only'
+              : coherence.enforceLevelRoles && isGroundDeck
+                ? 'ground-only'
+                : 'any',
+          hasEffectiveSockets: sub.hasSockets,
+          allowCosmetic: defaultCosmetic,
+          rotationsOnlyCosmetic,
+          isUpperWindow: false,
+          isMechanical: false
+        }
+      ]
+    }
+
+    return [
+      {
+        suffix: '',
+        sockets: sub.sockets,
+        weight: sub.weight,
+        levelMode: 'any',
+        hasEffectiveSockets: sub.hasSockets,
+        allowCosmetic: defaultCosmetic,
+        rotationsOnlyCosmetic,
+        isUpperWindow: false,
+        isMechanical: false
+      }
+    ]
+  }
+
+  // Create prototypes per (subtype, variant, transform) for canonical classes needing WFC.
+  const byteProtoSetByByte: Set<number>[] = Array.from({ length: 256 }, () => new Set<number>())
 
   for (const [canonical, subIndices] of subtypesByCanonical) {
     if (!canonicalNeedsWfc[canonical]) continue
     const entry = CONFIG_TABLE[canonical]
     const symMask = entry.canonicalSymmetryMask
+    const orbitBytes: number[] = []
+    for (let b = 0; b < 256; b++) {
+      if (CONFIG_TABLE[b].canonical === canonical) orbitBytes.push(b)
+    }
 
     for (const subIdx of subIndices) {
       const sub = subtypes[subIdx]
-      const allowCosmetic = sub.def.allowCosmeticTransforms !== false
       const tags = sub.def.tags ?? []
+      const variants = buildEmitVariants(canonical, subIdx, subIndices)
 
-      if (!sub.hasSockets) {
-        const list: number[] = []
-        if (allowCosmetic) {
-          for (let c = 0; c < 8; c++) {
-            if ((symMask & (1 << c)) === 0) continue
-            const p = addProto(`${sub.def.id}__c${c}`, sub.weight, ALL_OPEN_SOCKETS, tags, false, sub.isGround, {
-              kind: 'subtype',
-              canonical,
-              subtypeGlobalIndex: subIdx,
-              cosmeticTransform: c as TransformId,
-              isWorldOriented: false,
-              worldTransform: 0
-            })
-            list.push(p)
-          }
-        } else {
-          const p = addProto(`${sub.def.id}__c0`, sub.weight, ALL_OPEN_SOCKETS, tags, false, sub.isGround, {
-            kind: 'subtype',
-            canonical,
-            subtypeGlobalIndex: subIdx,
-            cosmeticTransform: 0,
-            isWorldOriented: false,
-            worldTransform: 0
-          })
-          list.push(p)
+      for (const variant of variants) {
+        if (variant.isUpperWindow && !wallUpperWindowSubtypes.includes(subIdx)) {
+          wallUpperWindowSubtypes.push(subIdx)
         }
-        nonSocketProtosBySub.set(subIdx, list)
-      } else {
-        // Emit prototypes for every reachable world TransformId h for bytes in this canonical orbit.
-        const reachableWorldT = new Set<TransformId>()
-        for (let b = 0; b < 256; b++) {
-          const be = CONFIG_TABLE[b]
-          if (be.canonical !== canonical) continue
-          if (allowCosmetic) {
+
+        if (!variant.hasEffectiveSockets) {
+          const created: number[] = []
+          if (variant.allowCosmetic) {
             for (let c = 0; c < 8; c++) {
               if ((symMask & (1 << c)) === 0) continue
-              reachableWorldT.add(composeTransform(be.transformId, c as TransformId))
+              if (variant.rotationsOnlyCosmetic && c >= 4) continue
+              const p = addProto(
+                `${sub.def.id}${variant.suffix}__c${c}`,
+                variant.weight,
+                ALL_OPEN_SOCKETS,
+                tags,
+                false,
+                sub.isGround || variant.levelMode === 'ground-only',
+                {
+                  kind: 'subtype',
+                  canonical,
+                  subtypeGlobalIndex: subIdx,
+                  cosmeticTransform: c as TransformId,
+                  isWorldOriented: false,
+                  worldTransform: 0,
+                  levelMode: variant.levelMode
+                }
+              )
+              created.push(p)
             }
           } else {
-            reachableWorldT.add(be.transformId)
+            const p = addProto(
+              `${sub.def.id}${variant.suffix}__c0`,
+              variant.weight,
+              ALL_OPEN_SOCKETS,
+              tags,
+              false,
+              sub.isGround || variant.levelMode === 'ground-only',
+              {
+                kind: 'subtype',
+                canonical,
+                subtypeGlobalIndex: subIdx,
+                cosmeticTransform: 0,
+                isWorldOriented: false,
+                worldTransform: 0,
+                levelMode: variant.levelMode
+              }
+            )
+            created.push(p)
           }
-        }
-        for (const worldT of reachableWorldT) {
-          const { k, mirror } = unpackTransformId(worldT)
-          const tSockets = transformDetailSockets(sub.sockets, k, mirror)
-          const p = addProto(`${sub.def.id}__t${worldT}`, sub.weight, tSockets, tags, false, sub.isGround, {
-            kind: 'subtype',
-            canonical,
-            subtypeGlobalIndex: subIdx,
-            cosmeticTransform: 0,
-            isWorldOriented: true,
-            worldTransform: worldT
-          })
-          socketProtoBySubAndWorldT.set(`${subIdx}:${worldT}`, p)
+
+          for (const b of orbitBytes) {
+            const target = byteProtoSetByByte[b]
+            for (let i = 0; i < created.length; i++) target.add(created[i])
+          }
+          if (variant.isUpperWindow) {
+            let list = wallWindowProtoIndicesBySub.get(subIdx)
+            if (!list) {
+              list = []
+              wallWindowProtoIndicesBySub.set(subIdx, list)
+            }
+            for (let i = 0; i < created.length; i++) list.push(created[i])
+          }
+          if (variant.isMechanical) {
+            for (let i = 0; i < created.length; i++) wallMechanicalProtoIndices.push(created[i])
+          }
+        } else {
+          // Emit prototypes for every reachable world TransformId h for bytes in this canonical orbit.
+          const protoByWorldT = new Map<TransformId, number>()
+          const getOrCreateWorldProto = (worldT: TransformId): number => {
+            const existing = protoByWorldT.get(worldT)
+            if (existing !== undefined) return existing
+            const { k, mirror } = unpackTransformId(worldT)
+            const tSockets = transformDetailSockets(variant.sockets, k, mirror)
+            const p = addProto(
+              `${sub.def.id}${variant.suffix}__t${worldT}`,
+              variant.weight,
+              tSockets,
+              tags,
+              false,
+              sub.isGround || variant.levelMode === 'ground-only',
+              {
+                kind: 'subtype',
+                canonical,
+                subtypeGlobalIndex: subIdx,
+                cosmeticTransform: 0,
+                isWorldOriented: true,
+                worldTransform: worldT,
+                levelMode: variant.levelMode
+              }
+            )
+            protoByWorldT.set(worldT, p)
+            if (variant.isUpperWindow) {
+              let list = wallWindowProtoIndicesBySub.get(subIdx)
+              if (!list) {
+                list = []
+                wallWindowProtoIndicesBySub.set(subIdx, list)
+              }
+              list.push(p)
+            }
+            if (variant.isMechanical) {
+              wallMechanicalProtoIndices.push(p)
+            }
+            return p
+          }
+
+          for (const b of orbitBytes) {
+            const be = CONFIG_TABLE[b]
+            const target = byteProtoSetByByte[b]
+            if (variant.allowCosmetic) {
+              for (let c = 0; c < 8; c++) {
+                if ((symMask & (1 << c)) === 0) continue
+                if (variant.rotationsOnlyCosmetic && c >= 4) continue
+                target.add(getOrCreateWorldProto(composeTransform(be.transformId, c as TransformId)))
+              }
+            } else {
+              target.add(getOrCreateWorldProto(be.transformId))
+            }
+          }
         }
       }
     }
@@ -493,34 +1176,7 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
       byteIsTrivial[byte] = 1
       continue
     }
-    const symMask = entry.canonicalSymmetryMask
-    const list: number[] = []
-    for (const subIdx of subIndices) {
-      const sub = subtypes[subIdx]
-      if (!sub.hasSockets) {
-        const ps = nonSocketProtosBySub.get(subIdx)
-        if (ps) {
-          for (let i = 0; i < ps.length; i++) list.push(ps[i])
-        }
-      } else {
-        const allowCosmetic = sub.def.allowCosmeticTransforms !== false
-        const added = new Set<number>()
-        if (allowCosmetic) {
-          for (let c = 0; c < 8; c++) {
-            if ((symMask & (1 << c)) === 0) continue
-            const worldT = composeTransform(entry.transformId, c as TransformId)
-            const p = socketProtoBySubAndWorldT.get(`${subIdx}:${worldT}`)
-            if (p !== undefined && !added.has(p)) {
-              added.add(p)
-              list.push(p)
-            }
-          }
-        } else {
-          const p = socketProtoBySubAndWorldT.get(`${subIdx}:${entry.transformId}`)
-          if (p !== undefined) list.push(p)
-        }
-      }
-    }
+    const list = [...byteProtoSetByByte[byte]]
     if (list.length === 0) {
       byteProtoLists[byte] = [neutralProtoIndex]
       byteIsTrivial[byte] = 1
@@ -567,15 +1223,13 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
 
   for (let faceIdx = 0; faceIdx < 6; faceIdx++) {
     const face = FACES[faceIdx]
-    const opp = OPPOSITE_FACE[face]
     const faceOffset = faceIdx * protoCount * wordCount
     for (let p = 0; p < protoCount; p++) {
       const pp = prototypes[p]
-      const sA = pp.sockets[face]
+      const pm = protoMeta[p]
       const dst = faceOffset + p * wordCount
       for (let q = 0; q < protoCount; q++) {
-        const qq = prototypes[q]
-        if (detailSocketsMatch(face, pp.isAir, sA, qq.isAir, qq.sockets[opp])) {
+        if (detailSocketsMatch(face, pp, pm, prototypes[q], protoMeta[q], upCappedSockets, downCappedSockets)) {
           compatBits[dst + (q >>> 5)] |= 1 << (q & 31)
         }
       }
@@ -617,6 +1271,24 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
     byteMasks[byte] = mask
   }
 
+  const wallWindowProtoMasksBySub = new Map<number, Uint32Array>()
+  const wallAllUpperWindowProtoMask = new Uint32Array(wordCount)
+  for (const [subIdx, pList] of wallWindowProtoIndicesBySub) {
+    const mask = new Uint32Array(wordCount)
+    for (let i = 0; i < pList.length; i++) {
+      const p = pList[i]
+      mask[p >>> 5] |= 1 << (p & 31)
+      wallAllUpperWindowProtoMask[p >>> 5] |= 1 << (p & 31)
+    }
+    wallWindowProtoMasksBySub.set(subIdx, mask)
+  }
+
+  const wallMechanicalProtoMask = new Uint32Array(wordCount)
+  for (let i = 0; i < wallMechanicalProtoIndices.length; i++) {
+    const p = wallMechanicalProtoIndices[i]
+    wallMechanicalProtoMask[p >>> 5] |= 1 << (p & 31)
+  }
+
   const solver = new WaveFunctionCollapseSolver(wfcTileset, {
     boundary: {},
     enforceGroundTag: false,
@@ -635,9 +1307,20 @@ export function compileConfigSet(manifest: ConfigSetManifest): CompiledConfigSet
     neutralProtoIndex,
     byteMasks,
     byteIsTrivial,
-    solver
+    solver,
+    wallUpperWindowSubtypes,
+    wallWindowProtoMasksBySub,
+    wallAllUpperWindowProtoMask,
+    wallMechanicalProtoMask,
+    coherenceCompiled: coherence.enabled
   }
-  compiledCache.set(manifest, compiled)
+  if (useCoherenceCache) {
+    compiledCoherentCache.set(rawManifest, compiled)
+    compiledCoherentCache.set(manifest, compiled)
+  } else if (useRawCache) {
+    compiledRawCache.set(rawManifest, compiled)
+    compiledRawCache.set(manifest, compiled)
+  }
   return compiled
 }
 
@@ -730,8 +1413,13 @@ function buildRuleFilterMask(
   return mask
 }
 
-/** Precompute allowed prototype mask for a given global Y level (`levels` + `enforceGroundTag`). */
-function buildGlobalYMask(compiled: CompiledConfigSet, globalY: number, enforceGroundTag: boolean): Uint32Array {
+/** Precompute allowed prototype mask for a given global Y level (`levels` + `enforceGroundTag` + `levelMode`). */
+function buildGlobalYMask(
+  compiled: CompiledConfigSet,
+  globalY: number,
+  enforceGroundTag: boolean,
+  enforceLevelRoles: boolean
+): Uint32Array {
   const W = compiled.wfcTileset.wordCount
   const P = compiled.wfcTileset.protoCount
   const mask = new Uint32Array(W)
@@ -740,6 +1428,10 @@ function buildGlobalYMask(compiled: CompiledConfigSet, globalY: number, enforceG
     if (meta.kind !== 'subtype') {
       mask[p >>> 5] |= 1 << (p & 31)
       continue
+    }
+    if (enforceLevelRoles) {
+      if (meta.levelMode === 'ground-only' && globalY > 0) continue
+      if (meta.levelMode === 'upper-only' && globalY === 0) continue
     }
     const sub = compiled.subtypes[meta.subtypeGlobalIndex]
     const levels = sub.def.levels
@@ -753,12 +1445,13 @@ function buildGlobalYMask(compiled: CompiledConfigSet, globalY: number, enforceG
   return mask
 }
 
-/** Find the prototype index matching an existing solved spot `(byte, subtypeIdx, transformId)` for pinning neighbors. */
+/** Find the prototype index matching an existing solved spot `(byte, subtypeIdx, transformId, globalY)` for pinning neighbors. */
 function findPrototypeForSolvedSpot(
   compiled: CompiledConfigSet,
   byte: number,
   subtypeIdx: number,
   transformId: TransformId,
+  globalY: number,
   isReserved: boolean
 ): number {
   if (isReserved) return compiled.neutralProtoIndex
@@ -767,6 +1460,12 @@ function findPrototypeForSolvedSpot(
 
   const mask = compiled.byteMasks[byte]
   const entry = CONFIG_TABLE[byte]
+  const levelMatches = (mode: PrototypeLevelMode): boolean =>
+    mode === 'any' || (mode === 'ground-only' ? globalY === 0 : globalY > 0)
+
+  let fallbackTransformMatch = -1
+  let fallbackSubtypeMatch = -1
+
   for (let w = 0; w < mask.length; w++) {
     let v = mask[w]
     const base = w << 5
@@ -780,22 +1479,14 @@ function findPrototypeForSolvedSpot(
       const resolvedT = meta.isWorldOriented
         ? meta.worldTransform
         : composeTransform(entry.transformId, meta.cosmeticTransform)
-      if (resolvedT === transformId) return p
+      const lvlOk = levelMatches(meta.levelMode)
+      if (resolvedT === transformId && lvlOk) return p
+      if (resolvedT === transformId && fallbackTransformMatch < 0) fallbackTransformMatch = p
+      if (lvlOk && fallbackSubtypeMatch < 0) fallbackSubtypeMatch = p
     }
   }
-  // Fallback to first matching subtype if transform didn't match (e.g. symmetric fallback).
-  for (let w = 0; w < mask.length; w++) {
-    let v = mask[w]
-    const base = w << 5
-    while (v !== 0) {
-      const lsb = v & -v
-      const bit = 31 - Math.clz32(lsb)
-      v ^= lsb
-      const p = base + bit
-      const meta = compiled.protoMeta[p]
-      if (meta.kind === 'subtype' && meta.subtypeGlobalIndex === subtypeIdx) return p
-    }
-  }
+  if (fallbackTransformMatch >= 0) return fallbackTransformMatch
+  if (fallbackSubtypeMatch >= 0) return fallbackSubtypeMatch
   return compiled.neutralProtoIndex
 }
 
@@ -889,6 +1580,28 @@ interface SubgridSolveOutcome {
   readonly wfcSpots: number
 }
 
+/** Pick the single unified upper-floor window subtype index for a facade plane `(byte, plane)` and floor `gy`. */
+function chooseFacadeFloorWindowSubtype(
+  compiled: CompiledConfigSet,
+  globalSeed: number,
+  byte: number,
+  gx: number,
+  gy: number,
+  gz: number
+): number {
+  const wins = compiled.wallUpperWindowSubtypes
+  const count = wins.length
+  if (count === 0) return -1
+  if (count === 1) return wins[0]
+  // Facade plane coordinate: constant Z for +Z/-Z walls (0x33/0xCC), constant X for +X/-X walls (0x55/0xAA).
+  const plane = byte === 0x33 || byte === 0xcc ? gz : gx
+  const facadeHash = hashSeed(globalSeed, byte, plane, 0x46414341)
+  const primaryPos = facadeHash % count
+  const tierPos = (facadeHash + 1) % count
+  // Classical elevation tiering: piano nobile (y === 1) gets `tierPos`, upper shaft (y >= 2) shares `primaryPos`.
+  return wins[gy === 1 ? tierPos : primaryPos]
+}
+
 /**
  * Solve detail WFC over `solveBounds` (inclusive) with an optional 1-spot pinned neighbor halo.
  * Reads bytes from `spotBytes` and `reservedSpots`, reads pinned neighbors from `subtypeIndices`/`transformIds`,
@@ -905,6 +1618,8 @@ function solveDetailRegion(
   solveBounds: VolumeBounds,
   yMasks: readonly Uint32Array[],
   preparedRules: readonly PreparedRule[],
+  coherence: ResolvedFacadeCoherence,
+  globalSeed: number,
   seed: number,
   maxBacktracks: number,
   maxRestarts: number,
@@ -967,6 +1682,7 @@ function solveDetailRegion(
               byte,
               subtypeIndices[gIdx],
               transformIds[gIdx] as TransformId,
+              gy,
               isRes
             )
             cellSingleProto[lIdx] = p
@@ -1055,6 +1771,43 @@ function solveDetailRegion(
               restarts: 0,
               preCollapsedSpots: preCollapsedCount,
               wfcSpots: choiceCount
+            }
+          }
+        }
+
+        // Apply architectural facade coherence domain restrictions on straight walls (`00110011` orbit):
+        // 1) Unify upper-floor window subtype (and sill height) across every floor of each facade run.
+        // 2) Keep louvered mechanical vents / service ladders off primary street facades (+Z / +X) unless requested.
+        if (coherence.enabled && gy >= 1 && any !== 0 && CONFIG_TABLE[byte].canonical === WALL_CONFIG_BYTE) {
+          if (coherence.unifyFloorWindows && compiled.wallUpperWindowSubtypes.length > 1) {
+            const chosenWinSub = chooseFacadeFloorWindowSubtype(compiled, globalSeed, byte, gx, gy, gz)
+            const keepWinMask = compiled.wallWindowProtoMasksBySub.get(chosenWinSub)
+            if (keepWinMask) {
+              const allWin = compiled.wallAllUpperWindowProtoMask
+              let nextAny = 0
+              for (let w = 0; w < W; w++) {
+                const m = cellMasks[off + w] & (~allWin[w] | keepWinMask[w])
+                scratch[w] = m
+                nextAny |= m
+              }
+              if (nextAny !== 0) {
+                for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+                any = nextAny
+              }
+            }
+          }
+
+          if (coherence.suppressMixedLouvers && (byte === 0x33 || byte === 0x55)) {
+            const mechMask = compiled.wallMechanicalProtoMask
+            let nextAny = 0
+            for (let w = 0; w < W; w++) {
+              const m = cellMasks[off + w] & ~mechMask[w]
+              scratch[w] = m
+              nextAny |= m
+            }
+            if (nextAny !== 0) {
+              for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+              any = nextAny
             }
           }
         }
@@ -1415,11 +2168,12 @@ export class VolumeDetailSession {
   /** Underlying occupancy lattice. */
   readonly grid: VolumeGrid
   /** Precompiled configuration set and shared WFC solver. */
-  readonly compiled: CompiledConfigSet
+  compiled: CompiledConfigSet
   /** Incremental corner-configuration layer synced to {@link grid}. */
   readonly configLayer: ConfigurationLayer
 
   private currentOptions: DetailSolveOptions
+  private resolvedCoherence: ResolvedFacadeCoherence
   private subtypeIndices: Int16Array
   private transformIds: Uint8Array
   private reservedSpots: Uint8Array
@@ -1432,9 +2186,11 @@ export class VolumeDetailSession {
   /** Create a new synthesis session for `grid` and `configSet`. Call {@link solveFull} to initialize. */
   constructor(grid: VolumeGrid, configSet: ConfigSetManifest | CompiledConfigSet, options: DetailSolveOptions = {}) {
     this.grid = grid
-    this.compiled = 'wfcTileset' in configSet ? configSet : compileConfigSet(configSet)
-    this.configLayer = new ConfigurationLayer(grid)
     this.currentOptions = { ...options }
+    this.resolvedCoherence = resolveFacadeCoherence(options.facadeCoherence)
+    this.compiled =
+      'wfcTileset' in configSet ? configSet : compileConfigSet(configSet, { facadeCoherence: options.facadeCoherence })
+    this.configLayer = new ConfigurationLayer(grid)
     const total = this.configLayer.length
     this.subtypeIndices = new Int16Array(total).fill(-1)
     this.transformIds = new Uint8Array(total)
@@ -1456,6 +2212,11 @@ export class VolumeDetailSession {
   /** Update solve options (call {@link solveFull} afterwards if seed/rules changed). */
   setOptions(partial: Partial<DetailSolveOptions>): this {
     this.currentOptions = { ...this.currentOptions, ...partial }
+    const nextCoherence = resolveFacadeCoherence(this.currentOptions.facadeCoherence)
+    if (nextCoherence.enabled !== this.compiled.coherenceCompiled && partial.facadeCoherence !== undefined) {
+      this.compiled = compileConfigSet(this.compiled.manifest, { facadeCoherence: this.currentOptions.facadeCoherence })
+    }
+    this.resolvedCoherence = nextCoherence
     this.rebuildRuleCaches()
     return this
   }
@@ -1463,11 +2224,53 @@ export class VolumeDetailSession {
   private rebuildRuleCaches(): void {
     const sy = this.configLayer.spotDims[1]
     const enforceGround = this.currentOptions.enforceGroundTag ?? true
+    const enforceRoles = this.resolvedCoherence.enforceLevelRoles
     this.yMasks = new Array(sy)
     for (let y = 0; y < sy; y++) {
-      this.yMasks[y] = buildGlobalYMask(this.compiled, y, enforceGround)
+      this.yMasks[y] = buildGlobalYMask(this.compiled, y, enforceGround, enforceRoles)
     }
     this.preparedRules = prepareRules(this.compiled, this.configLayer.spotDims, this.currentOptions)
+  }
+
+  /** Build a candidate filter keeping industrial multi-blocks (e.g. loading docks) off street-facing storefront bands. */
+  private buildMultiBlockFilter():
+    | ((def: NonNullable<ConfigSetManifest['multiBlocks']>[number], anchor: Vec3, spotSize: Vec3) => boolean)
+    | undefined {
+    if (!this.resolvedCoherence.continuousStorefronts) return undefined
+    const storefrontRules = (this.currentOptions.regionRules ?? []).filter(
+      (r) =>
+        (r.requireTags?.includes('storefront') || r.requireAnyTag?.includes('storefront')) &&
+        r.facing &&
+        r.facing.length > 0
+    )
+    if (storefrontRules.length === 0) return undefined
+    const [sx, , sz] = this.configLayer.spotDims
+    const spots = this.configLayer.spots
+
+    return (def, anchor, spotSize) => {
+      const tags = def.tags ?? []
+      const isIndustrial = tags.includes('industrial') || tags.includes('loading')
+      if (!isIndustrial) return true
+      for (let dy = 0; dy < spotSize[1]; dy++) {
+        const y = anchor[1] + dy
+        for (let dz = 0; dz < spotSize[2]; dz++) {
+          const z = anchor[2] + dz
+          for (let dx = 0; dx < spotSize[0]; dx++) {
+            const x = anchor[0] + dx
+            const byte = spots[x + sx * (z + sz * y)]
+            for (let ri = 0; ri < storefrontRules.length; ri++) {
+              const r = storefrontRules[ri]
+              if (r.min && (x < r.min[0] || y < r.min[1] || z < r.min[2])) continue
+              if (r.max && (x > r.max[0] || y > r.max[1] || z > r.max[2])) continue
+              if (r.facing?.some((f) => spotByteFacesDirection(byte, f))) {
+                return false
+              }
+            }
+          }
+        }
+      }
+      return true
+    }
   }
 
   /** Run a full solve across all 16×8×16 chunks of the volume. */
@@ -1491,7 +2294,8 @@ export class VolumeDetailSession {
       const mbRes = stampMultiBlocks(this.grid, mbDefs, {
         seed,
         reservedSpots: this.reservedSpots,
-        globalMinSpacing: this.currentOptions.multiBlockGlobalMinSpacing ?? 0
+        globalMinSpacing: this.currentOptions.multiBlockGlobalMinSpacing ?? 0,
+        filterCandidate: this.buildMultiBlockFilter()
       })
       this.multiBlockPlacements = [...mbRes.placements]
     } else {
@@ -1537,6 +2341,8 @@ export class VolumeDetailSession {
             bounds,
             this.yMasks,
             this.preparedRules,
+            this.resolvedCoherence,
+            seed,
             chunkSeed,
             maxBacktracks,
             maxRestarts,
@@ -1556,6 +2362,8 @@ export class VolumeDetailSession {
               bounds,
               this.yMasks,
               this.preparedRules,
+              this.resolvedCoherence,
+              seed,
               hashSeed(chunkSeed, 1),
               maxBacktracks,
               maxRestarts,
@@ -1698,7 +2506,8 @@ export class VolumeDetailSession {
         bounds: mbSearchBounds,
         reservedSpots: this.reservedSpots,
         existingPlacements: surviving,
-        globalMinSpacing: this.currentOptions.multiBlockGlobalMinSpacing ?? 0
+        globalMinSpacing: this.currentOptions.multiBlockGlobalMinSpacing ?? 0,
+        filterCandidate: this.buildMultiBlockFilter()
       })
       for (const np of mbRes.placements) {
         surviving.push(np)
@@ -1755,6 +2564,8 @@ export class VolumeDetailSession {
         solvedBounds,
         this.yMasks,
         this.preparedRules,
+        this.resolvedCoherence,
+        seed,
         localSeed,
         maxBacktracks,
         maxRestarts,

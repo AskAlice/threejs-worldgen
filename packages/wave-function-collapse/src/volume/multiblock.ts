@@ -60,6 +60,14 @@ export interface StampMultiBlocksOptions {
   readonly existingPlacements?: readonly MultiBlockPlacement[]
   /** Optional global minimum spot spacing between any two multi-block anchors (default `0`). */
   readonly globalMinSpacing?: number
+  /** Optional candidate filter returning `false` to skip placing a multi-block at `(anchor, spotSize, k, mirror)`. */
+  readonly filterCandidate?: (
+    def: MultiBlockDefinition,
+    anchor: Vec3,
+    spotSize: Vec3,
+    k: Rotation,
+    mirror: boolean
+  ) => boolean
 }
 
 /** Output returned by {@link stampMultiBlocks}. */
@@ -288,6 +296,12 @@ export function stampMultiBlocks(
             }
           }
           if (overlap) continue
+          if (
+            options.filterCandidate &&
+            !options.filterCandidate(omb.def, [ax, ay, az], [omb.spotW, omb.spotH, omb.spotD], omb.k, omb.mirror)
+          ) {
+            continue
+          }
 
           // Weighted exponential-race key (smaller priority wins first).
           const u = Math.max(1e-9, rng.next())

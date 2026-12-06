@@ -69,6 +69,14 @@ export interface ConfigEntryDefinition {
 /** Required volume-point state in a multi-block pattern (`1` = full, `0` = empty, `-1` / `null` = wildcard). */
 export type PatternPointState = 0 | 1 | -1 | null
 
+/** Nested volume-pattern shape exported by Blender (ticket 45) inside `configset.json.multiBlocks`. */
+export interface MultiBlockVolumePattern {
+  /** Volume-point dimensions `[sx + 1, sy + 1, sz + 1]`. */
+  readonly dims: Vec3
+  /** Flattened occupancy states `x + dims[0] * (z + dims[2] * y)`. */
+  readonly points: readonly PatternPointState[]
+}
+
 /** Multi-block architectural feature spanning multiple dual spots (e.g. grand entrance, loading dock, water tower). */
 export interface MultiBlockDefinition {
   /** Unique asset ID (e.g. `'mb_grand_entrance'`). */
@@ -84,6 +92,10 @@ export interface MultiBlockDefinition {
    * flattened `x + (sx + 1) * (z + (sz + 1) * y)`.
    */
   readonly pointPattern: readonly PatternPointState[]
+  /** Optional Blender ticket-45 alias for {@link spotSize} (normalized by {@link normalizeConfigSetManifest}). */
+  readonly size?: Vec3
+  /** Optional Blender ticket-45 alias for {@link pointPattern} (normalized by {@link normalizeConfigSetManifest}). */
+  readonly pattern?: MultiBlockVolumePattern
   /** Allowed quarter-turn rotations `k ∈ {0, 1, 2, 3}` (default `[0, 1, 2, 3]`). */
   readonly rotations?: readonly Rotation[]
   /** Whether X-mirroring `M` is allowed (default `false`). */
@@ -98,6 +110,47 @@ export interface MultiBlockDefinition {
   readonly tags?: readonly string[]
 }
 
+/** One entry of the 256-byte symmetry table exported by Blender (ticket 45) in `configset.json.symmetry`. */
+export interface ConfigSetSymmetryEntry {
+  /** Input 8-bit corner occupancy byte (`0..255`). */
+  readonly byte: number
+  /** 8-character MSB-first bit string (`b7...b0`). */
+  readonly bits: string
+  /** Canonical byte (minimum over D4 group `G`). */
+  readonly canonical: number
+  /** Optional 8-character bit string for `canonical`. */
+  readonly canonicalBits?: string
+  /** Quarter-turn count `k ∈ {0, 1, 2, 3}` in `M^mirror · R^k`. */
+  readonly k: Rotation
+  /** Whether X-mirror `M` is applied after `R^k`. */
+  readonly mirror: boolean
+  /** 8-bit symmetry bitmask of `byte`. */
+  readonly symmetryMask: number
+  /** Optional list of transform IDs (`0..7`) matching `symmetryMask`. */
+  readonly symmetry?: readonly TransformId[]
+}
+
+/** One mismatch reported by {@link diffConfigSetSymmetryTable}. */
+export interface SymmetryTableMismatch {
+  /** Byte index (`0..255`, or `-1` for table length mismatch). */
+  readonly byte: number
+  /** Field that disagreed with {@link CONFIG_TABLE}. */
+  readonly field:
+    | 'length'
+    | 'byte'
+    | 'bits'
+    | 'canonical'
+    | 'canonicalBits'
+    | 'k'
+    | 'mirror'
+    | 'symmetryMask'
+    | 'symmetry'
+  /** Value expected from {@link CONFIG_TABLE}. */
+  readonly expected: unknown
+  /** Actual value found in the exported table. */
+  readonly actual: unknown
+}
+
 /** Root schema of `configset.json` shared between Blender (ticket 45) and TypeScript (ticket 46). */
 export interface ConfigSetManifest {
   /** Optional configset name. */
@@ -110,6 +163,8 @@ export interface ConfigSetManifest {
   readonly configurations: readonly ConfigEntryDefinition[]
   /** Optional multi-block architectural features stamped before detail WFC. */
   readonly multiBlocks?: readonly MultiBlockDefinition[]
+  /** Optional full 256-entry symmetry table exported by Blender (ticket 45) for cross-language diffing. */
+  readonly symmetry?: readonly ConfigSetSymmetryEntry[]
 }
 
 /** Validation issue reported by {@link validateConfigSet}. */
@@ -218,11 +273,107 @@ export function configSetToCatalog(manifest: ConfigSetManifest): AssetCatalog<Pr
 }
 
 /**
+ * Diff an exported 256-entry `configset.json.symmetry` table (from Blender ticket 45) against
+ * TypeScript's precomputed {@link CONFIG_TABLE}. Returns an empty array when every byte matches identically.
+ */
+export function diffConfigSetSymmetryTable(entries: readonly ConfigSetSymmetryEntry[]): SymmetryTableMismatch[] {
+  const mismatches: SymmetryTableMismatch[] = []
+  if (entries.length !== 256) {
+    mismatches.push({ byte: -1, field: 'length', expected: 256, actual: entries.length })
+  }
+  const limit = Math.min(256, entries.length)
+  for (let byte = 0; byte < limit; byte++) {
+    const actual = entries[byte]
+    const expected = CONFIG_TABLE[byte]
+    if (actual.byte !== expected.byte) {
+      mismatches.push({ byte, field: 'byte', expected: expected.byte, actual: actual.byte })
+    }
+    const expectedBits = formatConfigBits(byte)
+    if (actual.bits !== expectedBits) {
+      mismatches.push({ byte, field: 'bits', expected: expectedBits, actual: actual.bits })
+    }
+    if (actual.canonical !== expected.canonical) {
+      mismatches.push({ byte, field: 'canonical', expected: expected.canonical, actual: actual.canonical })
+    }
+    const expectedCanonicalBits = formatConfigBits(expected.canonical)
+    if (actual.canonicalBits !== undefined && actual.canonicalBits !== expectedCanonicalBits) {
+      mismatches.push({
+        byte,
+        field: 'canonicalBits',
+        expected: expectedCanonicalBits,
+        actual: actual.canonicalBits
+      })
+    }
+    if (actual.k !== expected.k) {
+      mismatches.push({ byte, field: 'k', expected: expected.k, actual: actual.k })
+    }
+    if (actual.mirror !== expected.mirror) {
+      mismatches.push({ byte, field: 'mirror', expected: expected.mirror, actual: actual.mirror })
+    }
+    if (actual.symmetryMask !== expected.symmetryMask) {
+      mismatches.push({ byte, field: 'symmetryMask', expected: expected.symmetryMask, actual: actual.symmetryMask })
+    }
+    if (actual.symmetry !== undefined) {
+      const actualMask = symmetryIdsToMask(actual.symmetry)
+      if (actualMask !== expected.symmetryMask) {
+        mismatches.push({
+          byte,
+          field: 'symmetry',
+          expected: symmetryMaskToIds(expected.symmetryMask),
+          actual: actual.symmetry
+        })
+      }
+    }
+  }
+  return mismatches
+}
+
+/**
+ * Normalize a parsed `configset.json` manifest so both TS-native multi-blocks (`spotSize` / `pointPattern`)
+ * and Blender ticket-45 multi-blocks (`size` / `pattern: { dims, points }`) share one canonical shape.
+ * Returns the original object reference untouched when already normalized.
+ */
+export function normalizeConfigSetManifest(manifest: ConfigSetManifest): ConfigSetManifest {
+  const mbs = manifest.multiBlocks
+  if (!mbs || mbs.length === 0) return manifest
+
+  let changed = false
+  const normalizedMbs: MultiBlockDefinition[] = new Array(mbs.length)
+  for (let i = 0; i < mbs.length; i++) {
+    const mb = mbs[i] as MultiBlockDefinition & {
+      readonly size?: Vec3
+      readonly pattern?: MultiBlockVolumePattern
+    }
+    const hasSpotSize = Array.isArray(mb.spotSize) && mb.spotSize.length === 3
+    const hasPointPattern = Array.isArray(mb.pointPattern)
+    if (hasSpotSize && hasPointPattern) {
+      normalizedMbs[i] = mb
+      continue
+    }
+    const spotSize = hasSpotSize ? mb.spotSize : mb.size
+    const pointPattern = hasPointPattern ? mb.pointPattern : mb.pattern?.points
+    if (spotSize && pointPattern) {
+      changed = true
+      normalizedMbs[i] = {
+        ...mb,
+        spotSize,
+        pointPattern
+      }
+    } else {
+      normalizedMbs[i] = mb
+    }
+  }
+
+  return changed ? { ...manifest, multiBlocks: normalizedMbs } : manifest
+}
+
+/**
  * Validate a {@link ConfigSetManifest} against the binding conventions in section 2 of the guide:
  * cell dimensions, canonical bytes, symmetry table parity with {@link CONFIG_TABLE}, unique IDs,
  * valid weights/sockets, and multi-block pattern dimensions.
  */
-export function validateConfigSet(manifest: ConfigSetManifest): ConfigSetValidationResult {
+export function validateConfigSet(rawManifest: ConfigSetManifest): ConfigSetValidationResult {
+  const manifest = normalizeConfigSetManifest(rawManifest)
   const issues: ConfigSetValidationIssue[] = []
   const error = (message: string, target?: string) => issues.push({ severity: 'error', target, message })
   const warn = (message: string, target?: string) => issues.push({ severity: 'warning', target, message })
@@ -324,12 +475,22 @@ export function validateConfigSet(manifest: ConfigSetManifest): ConfigSetValidat
         continue
       }
       const expectedLen = (sx + 1) * (sy + 1) * (sz + 1)
-      if (mb.pointPattern.length !== expectedLen) {
+      if (!Array.isArray(mb.pointPattern) || mb.pointPattern.length !== expectedLen) {
         error(
-          `Multi-block "${mb.id}" pointPattern length ${mb.pointPattern.length} != expected ${expectedLen} for spotSize [${sx},${sy},${sz}].`,
+          `Multi-block "${mb.id}" pointPattern length ${mb.pointPattern?.length ?? 0} != expected ${expectedLen} for spotSize [${sx},${sy},${sz}].`,
           mb.id
         )
       }
+    }
+  }
+
+  if (manifest.symmetry) {
+    const symDiffs = diffConfigSetSymmetryTable(manifest.symmetry)
+    for (const d of symDiffs) {
+      error(
+        `Exported symmetry table mismatch at byte ${d.byte} (${d.field}): expected ${JSON.stringify(d.expected)}, got ${JSON.stringify(d.actual)}.`,
+        d.byte >= 0 ? formatConfigBits(d.byte) : 'symmetry'
+      )
     }
   }
 
@@ -437,7 +598,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'base', 0),
             category: 'base',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'base', 0)}`,
-            weight: 1.6,
+            weight: 2.2,
             tags: ['wall', 'plain'],
             allowCosmeticTransforms: false
           },
@@ -445,7 +606,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_window', 0),
             category: 'wall_window',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_window', 0)}`,
-            weight: 4.5,
+            weight: 5.0,
             tags: ['wall', 'window'],
             levels: { min: 1 },
             allowCosmeticTransforms: false
@@ -454,7 +615,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_paired', 0),
             category: 'wall_paired',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_paired', 0)}`,
-            weight: 3.4,
+            weight: 4.2,
             tags: ['wall', 'window'],
             levels: { min: 1 },
             allowCosmeticTransforms: false
@@ -463,7 +624,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_balcony', 0),
             category: 'wall_balcony',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_balcony', 0)}`,
-            weight: 1.4,
+            weight: 0.85,
             tags: ['wall', 'balcony'],
             levels: { min: 1 },
             allowCosmeticTransforms: false
@@ -472,7 +633,8 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_storefront', 0),
             category: 'wall_storefront',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_storefront', 0)}`,
-            weight: 4.0,
+            weight: 4.5,
+            sockets: { px: 'storefront_s', nx: 'storefront_s' },
             tags: ['wall', 'ground', 'storefront', 'street'],
             levels: { min: 0, max: 0 },
             allowCosmeticTransforms: false
@@ -481,7 +643,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_door', 0),
             category: 'wall_door',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_door', 0)}`,
-            weight: 1.6,
+            weight: 1.0,
             tags: ['wall', 'ground', 'entrance'],
             levels: { min: 0, max: 0 },
             allowCosmeticTransforms: false
@@ -490,7 +652,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_vent', 0),
             category: 'wall_vent',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_vent', 0)}`,
-            weight: 0.9,
+            weight: 0.25,
             tags: ['wall', 'industrial'],
             allowCosmeticTransforms: false
           },
@@ -498,7 +660,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_fire_escape_base', 0),
             category: 'wall_fire_escape',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_fire_escape_base', 0)}`,
-            weight: 0.45,
+            weight: 0.35,
             sockets: { py: 'vfire_0' },
             tags: ['wall', 'ground', 'fire_escape'],
             levels: { min: 0, max: 0 },
@@ -508,7 +670,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_fire_escape_mid', 0),
             category: 'wall_fire_escape',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_fire_escape_mid', 0)}`,
-            weight: 0.7,
+            weight: 0.65,
             sockets: { py: 'vfire_0', ny: 'vfire_0' },
             tags: ['wall', 'fire_escape'],
             levels: { min: 1 },
@@ -518,7 +680,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'wall_fire_escape_top', 0),
             category: 'wall_fire_escape',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'wall_fire_escape_top', 0)}`,
-            weight: 0.7,
+            weight: 0.65,
             sockets: { ny: 'vfire_0' },
             tags: ['wall', 'fire_escape'],
             levels: { min: 1 },
@@ -538,7 +700,7 @@ export function createSyntheticConfigSet(cellSize: Vec3 = DEFAULT_SPOT_SIZE): Co
             id: formatConfigAssetName(canonical, 'base', 0),
             category: 'base',
             mesh: `synthetic://${formatConfigAssetName(canonical, 'base', 0)}`,
-            weight: 6.0,
+            weight: 8.0,
             tags: ['roof', 'plain'],
             allowCosmeticTransforms: false
           },

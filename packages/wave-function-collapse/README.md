@@ -29,13 +29,33 @@ npm i threejs-wave-function-collapse three
 Massing (GD scalar field / 2D footprint / voxel editor)  →  VolumeGrid (Uint8Array per point)
   →  ConfigurationLayer (byte per dual spot, 256 → 55 canonical class + D4 transform via CONFIG_TABLE)
   →  Multi-block stamping (seeded volume-pattern matching, weights, min spacing, spot reservation)
-  →  Detail WFC (subtypes × cosmetic transforms, sockets, tags, region rules via WaveFunctionCollapseSolver)
+  →  Detail WFC (subtypes × cosmetic transforms, facade coherence, sockets, tags, region rules via WaveFunctionCollapseSolver)
   →  Instanced rendering (16×8×16 chunks, per-instance tint/wear/emission) + greedy box colliders
 ```
 
 Shape comes from **corner occupancy** rather than WFC adjacency, guaranteeing closed, seam-free building envelopes by
 construction; WFC runs strictly where there is architectural detail choice (windows, storefronts, balconies, fire
 escapes, rooftop HVAC/skylights/hatches).
+
+### Facade coherence & Blender configset parity
+
+The detail WFC layer applies architectural coherence constraints (`facadeCoherence`, enabled by default) directly inside
+`WaveFunctionCollapseSolver`:
+
+- **Per-floor / per-facade-run window alignment:** every upper-floor facade run selects a single window subtype (shared
+  window style and sill height) deterministically per `(seed, facing, plane, floorY)` with classical elevation tiering
+  (piano nobile at `y = 1`, uniform upper shaft at `y >= 2`), and rebalances weights so plain wall + window rhythm
+  dominates while keeping mechanical louvers/vents off primary street facades unless explicitly requested.
+- **Vertical stacking & level roles:** doors/entrances and storefronts stay on `y = 0`; balconies, bay windows, fire
+  escapes, service ladders, and corner quoins/downspouts stack vertically across contiguous upper floors via oriented
+  vertical sockets that start cleanly above the ground floor/setbacks and terminate at parapets/air.
+- **Continuous street storefronts:** horizontal `storefront_s` sockets keep ground-floor storefront bands unbroken
+  between building corners and civic entrances while keeping industrial loading docks off street-facing storefront rules.
+- **Blender ticket-45 manifest support:** `normalizeConfigSetManifest()` accepts both TS-native multi-blocks
+  (`spotSize` / `pointPattern`) and Blender-exported multi-blocks (`size` / `pattern: { dims, points }`),
+  `diffConfigSetSymmetryTable()` verifies 256-byte parity between `configset.json.symmetry` and `CONFIG_TABLE`, and
+  `loadConfigSetAssetLibrary()` loads external-texture GLBs with bounded concurrency, in-flight `ImageBitmap` caching,
+  and shared named PBR material deduplication.
 
 ### Fixed dual-grid conventions
 

@@ -22,7 +22,7 @@ import {
   Vector3,
   type Material
 } from 'three/webgpu'
-import { attribute, clamp, float, mx_noise_float, positionWorld, vec3 } from 'three/tsl'
+import { attribute, clamp, float, mx_noise_float, positionWorld, texture, vec3 } from 'three/tsl'
 import type { SynthesisPlacement, Vec3 } from '../core/base.ts'
 import type { AssetLibrary } from '../three/assets.ts'
 import { DEFAULT_INSTANCED_VIEW_OPTIONS, type InstancedSynthesisOptions } from '../three/instancing.ts'
@@ -102,7 +102,8 @@ export function applyInstanceAttributesToMaterial<T extends Material>(
 
     const baseColor = vec3(material.color.r, material.color.g, material.color.b) as TslNode
     const prevColorNode = material.colorNode as TslNode | null
-    material.colorNode = (prevColorNode ? prevColorNode : baseColor).mul(aTint).mul(wearDarken)
+    const mapColor = material.map ? (texture(material.map).rgb as TslNode).mul(baseColor) : baseColor
+    material.colorNode = (prevColorNode ? prevColorNode : mapColor).mul(aTint).mul(wearDarken)
 
     const baseRough = float(typeof material.roughness === 'number' ? material.roughness : 0.85) as TslNode
     const prevRoughNode = material.roughnessNode as TslNode | null
@@ -590,32 +591,44 @@ export class VolumeBuildingModel {
   }
 
   /**
-   * Async factory: fetch `configSetUrl` and load GLB assets, falling back automatically to
-   * `fallbackConfigSet` + synthetic architectural grey meshes if `configSetUrl` is absent or fails.
+   * Async factory: fetch `configSetUrl` (or try each candidate URL in order) and load GLB assets,
+   * falling back automatically to `fallbackConfigSet` + synthetic architectural grey meshes if absent or failing.
    */
   static async createWithFallback(
     grid: VolumeGrid,
-    configSetUrl: string | null,
+    configSetUrl: string | readonly string[] | null,
     fallbackConfigSet: ConfigSetManifest,
     options: VolumeBuildingModelOptions = {}
-  ): Promise<{ readonly model: VolumeBuildingModel; readonly usedFallback: boolean }> {
-    if (configSetUrl) {
+  ): Promise<{
+    readonly model: VolumeBuildingModel
+    readonly usedFallback: boolean
+    readonly loadedUrl: string | null
+  }> {
+    const candidates =
+      typeof configSetUrl === 'string'
+        ? [configSetUrl]
+        : Array.isArray(configSetUrl)
+          ? configSetUrl.filter((u): u is string => typeof u === 'string' && u.length > 0)
+          : []
+    for (const url of candidates) {
       try {
-        const manifest = await loadConfigSetManifest(configSetUrl)
-        const baseUrl = configSetUrl.includes('/') ? configSetUrl.slice(0, configSetUrl.lastIndexOf('/') + 1) : ''
+        const manifest = await loadConfigSetManifest(url)
+        const baseUrl = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : ''
         const library = await loadConfigSetAssetLibrary(manifest, { baseUrl })
         return {
           model: new VolumeBuildingModel(grid, manifest, library, options, true),
-          usedFallback: false
+          usedFallback: false,
+          loadedUrl: url
         }
       } catch {
-        // Fall through to synthetic architectural grey fallback.
+        // Try next candidate URL or fall through to synthetic architectural grey fallback.
       }
     }
     const library = createSyntheticConfigSetAssetLibrary(fallbackConfigSet)
     return {
       model: new VolumeBuildingModel(grid, fallbackConfigSet, library, options, true),
-      usedFallback: true
+      usedFallback: true,
+      loadedUrl: null
     }
   }
 
