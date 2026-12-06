@@ -6,7 +6,7 @@
 
 **Files:** the animal and crop builders in `scripts/blender/rural.py`
 
-**Blocked by:** 35 (shares `rural.py`; land it first or coordinate)
+**Blocked by:** 35 (landed 2026-12-06)
 
 **Status:** ready-for-agent
 
