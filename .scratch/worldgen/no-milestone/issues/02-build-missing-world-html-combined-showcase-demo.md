@@ -6,11 +6,11 @@
 **Photorealism Audit:** `threejs-worldgen` (`demos.html` / `world.html`: 3.5/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately; `common #29` activates the `demos.html` card once this lands).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `example/world.html` renders a working, chrome-clean combined showcase composing terrain, ocean/rivers, atmosphere/clouds, scattered trees/grass, fauna, and live weather from a single seed with `AgXToneMapping`
-- [ ] Camera showcase presets showcase coastal vista, forest valley, river bank, and orbital panorama smoothly without streaming stalls
-- [ ] Workspace build, `check:options`, and headless browser verification pass on `example/world.html` with zero console errors
+- [x] `example/world.html` renders a working, chrome-clean combined showcase composing terrain, ocean/rivers, atmosphere/clouds, scattered trees/grass, fauna, and live weather from a single seed with `AgXToneMapping`
+- [x] Camera showcase presets showcase coastal vista, forest valley, river bank, and orbital panorama smoothly without streaming stalls
+- [x] Workspace build, `check:options`, and headless browser verification pass on `example/world.html` with zero console errors
 
 ## Owned Files (Disjoint Scope)
 *`example/demos.html` card activation & thumbnail wiring are owned exclusively by Wave 2 `common #29`.*
