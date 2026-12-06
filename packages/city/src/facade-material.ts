@@ -3,6 +3,7 @@ import {
   abs,
   attribute,
   clamp,
+  dot,
   float,
   floor,
   fract,
@@ -10,25 +11,32 @@ import {
   hash,
   int,
   ivec2,
+  length,
   max,
+  min,
   mix,
   mx_noise_float,
   normalLocal,
+  normalViewGeometry,
   positionLocal,
+  positionViewDirection,
+  pow,
   sin,
   smoothstep,
   step,
   textureLoad,
+  transformNormalToView,
   uniform,
   uniformArray,
   uv,
+  vec2,
   vec3,
   vec4
 } from 'three/tsl'
 import { BUILDING_STYLES } from './buildings.ts'
 import type { FacadeOptions, Weather, WeatherOptions } from './options.ts'
 
-import { band, bond, eq, type N } from './shader-utils.ts'
+import { bond, bump, eq, type N } from './shader-utils.ts'
 
 /**
  * Creates the uniforms shared by a city's facade, roof and road materials. `City` drives them from
@@ -231,13 +239,19 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const f = attribute('facade', 'vec4') as N
   const tint = attribute('tint', 'vec3') as N
   const wuv = uv() as N
-  const shops = step(7.5, f.x)
-  const style = int(f.x.sub(shops.mul(8)))
+  // Style flags in facade.x: +8 = shops, +16 = church nave, +32 = church tower.
+  const isChurchTower = step(31.5, f.x)
+  const f1 = f.x.sub(isChurchTower.mul(32))
+  const churchNave = step(15.5, f1)
+  const isChurch = max(isChurchTower, churchNave)
+  const f2 = f1.sub(churchNave.mul(16))
+  const shops = step(7.5, f2)
+  const style = int(f2.sub(shops.mul(8)))
   const A = (u.windowA as N).element(style),
     B = (u.windowB as N).element(style)
   const len = f.z,
-    bayW = A.x,
-    fh = max(B.z, 1)
+    bayW = mix(A.x, float(3.4), isChurch),
+    fh = mix(max(B.z, 1), mix(float(12.0), float(4.6), isChurchTower), isChurch)
   const nBays = floor(len.div(bayW))
   const lu = wuv.x.sub(len.sub(nBays.mul(bayW)).mul(0.5))
   const bayIdx = floor(lu.div(bayW))
@@ -245,50 +259,109 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const v = wuv.y
   const floorIdx = floor(v.div(fh))
   const fv = v.sub(floorIdx.mul(fh))
-  const shop = shops.mul(float(1).sub(step(0.5, floorIdx)))
-  const ww = mix(A.y, bayW.mul(0.86), shop),
-    wh = mix(A.z, fh.mul(0.72), shop),
-    sill = mix(A.w, float(0.25), shop)
+  const shop = shops.mul(float(1).sub(step(0.5, floorIdx))).mul(float(1).sub(isChurch))
+  const ww = mix(mix(A.y, bayW.mul(0.86), shop), float(1.05), isChurch),
+    wh = mix(mix(A.z, fh.mul(0.72), shop), mix(float(4.6), float(2.6), isChurchTower), isChurch),
+    sill = mix(mix(A.w, float(0.25), shop), mix(float(1.6), float(1.1), isChurchTower), isChurch)
   const inside = step(0, lu)
     .mul(step(lu, nBays.mul(bayW)))
     .mul(step(0, v))
     .mul(step(0.5, nBays))
   const dx = abs(fu).sub(ww.mul(0.5)),
     dy = abs(fv.sub(sill.add(wh.mul(0.5)))).sub(wh.mul(0.5))
-  const d = max(dx, dy)
-  const aa = fwidth(v).add(0.003)
-  const win = float(1)
-    .sub(smoothstep(aa.negate(), aa, d))
-    .mul(inside)
+  // Continuous anisotropic pixel footprints prevent vertical window stippling on grazing street walls.
+  const aax = max(fwidth(wuv.x), 0.003)
+  const aay = max(fwidth(v), 0.003)
+  const winX = float(1).sub(smoothstep(aax.negate(), aax, dx))
+  const winY = float(1).sub(smoothstep(aay.negate(), aay, dy))
+  const rectWin = winX.mul(winY)
+  // Pointed Gothic lancet arch SDF for church windows.
+  const hw = ww.mul(0.5)
+  const archY = sill.add(wh).sub(hw.mul(Math.SQRT2))
+  const archDx = abs(fu).add(hw.mul(0.5)),
+    archDy = fv.sub(archY),
+    archR = max(hw.mul(1.5), 0.01)
+  const dArch = length(vec2(archDx, archDy)).sub(archR)
+  const dRect = max(abs(fu).sub(hw), sill.sub(fv))
+  const dLancet = mix(dRect, dArch, step(archY, fv))
+  const aaLancet = max(
+    0.003,
+    mix(
+      mix(aay, aax, step(sill.sub(fv), abs(fu).sub(hw))),
+      length(vec2(archDx.div(archR).mul(aax), archDy.div(archR).mul(aay))),
+      step(archY, fv)
+    )
+  )
+  const lancetWin = float(1).sub(smoothstep(aaLancet.negate(), aaLancet, dLancet))
+  const rawWin = mix(rectWin, lancetWin, isChurch).mul(inside)
+
   const frameW = B.x
-  const ring = smoothstep(frameW.negate().sub(aa), frameW.negate().add(aa), d)
+  const innerX = float(1).sub(smoothstep(aax.negate(), aax, dx.add(frameW)))
+  const innerY = float(1).sub(smoothstep(aay.negate(), aay, dy.add(frameW)))
+  const lancetInner = float(1).sub(smoothstep(aaLancet.negate(), aaLancet, dLancet.add(frameW)))
+  const frameFadeX = float(1).sub(smoothstep(frameW.mul(0.5), frameW.mul(3.5), aax))
+  const frameFadeY = float(1).sub(smoothstep(frameW.mul(0.5), frameW.mul(3.5), aay))
+  const rectRing = max(winX.sub(innerX).mul(winY).mul(frameFadeX), winY.sub(innerY).mul(winX).mul(frameFadeY))
+  const lancetRing = lancetWin.sub(lancetInner).max(0).mul(min(frameFadeX, frameFadeY))
+  const ring = mix(rectRing, lancetRing, isChurch).mul(inside)
   const mullion = float(1)
-    .sub(smoothstep(frameW.mul(0.5).sub(aa), frameW.mul(0.5).add(aa), abs(fu)))
+    .sub(smoothstep(frameW.mul(0.5).sub(aax), frameW.mul(0.5).add(aax), abs(fu)))
     .mul(step(0.95, ww))
-  const frame = max(ring, mullion).mul(win)
-  const glassMask = win.sub(frame).max(0)
+    .mul(frameFadeX)
+    .mul(rawWin)
+  const rawFrame = max(ring, mullion).min(rawWin)
+
+  // Area-weighted sub-pixel bay prefiltering above aax / bayW > 0.35 (and vertically above aay / fh > 0.35).
+  const px = smoothstep(0.35, 0.9, aax.div(bayW))
+  const py = smoothstep(0.35, 0.9, aay.div(fh))
+  const archArea = mix(float(1), float(0.85), isChurch)
+  const fillX = clamp(ww.div(bayW), 0, 1).mul(archArea)
+  const fillY = clamp(wh.div(fh), 0, 1)
+  const glassFillX = clamp(ww.sub(frameW.mul(2)).div(bayW), 0, 1).mul(archArea)
+  const glassFillY = clamp(wh.sub(frameW.mul(2)).div(fh), 0, 1)
+  const winYFilter = mix(winY, fillY, py)
+  const avgWin = mix(winX, fillX, px).mul(winYFilter).mul(inside)
+  const win = mix(rawWin, avgWin, max(px, py))
+  const avgGlass = mix(innerX, glassFillX, px)
+    .mul(mix(innerY, glassFillY, py))
+    .mul(inside)
+  const frame = rawFrame.mul(float(1).sub(max(px, py)))
+  const rawGlass = rawWin.sub(rawFrame).max(0)
+  const glassMask = mix(rawGlass, avgGlass, max(px, py)).sub(frame).max(0)
+
   const h1 = hash(bayIdx.add(500).add(floorIdx.mul(613)).add(f.y.mul(1e5)))
   const h2 = hash(h1.mul(65536).add(77))
-  const lit = step(h1, B.y.add(shop.mul(0.45)))
+  const litShare = clamp(B.y.add(shop.mul(0.45)), 0, 1)
+  const lit = mix(step(h1, litShare), litShare, max(px, py))
+  const glassVar = mix(h2, float(0.5), max(px, py))
 
   // Wall material patterns.
   const mat = f.w
   const s = u.patternScale
   const p = positionLocal as N
-  const grain = mx_noise_float(p.mul(1.7)).mul(0.04)
+  const microFade = float(1).sub(smoothstep(0.02, 0.08, max(aax, aay)))
+  const grain = mx_noise_float(p.mul(1.7)).mul(0.04).mul(microFade)
   const brick = bond(wuv.x, v, s.mul(0.24), s.mul(0.075), s.mul(0.008))
   const stone = bond(wuv.x, v, s.mul(0.9), s.mul(0.45), s.mul(0.02))
-  const plankRow = floor(v.div(s.mul(0.2)))
-  const plank = float(1)
-    .sub(band(fract(v.div(s.mul(0.2))).sub(0.5), float(0.42)))
-    .mul(float(1).sub(smoothstep(0.1, 0.4, fwidth(v).div(s.mul(0.2)))))
-  const panel = max(
-    float(1).sub(band(fract(wuv.x.div(3)).sub(0.5).mul(3), float(1.48))),
-    float(1).sub(band(fract(v.div(fh)).sub(0.5).mul(fh), fh.mul(0.5).sub(0.02)))
+  const plankW = s.mul(0.2)
+  const plankRow = floor(v.div(plankW))
+  const plankAa = aay.div(plankW).add(1e-4)
+  const plank = smoothstep(float(0.42).sub(plankAa), float(0.42).add(plankAa), abs(fract(v.div(plankW)).sub(0.5))).mul(
+    float(1).sub(smoothstep(0.1, 0.4, aay.div(plankW)))
   )
-  const corrugation = sin(wuv.x.mul(Math.PI * 2).div(s.mul(0.15)))
-    .mul(0.06)
-    .mul(float(1).sub(smoothstep(0.03, 0.08, fwidth(wuv.x))))
+  // Concrete panels: continuous fwidth fadeout eliminates black confetti on grazing walls.
+  const distPU = abs(fract(wuv.x.div(3)).sub(0.5)).mul(3)
+  const distPV = abs(fract(v.div(fh)).sub(0.5)).mul(fh)
+  const panelU = float(1)
+    .sub(smoothstep(float(0.02).sub(aax), float(0.02).add(aax), float(1.5).sub(distPU)))
+    .mul(float(1).sub(smoothstep(0.015, 0.07, fwidth(wuv.x))))
+  const panelV = float(1)
+    .sub(smoothstep(float(0.02).sub(aay), float(0.02).add(aay), fh.mul(0.5).sub(distPV)))
+    .mul(float(1).sub(smoothstep(0.015, 0.07, fwidth(v))))
+  const panel = max(panelU, panelV)
+  const corrFade = float(1).sub(smoothstep(0.03, 0.08, aax))
+  const corrWave = sin(wuv.x.mul(Math.PI * 2).div(s.mul(0.15))).mul(corrFade)
+  const corrugation = corrWave.mul(0.06)
   const stain = mx_noise_float(p.mul(0.15)).mul(0.08)
   let factor: N = float(1).add(grain).add(stain)
   factor = factor.add(eq(mat, 1).mul(brick.cell.sub(0.5).mul(0.22).mul(brick.fade).add(brick.joint.mul(0.3))))
@@ -307,26 +380,94 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const wallRough = mix(float(0.9), float(0.3), eq(mat, 5)).sub(eq(mat, 7).mul(0.45))
   const wallMetal = eq(mat, 5).mul(0.35).add(eq(mat, 7).mul(0.45))
 
-  const glass = mix(u.glass, u.glass.mul(1.6), h2.mul(0.5))
-  let color: N = mix(tint.mul(factor), glass, glassMask)
-  color = mix(color, u.frame.mul(mix(float(1), tint.mul(0.8), eq(mat, 5))), frame)
+  // Recessed window shadows, view-dependent interior room parallax/gradient, and Fresnel sky reflection.
+  const nLocal = normalLocal as N
+  const horizLen = length(vec2(nLocal.x, nLocal.z))
+  const wallT = horizLen.greaterThan(1e-4).select(vec3(nLocal.z.negate(), 0, nLocal.x).div(horizLen), vec3(1, 0, 0))
+  const Tv = transformNormalToView(wallT).normalize()
+  const Bv = transformNormalToView(vec3(0, 1, 0)).normalize()
+  const Nv = normalViewGeometry as N
+  const V = positionViewDirection as N
+  const vn = max(dot(Nv, V), 0.12)
+  const paneU = clamp(fu.div(max(ww, 0.1)), -0.5, 0.5)
+  const paneV = clamp(fv.sub(sill).div(max(wh, 0.1)), 0, 1)
+  const roomU = paneU.sub(dot(Tv, V).div(vn).mul(0.22))
+  const roomV = paneV.sub(dot(Bv, V).div(vn).mul(0.22))
+  const roomDetailFade = float(1).sub(max(px, py))
+  const roomDepth = clamp(roomV, 0, 1).mul(0.55).add(0.25)
+  const drapes = smoothstep(0.24, 0.5, abs(roomU)).mul(0.22)
+  const blinds = smoothstep(0.62, 0.92, roomV).mul(h2.mul(0.3).add(0.15))
+  const lintelShadow = mix(float(0.62), float(1), smoothstep(0, 0.28, float(1).sub(paneV)))
+  const jambShadow = mix(float(0.78), float(1), smoothstep(0, 0.14, float(0.5).sub(abs(paneU))))
+  const revealAO = mix(float(1), lintelShadow.mul(jambShadow), roomDetailFade)
+  const fresnel = pow(float(1).sub(clamp(dot(Nv, V), 0, 1)), 3)
+    .mul(0.55)
+    .add(0.12)
+  const interiorCol = mix(
+    vec3(0.08, 0.1, 0.13),
+    mix(vec3(0.18, 0.21, 0.24), vec3(0.32, 0.3, 0.26), blinds),
+    roomDepth
+  ).mul(float(1).sub(drapes))
+  const churchTint = mix(vec3(0.16, 0.24, 0.42), vec3(0.48, 0.26, 0.18), h2)
+  const baseGlass = mix(mix(u.glass, u.glass.mul(1.55), glassVar.mul(0.5)), churchTint, isChurch.mul(0.65))
+  const glass = mix(mix(interiorCol, baseGlass, 0.65), baseGlass.mul(1.45), fresnel).mul(revealAO)
+
+  // Wall-base ground-contact AO: smoothstep(0, 1.5, v) grounds buildings cleanly onto streets/plazas.
+  const baseAO = mix(float(0.68), float(1), smoothstep(0, 1.5, v))
+  const wallTint = tint.mul(factor).mul(baseAO)
+  let color: N = mix(wallTint, glass, glassMask)
+  color = mix(
+    color,
+    u.frame.mul(mix(float(1), tint.mul(0.8), eq(mat, 5))).mul(mix(float(0.82), float(1), smoothstep(0, 1.5, v))),
+    frame
+  )
   const roughness = mix(wallRough, float(0.08), glassMask)
   const metalness = mix(wallMetal, float(0.06), glassMask)
-  const glow = u.windowLight.mul(u.lightIntensity).mul(u.night).mul(lit).mul(glassMask).mul(h2.mul(0.8).add(0.4))
+  const roomGlowMod = mix(
+    float(1),
+    mix(float(0.65), float(1.25), clamp(roomV, 0, 1)).mul(float(1).sub(blinds.mul(0.35))),
+    roomDetailFade
+  )
+  const nightTone = mix(u.windowLight, mix(vec3(1.0, 0.78, 0.42), vec3(0.95, 0.55, 0.35), h2), isChurch.mul(0.7))
+  const glow = nightTone
+    .mul(u.lightIntensity)
+    .mul(u.night)
+    .mul(lit)
+    .mul(glassMask)
+    .mul(glassVar.mul(0.8).add(0.4))
+    .mul(roomGlowMod)
   const w = buildingWeather(u.wallWeather, weather)
   const ws = weatherSurface(
     { color, roughness, metalness, emissive: glow },
     w,
     p,
-    (normalLocal as N).y,
+    nLocal.y,
     mix(float(1), float(0.3), glassMask)
   )
+
+  // Screen-space procedural bump relief across masonry, planks, panels, corrugation, and window recesses.
+  const stoneRoughRelief = mx_noise_float(p.mul(3.5)).mul(0.008).mul(stone.fade)
+  let matBump: N = grain.mul(0.06)
+  matBump = matBump.add(eq(mat, 1).mul(brick.joint.mul(-0.014).add(brick.cell.sub(0.5).mul(0.004).mul(brick.fade))))
+  matBump = matBump.add(eq(mat, 2).mul(plank.mul(-0.015)))
+  matBump = matBump.add(
+    eq(mat, 3).mul(stone.joint.mul(-0.022).add(stoneRoughRelief).add(stone.cell.sub(0.5).mul(0.008).mul(stone.fade)))
+  )
+  matBump = matBump.add(eq(mat, 4).mul(panel.mul(-0.018)))
+  matBump = matBump.add(eq(mat, 6).mul(mx_noise_float(p.mul(2.5)).mul(0.005).mul(microFade)))
+  matBump = matBump.add(eq(mat, 7).mul(corrWave.mul(0.014)))
+  const winRecess = win
+    .mul(-0.045)
+    .add(frame.mul(0.022))
+    .mul(float(1).sub(max(px, py)))
+  const bumpHeight = matBump.mul(float(1).sub(win)).add(winRecess)
 
   const m = new MeshStandardNodeMaterial()
   m.colorNode = vec4(ws.color, 1)
   m.roughnessNode = ws.roughness
   m.metalnessNode = ws.metalness
   m.emissiveNode = ws.emissive
+  m.normalNode = bump(bumpHeight)
   return m
 }
 
@@ -350,6 +491,7 @@ export function createRoofMaterial(
   const part = f.x,
     mat = f.w
   const s = u.patternScale
+  const roofMicroFade = float(1).sub(smoothstep(0.03, 0.1, max(fwidth(ruv.x), fwidth(ruv.y))))
   const tile = bond(ruv.x, ruv.y, s.mul(0.25), s.mul(0.32), s.mul(0.01))
   const tileShade = sin(fract(ruv.x.div(s.mul(0.25))).mul(Math.PI))
     .mul(0.18)
@@ -362,13 +504,18 @@ export function createRoofMaterial(
     s.mul(0.2),
     s.mul(0.01)
   )
-  const seam = float(1)
-    .sub(band(fract(ruv.x.div(s.mul(0.5))).sub(0.5), float(0.47)))
-    .mul(float(1).sub(smoothstep(0.1, 0.4, fwidth(ruv.x).div(s.mul(0.5)))))
-  const fibres = mx_noise_float(vec3(ruv.x.mul(9), ruv.y.mul(0.6), 3.1)).mul(0.18)
+  const seamW = s.mul(0.5)
+  const seamAa = fwidth(ruv.x).div(seamW).add(1e-4)
+  const seam = smoothstep(float(0.47).sub(seamAa), float(0.47).add(seamAa), abs(fract(ruv.x.div(seamW)).sub(0.5))).mul(
+    float(1).sub(smoothstep(0.1, 0.4, fwidth(ruv.x).div(seamW)))
+  )
+  const fibres = mx_noise_float(vec3(ruv.x.mul(9), ruv.y.mul(0.6), 3.1))
+    .mul(0.18)
+    .mul(roofMicroFade)
   const gravel = mx_noise_float(p.mul(3))
     .mul(0.05)
     .add(mx_noise_float(p.mul(0.2)).mul(0.08))
+    .mul(roofMicroFade)
   let factor: N = float(1)
   factor = factor.add(eq(mat, 0).mul(tile.cell.sub(0.5).mul(0.18).add(tileShade).sub(tile.joint.mul(0.3))))
   factor = factor.add(eq(mat, 1).mul(slate.cell.sub(0.5).mul(0.16).sub(slate.joint.mul(0.35))))
@@ -388,13 +535,19 @@ export function createRoofMaterial(
   color = color.add(eq(part, 4).mul(vec3(0.55, 0.57, 0.58)))
   color = color.add(eq(part, 5).mul(vec3(0.24, 0.17, 0.11)))
   color = color.add(eq(part, 6).mul(vec3(0.12, 0.13, 0.14)))
+  const paver = bond(p.x, p.z, s.mul(0.8), s.mul(0.45), s.mul(0.015))
+  const paverCol = vec3(0.56, 0.54, 0.5).mul(
+    float(1).add(paver.cell.sub(0.5).mul(0.09).mul(paver.fade)).sub(paver.joint.mul(0.22)).add(gravel.mul(0.5))
+  )
+  color = color.add(eq(part, 7).mul(paverCol))
   const roughness = isRoof
     .mul(roofRough)
     .add(eq(part, 2).mul(0.1))
     .add(eq(part, 4).mul(0.4))
     .add(eq(part, 6).mul(0.35))
+    .add(eq(part, 7).mul(0.85))
     .add(eq(part, 1).add(eq(part, 3)).add(eq(part, 5)).mul(0.9))
-  const metalness = isRoof.mul(roofMetal).add(eq(part, 2).mul(0.6)).add(eq(part, 4).mul(0.6)).add(eq(part, 6).mul(0.5))
+  const metalness = isRoof.mul(roofMetal).add(eq(part, 2).mul(0.06)).add(eq(part, 4).mul(0.6)).add(eq(part, 6).mul(0.5))
   const glow = u.windowLight.mul(u.lightIntensity).mul(u.night).mul(eq(part, 2)).mul(0.5)
   const w = weather ? buildingWeather(u.roofWeather, weather) : u.roofWeather
   const ws = weatherSurface(
@@ -404,10 +557,41 @@ export function createRoofMaterial(
     (normalLocal as N).y
   )
 
+  // Screen-space bump relief for roof tiles, slates, shingles, standing seams, thatch, concrete, chimneys, and pavers.
+  let roofMatBump: N = float(0)
+  roofMatBump = roofMatBump.add(eq(mat, 0).mul(tileShade.mul(0.025).sub(tile.joint.mul(0.018))))
+  roofMatBump = roofMatBump.add(
+    eq(mat, 1).mul(
+      slate.joint.mul(-0.016).add(
+        fract(ruv.y.div(s.mul(0.25)))
+          .mul(0.012)
+          .mul(slate.fade)
+      )
+    )
+  )
+  roofMatBump = roofMatBump.add(
+    eq(mat, 2).mul(
+      shingle.joint.mul(-0.014).add(
+        fract(ruv.y.div(s.mul(0.2)))
+          .mul(0.01)
+          .mul(shingle.fade)
+      )
+    )
+  )
+  roofMatBump = roofMatBump.add(eq(mat, 3).mul(seam.mul(0.02)))
+  roofMatBump = roofMatBump.add(eq(mat, 4).mul(fibres.mul(0.025)))
+  roofMatBump = roofMatBump.add(eq(mat, 5).mul(gravel.mul(0.015)))
+  const roofBump = isRoof
+    .mul(roofMatBump)
+    .add(eq(part, 1).mul(gravel.mul(0.012)))
+    .add(eq(part, 3).mul(chimney.joint.mul(-0.014)))
+    .add(eq(part, 7).mul(paver.joint.mul(-0.014).add(gravel.mul(0.008))))
+
   const m = new MeshStandardNodeMaterial()
   m.colorNode = vec4(ws.color, 1)
   m.roughnessNode = ws.roughness
   m.metalnessNode = ws.metalness
   m.emissiveNode = ws.emissive
+  m.normalNode = bump(roofBump)
   return m
 }
