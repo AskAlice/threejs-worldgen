@@ -7,7 +7,7 @@ import {
   Vector4,
   type Node
 } from 'three/webgpu'
-import { positionWorld, step, uniform } from 'three/tsl'
+import { min, positionWorld, smoothstep, uniform } from 'three/tsl'
 import { STATE_CHANNELS, type MaterialStates, type StateChannel } from './states.ts'
 import type { ClimatePoint, SurfaceSample, Weather } from './weather.ts'
 import { smoothSample } from './sampling.ts'
@@ -271,25 +271,22 @@ export class StateField {
     const c = this.point
     while (this.weatherRow < n) {
       const j = this.weatherRow++
+      for (let r = Math.max(0, j - 2); r <= Math.min(n - 1, j + 2); r++) this.ensureClimateRow(weather, r)
       for (let i = 0; i < n; i++) {
         const k = (j * n + i) * 4
-        const x = this.minX + (i + 0.5) * t,
-          z = this.minZ + (j + 0.5) * t
-        if (Number.isNaN(this.climate[k])) {
-          weather.climateAt(x, z, c)
-          this.climate[k] = c.temperature
-          this.climate[k + 1] = c.moisture
-          this.climate[k + 2] = c.elevation
-          this.climate[k + 3] = c.water ? 1 : 0
+        c.temperature = this.climate[k]
+        c.moisture = this.climate[k + 1]
+        c.elevation = this.climate[k + 2]
+        c.water = this.climate[k + 3] > 0
+        weather.surfaceAt(this.minX + (i + 0.5) * t, this.minZ + (j + 0.5) * t, this.weatherTime, this.surface, c)
+        if (c.water) {
+          this.data[k] = 1
+          this.data[k + 1] = 0
         } else {
-          c.temperature = this.climate[k]
-          c.moisture = this.climate[k + 1]
-          c.elevation = this.climate[k + 2]
-          c.water = this.climate[k + 3] > 0
+          const shore = shoreWaterProximity(this.climate, n, i, j)
+          this.data[k] = Math.max(this.surface.wetness, shore)
+          this.data[k + 1] = this.surface.snow * (1 - shore)
         }
-        weather.surfaceAt(x, z, this.weatherTime, this.surface, c)
-        this.data[k] = c.water ? 1 : this.surface.wetness
-        this.data[k + 1] = c.water ? 0 : this.surface.snow
       }
       if (now() - start > budget) break
     }
@@ -314,7 +311,8 @@ export class StateField {
    */
   node(xz: Node<'vec2'> = positionWorld.xz): StateNodes {
     const uv = xz.sub(this.bounds.xy).div(this.bounds.zw)
-    const inside = step(0, uv.x).mul(step(uv.x, 1)).mul(step(0, uv.y)).mul(step(uv.y, 1))
+    const edge = min(uv, uv.oneMinus())
+    const inside = smoothstep(0, 0.04, edge.x).mul(smoothstep(0, 0.04, edge.y))
     const s = (smoothSample(this.texture, uv, this.bounds.zw, xz, this.texel) as Node<'vec4'>).mul(inside)
     return { wetness: s.x, snow: s.y, burn: s.z, damage: s.w }
   }
@@ -322,6 +320,22 @@ export class StateField {
   /** Frees the texture. */
   dispose(): void {
     this.texture.dispose()
+  }
+
+  private ensureClimateRow(weather: Weather, j: number): void {
+    const n = this.options.resolution
+    if (j < 0 || j >= n || !this.climate || !Number.isNaN(this.climate[j * n * 4])) return
+    const t = this.texel
+    const z = this.minZ + (j + 0.5) * t
+    const c = this.point
+    for (let i = 0; i < n; i++) {
+      const k = (j * n + i) * 4
+      weather.climateAt(this.minX + (i + 0.5) * t, z, c)
+      this.climate[k] = c.temperature
+      this.climate[k + 1] = c.moisture
+      this.climate[k + 2] = c.elevation
+      this.climate[k + 3] = c.water ? 1 : 0
+    }
   }
 
   private changed(): this {
@@ -356,6 +370,32 @@ const now = () => (typeof performance !== 'undefined' ? performance.now() : Date
 // Cached climate is valid until the world changes.
 function weatherKey(w: Weather): number {
   return w.world?.version ?? 0
+}
+
+// Smooth 0..1 water-proximity factor (2-texel radius) so snow and shoreline wetness feather across banks.
+function shoreWaterProximity(climate: Float32Array, n: number, i: number, j: number): number {
+  let minD2 = 9
+  let weighted = 0
+  let weightSum = 0
+  for (let dj = -2; dj <= 2; dj++) {
+    const nj = j + dj
+    if (nj < 0 || nj >= n) continue
+    for (let di = -2; di <= 2; di++) {
+      const ni = i + di
+      if (ni < 0 || ni >= n) continue
+      const d2 = di * di + dj * dj
+      const w = Math.exp(-d2 / 1.8)
+      weightSum += w
+      if (climate[(nj * n + ni) * 4 + 3] > 0) {
+        weighted += w
+        if (d2 < minD2) minD2 = d2
+      }
+    }
+  }
+  if (minD2 >= 9) return 0
+  const distFactor = Math.exp(-minD2 / 2.2)
+  const areaFactor = weighted / Math.max(1e-6, weightSum)
+  return Math.min(1, distFactor * 0.85 + areaFactor * 0.4)
 }
 
 function bilinear(data: Float32Array, n: number, fi: number, fj: number, c: number): number {
