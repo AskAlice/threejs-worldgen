@@ -1,0 +1,149 @@
+/** Common environment/scenery packages managed automatically by {@link createDemoWorld} and `<DemoWorld>`. */
+export const DEMO_PACKAGES = [
+  'biomes',
+  'terrain',
+  'sky',
+  'weathering',
+  'water',
+  'trees',
+  'grass',
+  'scatter',
+  'props',
+  'vehicles'
+] as const
+
+/** Package identifier accepted in `omit`. */
+export type DemoPackage = (typeof DEMO_PACKAGES)[number]
+
+/** Options for {@link resolveDemoPackages}. */
+export interface ResolveDemoPackagesOptions {
+  /** Packages omitted because the demo constructs/showcases them directly (or wants them off). */
+  omit?: readonly DemoPackage[]
+  /** Query string (`location.search`) checked for `?no<pkg>` debug/escape flags. */
+  search?: string
+  /** True when the caller supplies an external `world` even if `'biomes'` is omitted. */
+  hasExternalWorld?: boolean
+}
+
+const URL_ESCAPE_FLAGS: Readonly<Record<string, readonly DemoPackage[]>> = {
+  nobiomes: ['biomes'],
+  noterrain: ['terrain'],
+  nosky: ['sky'],
+  noweathering: ['weathering'],
+  nowater: ['water'],
+  notrees: ['trees'],
+  nograss: ['grass'],
+  noscatter: ['scatter'],
+  noprops: ['props'],
+  novehicles: ['vehicles']
+}
+
+/**
+ * Resolves which common packages are enabled for a demo after applying `omit`, URL `?no<pkg>` flags,
+ * and world-dependency rules.
+ */
+export function resolveDemoPackages(options: ResolveDemoPackagesOptions = {}): Record<DemoPackage, boolean> {
+  const { omit = [], search = '', hasExternalWorld = false } = options
+  const enabled = Object.fromEntries(DEMO_PACKAGES.map((pkg) => [pkg, true])) as Record<DemoPackage, boolean>
+
+  for (const pkg of omit) {
+    if (pkg in enabled) enabled[pkg] = false
+  }
+
+  if (search) {
+    const params = new URLSearchParams(search)
+    for (const [flag, pkgs] of Object.entries(URL_ESCAPE_FLAGS)) {
+      if (params.has(flag)) {
+        for (const pkg of pkgs) enabled[pkg] = false
+      }
+    }
+  }
+
+  // Without a biomes World (neither created nor supplied), World-dependent layers cannot spawn.
+  if (!enabled.biomes && !hasExternalWorld) {
+    enabled.terrain = false
+    enabled.water = false
+    enabled.trees = false
+    enabled.grass = false
+    enabled.scatter = false
+    enabled.props = false
+  }
+
+  // Background vegetation scatters trees through `threejs-scatter`.
+  if (!enabled.trees || !enabled.scatter) {
+    enabled.trees = false
+    enabled.scatter = false
+  }
+
+  return enabled
+}
+
+/** Options for {@link createExclusionPredicate}. */
+export interface ExclusionOptions {
+  /** Center `[x, z]` of the demo's protected focus stage (default `[0, 0]`). */
+  clearCenter?: readonly [number, number]
+  /** Radial clearance (metres) around `clearCenter` kept free of background vegetation/props (default `0`). */
+  clearRadius?: number
+  /** Custom planar predicate returning `true` wherever background scenery should be kept out. */
+  exclude?: (x: number, z: number) => boolean
+  /** Initial camera position `[x, y, z]` kept clear of tall trees when `includeCameraClearance` is true. */
+  cameraPos?: readonly [number, number, number]
+  /** Radial clearance (metres) around `cameraPos` for tall trees (default `12`). */
+  cameraClearance?: number
+}
+
+/**
+ * Builds a fast planar exclusion predicate `(x, z, includeCameraClearance?) => boolean` so surrounding
+ * trees, grass, scatter, and props never encroach on a demo's primary stage, roads, buildings, or camera.
+ */
+export function createExclusionPredicate(
+  options: ExclusionOptions = {}
+): (x: number, z: number, includeCameraClearance?: boolean) => boolean {
+  const cx = options.clearCenter?.[0] ?? 0
+  const cz = options.clearCenter?.[1] ?? 0
+  const clearR = Math.max(0, options.clearRadius ?? 0)
+  const clearR2 = clearR * clearR
+  const customExclude = options.exclude
+  const camX = options.cameraPos?.[0]
+  const camZ = options.cameraPos?.[2]
+  const camClear = Math.max(0, options.cameraClearance ?? 12)
+  const camClear2 = camClear * camClear
+
+  return (x: number, z: number, includeCameraClearance = false): boolean => {
+    if (clearR2 > 0) {
+      const dx = x - cx
+      const dz = z - cz
+      if (dx * dx + dz * dz < clearR2) return true
+    }
+    if (includeCameraClearance && camClear2 > 0 && camX !== undefined && camZ !== undefined) {
+      const dx = x - camX
+      const dz = z - camZ
+      if (dx * dx + dz * dz < camClear2) return true
+    }
+    if (customExclude?.(x, z)) return true
+    return false
+  }
+}
+
+/** Depth buffer strategy supported on WebGPU and WebGL2. */
+export type DepthBufferMode = 'auto' | 'reversed' | 'logarithmic' | 'standard'
+
+/**
+ * Picks `reversedDepthBuffer` / `logarithmicDepthBuffer` flags for `THREE.WebGPURenderer`:
+ * in `'auto'` mode, WebGPU scenes combining `water` (`viewportDepthTexture`) with `RenderPipeline`
+ * (`bloom`) select logarithmic depth so PassNode depth matches `Ocean`/`Rivers` cleanly.
+ */
+export function resolveDepthBufferMode(options: {
+  depthBuffer?: DepthBufferMode
+  webgpu: boolean
+  hasWater: boolean
+  hasBloom: boolean
+}): { reversedDepthBuffer: boolean; logarithmicDepthBuffer: boolean } {
+  const { depthBuffer = 'auto', webgpu, hasWater, hasBloom } = options
+  if (!webgpu) return { reversedDepthBuffer: false, logarithmicDepthBuffer: false }
+  if (depthBuffer === 'logarithmic') return { reversedDepthBuffer: false, logarithmicDepthBuffer: true }
+  if (depthBuffer === 'reversed') return { reversedDepthBuffer: true, logarithmicDepthBuffer: false }
+  if (depthBuffer === 'standard') return { reversedDepthBuffer: false, logarithmicDepthBuffer: false }
+  if (hasWater && hasBloom) return { reversedDepthBuffer: false, logarithmicDepthBuffer: true }
+  return { reversedDepthBuffer: true, logarithmicDepthBuffer: false }
+}

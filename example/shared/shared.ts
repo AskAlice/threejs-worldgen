@@ -49,6 +49,25 @@ import {
   type GlobeFlatPadOptions
 } from './globe'
 
+export {
+  DEMO_PACKAGES,
+  createDemoWorld,
+  createExclusionPredicate,
+  resolveDepthBufferMode,
+  resolveDemoPackages,
+  type DemoBloomOptions,
+  type DemoGrassOptions,
+  type DemoPackage,
+  type DemoPropsOptions,
+  type DemoSkyOptions,
+  type DemoTreesOptions,
+  type DemoVehiclesOptions,
+  type DemoWaterOptions,
+  type DemoWorld,
+  type DemoWorldOptions,
+  type DepthBufferMode
+} from './demo-world'
+
 /** Rolling hills shared by both demos. */
 export const hills = (x: number, z: number) =>
   Math.sin(x * 0.03) * 4 + Math.cos(z * 0.025) * 5 + Math.sin((x + z) * 0.011) * 8

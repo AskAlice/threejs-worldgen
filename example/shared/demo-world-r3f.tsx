@@ -1,0 +1,298 @@
+import * as THREE from 'three/webgpu'
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import type { TerrainInput, World, WorldInput } from 'threejs-biomes'
+import type { CloudOptions } from 'threejs-sky'
+import type { MaterialStates } from 'threejs-weathering'
+import type { GlobeFlatPadOptions } from './globe'
+import {
+  createDemoWorld,
+  type DemoBloomOptions,
+  type DemoGrassOptions,
+  type DemoPackage,
+  type DemoPropsOptions,
+  type DemoSkyOptions,
+  type DemoTreesOptions,
+  type DemoVehiclesOptions,
+  type DemoWaterOptions,
+  type DemoWorld as DemoWorldHandle
+} from './demo-world'
+
+/** React context providing the active {@link DemoWorldHandle} once initialized. */
+export const DemoWorldContext = createContext<DemoWorldHandle | null>(null)
+
+/** Reads the surrounding {@link DemoWorldHandle} mounted by `<DemoWorld>` (or `null` while initializing). */
+export function useDemoWorld(): DemoWorldHandle | null {
+  return useContext(DemoWorldContext)
+}
+
+/** Props for {@link DemoWorld}. Mirrors {@link createDemoWorld} with R3F-idiomatic props. */
+export interface DemoWorldProps {
+  /** Packages omitted because this demo constructs or showcases them directly. */
+  omit?: readonly DemoPackage[]
+  /** World seed when creating the globe world (default `11`). */
+  seed?: number | string
+  /** Optional external `World` instance. */
+  world?: World
+  /** Extra `WorldInput` options when creating a globe world. */
+  worldOptions?: WorldInput
+  /** Optional flat circular stage pad around origin. */
+  flatPad?: GlobeFlatPadOptions
+  /** Use full `earthLike` climate belts. */
+  planetScale?: boolean
+  /** Protected stage center `[x, z]` kept free of background vegetation/props. */
+  clearCenter?: readonly [number, number]
+  /** Protected radius around `clearCenter`, metres. */
+  clearRadius?: number
+  /** Custom planar exclusion predicate for background vegetation/props. */
+  exclude?: (x: number, z: number) => boolean
+  /** Sun / shadow follow target `[x, y, z]`. Omit to track `OrbitControls` target. */
+  target?: readonly [number, number, number]
+  /** Shadow orthographic half-extent, metres (default `110`). */
+  extent?: number
+  /** Sun elevation, degrees (default `28`). */
+  sunElevation?: number
+  /** Sun azimuth, degrees (default `50`). */
+  sunAzimuth?: number
+  /** Night blend `0..1` (default `0`). */
+  night?: number
+  /** Sky clouds overrides. */
+  clouds?: Partial<CloudOptions>
+  /** Full sky overrides. */
+  sky?: DemoSkyOptions
+  /** Streaming terrain overrides. */
+  terrain?: TerrainInput
+  /** Live weather channels (`wetness`, `snow`, `burn`, `damage`). */
+  weather?: Partial<MaterialStates> & { seed?: number | string }
+  /** Water configuration overrides. */
+  water?: DemoWaterOptions
+  /** Background trees + scatter configuration overrides. */
+  trees?: DemoTreesOptions
+  /** Background grass configuration overrides. */
+  grass?: DemoGrassOptions
+  /** Contextual corridor props configuration. */
+  props?: DemoPropsOptions
+  /** Contextual vehicle flight configuration. */
+  vehicles?: DemoVehiclesOptions
+  /** Enable HDR bloom `RenderPipeline` (takes over R3F rendering via `useFrame(..., 1)`). */
+  bloom?: boolean | DemoBloomOptions
+  /** Renderer exposure override. */
+  exposure?: number
+  /** Minimum height clearance above `world.height(cam.x, cam.z)`. */
+  groundClearance?: number
+  /** Called once `DemoWorld` finishes initializing (or changes). */
+  onReady?: (handle: DemoWorldHandle | null) => void
+  /** Optional child scene elements rendered inside `DemoWorldContext.Provider`. */
+  children?: ReactNode
+}
+
+function DemoWorldBloomRender({ handle }: { handle: DemoWorldHandle }) {
+  useFrame(() => {
+    handle.render()
+  }, 1)
+  return null
+}
+
+/**
+ * React Three Fiber counterpart of {@link createDemoWorld}: instantiates the shared spherical-globe
+ * environment (`biomes`, `terrain`, `sky`, `weathering`, `water`, `trees`, `grass`, `scatter`, `props`,
+ * `vehicles`) omitting any packages listed in `omit`.
+ */
+export function DemoWorld({
+  omit,
+  seed,
+  world,
+  worldOptions,
+  flatPad,
+  planetScale,
+  clearCenter,
+  clearRadius,
+  exclude,
+  target,
+  extent = 110,
+  sunElevation = 28,
+  sunAzimuth = 50,
+  night = 0,
+  clouds,
+  sky,
+  terrain,
+  weather,
+  water,
+  trees,
+  grass,
+  props,
+  vehicles,
+  bloom = false,
+  exposure,
+  groundClearance,
+  onReady,
+  children
+}: DemoWorldProps) {
+  const { gl, scene, camera, controls } = useThree() as unknown as {
+    gl: THREE.WebGPURenderer
+    scene: THREE.Scene
+    camera: THREE.Camera
+    controls?: { target?: THREE.Vector3 } | null
+  }
+  const [handle, setHandle] = useState<DemoWorldHandle | null>(null)
+  const excludeRef = useRef(exclude)
+  excludeRef.current = exclude
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
+
+  // Capture initial values for infrequent mount-time configs while syncing live props in effects below.
+  const latestRef = useRef({
+    sky,
+    terrain,
+    water,
+    trees,
+    grass,
+    props,
+    vehicles,
+    worldOptions,
+    weather,
+    target,
+    sunElevation,
+    sunAzimuth,
+    night,
+    extent,
+    exposure,
+    groundClearance
+  })
+  latestRef.current = {
+    sky,
+    terrain,
+    water,
+    trees,
+    grass,
+    props,
+    vehicles,
+    worldOptions,
+    weather,
+    target,
+    sunElevation,
+    sunAzimuth,
+    night,
+    extent,
+    exposure,
+    groundClearance
+  }
+
+  const omitKey = JSON.stringify(omit ?? [])
+  const padKey = JSON.stringify(flatPad ?? null)
+  const clearCenterKey = JSON.stringify(clearCenter ?? null)
+  const cloudsKey = JSON.stringify(clouds ?? null)
+  const bloomKey = JSON.stringify(bloom)
+  const prepassFlag = Boolean(water?.prepass)
+
+  useEffect(() => {
+    let cancelled = false
+    let owned: DemoWorldHandle | null = null
+    const snap = latestRef.current
+    const parsedClouds = cloudsKey !== 'null' ? (JSON.parse(cloudsKey) as Partial<CloudOptions>) : undefined
+    const skyConfig: DemoSkyOptions = {
+      ...snap.sky,
+      elevation: snap.sunElevation,
+      azimuth: snap.sunAzimuth,
+      shadowRange: snap.extent,
+      clouds: parsedClouds ? { ...snap.sky?.clouds, ...parsedClouds } : snap.sky?.clouds
+    }
+
+    void createDemoWorld({
+      renderer: gl,
+      scene,
+      camera,
+      controls: null,
+      omit,
+      seed,
+      world,
+      worldOptions: snap.worldOptions,
+      flatPad,
+      planetScale,
+      clearCenter,
+      clearRadius,
+      exclude: (x, z) => excludeRef.current?.(x, z) ?? false,
+      target: snap.target,
+      sky: skyConfig,
+      terrain: snap.terrain,
+      weather: snap.weather,
+      water: snap.water,
+      trees: snap.trees,
+      grass: snap.grass,
+      props: snap.props,
+      vehicles: snap.vehicles,
+      night: snap.night,
+      bloom,
+      exposure: snap.exposure,
+      groundClearance: snap.groundClearance
+    }).then((dw) => {
+      if (cancelled) {
+        dw.dispose()
+        return
+      }
+      owned = dw
+      setHandle(dw)
+      onReadyRef.current?.(dw)
+    })
+
+    return () => {
+      cancelled = true
+      setHandle(null)
+      onReadyRef.current?.(null)
+      owned?.dispose()
+    }
+  }, [gl, scene, camera, world, seed, planetScale, clearRadius, omitKey, padKey, clearCenterKey, cloudsKey, bloomKey])
+
+  useEffect(() => {
+    if (!handle) return
+    handle.setSun(sunElevation, sunAzimuth)
+  }, [handle, sunElevation, sunAzimuth])
+
+  useEffect(() => {
+    if (!handle) return
+    handle.setNight(night)
+  }, [handle, night])
+
+  useEffect(() => {
+    if (!handle) return
+    handle.setShadowExtent(extent)
+  }, [handle, extent])
+
+  const bloomObj = typeof bloom === 'object' ? bloom : null
+  useEffect(() => {
+    if (!handle) return
+    if (exposure !== undefined) handle.renderer.toneMappingExposure = exposure
+    if (handle.bloomPass && bloomObj) {
+      if (bloomObj.strength !== undefined) handle.bloomPass.strength.value = bloomObj.strength
+      if (bloomObj.radius !== undefined) handle.bloomPass.radius.value = bloomObj.radius
+      if (bloomObj.threshold !== undefined) handle.bloomPass.threshold.value = bloomObj.threshold
+    }
+  }, [handle, exposure, bloomObj?.strength, bloomObj?.radius, bloomObj?.threshold])
+
+  const wetness = weather?.wetness ?? 0
+  const snow = weather?.snow ?? 0
+  const burn = weather?.burn ?? 0
+  const damage = weather?.damage ?? 0
+  useEffect(() => {
+    if (!handle) return
+    handle.setWeather({ wetness, snow, burn, damage })
+  }, [handle, wetness, snow, burn, damage])
+
+  const followVec = useMemo(() => new THREE.Vector3(), [])
+  useFrame((_, dt) => {
+    if (!handle) return
+    const tgt = target
+      ? followVec.set(target[0], target[1], target[2])
+      : controls?.target
+        ? followVec.copy(controls.target)
+        : undefined
+    handle.update(Math.min(0.1, dt), tgt, { updatePrepass: prepassFlag && !bloom })
+  })
+
+  return (
+    <DemoWorldContext.Provider value={handle}>
+      {handle && bloom ? <DemoWorldBloomRender handle={handle} /> : null}
+      {children}
+    </DemoWorldContext.Provider>
+  )
+}

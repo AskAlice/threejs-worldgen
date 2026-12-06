@@ -1,0 +1,1015 @@
+import * as THREE from 'three/webgpu'
+import {
+  abs,
+  cameraPosition,
+  clamp,
+  dot,
+  exp,
+  float,
+  fog,
+  length,
+  max,
+  min,
+  mix,
+  pass,
+  PCFShadowFilter,
+  positionWorld,
+  pow,
+  renderGroup,
+  select,
+  smoothstep,
+  uniform,
+  vec3
+} from 'three/tsl'
+import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { createSample, type TerrainInput, type World, type WorldInput, type WorldTerrain } from 'threejs-biomes'
+import { Grass, type GrassInput, type PresetName } from 'threejs-grass'
+import { Props } from 'threejs-props'
+import { planPowerLine } from 'threejs-props'
+import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
+import { Sky, type SkyInput } from 'threejs-sky'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
+import { Fleet, circlePoints, type VehicleType } from 'threejs-vehicles'
+import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
+import {
+  StateLook,
+  Weather,
+  applyMaterialStatesTo,
+  createMaterialStateUniforms,
+  setMaterialStateUniforms,
+  type MaterialStateUniforms,
+  type MaterialStates
+} from 'threejs-weathering'
+import {
+  DEMO_PACKAGES,
+  createExclusionPredicate,
+  resolveDepthBufferMode,
+  resolveDemoPackages,
+  type DemoPackage,
+  type DepthBufferMode
+} from './demo-world-config'
+import {
+  DEMO_GLOBE_ATMOSPHERE,
+  DEMO_GLOBE_CLOUDS,
+  DEMO_GLOBE_RADIUS,
+  createGlobeTerrain,
+  createGlobeWorld,
+  globeDrop,
+  setGlobeSkySun,
+  syncGlobeTerrain,
+  updateGlobeClipPlanes,
+  type GlobeFlatPadOptions
+} from './globe'
+import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
+
+export {
+  DEMO_PACKAGES,
+  createExclusionPredicate,
+  resolveDepthBufferMode,
+  resolveDemoPackages,
+  type DemoPackage,
+  type DepthBufferMode
+}
+
+/** Bloom post-processing configuration for {@link DemoWorldOptions.bloom}. */
+export interface DemoBloomOptions {
+  /** Bloom strength (default `0.08`). */
+  strength?: number
+  /** Bloom radius (default `0.25`). */
+  radius?: number
+  /** HDR bloom luminance threshold (default `3.2`). */
+  threshold?: number
+}
+
+/** Sky configuration overrides for {@link DemoWorldOptions.sky}. */
+export interface DemoSkyOptions extends SkyInput {
+  /** Sun elevation in degrees (default `28`). */
+  elevation?: number
+  /** Sun azimuth in degrees (default `50`). */
+  azimuth?: number
+  /** Directional shadow orthographic half-extent, metres (default `110`). */
+  shadowRange?: number
+  /** Shadow distance from target, metres (default `250`). */
+  shadowDistance?: number
+  /** Shadow map resolution, px (default `2048` on WebGL2 / `4096` when bloom or high detail). */
+  shadowMapSize?: number
+  /** Exponential aerial haze density (default `0.0014`). */
+  fogDensity?: number
+  /** Let `threejs-sky` manage built-in exponential fog instead of altitude-faded aerial scattering. */
+  skyFog?: boolean
+}
+
+/** Water configuration overrides for {@link DemoWorldOptions.water}. */
+export interface DemoWaterOptions {
+  /** Enable `Ocean` (default `true`). */
+  ocean?: boolean
+  /** Enable `Rivers` (default `true`). */
+  rivers?: boolean
+  /** Enable `WaterPrepass` on WebGPU (default `false`). */
+  prepass?: boolean
+  /** River streaming radius, metres (default `1800`). */
+  riverMaxDistance?: number
+}
+
+/** Background tree + scatter configuration overrides for {@link DemoWorldOptions.trees}. */
+export interface DemoTreesOptions {
+  /** Custom species distribution (defaults to temperate woodland + understory + rocks). */
+  species?: VegetationSpecies[]
+  /** Variants per species (default `1` for fast startup). */
+  variants?: number
+  /** Bake octahedral impostors for far LODs (default `false` for fast multi-demo loading). */
+  impostors?: boolean
+  /** Maximum scatter radius, metres (default `550`). */
+  maxDistance?: number
+  /** Per-frame tile build budget, ms (default `3`). */
+  buildBudget?: number
+  /** Cast shadows from scattered tree meshes (default `true`). */
+  castShadow?: boolean
+}
+
+/** Background grass configuration overrides for {@link DemoWorldOptions.grass}. */
+export interface DemoGrassOptions extends Partial<GrassInput> {
+  /** Grass preset name (default `'kentuckyBluegrass'`). */
+  preset?: PresetName
+}
+
+/** Ambient roadside/corridor props configuration for {@link DemoWorldOptions.props}. */
+export interface DemoPropsOptions {
+  /** Center `[x, z]` around which the distant powerline corridor runs (default `clearCenter`). */
+  center?: readonly [number, number]
+  /** Lateral offset from `center`, metres (default `Math.max(240, clearRadius + 160)`). */
+  offset?: number
+  /** Support spacing along the corridor, metres (default `260`). */
+  spacing?: number
+  /** Corridor structure kind (default `'pylon'`). */
+  kind?: 'pylon' | 'power-pole'
+}
+
+/** Ambient vehicle configuration for {@link DemoWorldOptions.vehicles}. */
+export interface DemoVehiclesOptions {
+  /** Orbit center `[x, z]` (default `clearCenter`). */
+  center?: readonly [number, number]
+  /** Flight radius around `center`, metres (default `Math.max(480, clearRadius + 300)`). */
+  radius?: number
+  /** Cruise altitude above terrain at `center`, metres (default `220`). */
+  altitude?: number
+  /** Vehicle type (default `'airplane'`). */
+  type?: VehicleType
+  /** Cruise speed, m/s (default `48`). */
+  speed?: number
+}
+
+/** Options accepted by {@link createDemoWorld}. */
+export interface DemoWorldOptions {
+  /** Packages to skip so the caller demo can construct or highlight them directly. */
+  omit?: readonly DemoPackage[]
+  /** Reuse an existing `WebGPURenderer` instead of creating and appending one. */
+  renderer?: THREE.WebGPURenderer
+  /** Reuse an existing `Scene`. */
+  scene?: THREE.Scene
+  /** Reuse an existing `PerspectiveCamera` (or `Camera`). */
+  camera?: THREE.Camera
+  /** Reuse existing `OrbitControls`, or pass `null` to skip creating `OrbitControls` (e.g. R3F). */
+  controls?: OrbitControls | null
+  /** Initial camera position `[x, y, z]`. */
+  cameraPosition?: readonly [number, number, number]
+  /** Initial camera orbit target `[x, y, z]` (also used as shadow/sky follow center). */
+  target?: readonly [number, number, number]
+  /** Field of view in degrees when creating the camera (default `50`). */
+  fov?: number
+  /** Minimum near clip plane in metres (default `0.2`). */
+  near?: number
+  /** Maximum far clip plane in metres (default `350_000`). */
+  far?: number
+  /** Maximum orbit distance when creating `OrbitControls` (default `350_000`). */
+  maxDistance?: number
+  /** Minimum orbit distance when creating `OrbitControls`. */
+  minDistance?: number
+  /** Maximum polar angle when creating `OrbitControls`. */
+  maxPolarAngle?: number
+  /** Minimum height clearance above `world.height(cam.x, cam.z)` enforced in `update()`, if finite. */
+  groundClearance?: number
+  /** Embed mode: caps pixelRatio at `1`, leaves controls free for caller override. */
+  embed?: boolean
+  /** Depth buffer mode (`'auto'`, `'reversed'`, `'logarithmic'`, `'standard'`). */
+  depthBuffer?: DepthBufferMode
+  /** Renderer tone mapping (default `THREE.ACESFilmicToneMapping`). */
+  toneMapping?: THREE.ToneMapping
+  /** Renderer tone mapping exposure (default `0.86`). */
+  exposure?: number
+  /** Optional bloom `RenderPipeline` (`true` uses gentle outdoor defaults; `false` uses `renderer.render`). */
+  bloom?: boolean | DemoBloomOptions
+  /** Reuse an existing `World` instead of creating the default `R = 120 km` north-pole globe. */
+  world?: World
+  /** World seed when creating a globe world (default `11`). */
+  seed?: number | string
+  /** Flat circular stage pad baked into the globe world around the origin. */
+  flatPad?: GlobeFlatPadOptions
+  /** Extra `WorldInput` options forwarded to `createGlobeWorld`. */
+  worldOptions?: WorldInput
+  /** Use full `earthLike` climate belts instead of local north-pole defaults. */
+  planetScale?: boolean
+  /** Center `[x, z]` of the demo's protected focus area (default `[0, 0]`). */
+  clearCenter?: readonly [number, number]
+  /** Radius (m) around `clearCenter` kept free of background vegetation & props (default: derived from `flatPad`). */
+  clearRadius?: number
+  /** Planar exclusion predicate returning `true` wherever background scenery should not spawn. */
+  exclude?: (x: number, z: number) => boolean
+  /** Overrides for streaming `WorldTerrain`. */
+  terrain?: TerrainInput
+  /** Optional hook to adjust `terrain.material` (e.g. micro-texture) before `weathering` wraps it. */
+  onTerrainMaterial?: (material: THREE.MeshStandardNodeMaterial) => void
+  /** Overrides for `threejs-sky` atmosphere, clouds, sun & lighting. */
+  sky?: DemoSkyOptions
+  /** Night blend `0..1` (default `0`). */
+  night?: number
+  /** Initial weather state channels (`wetness`, `snow`, `burn`, `damage`) + optional `Weather` seed. */
+  weather?: Partial<MaterialStates> & { seed?: number | string }
+  /** Water overrides (`Ocean`, `Rivers`, optional `WaterPrepass`). */
+  water?: DemoWaterOptions
+  /** Background `createVegetationLayers` + `Scatter` overrides. */
+  trees?: DemoTreesOptions
+  /** Background `Grass` overrides. */
+  grass?: DemoGrassOptions
+  /** Contextual `Props` overrides. */
+  props?: DemoPropsOptions
+  /** Contextual `Fleet` overrides. */
+  vehicles?: DemoVehiclesOptions
+  /** Query string override (defaults to `location.search` in browsers). */
+  search?: string
+}
+
+/** Handles returned by {@link createDemoWorld}. */
+export interface DemoWorld {
+  readonly enabled: Record<DemoPackage, boolean>
+  readonly renderer: THREE.WebGPURenderer
+  readonly scene: THREE.Scene
+  readonly camera: THREE.Camera
+  readonly controls: OrbitControls | null
+  readonly isWebGPU: boolean
+  readonly world: World | null
+  readonly terrain: WorldTerrain | null
+  readonly sky: Sky | null
+  readonly sun: THREE.DirectionalLight | null
+  readonly weather: Weather | null
+  readonly weatherUniforms: MaterialStateUniforms | null
+  readonly weatherLook: StateLook | null
+  readonly ocean: Ocean | null
+  readonly rivers: Rivers | null
+  readonly waterPrepass: WaterPrepass | null
+  readonly scatter: Scatter | null
+  readonly scatterLayers: ScatterLayer[]
+  readonly grass: Grass | null
+  readonly props: Props | null
+  readonly vehicles: Fleet | null
+  readonly pipeline: THREE.RenderPipeline | null
+  readonly bloomPass: ReturnType<typeof bloom> | null
+  /** Safe ground height sampler at `(x, z)` (`world.height`, or `0` if `biomes` is omitted). */
+  readonly height: (x: number, z: number) => number
+  /** Updates sun elevation & azimuth and syncs sky, globe terrain, fog, water and vegetation. */
+  setSun(elevationDeg: number, azimuthDeg: number): void
+  /** Sets night blend `0..1` across sun elevation, props, and vehicles. */
+  setNight(night: number): void
+  /** Sets shadow camera orthographic half-extent, metres. */
+  setShadowExtent(extent: number): void
+  /** Updates global weather channels (`wetness`, `snow`, `burn`, `damage`, `heat`). */
+  setWeather(states: Partial<MaterialStates & { heat?: number }>): void
+  /** Synchronizes external `Sky`/sun lighting into terrain, water, grass and vegetation when `omit` contains `'sky'`. */
+  syncLighting(
+    sunLight?: THREE.DirectionalLight | null,
+    sunDirection?: THREE.Vector3 | readonly [number, number, number]
+  ): void
+  /** Updates globe clip planes, sky/sun shadow follow, terrain chunks, water colors and vehicles. */
+  follow(target?: THREE.Vector3, dt?: number): void
+  /** Advances one frame (`controls`, ground clearance, `follow`, `sky`, `terrain`, `vehicles`, optional `waterPrepass`). */
+  update(dt?: number, target?: THREE.Vector3, options?: { updatePrepass?: boolean }): void
+  /** Renders via `pipeline` (when `bloom` enabled) or `renderer.render(scene, camera)`. */
+  render(): void
+  /** Disposes every package resource owned by this `DemoWorld` without tearing down caller-provided renderer/scene/camera. */
+  dispose(): void
+}
+
+const DEFAULT_BG_SPECIES: VegetationSpecies[] = [
+  { name: 'oak', density: 0.28, group: 'broadleaf', cluster: { scale: 110, threshold: 0.4, strength: 0.8 } },
+  { name: 'birch', density: 0.22, group: 'broadleaf', cluster: { scale: 95, threshold: 0.42, strength: 0.75 } },
+  { name: 'spruce', density: 0.42, cluster: { scale: 140, threshold: 0.45, strength: 0.85 } },
+  { name: 'shrub', density: 0.22, cluster: { scale: 45, threshold: 0.45, strength: 0.7 } },
+  { name: 'fern', density: 0.36, cluster: { scale: 28, threshold: 0.45, strength: 0.75 } },
+  { name: 'boulder', density: 0.08 },
+  { name: 'rock', density: 0.12 }
+]
+
+const TALL_TREE_REGEX = /^(fern|shrub|reed|rock|boulder)$/
+
+/**
+ * Instantiates the shared spherical-globe outdoor world (`biomes`, `terrain`, `sky`, `weathering`,
+ * `water`, `trees`, `grass`, `scatter`, `props`, `vehicles`) with any showcased package(s) excluded via `omit`.
+ */
+export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<DemoWorld> {
+  const search = options.search ?? (typeof location !== 'undefined' ? location.search : '')
+  const enabled = resolveDemoPackages({
+    omit: options.omit,
+    search,
+    hasExternalWorld: Boolean(options.world)
+  })
+  const hasBloom = Boolean(options.bloom)
+  const embed = options.embed ?? false
+
+  // ---- Core Renderer / Scene / Camera / OrbitControls ----
+  let ownedRenderer = false
+  let renderer = options.renderer
+  let isWebGPU = false
+
+  if (!renderer) {
+    ownedRenderer = true
+    const params = new URLSearchParams(search)
+    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+    const hasGpu = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
+    const depth = resolveDepthBufferMode({
+      depthBuffer: options.depthBuffer,
+      webgpu: hasGpu,
+      hasWater: enabled.water && (options.water?.ocean !== false || options.water?.rivers !== false),
+      hasBloom
+    })
+    renderer = new THREE.WebGPURenderer({
+      antialias: true,
+      alpha: false,
+      ...depth,
+      forceWebGL: params.has('webgl') || !hasGpu
+    })
+    renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
+    renderer.setSize(innerWidth, innerHeight)
+    renderer.toneMapping = options.toneMapping ?? THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = options.exposure ?? 0.86
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFShadowMap
+    document.body.appendChild(renderer.domElement)
+    await renderer.init()
+  } else {
+    if (renderer.hasInitialized?.() === false) await renderer.init()
+    if (options.toneMapping !== undefined) renderer.toneMapping = options.toneMapping
+    if (options.exposure !== undefined) renderer.toneMappingExposure = options.exposure
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.PCFShadowMap
+  }
+  const activeRenderer: THREE.WebGPURenderer = renderer
+  isWebGPU = (activeRenderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
+
+  const scene = options.scene ?? new THREE.Scene()
+  const camera =
+    options.camera ??
+    new THREE.PerspectiveCamera(
+      options.fov ?? 50,
+      innerWidth / innerHeight,
+      options.near ?? 0.2,
+      options.far ?? 350_000
+    )
+
+  const ownedControls = options.controls === undefined
+  const controls =
+    options.controls === null
+      ? null
+      : (options.controls ??
+        (() => {
+          const c = new OrbitControls(camera, activeRenderer.domElement)
+          c.enableDamping = true
+          c.maxDistance = options.maxDistance ?? 350_000
+          if (options.minDistance !== undefined) c.minDistance = options.minDistance
+          if (options.maxPolarAngle !== undefined) c.maxPolarAngle = options.maxPolarAngle
+          return c
+        })())
+
+  if (options.cameraPosition) {
+    camera.position.set(options.cameraPosition[0], options.cameraPosition[1], options.cameraPosition[2])
+  }
+  if (options.target && controls) {
+    controls.target.set(options.target[0], options.target[1], options.target[2])
+    controls.update()
+  } else {
+    controls?.update()
+  }
+
+  const onResize = () => {
+    if (camera instanceof THREE.PerspectiveCamera) {
+      camera.aspect = innerWidth / innerHeight
+      camera.updateProjectionMatrix()
+    }
+    activeRenderer.setSize(innerWidth, innerHeight)
+  }
+  if (ownedRenderer) addEventListener('resize', onResize)
+
+  // ---- 1. Biomes World ----
+  const world =
+    options.world ??
+    (enabled.biomes
+      ? createGlobeWorld({
+          seed: options.seed ?? 11,
+          flatPad: options.flatPad,
+          planetScale: options.planetScale,
+          ...options.worldOptions
+        })
+      : null)
+  const sphere = world ? world.options.surface === 'sphere' : true
+  const origin = world ? world.frame.origin : ([0, DEMO_GLOBE_RADIUS, 0] as [number, number, number])
+  const planetCenter: [number, number, number] = sphere ? [-origin[0], -origin[1], -origin[2]] : [0, -6.371e6, 0]
+  const radius = world && sphere ? world.options.radius || DEMO_GLOBE_RADIUS : DEMO_GLOBE_RADIUS
+  const height = (x: number, z: number) => (world ? world.height(x, z) : 0)
+
+  // ---- 2. Weathering ----
+  let weather: Weather | null = null
+  let weatherUniforms: MaterialStateUniforms | null = null
+  let weatherLook: StateLook | null = null
+  const weatherState: MaterialStates & { heat: number } = {
+    wetness: options.weather?.wetness ?? 0,
+    snow: options.weather?.snow ?? 0,
+    burn: options.weather?.burn ?? 0,
+    damage: options.weather?.damage ?? 0,
+    heat: 0
+  }
+  if (enabled.weathering) {
+    if (world) {
+      weather = new Weather({ seed: options.weather?.seed ?? options.seed ?? 11 }, world)
+    }
+    weatherUniforms = createMaterialStateUniforms(weatherState)
+    weatherLook = new StateLook()
+    setTreeEnvironment(weatherState)
+  }
+
+  // ---- 3. Sky, Atmosphere, Clouds & Shadows ----
+  const skyOpts = options.sky ?? {}
+  let baseElevation = skyOpts.elevation ?? 28
+  let baseAzimuth = skyOpts.azimuth ?? 50
+  let currentNight = Math.max(0, Math.min(1, options.night ?? 0))
+  const shadowDistance = skyOpts.shadowDistance ?? 250
+  let shadowHalf = skyOpts.shadowRange ?? 110
+
+  let sky: Sky | null = null
+  let sun: THREE.DirectionalLight | null = null
+  let sceneFog: THREE.FogExp2 | null = null
+  const uSunDir = uniform(new THREE.Vector3(0.4, 0.5, 0.3).normalize())
+  const sunDir = new THREE.Vector3(0.4, 0.5, 0.3).normalize()
+  let skySunLon = 0
+  const lastTarget = new THREE.Vector3(
+    options.target?.[0] ?? controls?.target.x ?? 0,
+    options.target?.[1] ?? controls?.target.y ?? 0,
+    options.target?.[2] ?? controls?.target.z ?? 0
+  )
+  const camX = new THREE.Vector3()
+  const camYVec = new THREE.Vector3()
+  const worldUp = new THREE.Vector3(0, 1, 0)
+  const altUp = new THREE.Vector3(0, 0, 1)
+
+  if (enabled.sky) {
+    const useSkyFog = skyOpts.skyFog === true
+    const skyShadows = skyOpts.lighting?.shadows ?? true
+    sky = await Sky.create({
+      renderer,
+      scene,
+      camera,
+      world: world ?? undefined,
+      clock: skyOpts.clock ?? { date: EQUINOX_DATE, paused: true },
+      observer: skyOpts.observer ?? (sphere ? { frame: 'planet', planetCenter } : { latitude: 0, longitude: 0 }),
+      atmosphere: skyOpts.atmosphere ?? (sphere ? DEMO_GLOBE_ATMOSPHERE : undefined),
+      clouds: { ...DEMO_GLOBE_CLOUDS, ...skyOpts.clouds },
+      shootingStars: skyOpts.shootingStars,
+      shells: skyOpts.shells,
+      nightLights: skyOpts.nightLights,
+      sun: skyOpts.sun,
+      moon: skyOpts.moon,
+      stars: skyOpts.stars,
+      lighting: {
+        shadows: skyShadows,
+        lightDistance: shadowDistance,
+        sunIntensity: 3.2,
+        environmentIntensity: 0.54,
+        environmentFacesPerFrame: 6,
+        fog: useSkyFog,
+        fogDensity: useSkyFog ? (skyOpts.fogDensity ?? 0.00028) : 0,
+        autoExposure: false,
+        nightAmbient: 0.16,
+        ...skyOpts.lighting
+      }
+    })
+    skySunLon = sphere ? 0 : equinoxSunLongitude(sky)
+    sun = sky.sun
+    const mapSize = skyOpts.shadowMapSize ?? (isWebGPU ? 4096 : 2048)
+    sun.shadow.mapSize.set(mapSize, mapSize)
+    sun.shadow.radius = 2
+    sun.shadow.bias = -0.00035
+    sun.shadow.normalBias = 0.04
+    Object.assign(sun.shadow.camera, {
+      left: -shadowHalf,
+      right: shadowHalf,
+      top: shadowHalf,
+      bottom: -shadowHalf,
+      near: 1,
+      far: Math.max(600, shadowHalf * 6)
+    })
+    sun.shadow.camera.updateProjectionMatrix()
+
+    const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => THREE.Node<'float'>
+    ;(sun.shadow as THREE.DirectionalLightShadow & { filterNode?: unknown }).filterNode = (inputs: {
+      depthTexture: THREE.DepthTexture
+      shadowCoord: THREE.Node
+      shadow: THREE.DirectionalLightShadow
+      depthLayer: number
+    }) => {
+      const pcf = pcfFilter(inputs)
+      const coord = inputs.shadowCoord as unknown as {
+        x: THREE.Node<'float'>
+        y: THREE.Node<'float'>
+      }
+      const edgeX = min(coord.x, float(1).sub(coord.x))
+      const edgeY = min(coord.y, float(1).sub(coord.y))
+      const edgeFade = smoothstep(0.0, 0.12, min(edgeX, edgeY))
+      return mix(float(1), pcf, edgeFade)
+    }
+
+    if (!useSkyFog) {
+      sceneFog = new THREE.FogExp2(HAZE, skyOpts.fogDensity ?? 0.0014)
+      scene.fog = sceneFog
+      const fogDensity = uniform(sceneFog.density)
+        .setGroup(renderGroup)
+        .onRenderUpdate(() => sceneFog!.density)
+      const toFrag = positionWorld.sub(cameraPosition)
+      const dist = length(toFrag)
+      const viewDir = toFrag.div(max(dist, 1e-4))
+      const mu = dot(viewDir, uSunDir)
+
+      const scaleHeight = 200
+      const camAlt = sphere
+        ? max(float(0), length(cameraPosition.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius))
+        : max(float(0), cameraPosition.y)
+      const fragAlt = sphere
+        ? length(positionWorld.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius)
+        : positionWorld.y
+      const camY = clamp(camAlt, -40, 2000)
+      const dy = fragAlt.sub(camAlt).div(scaleHeight)
+      const startDens = exp(camY.div(scaleHeight).negate())
+      const heightFactor = select(
+        abs(dy).lessThan(1e-3),
+        float(1).sub(dy.mul(0.5)),
+        float(1).sub(exp(dy.negate())).div(dy)
+      )
+      const opticalDepth = fogDensity.mul(dist).mul(startDens).mul(heightFactor)
+      const orbitFade = float(1).sub(smoothstep(1800, 9500, camAlt))
+      const fogFactor = float(1)
+        .sub(exp(opticalDepth.mul(opticalDepth).negate()))
+        .mul(orbitFade)
+
+      const sunElev = clamp(uSunDir.y, 0, 1)
+      const lowSun = float(1).sub(smoothstep(0.03, 0.35, sunElev))
+      const daylight = smoothstep(-0.08, 0.22, uSunDir.y)
+      const rayleighCool = mix(vec3(0.3, 0.44, 0.72), vec3(0.22, 0.3, 0.52), lowSun)
+      const mieWarm = mix(vec3(0.76, 0.6, 0.4), vec3(0.88, 0.5, 0.24), lowSun)
+      const forwardBroad = pow(clamp(mu.mul(0.5).add(0.5), 0, 1), 2.4).mul(0.42)
+      const forwardAureole = pow(max(mu, 0), 6).mul(0.58)
+      const mieWeight = clamp(forwardBroad.add(forwardAureole), 0, 1)
+      const horizonLift = smoothstep(-0.35, 0.15, viewDir.y).mul(0.22).add(0.84)
+      const aerialColor = mix(rayleighCool, mieWarm, mieWeight).mul(horizonLift).mul(daylight)
+      ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = fog(aerialColor, fogFactor)
+    }
+  }
+
+  // ---- 4. Streaming Spherical Terrain ----
+  const terrain = enabled.terrain && world ? await createGlobeTerrain(world, camera, scene, options.terrain) : null
+  if (terrain) {
+    terrain.update(24)
+    options.onTerrainMaterial?.(terrain.material)
+    if (weatherUniforms) {
+      applyMaterialStatesTo(terrain.material, weatherUniforms, {
+        look: weatherLook ?? undefined,
+        cutout: false
+      })
+    }
+  }
+
+  // ---- 5. Water (Ocean + Rivers + Optional Prepass) ----
+  const waterOpts = options.water ?? {}
+  let waterPrepass: WaterPrepass | null = null
+  let ocean: Ocean | null = null
+  let rivers: Rivers | null = null
+  if (enabled.water && world) {
+    if (waterOpts.prepass && isWebGPU) {
+      waterPrepass = new WaterPrepass({ camera, resolutionScale: 0.5 })
+    }
+    if (waterOpts.ocean !== false) {
+      ocean = await Ocean.create({
+        camera,
+        scene,
+        renderer,
+        world,
+        origin,
+        sun,
+        prepass: waterPrepass,
+        environment: scene.environment ?? null,
+        skyColor: '#8ab7de',
+        horizonColor: '#d8e6f2',
+        scatterColor: '#0b3247'
+      })
+    }
+    if (waterOpts.rivers !== false) {
+      rivers = await Rivers.create({
+        camera,
+        scene,
+        renderer,
+        world,
+        origin,
+        sun,
+        prepass: waterPrepass,
+        environment: scene.environment ?? null,
+        resolution: 48,
+        maxDistance: waterOpts.riverMaxDistance ?? 1800,
+        buildBudget: 3
+      })
+    }
+  }
+
+  // ---- Exclusion Predicate Shared Across Trees / Grass / Props ----
+  const clearCenter: [number, number] = [options.clearCenter?.[0] ?? 0, options.clearCenter?.[1] ?? 0]
+  const clearRadius = options.clearRadius ?? (options.flatPad ? options.flatPad.radius + 8 : 0)
+  const isExcluded = createExclusionPredicate({
+    clearCenter,
+    clearRadius,
+    exclude: options.exclude,
+    cameraPos: camera.position.toArray(),
+    cameraClearance: 12
+  })
+
+  // ---- 6. Trees & Scatter ----
+  let scatter: Scatter | null = null
+  let scatterLayers: ScatterLayer[] = []
+  if (enabled.trees && enabled.scatter && world) {
+    const treesOpts = options.trees ?? {}
+    const speciesList = treesOpts.species ?? DEFAULT_BG_SPECIES
+    const bestSpecies: Record<string, number> = {}
+    for (const b of world.options.biomes) {
+      for (const entry of b.scatter) {
+        bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
+      }
+    }
+    const vegSample = createSample(8)
+    const density = (name: string, x: number, z: number): number => {
+      const isTall = !TALL_TREE_REGEX.test(name)
+      if (isExcluded(x, z, isTall)) return 0
+      world.sample(x, z, vegSample)
+      if (!Number.isNaN(vegSample.waterLevel) && vegSample.waterLevel > vegSample.elevation + 0.3) return 0
+      if (sphere && vegSample.elevation < world.options.seaLevel - globeDrop(x, z, radius) + 0.6) return 0
+      let d = 0
+      for (let k = 0; k < vegSample.count; k++) {
+        const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
+        if (entry) d += vegSample.weights[k] * entry.probability
+      }
+      if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
+      // Gentle temperate perimeter fallback around local north-pole stages if biome table lacks a species
+      return isTall ? 0.14 : 0.22
+    }
+    const numSeed = typeof options.seed === 'number' ? Math.max(1, Math.round(options.seed)) : 11
+    scatterLayers = await createVegetationLayers({
+      species: speciesList,
+      variants: treesOpts.variants ?? 1,
+      seed: numSeed,
+      simplifiedDetail: 0.35,
+      castShadow: treesOpts.castShadow ?? true,
+      renderer: treesOpts.impostors ? renderer : null,
+      density,
+      weather: weatherUniforms ?? undefined
+    })
+    scatter = Scatter.create({
+      camera,
+      scene,
+      terrain: world.height,
+      layers: scatterLayers,
+      seed: numSeed,
+      maxDistance: treesOpts.maxDistance ?? 550,
+      buildBudget: treesOpts.buildBudget ?? 3
+    })
+  }
+
+  // ---- 7. Background Grass ----
+  let grass: Grass | null = null
+  if (enabled.grass && world) {
+    const grassOpts = options.grass ?? {}
+    const grassSample = createSample(8)
+    const grassTerrain = (x: number, z: number): number => {
+      if (isExcluded(x, z, false)) return NaN
+      world.sample(x, z, grassSample)
+      if (!Number.isNaN(grassSample.waterLevel) && grassSample.waterLevel >= grassSample.elevation - 0.15) return NaN
+      if (sphere && grassSample.elevation < world.options.seaLevel - globeDrop(x, z, radius) + 0.65) return NaN
+      const topBiome = world.options.biomes[grassSample.biomes[0]]
+      if (!topBiome?.grass.preset) return NaN
+      return grassSample.elevation
+    }
+    grass = await Grass.create({
+      camera,
+      scene,
+      renderer,
+      terrain: grassTerrain,
+      sun,
+      preset: grassOpts.preset ?? 'kentuckyBluegrass',
+      tileSize: grassOpts.tileSize ?? 25,
+      maxDistance: grassOpts.maxDistance ?? 85,
+      buildBudget: grassOpts.buildBudget ?? 3,
+      ...grassOpts
+    })
+  }
+
+  // ---- 8. Contextual Horizon Props ----
+  let props: Props | null = null
+  if (enabled.props && world) {
+    const propsOpts = options.props ?? {}
+    const [pcx, pcz] = propsOpts.center ?? clearCenter
+    const off = propsOpts.offset ?? Math.max(240, clearRadius + 160)
+    const placements = planPowerLine(
+      [
+        [pcx - 480, pcz - off],
+        [pcx + 480, pcz - off - 90]
+      ],
+      world,
+      {
+        seed: options.seed ?? 11,
+        spacing: propsOpts.spacing ?? 260,
+        kind: propsOpts.kind ?? 'pylon'
+      }
+    ).filter((p) => !isExcluded(p.x, p.z, false))
+    if (placements.length >= 2) {
+      props = new Props({
+        placements,
+        states: weatherState,
+        night: currentNight,
+        look: weatherLook ?? undefined,
+        scene
+      })
+    }
+  }
+
+  // ---- 9. Contextual Overhead Vehicles ----
+  let vehicles: Fleet | null = null
+  if (enabled.vehicles) {
+    const vehOpts = options.vehicles ?? {}
+    const [vcx, vcz] = vehOpts.center ?? clearCenter
+    const vRad = vehOpts.radius ?? Math.max(480, clearRadius + 300)
+    const vAlt = (world ? Math.max(0, world.height(vcx, vcz)) : 0) + (vehOpts.altitude ?? 220)
+    const vSpeed = vehOpts.speed ?? 48
+    vehicles = new Fleet(
+      {
+        seed: options.seed ?? 11,
+        wakes: false,
+        lights: currentNight,
+        states: weatherState,
+        groups: [
+          {
+            type: vehOpts.type ?? 'airplane',
+            count: 1,
+            speed: [vSpeed, vSpeed + 4],
+            route: {
+              kind: 'path',
+              points: circlePoints([vcx, vAlt, vcz], vRad, 16),
+              closed: true,
+              smooth: 4
+            }
+          }
+        ]
+      },
+      { look: weatherLook ?? undefined }
+    )
+    scene.add(vehicles.object)
+  }
+
+  // ---- Optional Bloom Pipeline ----
+  let pipeline: THREE.RenderPipeline | null = null
+  let bloomPass: ReturnType<typeof bloom> | null = null
+  if (hasBloom) {
+    const bloomCfg = typeof options.bloom === 'object' ? options.bloom : {}
+    pipeline = new THREE.RenderPipeline(renderer)
+    const color = pass(scene, camera).getTextureNode('output')
+    bloomPass = bloom(color, bloomCfg.strength ?? 0.08, bloomCfg.radius ?? 0.25, bloomCfg.threshold ?? 3.2)
+    pipeline.outputNode = color.add(bloomPass)
+  }
+
+  // ---- Synchronization Helpers ----
+  let lastEnv: THREE.Texture | null = scene.environment ?? null
+
+  function placeSun(target: THREE.Vector3) {
+    if (!sun) return
+    const cam = sun.shadow.camera
+    const texel = (cam.right - cam.left) / sun.shadow.mapSize.x
+    const upRef = Math.abs(sunDir.y) > 0.99 ? altUp : worldUp
+    camX.crossVectors(upRef, sunDir).normalize()
+    camYVec.crossVectors(sunDir, camX)
+    const tx = Math.round(target.dot(camX) / texel) * texel
+    const ty = Math.round(target.dot(camYVec) / texel) * texel
+    const tz = target.dot(sunDir)
+    sun.target.position.set(0, 0, 0).addScaledVector(camX, tx).addScaledVector(camYVec, ty).addScaledVector(sunDir, tz)
+    sun.position.copy(sun.target.position).addScaledVector(sunDir, shadowDistance)
+    sun.target.updateMatrixWorld()
+    sun.updateMatrixWorld()
+  }
+
+  function applyEffectiveSun(elevationDeg: number, azimuthDeg: number) {
+    if (sky) {
+      const d = sphere
+        ? setGlobeSkySun(sky, elevationDeg, azimuthDeg)
+        : setSkySunAngles(sky, elevationDeg, azimuthDeg, skySunLon)
+      sunDir.copy(d)
+    } else {
+      const phi = THREE.MathUtils.degToRad(90 - elevationDeg)
+      const theta = THREE.MathUtils.degToRad(azimuthDeg)
+      sunDir.setFromSphericalCoords(1, phi, theta).normalize()
+    }
+    uSunDir.value.copy(sunDir)
+    if (sceneFog) {
+      const low = 1 - THREE.MathUtils.smoothstep(sunDir.y, 0.02, 0.35)
+      sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
+    }
+    if (terrain && world && sphere) syncGlobeTerrain(terrain, world, sunDir)
+    placeSun(lastTarget)
+    setTreeEnvironment({ sun: sky?.sun ?? sun })
+  }
+
+  function setSun(elevationDeg: number, azimuthDeg: number) {
+    baseElevation = elevationDeg
+    baseAzimuth = azimuthDeg
+    const effElev = currentNight > 0.01 ? THREE.MathUtils.lerp(baseElevation, -14, currentNight) : baseElevation
+    applyEffectiveSun(effElev, baseAzimuth)
+  }
+
+  function setNight(night: number) {
+    currentNight = Math.max(0, Math.min(1, night))
+    const effElev = currentNight > 0.01 ? THREE.MathUtils.lerp(baseElevation, -14, currentNight) : baseElevation
+    applyEffectiveSun(effElev, baseAzimuth)
+    const activeNight = Math.max(currentNight, sky?.night ?? 0)
+    props?.set({ night: activeNight })
+    vehicles?.set({ lights: activeNight })
+  }
+
+  function setShadowExtent(extent: number) {
+    const next = Math.max(20, extent)
+    if (next === shadowHalf) return
+    shadowHalf = next
+    if (!sun) return
+    Object.assign(sun.shadow.camera, {
+      left: -next,
+      right: next,
+      top: next,
+      bottom: -next,
+      far: Math.max(600, next * 6)
+    })
+    sun.shadow.camera.updateProjectionMatrix()
+  }
+
+  function setWeather(states: Partial<MaterialStates & { heat?: number }>) {
+    Object.assign(weatherState, states)
+    if (weatherUniforms) setMaterialStateUniforms(weatherUniforms, weatherState)
+    setTreeEnvironment(weatherState)
+    props?.set({ states: weatherState })
+    vehicles?.set({ states: weatherState })
+  }
+
+  function syncLighting(
+    sunLight: THREE.DirectionalLight | null = sky?.sun ?? sun,
+    sunDirection: THREE.Vector3 | readonly [number, number, number] = sky?.state.sunDirection ?? sunDir
+  ) {
+    const dirVec = Array.isArray(sunDirection)
+      ? sunDir.set(sunDirection[0], sunDirection[1], sunDirection[2]).normalize()
+      : sunDir.copy(sunDirection as THREE.Vector3).normalize()
+    uSunDir.value.copy(dirVec)
+    if (terrain && world && sphere) syncGlobeTerrain(terrain, world, dirVec)
+    if (sunLight) {
+      ocean?.set({ sun: sunLight })
+      rivers?.set({ sun: sunLight })
+      grass?.set({ sun: sunLight })
+      setTreeEnvironment({ sun: sunLight })
+    }
+    if (lastEnv !== scene.environment) {
+      lastEnv = scene.environment ?? null
+      ocean?.set({ environment: lastEnv })
+      rivers?.set({ environment: lastEnv })
+    }
+  }
+
+  setNight(currentNight)
+
+  function follow(target?: THREE.Vector3, dt = 0) {
+    if (target) lastTarget.copy(target)
+    else if (controls) lastTarget.copy(controls.target)
+
+    if (sphere && camera instanceof THREE.PerspectiveCamera) {
+      updateGlobeClipPlanes(camera, planetCenter, radius, options.near ?? 0.2)
+    }
+    if (sky) {
+      sky.follow(lastTarget)
+      sky.update(dt)
+      sunDir.set(...sky.state.sunDirection).normalize()
+      uSunDir.value.copy(sunDir)
+    }
+    if (terrain && world && sphere) syncGlobeTerrain(terrain, world, sunDir)
+    terrain?.update()
+    placeSun(lastTarget)
+
+    if (sky?.lighting) {
+      const fc = sky.lighting.fogColor
+      for (const w of [ocean?.uniforms, rivers?.uniforms]) {
+        if (!w) continue
+        w.horizonColor.value.setRGB(fc[0], fc[1], fc[2])
+        w.skyColor.value.setRGB(fc[0] * 0.55, fc[1] * 0.72, Math.min(1, fc[2] * 1.15))
+      }
+    }
+    if (lastEnv !== scene.environment) {
+      lastEnv = scene.environment ?? null
+      ocean?.set({ environment: lastEnv })
+      rivers?.set({ environment: lastEnv })
+    }
+    const activeNight = Math.max(currentNight, sky?.night ?? 0)
+    props?.set({ night: activeNight })
+    vehicles?.set({ lights: activeNight })
+    setTreeEnvironment({ sun: sky?.sun ?? sun })
+  }
+
+  function update(dt = 0.016, target?: THREE.Vector3, updateOpts?: { updatePrepass?: boolean }) {
+    if (ownedControls && controls) controls.update()
+    if (options.groundClearance !== undefined && world) {
+      keepAboveGround(camera, height, options.groundClearance)
+    }
+    follow(target, dt)
+    vehicles?.update(dt)
+    if (updateOpts?.updatePrepass && waterPrepass) {
+      waterPrepass.update(activeRenderer, scene)
+    }
+  }
+
+  function render() {
+    if (waterPrepass) waterPrepass.update(activeRenderer, scene)
+    if (pipeline) pipeline.render()
+    else activeRenderer.render(scene, camera)
+  }
+
+  let disposed = false
+  function dispose() {
+    if (disposed) return
+    disposed = true
+    if (ownedRenderer) {
+      removeEventListener('resize', onResize)
+      activeRenderer.setAnimationLoop(null)
+    }
+    pipeline?.dispose()
+    bloomPass?.dispose()
+    if (vehicles) {
+      vehicles.dispose()
+      vehicles.object.removeFromParent()
+    }
+    props?.dispose()
+    grass?.dispose()
+    scatter?.dispose()
+    if (scatterLayers.length) disposeLayers(scatterLayers)
+    rivers?.dispose()
+    ocean?.dispose()
+    waterPrepass?.dispose()
+    terrain?.dispose()
+    if (sky) {
+      ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = null
+      scene.fog = null
+      scene.environment = null
+      sky.dispose()
+    }
+    if (ownedControls) controls?.dispose()
+    if (ownedRenderer) activeRenderer.domElement.remove()
+  }
+
+  return {
+    enabled,
+    renderer: activeRenderer,
+    scene,
+    camera,
+    controls,
+    isWebGPU,
+    world,
+    terrain,
+    sky,
+    sun,
+    weather,
+    weatherUniforms,
+    weatherLook,
+    ocean,
+    rivers,
+    waterPrepass,
+    scatter,
+    scatterLayers,
+    grass,
+    props,
+    vehicles,
+    pipeline,
+    bloomPass,
+    height,
+    setSun,
+    setNight,
+    setShadowExtent,
+    setWeather,
+    syncLighting,
+    follow,
+    update,
+    render,
+    dispose
+  }
+}

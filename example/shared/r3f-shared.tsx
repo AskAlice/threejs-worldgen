@@ -30,17 +30,26 @@ declare module '@react-three/fiber' {
 }
 extend(THREE as any)
 
+export {
+  DemoWorld,
+  DemoWorldContext,
+  useDemoWorld,
+  type DemoWorldProps
+} from './demo-world-r3f'
+
 export type V3 = [number, number, number]
 
 /**
  * Renders `scene` into `#root` on a WebGPURenderer (`?webgl` forces the WebGL backend), as the grass R3F demo does.
  * `?strict` wraps it in React StrictMode, to check that a component survives its effects running twice.
- * `renderer` settings (e.g. the three.js sandbox's tone mapping) are applied once it is created.
+ * `renderer` settings (e.g. the three.js sandbox's tone mapping and depth buffer strategy) are applied once it is created.
  */
 export function mount(
   scene: ReactNode,
   camera: CameraProps,
-  renderer: Partial<Pick<THREE.WebGPURenderer, 'toneMapping' | 'toneMappingExposure'>> = {}
+  renderer: Partial<Pick<THREE.WebGPURenderer, 'toneMapping' | 'toneMappingExposure'>> & {
+    depthBuffer?: 'reversed' | 'logarithmic'
+  } = {}
 ) {
   Object.assign(window, { levaStore }) // for the console: levaStore.setValueAtPath('City.facade.facade/night', 1, true)
   const canvas = (
@@ -55,11 +64,13 @@ export function mount(
       gl={async (props) => {
         const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
         const webgpu = !location.search.includes('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
+        const useLog = renderer.depthBuffer === 'logarithmic'
         const instance = new THREE.WebGPURenderer({
           ...(props as any),
           antialias: true,
           alpha: false,
-          reversedDepthBuffer: webgpu,
+          reversedDepthBuffer: webgpu && !useLog,
+          logarithmicDepthBuffer: webgpu && useLog,
           forceWebGL: !webgpu
         })
         await instance.init()
