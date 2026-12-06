@@ -13,7 +13,7 @@ import {
   type VolumeController,
   type VolumePickMode
 } from 'threejs-wave-function-collapse/react'
-import { GlobeBackdrop, View, mount, useHud } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud } from '../../shared/r3f-shared'
 
 const NEIGHBOR_LOT: readonly (readonly [number, number])[] = [
   [0, 0],
@@ -90,8 +90,10 @@ function Scene() {
 
   return (
     <>
-      <GlobeBackdrop
+      <DemoWorld
+        omit={[]}
         flatPad={{ radius: 48, falloff: 120, elevation: -0.06 }}
+        clearRadius={56}
         target={[4, 7, 0]}
         extent={55}
         sunElevation={34}

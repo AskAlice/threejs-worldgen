@@ -20,22 +20,11 @@ import {
   vec2,
   vec3
 } from 'three/tsl'
-import { WorldTerrain } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { RoadGraph } from 'threejs-city'
 import { ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { ROAD_PART, RoadSurface } from 'threejs-props'
-import { Sky } from 'threejs-sky'
-import {
-  createGlobeWorld,
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  DEMO_GLOBE_RADIUS,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import { DEMO_GLOBE_RADIUS, createGlobeWorld } from '../../shared/globe'
+import { createDemoWorld } from '../../shared/shared'
 import {
   DEFAULT_VEHICLE,
   Fleet,
@@ -184,46 +173,37 @@ function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): TH
 }
 
 async function gallery() {
-  const globe = createGlobeWorld({ flatPad: { radius: 360, falloff: 220, elevation: -0.18 } })
-  const sky = await Sky.create({
+  const env = await createDemoWorld({
+    omit: ['vehicles', 'props'],
     renderer,
     scene,
     camera,
-    world: globe,
-    clock: { date: '2026-06-21T14:30:00Z', paused: true },
-    observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
-    atmosphere: DEMO_GLOBE_ATMOSPHERE,
-    clouds: DEMO_GLOBE_CLOUDS,
-    lighting: {
-      shadows: true,
-      lightDistance: 350,
-      environmentIntensity: 0.65,
-      environmentFacesPerFrame: 6,
-      fogDensity: 0.00018,
-      autoExposure: false
+    controls,
+    seed: 11,
+    flatPad: { radius: 360, falloff: 220, elevation: -0.18 },
+    clearRadius: 375,
+    sky: {
+      elevation: 32,
+      azimuth: 52,
+      shadowRange: 200,
+      shadowDistance: 350,
+      clock: { date: '2026-06-21T14:30:00Z', paused: true },
+      lighting: {
+        shadows: true,
+        lightDistance: 350,
+        environmentIntensity: 0.65,
+        environmentFacesPerFrame: 6,
+        fogDensity: 0.00018,
+        autoExposure: false
+      },
+      skyFog: true
     }
   })
-  setGlobeSkySun(sky, 32, 52)
-  sky.sun.shadow.mapSize.set(4096, 4096)
+  const sky = env.sky!
   sky.sun.shadow.bias = -0.0003
   sky.sun.shadow.normalBias = 0.02
-  Object.assign(sky.sun.shadow.camera, { left: -200, right: 200, top: 200, bottom: -200, near: 1, far: 1600 })
-  sky.sun.shadow.camera.updateProjectionMatrix()
-
-  const terrain = await WorldTerrain.create({
-    world: globe,
-    camera,
-    scene,
-    origin: globe.frame.origin,
-    createWorker: () => new TerrainWorker(),
-    minChunkSize: 4,
-    lodFactor: 1.8,
-    viewDistance: 240_000,
-    receiveShadow: true,
-    castShadow: false
-  })
   nightHook = (n: number) => {
-    setGlobeSkySun(sky, THREE.MathUtils.lerp(32, -14, n), THREE.MathUtils.lerp(52, 220, n))
+    env.setSun(THREE.MathUtils.lerp(32, -14, n), THREE.MathUtils.lerp(52, 220, n))
   }
 
   const galleryWeather = createMaterialStateUniforms()
@@ -527,10 +507,7 @@ async function gallery() {
       dt = Math.min(0.1, (now - last) / 1000)
     last = now
     controls.update()
-    updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER)
-    sky.follow(controls.target)
-    sky.update(0)
-    syncGlobeTerrain(terrain, globe, sky.state.sunDirection)
+    env.update(dt)
     for (const { v, pivot } of vehicles) {
       if (ui.turntable) pivot.rotation.y += dt * 0.3
       v.update(dt)
@@ -543,7 +520,7 @@ async function gallery() {
     pullAway(smoke)
     smoke.update(dt)
     exhaust.update(renderer, dt, camera)
-    renderer.render(scene, camera)
+    env.render()
     tickFps()
     hud.textContent = `${fps.toFixed(0)} fps · ${VEHICLE_TYPES.length} vehicle types · real-scale land bays, scale-model plinths & rows\nstudio tarmac apron · one InstancedMesh per part, shared material`
   })
@@ -565,45 +542,34 @@ async function liveScene() {
   const world = createGlobeWorld({ seaLevel: SEA_LEVEL, flatPad: { radius: 950, falloff: 400, elevation: -3 } })
   const origin = world.frame.origin
 
-  // Physically based Sky (dome, sun/moon discs, stars, clouds) on the spherical globe.
-  const sky = await Sky.create({
+  const demoWorld = await createDemoWorld({
+    omit: ['vehicles', 'water', 'props', 'trees', 'scatter', 'grass'],
     renderer,
     scene,
     camera,
+    controls,
     world,
-    clock: { date: '2026-06-21T14:30:00Z', paused: true },
-    observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
-    atmosphere: DEMO_GLOBE_ATMOSPHERE,
-    clouds: DEMO_GLOBE_CLOUDS,
-    lighting: {
-      shadows: true,
-      lightDistance: 450,
-      environmentIntensity: 0.65,
-      environmentFacesPerFrame: 6,
-      fogDensity: 0.00018,
-      autoExposure: false
+    sky: {
+      elevation: 34,
+      azimuth: 145,
+      shadowRange: 450,
+      shadowDistance: 450,
+      shadowMapSize: 2048,
+      clock: { date: '2026-06-21T14:30:00Z', paused: true },
+      lighting: {
+        shadows: true,
+        lightDistance: 450,
+        environmentIntensity: 0.65,
+        environmentFacesPerFrame: 6,
+        fogDensity: 0.00018,
+        autoExposure: false
+      },
+      skyFog: true
     }
   })
-  sky.sun.shadow.mapSize.set(2048, 2048)
+  const sky = demoWorld.sky!
   sky.sun.shadow.bias = -0.0005
   sky.sun.shadow.normalBias = 0.25
-  Object.assign(sky.sun.shadow.camera, { left: -450, right: 450, top: 450, bottom: -450, near: 10, far: 2000 })
-  sky.sun.shadow.camera.updateProjectionMatrix()
-  sky.follow(controls.target)
-  setGlobeSkySun(sky, 34, 145)
-
-  const worldTerrain = await WorldTerrain.create({
-    world,
-    camera,
-    scene,
-    origin,
-    createWorker: () => new TerrainWorker(),
-    minChunkSize: 4,
-    lodFactor: 1.8,
-    viewDistance: 240_000,
-    receiveShadow: true,
-    castShadow: false
-  })
 
   // --- Weathered coastal terrain: flat under town/rail/pad, rolling inland hills, sloping beach into Ocean.
   const terrainHeight = (x: number, z: number) => {
@@ -968,7 +934,7 @@ async function liveScene() {
     ui.night = n
     fleet.set({ lights: n })
     traffic.fleet.set({ lights: n })
-    setGlobeSkySun(sky, THREE.MathUtils.lerp(34, -14, n), THREE.MathUtils.lerp(145, 225, n))
+    demoWorld.setSun(THREE.MathUtils.lerp(34, -14, n), THREE.MathUtils.lerp(145, 225, n))
     sky.set({ clouds: { coverage: 0.36 * (1 - n * 0.7) } })
     sky.update(0)
     buildingNight.value = n
@@ -1118,9 +1084,7 @@ async function liveScene() {
     fleet.update(dt, env)
     ocean.time = fleet.sim.time
     ocean.update(0)
-    updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER)
-    sky.update(dt)
-    syncGlobeTerrain(worldTerrain, world, sky.state.sunDirection, origin)
+    demoWorld.update(dt)
     if (scene.environment && ocean.settings.environment !== scene.environment)
       ocean.set({ environment: scene.environment })
     if (follow >= 0) {
@@ -1139,7 +1103,7 @@ async function liveScene() {
     padSteam.set({ rate: rAlt < 85 && rThr > 0.05 ? 95 : 0 })
     padLighting.fromScene(scene)
     padSteam.update(renderer, dt, camera)
-    renderer.render(scene, camera)
+    demoWorld.render()
     tickFps()
     let burning = 0
     for (let i = 0; i < fleet.count; i++) if (fleet.sim.heat[i] > 0) burning++

@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
-import { World, createSample } from 'threejs-biomes'
+import { createSample } from 'threejs-biomes'
 import { FISH_SPECIES, Fauna, Fish, FishImpl, type FaunaImpl } from 'threejs-fauna/react'
 import { panels } from '../shared/fauna.panel'
 import { createGlobeWorld } from '../../shared/globe'
-import { Daylight, GlobeBackdrop, Ground, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-fauna in React Three Fiber. Gallery: a <Fish> per species swimming in place, each species
 // editable. River mouth: one <Fauna> (fish schools and bird flocks) streaming around the camera on a
@@ -46,7 +46,12 @@ function Gallery() {
   useHud(() => `threejs-fauna · <Fish> × ${IDS.length} species, each shown ~0.6 m long\none InstancedMesh each`)
   return (
     <>
-      <GlobeBackdrop flatPad={{ radius: 30, falloff: 80, elevation: -0.6 }} target={[0, 0.7, 0]} extent={10} />
+      <DemoWorld
+        omit={['water', 'trees', 'grass', 'scatter', 'props', 'vehicles']}
+        flatPad={{ radius: 30, falloff: 80, elevation: -0.6 }}
+        target={[0, 0.7, 0]}
+        extent={10}
+      />
       {IDS.map((id, i) => (
         <GalleryFish key={id} id={id} i={i} all={all} />
       ))}
@@ -89,8 +94,7 @@ function RiverMouth() {
   })
   return (
     <>
-      <Daylight world={world} target={[0, 0, 0]} extent={300} />
-      <Ground world={world} center={CENTER} size={700} segments={220} waterOpacity={0.35} />
+      <DemoWorld omit={['props', 'vehicles']} world={world} clearRadius={18} target={[0, 0, 0]} extent={300} />
       <Fauna
         ref={setFauna}
         world={world}

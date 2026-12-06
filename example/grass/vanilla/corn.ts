@@ -1,5 +1,4 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Corn, Grass } from 'threejs-grass'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/corn.panel'
@@ -15,39 +14,25 @@ import {
   predrive,
   view
 } from '../shared/corn-shared'
-import { createEnvironment, createGroundMaterial, keepAboveGround } from '../../shared/shared'
+import { createDemoWorld, createGroundMaterial, keepAboveGround } from '../../shared/shared'
 
 // Sandbox for threejs-grass corn: three fields (mature, harvested, young) in a grass meadow, and a box tractor
 // driving laps through the mature field, flattening a track. `?view=2|20|200|path` picks a camera; `?t=` the
 // tractor's start time in seconds (its track so far is flattened on load).
 const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
-
-const webgpu = !params.has('webgl')
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: webgpu,
-  forceWebGL: !webgpu
-})
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
 const start = view(params.get('view') ?? '20')
-camera.position.set(...start.position)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(...start.target)
-controls.enableDamping = true
-controls.maxDistance = 350_000
-const env = createEnvironment(renderer, scene, camera, {
-  flatPad: { radius: 460, falloff: 260, elevation: -4 }
+const env = await createDemoWorld({
+  omit: ['grass'],
+  cameraPosition: start.position,
+  target: start.target,
+  flatPad: { radius: 460, falloff: 260, elevation: -4 },
+  clearRadius: 465,
+  bloom: true,
+  sky: { elevation: SUN[0], azimuth: SUN[1], fogDensity: 0.0011 }
 })
-;(scene.fog as THREE.FogExp2).density = 0.0011 // clear farmland air, so the fields read from 200 m up
-env.setSun(...SUN)
+const { renderer, scene, camera } = env
+const controls = env.controls!
 
 const terrain = new THREE.Mesh(farmGeometry(), new THREE.MeshStandardNodeMaterial())
 terrain.receiveShadow = true
@@ -140,12 +125,12 @@ let last = performance.now()
 let time = t0
 let prev = performance.now()
 renderer.setAnimationLoop((now: number) => {
-  time += ((now - prev) / 1000) * tractorParams.speed
+  const dt = Math.min(0.1, (now - prev) / 1000)
   prev = now
+  time += dt * tractorParams.speed
   driveTractor(tractor, time)
-  controls.update()
+  env.update(dt)
   keepAboveGround(camera, farm, 0.5)
-  env.follow(controls.target)
   env.render()
   frames++
   if (++total === 30) (window as any).demo.ready = true
@@ -155,10 +140,4 @@ renderer.setAnimationLoop((now: number) => {
     frames = 0
     last = now
   }
-})
-
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
 })

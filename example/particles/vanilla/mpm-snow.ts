@@ -1,9 +1,9 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { pass } from 'three/tsl'
 import { MPMSnowSurface, MPMSolver, ParticleSystem, SNOW_PRESETS } from 'threejs-particles'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
+import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-snow.panel'
 import {
   SPINDRIFT,
@@ -45,12 +45,48 @@ await renderer.init()
 async function sandbox(name: SceneName) {
   const preset = params.get('preset')
   const { spec, config, surface: surfaceOptions, reset: lay, release: letGo, stats } = snowScene(name, preset)
+  const span = [(spec.resolution[0] - 1) * spec.cellSize, (spec.resolution[2] - 1) * spec.cellSize]
+  const cx = spec.origin[0] + span[0] / 2
+  const cz = spec.origin[2] + span[1] / 2
+  const cy = spec.ground(cx, cz)
+  const domainTarget = new THREE.Vector3(cx, cy, cz)
+  const reach = Math.max(span[0], span[1]) / 2 + 2
 
-  const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.05, 350_000)
-  camera.position.fromArray(spec.camera)
-  renderer.toneMappingExposure = spec.exposure
-  const stage = snowStage(renderer, scene, spec, camera)
+  const env = await createDemoWorld({
+    omit: ['water', 'grass', 'props', 'vehicles'],
+    renderer,
+    near: 0.05,
+    exposure: spec.exposure,
+    cameraPosition: spec.camera,
+    target: spec.target,
+    flatPad: { radius: Math.max(85, spec.ring + 55), falloff: 160, elevation: cy - 6 },
+    worldOptions: { climate: { poleTemperature: -10, equatorTemperature: 8, hadleyBelts: 0 } },
+    clearCenter: [cx, cz],
+    clearRadius: 165,
+    weather: { snow: 0.95 },
+    terrain: { castShadow: false },
+    sky: {
+      elevation: spec.sun[0],
+      azimuth: spec.sun[1],
+      shadowRange: reach,
+      shadowDistance: 80,
+      shadowMapSize: 2048,
+      clouds: { coverage: 0.24 },
+      lighting: { sunIntensity: 6.2, environmentIntensity: 0.38, lightDistance: 80 },
+      fogDensity: 0.0016,
+      skyFog: true
+    }
+  })
+  const { scene } = env
+  const camera = env.camera as THREE.PerspectiveCamera
+  const controls = env.controls!
+  if (env.sun) {
+    env.sun.shadow.bias = -0.0015
+    env.sun.shadow.normalBias = 0.06
+    env.sun.shadow.radius = 3
+  }
+  env.follow(domainTarget)
+  snowStage(renderer, scene, spec, camera, { skipEnvironment: true })
 
   // The solver: snow only, a terrain collider, hidden particles drawn as a snow surface.
   const mpm = new MPMSolver(renderer, { ...config, height: spec.ground })
@@ -95,10 +131,6 @@ async function sandbox(name: SceneName) {
   const release = () => letGo(mpm, view.releaseFriction)
   reset()
 
-  const controls = new OrbitControls(camera, renderer.domElement)
-  controls.target.fromArray(spec.target)
-  controls.enableDamping = true
-  controls.maxDistance = 350_000
   // Subtle HDR bloom: keeps diffuse sunlit snow below threshold while catching specular ice-grain glints.
   const pipeline = new THREE.RenderPipeline(renderer)
   const color = pass(scene, camera).getTextureNode('output')
@@ -179,8 +211,7 @@ async function sandbox(name: SceneName) {
     const dt = Math.min(0.1, (now - last) / 1000)
     last = now
     fps = fps * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
-    controls.update()
-    stage.update(dt)
+    env.update(dt, domainTarget)
     const t = mpm.time - walkStart
     mpm.setColliders(name === 'footprints' && t >= 0 ? walker.colliders(t, view.walker, view.walkSpeed, view.sink) : [])
     walker.object.visible = view.showWalker && t >= 0 && walker.active

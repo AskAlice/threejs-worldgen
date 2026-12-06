@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createHeightSampler, raycastHeight, slopeAt, type HeightFn } from 'threejs-heightfield'
 import { createPanel, specOptions } from '../../shared/panel'
+import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/heightfield.panel'
 import {
   CAMERA_POSITION,
@@ -9,7 +9,6 @@ import {
   PATCH_SIZE,
   SIZE,
   countSurveyHits,
-  createHeightfieldEnvironment,
   createHorizonSkirt,
   createReticle,
   createRockOutcrop,
@@ -32,31 +31,30 @@ const hudEl = document.getElementById('hud')
 if (!hudEl) throw new Error('threejs-heightfield sandbox: missing #hud element')
 const hud: HTMLElement = hudEl
 
-const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const env = await createDemoWorld({
+  omit: [],
+  cameraPosition: CAMERA_POSITION,
+  target: CAMERA_TARGET,
+  near: 0.5,
+  exposure: 0.54,
+  flatPad: { radius: 135, falloff: 190, elevation: -4.5 },
+  clearRadius: 150,
+  terrain: { castShadow: false },
+  sky: {
+    elevation: 19,
+    azimuth: 56,
+    shadowRange: 135,
+    shadowDistance: 260,
+    shadowMapSize: 2048,
+    clouds: { coverage: 0.42 },
+    lighting: { sunIntensity: 3.8, environmentIntensity: 0.36, fogDensity: 0.00085 },
+    skyFog: true
+  }
 })
+const { renderer, scene, camera } = env
+const controls = env.controls!
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 350_000)
-camera.position.set(...CAMERA_POSITION)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.target.set(...CAMERA_TARGET)
-controls.maxDistance = 350_000
-controls.update()
-
-const env = createHeightfieldEnvironment(renderer, scene, camera)
 const survey = createSurveyState()
 const terrainMat = createTerrainMaterial(survey)
 const skirt = createHorizonSkirt()
@@ -257,24 +255,18 @@ createPanel(
 )
 build()
 
-const onResize = () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-}
-addEventListener('resize', onResize)
-
+let lastTick = performance.now()
 renderer.setAnimationLoop(() => {
-  controls.update()
-  env.update(0)
-  renderer.render(scene, camera)
+  const now = performance.now()
+  const dt = Math.min(0.1, (now - lastTick) / 1000)
+  lastTick = now
+  env.update(dt)
+  env.render()
 })
 
 const dispose = () => {
   renderer.setAnimationLoop(null)
-  removeEventListener('resize', onResize)
   renderer.domElement.removeEventListener('pointermove', onPointerMove)
-  controls.dispose()
   // Dispose renderer first so WebGPU attribute deletion doesn't touch an already-dropped device on page unload.
   try {
     renderer.dispose()

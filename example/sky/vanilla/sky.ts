@@ -2,65 +2,47 @@ import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { World, WorldTerrain } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
-import { Ocean } from 'threejs-water'
 import { classOf, createPanel } from '../../shared/panel'
-import {
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  createGlobeWorld,
-  globeDrop,
-  syncGlobeTerrain
-} from '../../shared/globe'
+import { createDemoWorld } from '../../shared/shared'
+import { DEMO_GLOBE_ATMOSPHERE, DEMO_GLOBE_CLOUDS, globeDrop } from '../../shared/globe'
 
 // threejs-sky sandbox: day/night, moon phases, stars, meteors, clouds and labelled altitude shells over
 // hills, zoomable from ant scale out past the moon's apogee; plus the same star system from afar.
 // Logarithmic depth preserves ant-to-apogee precision while keeping PassNode's depth24plus buffer aligned with Ocean's viewportDepthTexture on WebGPU.
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const webgpu = !location.search.includes('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  logarithmicDepthBuffer: webgpu,
-  forceWebGL: !webgpu
+const env = await createDemoWorld({
+  omit: ['sky', 'props', 'vehicles'],
+  seed: 7,
+  depthBuffer: 'logarithmic',
+  fov: 55,
+  near: 0.5,
+  far: 20000,
+  minDistance: 0.02, // ant scale
+  maxDistance: 2e9, // past the moon's apogee
+  clearRadius: 35,
+  terrain: {
+    castShadow: true,
+    receiveShadow: true,
+    material: { detail: 1.65, detailScale: 1.8, detailDistance: 320, bump: 1.6, brightness: 1.15 }
+  },
+  water: { ocean: true, rivers: true }
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.shadowMap.enabled = true
-document.body.appendChild(renderer.domElement)
-await renderer.init()
+const { renderer, scene } = env
+const camera = env.camera as THREE.PerspectiveCamera
+const controls = env.controls!
+const world = env.world!
+const terrain = env.terrain!
+const ocean = env.ocean!
+const rivers = env.rivers
 
-// ---- Ground scene: streaming spherical WorldTerrain hills & coastal Ocean under the sky ----
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 20000)
-const world = createGlobeWorld({ seed: 7 })
-const origin = world.frame.origin
 const heightAt = (x: number, z: number) => world.height(x, z)
 const surfaceAt = (x: number, z: number) => Math.max(world.options.seaLevel - globeDrop(x, z), heightAt(x, z))
 
 const groundCamPos: [number, number, number] = [70, surfaceAt(70, 55) + 28, 55]
 const groundTarget: [number, number, number] = [-90, surfaceAt(-90, -15) + 6, -15]
 camera.position.set(...groundCamPos)
-const controls = new OrbitControls(camera, renderer.domElement)
 controls.target.set(...groundTarget)
-controls.enableDamping = true
-controls.minDistance = 0.02 // ant scale
-controls.maxDistance = 2e9 // past the moon's apogee
-
-const terrain = await WorldTerrain.create({
-  world,
-  camera,
-  scene,
-  createWorker: () => new TerrainWorker(),
-  origin,
-  viewDistance: 240_000,
-  castShadow: true,
-  receiveShadow: true,
-  material: { detail: 1.65, detailScale: 1.8, detailDistance: 320, bump: 1.6, brightness: 1.15 }
-})
+controls.update()
 
 const sky = await Sky.create({
   renderer,
@@ -77,27 +59,10 @@ const sky = await Sky.create({
 })
 sky.follow(controls.target)
 sky.update(0)
-syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+env.syncLighting(sky.sun, sky.state.sunDirection)
 
 const skyFill = new THREE.HemisphereLight('#c4dcff', '#584e3e', 0.28)
 scene.add(skyFill)
-
-const ocean = await Ocean.create({
-  camera,
-  scene,
-  renderer,
-  world,
-  sun: sky.sun,
-  origin,
-  waves: { amplitude: 0.28, choppiness: 0.55 },
-  detail: 0.48,
-  detailScale: 1.1,
-  roughness: 0.07,
-  scatterColor: '#094366',
-  environment: scene.environment,
-  environmentIntensity: 0.45
-})
-let lastOceanEnv: THREE.Texture | null = scene.environment ?? null
 
 // ---- System scene: the same star system from afar ----
 const systemScene = new THREE.Scene()
@@ -195,6 +160,9 @@ function setView(view: typeof ui.view) {
   systemControls.enabled = view === 'system'
   terrain.object.visible = view !== 'system' && view !== 'moon'
   ocean.object.visible = view === 'ground'
+  if (rivers) rivers.object.visible = view === 'ground'
+  if (env.scatter) env.scatter.object.visible = view === 'ground'
+  if (env.grass) env.grass.object.visible = view === 'ground'
   // From orbit the sky's average is mostly black space: use a fixed exposure there.
   sky.set({ lighting: { autoExposure: view === 'ground' || view === 'tenk' } })
   if (view !== 'ground' && view !== 'tenk') renderer.toneMappingExposure = 0.6
@@ -219,17 +187,15 @@ function setView(view: typeof ui.view) {
 }
 
 addEventListener('resize', () => {
-  for (const c of [camera, systemCamera]) {
-    c.aspect = innerWidth / innerHeight
-    c.updateProjectionMatrix()
-  }
-  renderer.setSize(innerWidth, innerHeight)
+  systemCamera.aspect = innerWidth / innerHeight
+  systemCamera.updateProjectionMatrix()
 })
 
 const hud = document.getElementById('hud')!
 let hudTimer = 0
 Object.assign(window, {
   demo: {
+    env,
     sky,
     solar,
     scene,
@@ -237,6 +203,7 @@ Object.assign(window, {
     renderer,
     terrain,
     ocean,
+    rivers,
     world,
     setView: (v: typeof ui.view) => {
       ui.view = v
@@ -261,20 +228,18 @@ renderer.setAnimationLoop(() => {
     ;[camera.near, camera.far] = sky.clipPlanes(above)
     camera.updateProjectionMatrix()
     sky.update()
-    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
-    terrain.update()
+    env.syncLighting(sky.sun, sky.state.sunDirection)
+    env.terrain?.update()
     skyFill.intensity = 0.28 * (1 - sky.state.night * 0.9)
-    const env = scene.environment ?? null
-    if (env !== lastOceanEnv) {
-      lastOceanEnv = env
-      ocean.set({ environment: env })
-    }
     if (ui.view === 'ground' && sky.lighting) {
       const s = sky.state
       const zen = skyRadiance(sky.atmosphere, s.planetRadius, s.cameraToPlanet, s.up, s.sunDirection)
       const fog = sky.lighting.fogColor
-      ocean.uniforms.skyColor.value.setRGB(Math.min(0.85, zen[0]), Math.min(0.9, zen[1]), Math.min(1.0, zen[2]))
-      ocean.uniforms.horizonColor.value.setRGB(Math.min(0.9, fog[0]), Math.min(0.92, fog[1]), Math.min(0.96, fog[2]))
+      for (const w of [ocean?.uniforms, rivers?.uniforms]) {
+        if (!w) continue
+        w.skyColor.value.setRGB(Math.min(0.85, zen[0]), Math.min(0.9, zen[1]), Math.min(1.0, zen[2]))
+        w.horizonColor.value.setRGB(Math.min(0.9, fog[0]), Math.min(0.92, fog[1]), Math.min(0.96, fog[2]))
+      }
     }
     pipelines.ground.render()
   }

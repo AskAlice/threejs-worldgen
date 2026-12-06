@@ -13,7 +13,7 @@ import {
   type WFCModelImpl
 } from 'threejs-wave-function-collapse/react'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
-import { GlobeBackdrop, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 const spec = panels['threejs-wave-function-collapse']
 
@@ -112,8 +112,10 @@ function Scene() {
 
   return (
     <>
-      <GlobeBackdrop
+      <DemoWorld
+        omit={[]}
         flatPad={{ radius: 42, falloff: 110, elevation: -0.06 }}
+        clearRadius={46}
         target={[0, 6, 0]}
         extent={45}
         sunElevation={34}

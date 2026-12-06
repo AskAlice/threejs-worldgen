@@ -1,13 +1,7 @@
 import * as THREE from 'three/webgpu'
-import { PCFShadowFilter, float, min, mix, smoothstep } from 'three/tsl'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
-import { World, WorldTerrain } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { propAssets } from 'threejs-props'
-import { Sky } from 'threejs-sky'
 import { vehicleAssets } from 'threejs-vehicles'
-import { Ocean, Rivers } from 'threejs-water'
 import {
   AssetRegistry,
   defaults,
@@ -18,18 +12,8 @@ import {
   type SpawnPlan
 } from 'threejs-worldgen'
 import { addOptions, type Choices, type Ranges } from '../../shared/options-gui'
-import {
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  DEMO_GLOBE_RADIUS,
-  createGlobeWorld,
-  globeDrop,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
-import { keepAboveGround } from '../../shared/shared'
+import { globeDrop } from '../../shared/globe'
+import { createDemoWorld, keepAboveGround } from '../../shared/shared'
 
 // threejs-worldgen gallery: every registered asset (props and vehicles) in a fuzzy-searchable list,
 // filtered by category, kind and package, with its JSON parameters editable. Click the ground (or sea)
@@ -69,31 +53,55 @@ overviewBtn.title = 'Return to the full gallery overview (O)'
 camActions.append(focusBtn, overviewBtn)
 actions.after(camActions)
 
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const webgpu = !url.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  logarithmicDepthBuffer: webgpu,
-  forceWebGL: !webgpu
+const LIGHT_DISTANCE = 240
+const env = await createDemoWorld({
+  omit: ['props', 'vehicles'],
+  seed,
+  depthBuffer: 'logarithmic',
+  toneMapping: THREE.AgXToneMapping,
+  exposure: 1.0,
+  near: 0.25,
+  minDistance: 0.8,
+  clearRadius: 95,
+  terrain: {
+    receiveShadow: true,
+    castShadow: true,
+    keepAlive: 120,
+    material: {
+      detail: 1.35,
+      detailScale: 1.4,
+      detailDistance: 260,
+      bump: 1.35
+    }
+  },
+  sky: {
+    elevation: 34,
+    azimuth: 225,
+    shadowRange: 110,
+    shadowDistance: LIGHT_DISTANCE,
+    shadowMapSize: 4096,
+    clock: { date: '2026-06-21T12:00:00Z', dayLength: 1200, paused: true },
+    lighting: {
+      autoExposure: true,
+      exposureKey: 0.38,
+      exposureRange: [0.35, 3.2],
+      fogDensity: 0.00022,
+      environmentIntensity: 0.62,
+      sunIntensity: 3.5
+    },
+    clouds: { coverage: 0.25 },
+    skyFog: true
+  },
+  water: { ocean: true, rivers: true }
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.toneMappingExposure = 1.0
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFShadowMap
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.25, 350_000)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.minDistance = 0.8
-controls.maxDistance = 350_000
-
-const world = createGlobeWorld({ seed })
+const { renderer, scene } = env
+const camera = env.camera as THREE.PerspectiveCamera
+const controls = env.controls!
+const world = env.world!
+const terrain = env.terrain!
+const sky = env.sky!
+const ocean = env.ocean!
+const rivers = env.rivers!
 const frame = world.frame
 const C: [number, number] = [0, 0]
 const surfaceHeight = (x: number, z: number) => Math.max(world.height(x, z), world.options.seaLevel - globeDrop(x, z))
@@ -101,90 +109,9 @@ const cHeight = surfaceHeight(C[0], C[1])
 camera.position.set(C[0] + 75, cHeight + 24, C[1] - 75)
 controls.target.set(C[0], cHeight + 6, C[1])
 controls.update()
-
-const terrain = await WorldTerrain.create({
-  world,
-  camera,
-  origin: world.frame.origin,
-  viewDistance: 240_000,
-  createWorker: () => new TerrainWorker(),
-  receiveShadow: true,
-  castShadow: true,
-  keepAlive: 120,
-  material: {
-    detail: 1.35,
-    detailScale: 1.4,
-    detailDistance: 260,
-    bump: 1.35
-  }
-})
-scene.add(terrain.object)
-
-const LIGHT_DISTANCE = 240
-const sky = await Sky.create({
-  renderer,
-  scene,
-  camera,
-  world,
-  clock: { date: '2026-06-21T12:00:00Z', dayLength: 1200, paused: true },
-  observer: {
-    frame: 'planet',
-    planetCenter: DEMO_GLOBE_PLANET_CENTER,
-    latitude: 90,
-    longitude: 0
-  },
-  atmosphere: DEMO_GLOBE_ATMOSPHERE,
-  lighting: {
-    autoExposure: true,
-    exposureKey: 0.38,
-    exposureRange: [0.35, 3.2],
-    fogDensity: 0.00022,
-    shadows: true,
-    lightDistance: LIGHT_DISTANCE,
-    environmentIntensity: 0.62,
-    sunIntensity: 3.5
-  },
-  clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 }
-})
-setGlobeSkySun(sky, 34, 225)
+env.follow(controls.target, 0)
 
 let shadowRange = 110
-configureSunShadows(sky.sun, shadowRange)
-sky.follow(controls.target)
-sky.update(0)
-syncGlobeTerrain(terrain, world, sky.state.sunDirection)
-
-const sunDirVec = new THREE.Vector3()
-const camXVec = new THREE.Vector3()
-const camYVec = new THREE.Vector3()
-const WORLD_UP = new THREE.Vector3(0, 1, 0)
-const ALT_UP = new THREE.Vector3(0, 0, 1)
-
-snapSunShadow(sky.sun, controls.target, sky.state.sunDirection, LIGHT_DISTANCE)
-
-const ocean = await Ocean.create({
-  camera,
-  renderer,
-  world,
-  sun: sky.sun,
-  origin: world.frame.origin,
-  environment: scene.environment,
-  skyColor: '#8ab7de',
-  horizonColor: '#d8e6f2',
-  scatterColor: '#0b3247',
-  waves: { amplitude: 0.28, choppiness: 0.55 }
-})
-const rivers = await Rivers.create({
-  camera,
-  renderer,
-  world,
-  sun: sky.sun,
-  origin: world.frame.origin,
-  environment: scene.environment,
-  resolution: 64,
-  maxDistance: 2400
-})
-scene.add(ocean.object, rivers.object)
 
 interface PlacedEntry {
   plan: SpawnPlan
@@ -241,99 +168,26 @@ document.getElementById('clear')?.addEventListener('click', clear)
 focusBtn.onclick = () => void focusAsset()
 overviewBtn.onclick = () => frameOverview()
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
-
 addEventListener('keydown', (e) => {
   if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
   if (e.key === 'f' || e.key === 'F') void focusAsset()
   else if (e.key === 'o' || e.key === 'O') frameOverview()
 })
 
-addEventListener('beforeunload', () => {
-  rivers.dispose()
-  ocean.dispose()
-  sky.dispose()
-  terrain.dispose()
-  controls.dispose()
-})
-
-/** Configures 4096² shadows with soft edge fade so the frustum border never shows a seam. */
-function configureSunShadows(sun: THREE.DirectionalLight, range: number): void {
-  sun.shadow.mapSize.set(4096, 4096)
-  sun.shadow.radius = 2
-  sun.shadow.bias = -0.00035
-  sun.shadow.normalBias = 0.04
-  Object.assign(sun.shadow.camera, {
-    left: -range,
-    right: range,
-    top: range,
-    bottom: -range,
-    near: 1,
-    far: 600
-  })
-  sun.shadow.camera.updateProjectionMatrix()
-  const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => THREE.Node<'float'>
-  ;(sun.shadow as THREE.DirectionalLightShadow & { filterNode?: unknown }).filterNode = (inputs: {
-    depthTexture: THREE.DepthTexture
-    shadowCoord: THREE.Node
-    shadow: THREE.DirectionalLightShadow
-    depthLayer: number
-  }) => {
-    const pcf = pcfFilter(inputs)
-    const coord = inputs.shadowCoord as unknown as {
-      x: THREE.Node<'float'>
-      y: THREE.Node<'float'>
-    }
-    const edgeX = min(coord.x, float(1).sub(coord.x))
-    const edgeY = min(coord.y, float(1).sub(coord.y))
-    const edgeFade = smoothstep(0.0, 0.12, min(edgeX, edgeY))
-    return mix(float(1), pcf, edgeFade)
-  }
-}
-
-/** Snaps the directional shadow frustum to light-space texel increments to eliminate shadow shimmer. */
-function snapSunShadow(
-  sun: THREE.DirectionalLight,
-  target: THREE.Vector3,
-  sunDirection: readonly [number, number, number],
-  distance: number
-): void {
-  const cam = sun.shadow.camera
-  const texel = (cam.right - cam.left) / sun.shadow.mapSize.x || 1
-  sunDirVec.set(sunDirection[0], sunDirection[1], sunDirection[2]).normalize()
-  const upRef = Math.abs(sunDirVec.y) > 0.99 ? ALT_UP : WORLD_UP
-  camXVec.crossVectors(upRef, sunDirVec).normalize()
-  camYVec.crossVectors(sunDirVec, camXVec)
-  const tx = Math.round(target.dot(camXVec) / texel) * texel
-  const ty = Math.round(target.dot(camYVec) / texel) * texel
-  const tz = target.dot(sunDirVec)
-  sun.target.position
-    .set(0, 0, 0)
-    .addScaledVector(camXVec, tx)
-    .addScaledVector(camYVec, ty)
-    .addScaledVector(sunDirVec, tz)
-  sun.position.copy(sun.target.position).addScaledVector(sunDirVec, distance)
-  sun.target.updateMatrixWorld()
-  sun.updateMatrixWorld()
-}
+addEventListener('beforeunload', () => env.dispose())
 
 /** Steps shadow frustum extent across three discrete zoom bands with hysteresis so detail shots stay crisp. */
-function syncShadowRange(sun: THREE.DirectionalLight, camDist: number): void {
+function syncShadowRange(camDist: number): void {
   let next = shadowRange
   if (shadowRange === 110 && camDist < 50) next = camDist < 14 ? 24 : 55
   else if (shadowRange === 55) next = camDist > 58 ? 110 : camDist < 14 ? 24 : 55
   else if (shadowRange === 24 && camDist > 18) next = camDist > 58 ? 110 : 55
   if (next === shadowRange) return
   shadowRange = next
-  Object.assign(sun.shadow.camera, { left: -next, right: next, top: next, bottom: -next })
-  sun.shadow.camera.updateProjectionMatrix()
-  sun.shadow.bias = next <= 24 ? -0.00025 : -0.00035
-  sun.shadow.normalBias = next <= 24 ? 0.025 : 0.04
-  sun.shadow.radius = next <= 24 ? 1.5 : 2
+  env.setShadowExtent(next)
+  sky.sun.shadow.bias = next <= 24 ? -0.00025 : -0.00035
+  sky.sun.shadow.normalBias = next <= 24 ? 0.025 : 0.04
+  sky.sun.shadow.radius = next <= 24 ? 1.5 : 2
 }
 
 /** Ensures solid asset meshes cast and receive crisp shadows while leaving additive FX/wakes unshadowed. */
@@ -376,7 +230,7 @@ function render(): void {
     })
   )
   focusBtn.disabled = !selected && entries.length === 0
-  const backend = webgpu ? 'WebGPU' : 'WebGL2'
+  const backend = env.isWebGPU ? 'WebGPU' : 'WebGL2'
   const inspectLabel = focused ? ` · inspecting ${focused.asset.name}` : ''
   hud.textContent =
     `${backend} · ${found.length}/${registry.list().length} assets · ${placed.length} placed${inspectLabel}` +
@@ -582,11 +436,8 @@ function moveCamera(pos: THREE.Vector3, target: THREE.Vector3, instant = false):
     camera.position.copy(pos)
     controls.target.copy(target)
     controls.update()
-    syncShadowRange(sky.sun, camera.position.distanceTo(controls.target))
-    sky.follow(controls.target)
-    sky.update(0)
-    snapSunShadow(sky.sun, controls.target, sky.state.sunDirection, LIGHT_DISTANCE)
-    terrain.update()
+    syncShadowRange(camera.position.distanceTo(controls.target))
+    env.follow(controls.target, 0)
     ocean.update(0)
     rivers.update(0)
     return
@@ -787,6 +638,7 @@ if (focusParam) {
 }
 
 Object.assign(window, {
+  env,
   world,
   terrain,
   sky,
@@ -802,9 +654,6 @@ Object.assign(window, {
   frameOverview
 })
 
-const horizonColor = new THREE.Color()
-const skyColor = new THREE.Color()
-let syncedEnv: THREE.Texture | null = scene.environment
 let lastTick = performance.now()
 
 renderer.setAnimationLoop(() => {
@@ -823,35 +672,14 @@ renderer.setAnimationLoop(() => {
 
   controls.update()
   keepAboveGround(camera, surfaceHeight, 1.2)
-  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.25)
-  syncShadowRange(sky.sun, camera.position.distanceTo(controls.target))
-
-  sky.follow(controls.target)
-  sky.update(0)
-  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
-  snapSunShadow(sky.sun, controls.target, sky.state.sunDirection, LIGHT_DISTANCE)
+  syncShadowRange(camera.position.distanceTo(controls.target))
+  env.follow(controls.target, 0)
 
   const alt = Math.max(0, sky.state.altitude)
   ocean.object.visible = alt < 20_000
   rivers.object.visible = alt < 8_000
 
-  if (scene.environment && scene.environment !== syncedEnv) {
-    syncedEnv = scene.environment
-    ocean.set({ environment: syncedEnv })
-    rivers.set({ environment: syncedEnv })
-  }
-  if (sky.lighting) {
-    const fc = sky.lighting.fogColor
-    horizonColor.setRGB(fc[0], fc[1], fc[2])
-    skyColor.copy(horizonColor).lerp(new THREE.Color('#275d9b'), 0.45)
-    ocean.uniforms.horizonColor.value.copy(horizonColor)
-    ocean.uniforms.skyColor.value.copy(skyColor)
-    rivers.uniforms.horizonColor.value.copy(horizonColor)
-    rivers.uniforms.skyColor.value.copy(skyColor)
-  }
-
-  terrain.update()
   ocean.update(dt)
   rivers.update(dt)
-  renderer.render(scene, camera)
+  env.render()
 })

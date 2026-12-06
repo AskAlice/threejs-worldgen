@@ -1,22 +1,7 @@
 import * as THREE from 'three/webgpu'
-import { pass } from 'three/tsl'
-import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { ParticleGrid, ParticleLighting, ParticleSystem } from 'threejs-particles'
-import { Sky } from 'threejs-sky'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
-import { createGroundMaterial } from '../../shared/shared'
-import {
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  DEMO_GLOBE_RADIUS,
-  createGlobeTerrain,
-  createGlobeWorld,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import { createDemoWorld, createGroundMaterial } from '../../shared/shared'
 import {
   BONFIRE_FLAT_PAD,
   BONFIRE_SKY,
@@ -38,53 +23,28 @@ import {
 // blackbody flames, lit volumetric smoke with a plume grid, spark streaks, rising heat haze). Every option of every
 // system is in the panel (particles.panel.ts lists the few left out, and why), with share-by-URL.
 const hud = document.getElementById('hud')
-const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const env = await createDemoWorld({
+  omit: ['water', 'props', 'vehicles'],
+  toneMapping: THREE.AgXToneMapping,
+  near: 0.1,
+  cameraPosition: BONFIRE_VIEW.position,
+  target: BONFIRE_VIEW.target,
+  flatPad: BONFIRE_FLAT_PAD,
+  clearRadius: 28,
+  bloom: { strength: 0.22, radius: 0.35, threshold: 1.35 },
+  sky: {
+    ...BONFIRE_SKY,
+    elevation: 3.8,
+    azimuth: 255,
+    clock: { date: '2026-06-21T12:00:00Z', paused: true },
+    clouds: { coverage: 0.38 },
+    skyFog: true
+  }
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFShadowMap
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-const isWebGPU = (renderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 350_000)
-camera.position.set(...BONFIRE_VIEW.position)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(...BONFIRE_VIEW.target)
-controls.enableDamping = true
-controls.maxDistance = 350_000
-
-const world = createGlobeWorld({ flatPad: BONFIRE_FLAT_PAD })
-const terrain = createGlobeTerrain(world, camera, scene)
-const sky = await Sky.create({
-  renderer,
-  scene,
-  camera,
-  world,
-  ...BONFIRE_SKY,
-  clock: { date: '2026-06-21T12:00:00Z', paused: true },
-  observer: {
-    frame: 'planet',
-    planetCenter: DEMO_GLOBE_PLANET_CENTER,
-    latitude: 90,
-    longitude: 0
-  },
-  atmosphere: DEMO_GLOBE_ATMOSPHERE,
-  clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.38 }
-})
-setGlobeSkySun(sky, 3.8, 255)
+const { renderer, scene, camera, isWebGPU } = env
+const controls = env.controls!
+const sky = env.sky!
 configureBonfireSky(sky, controls.target)
-syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
 const bonfire = createBonfireScene(createGroundMaterial)
 scene.add(bonfire.object)
@@ -113,10 +73,6 @@ const density = grid.splat(smoke, 1, (p) =>
     .mul(p.t.oneMinus())
 )
 
-const pipeline = new THREE.RenderPipeline(renderer)
-const color = pass(scene, camera).getTextureNode('output')
-pipeline.outputNode = color.add(bloom(color, 0.22, 0.35, 1.35))
-
 const spec = panels['threejs-particles']
 createPanel(
   [
@@ -134,11 +90,6 @@ createPanel(
   { title: 'threejs-particles' }
 )
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
 Object.assign(window, { flames, smoke, sparks, haze, grid, sky, fireLight, bonfire, camera, controls, renderer, scene })
 
 let last = performance.now(),
@@ -150,13 +101,9 @@ renderer.setAnimationLoop(() => {
   last = now
   t += dt
   fps = fps * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
-  controls.update()
   bonfire.time.value = t % 1000
   updateFireLight(fireLight, t)
-  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.1)
-  sky.update(dt)
-  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
-  terrain.update()
+  env.update(dt)
   lighting.fromScene(scene)
   // One batched submission: emit + update for each system, the splats (P2G), then the grid resolve.
   const nodes = [
@@ -169,7 +116,7 @@ renderer.setAnimationLoop(() => {
     renderer.compute([...nodes, heat, density, ...grid.resolvePasses(dt)])
     smoke.sort(renderer)
   }
-  pipeline.render()
+  env.render()
   if (hud) {
     const slots = flames.capacity + smoke.capacity + sparks.capacity + haze.capacity
     hud.textContent = `${fps.toFixed(0)} fps · ${slots} particle slots`

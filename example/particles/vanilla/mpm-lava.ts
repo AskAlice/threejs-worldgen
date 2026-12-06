@@ -1,20 +1,8 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { pass } from 'three/tsl'
-import { WorldTerrain } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
-import { Sky } from 'threejs-sky'
 import { LAVA_PRESETS, MPMLava, MPMSolver, ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
-import {
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  DEMO_GLOBE_RADIUS,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-lava.panel'
 import {
   FUME,
@@ -59,36 +47,28 @@ else await sandbox()
 async function sandbox() {
   const { world, DX, RES, origin, vent: v, camera: view0 } = lavaScene(params.has('close'))
 
-  const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.05, 350_000)
-  // Ground: the biomes terrain (its LOD reaches centimetres at the camera, on the same heights the solver collides with).
-  const terrain = await WorldTerrain.create({
-    world,
-    camera,
-    scene,
-    origin: world.frame.origin,
-    viewDistance: 240_000,
-    createWorker: () => new TerrainWorker(),
-    castShadow: true
-  })
-  // Sky over the volcano on our spherical globe: planet-frame atmosphere, clouds, sun/moon light, environment and exposure.
-  const sky = await Sky.create({
+  const env = await createDemoWorld({
+    omit: ['water', 'trees', 'grass', 'scatter', 'props', 'vehicles'],
     renderer,
-    scene,
-    camera,
     world,
-    clock: { date: '2026-06-21T12:00:00Z', paused: true },
-    observer: {
-      frame: 'planet',
-      planetCenter: DEMO_GLOBE_PLANET_CENTER,
-      latitude: 90,
-      longitude: 0
-    },
-    atmosphere: DEMO_GLOBE_ATMOSPHERE,
-    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.34 },
-    // Exposure capped like a camera at an eruption: at night it exposes for the lava, not for the dark land around it.
-    lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }
+    fov: 45,
+    near: 0.05,
+    cameraPosition: view0.position,
+    target: view0.target,
+    terrain: { castShadow: true },
+    sky: {
+      elevation: params.has('night') ? -14 : 32,
+      azimuth: 135,
+      clouds: { coverage: 0.34 },
+      lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 },
+      skyFog: true
+    }
   })
+  const { scene } = env
+  const camera = env.camera as THREE.PerspectiveCamera
+  const controls = env.controls!
+  const sky = env.sky!
+  const terrain = env.terrain!
   // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
   const glows = Array.from({ length: 4 }, () => new THREE.PointLight('#ff8a3c', 0, 0, 2))
   scene.add(...glows)
@@ -128,24 +108,14 @@ async function sandbox() {
     layerClock = 0
   }
 
-  camera.position.set(...view0.position)
-  const controls = new OrbitControls(camera, renderer.domElement)
   // Bloom + scoped saturation lift: keeps HDR lava incandescence orange into AgX without oversaturating sky or basalt.
   const pipeline = new THREE.RenderPipeline(renderer)
   const color = pass(scene, camera).getTextureNode('output')
   pipeline.outputNode = lavaPost(color)
-  controls.target.set(...view0.target)
-  controls.enableDamping = true
-  controls.maxDistance = 350_000
 
   // Day: late morning; night: a low sun below the horizon (the lava is the light).
-  const setDayNight = () => {
-    setGlobeSkySun(sky, view.night ? -14 : 32, 135)
-    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
-  }
-  sky.update(0)
-  setDayNight()
-  sky.follow(controls.target)
+  const setDayNight = () => env.setSun(view.night ? -14 : 32, 135)
+  env.follow(controls.target, 0)
 
   const gui = createPanel(
     [
@@ -224,9 +194,7 @@ async function sandbox() {
         layerClock -= DX / 2
       } // one particle layer per spacing of outflow
     }
-    updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.05)
-    sky.update()
-    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    env.follow(controls.target, dt)
     // The terrain's aerial perspective (when its material has one) follows the sky's sun and horizon colour.
     const aerial = terrain.uniforms as { sunDirection?: { value: THREE.Vector3 }; hazeColor?: { value: THREE.Color } }
     aerial.sunDirection?.value.set(...sky.state.sunDirection)

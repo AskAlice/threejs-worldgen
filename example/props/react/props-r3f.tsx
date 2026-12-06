@@ -17,7 +17,7 @@ import {
   type RoadPathProps
 } from 'threejs-props/react'
 import { panels } from '../shared/props.panel'
-import { Daylight, Ground, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 // threejs-props in React Three Fiber: one <Props> (every prop, instanced) and a <RoadPath> per road on a
 // threejs-biomes world: a gallery of every kind and variant, a decorated town junction, a rural gravel
@@ -250,8 +250,16 @@ function Scene() {
   const [position, target] = spots[view]
   return (
     <>
-      <Daylight world={world} night={night} target={target} extent={160} />
-      <Ground world={world} night={night} center={[C[0], C[1] + 150]} size={1400} segments={200} />
+      <DemoWorld
+        omit={['props']}
+        world={world}
+        night={night}
+        weather={states}
+        clearCenter={C}
+        clearRadius={280}
+        target={target}
+        extent={160}
+      />
       <Props ref={setProps} placements={placements} {...settings} states={states} night={night} />
       {town.map((road, i) => (
         <RoadPath key={i} height={H} {...road} surface={{ ...road.surface, ...avenueLook, states }} />

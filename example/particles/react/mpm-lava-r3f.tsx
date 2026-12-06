@@ -2,18 +2,9 @@ import * as THREE from 'three/webgpu'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
-import { WorldTerrain, type WorldTerrainImpl } from 'threejs-biomes/react'
-import TerrainWorker from 'threejs-biomes/worker?worker'
-import { Sky as SkyImpl } from 'threejs-sky'
-import {
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  DEMO_GLOBE_RADIUS,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import type { WorldTerrainImpl } from 'threejs-biomes/react'
+import type { Sky as SkyImpl } from 'threejs-sky'
+import { setGlobeSkySun, syncGlobeTerrain } from '../../shared/globe'
 import {
   type LAVA_PRESETS,
   MPM,
@@ -41,7 +32,7 @@ import {
   lavaScene,
   lavaStats
 } from '../shared/mpm-lava-scene'
-import { Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-particles MPM lava in React Three Fiber: the lava sandbox of mpm-lava.ts with <MPM>, <MPMLava> and <Particles>
 // (heat haze and sparks), under a threejs-sky <Sky> on a threejs-biomes <WorldTerrain>. A vent on the flank of a volcano
@@ -60,7 +51,6 @@ const lavaSpec = { ...panel.MPMLava, target: resolveLavaOptions(lavaInput(preset
 const lighting = new ParticleLighting()
 // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
 const glows = Array.from({ length: 4 }, () => new THREE.PointLight('#ff8a3c', 0, 0, 2))
-const createWorker = () => new TerrainWorker()
 
 type Ref<T> = { current: T | null }
 type Demo = { vent: boolean; ventSpeed: number; ventRadius: number; follow: boolean }
@@ -214,66 +204,24 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
   )
 }
 
-function LavaSky({ terrain, onSky }: { terrain: Ref<WorldTerrainImpl>; onSky: (sky: SkyImpl | null) => void }) {
-  const { gl, scene, camera } = useThree()
-  const skyRef = useRef<SkyImpl | null>(null)
-  useEffect(() => {
-    const renderer = gl as unknown as THREE.WebGPURenderer
-    const sky = new SkyImpl({
-      renderer,
-      scene,
-      camera,
-      world,
-      clock: { date: '2026-06-21T12:00:00Z', paused: true },
-      observer: {
-        frame: 'planet',
-        planetCenter: DEMO_GLOBE_PLANET_CENTER,
-        latitude: 90,
-        longitude: 0
-      },
-      atmosphere: DEMO_GLOBE_ATMOSPHERE,
-      clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.34 },
-      lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }
-    })
-    setGlobeSkySun(sky, params.has('night') ? -14 : 32, 135)
-    if (terrain.current) syncGlobeTerrain(terrain.current, world, sky.state.sunDirection)
-    skyRef.current = sky
-    onSky(sky)
-    return () => {
-      skyRef.current = null
-      onSky(null)
-      sky.dispose()
-      scene.environment = null
-      scene.fog = null
-    }
-  }, [gl, scene, camera, terrain, onSky])
-  useFrame(() => {
-    const sky = skyRef.current
-    if (!sky) return
-    if (camera instanceof THREE.PerspectiveCamera) {
-      updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.05)
-    }
-    sky.update()
-    if (terrain.current) syncGlobeTerrain(terrain.current, world, sky.state.sunDirection)
-  })
-  return null
-}
-
 function Scene() {
   const [sky, setSky] = useState<SkyImpl | null>(null)
   const terrain = useRef<WorldTerrainImpl>(null)
   return (
     <>
-      {/* Ground: the biomes terrain (its LOD reaches centimetres at the camera, on the same heights the solver collides with). */}
-      <WorldTerrain
-        ref={terrain}
+      <DemoWorld
+        omit={['water', 'trees', 'grass', 'scatter', 'props', 'vehicles']}
         world={world}
-        origin={world.frame.origin}
-        viewDistance={240_000}
-        createWorker={createWorker}
-        castShadow
+        sunElevation={params.has('night') ? -14 : 32}
+        sunAzimuth={135}
+        clouds={{ coverage: 0.34 }}
+        terrain={{ castShadow: true }}
+        sky={{ lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }, skyFog: true }}
+        onReady={(d) => {
+          terrain.current = d?.terrain ?? null
+          setSky(d?.sky ?? null)
+        }}
       />
-      <LavaSky terrain={terrain} onSky={setSky} />
       {sky && <Eruption sky={sky} terrain={terrain} />}
       {/* Bloom + scoped saturation lift: keeps HDR lava incandescence orange into AgX without oversaturating sky or basalt. */}
       <Post output={lavaPost} />

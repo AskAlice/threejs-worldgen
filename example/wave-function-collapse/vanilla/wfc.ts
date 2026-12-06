@@ -1,5 +1,4 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
   WFCModel,
   createSyntheticBuildingTileset,
@@ -8,7 +7,7 @@ import {
   type WFCModelOptions
 } from 'threejs-wave-function-collapse'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createEnvironment } from '../../shared/shared'
+import { createDemoWorld } from '../../shared/shared'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
 
@@ -16,36 +15,18 @@ import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset }
 // Blender tileset when available (via `?tileset=<url>`, `/assets/wfc/tileset.json`, or Vite dev `/@fs/`),
 // falling back automatically to the built-in synthetic contract-compliant tileset (`?synthetic` forces synthetic).
 const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
-})
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.shadowMap.enabled = true
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.2, 350_000)
-camera.position.set(28, 22, 30)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.target.set(0, 6, 0)
-controls.maxDistance = 350_000
-controls.update()
-
-const env = createEnvironment(renderer, scene, camera, {
+const env = await createDemoWorld({
+  omit: [],
+  fov: 48,
+  cameraPosition: [28, 22, 30],
+  target: [0, 6, 0],
+  exposure: 1,
+  bloom: true,
   flatPad: { radius: 42, falloff: 110, elevation: -0.06 },
-  sunElevation: 34,
-  sunAzimuth: 220
+  clearRadius: 46,
+  sky: { elevation: 34, azimuth: 220, shadowRange: 45, shadowDistance: 120 }
 })
-Object.assign(env.sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 160 })
-env.sun.shadow.camera.updateProjectionMatrix()
+const { renderer, scene, camera } = env
 
 // Clean paved lot pad transitioning into the spherical globe terrain + subtle grid helper at y = 0.
 const groundMat = new THREE.MeshStandardNodeMaterial({ color: '#7a7f78', roughness: 0.94 })
@@ -163,12 +144,6 @@ document.querySelector('#help a[data-action="reseed"]')?.addEventListener('click
   refreshHud()
 })
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
-
 addEventListener('beforeunload', () => {
   model.dispose()
   ground.geometry.dispose()
@@ -177,9 +152,12 @@ addEventListener('beforeunload', () => {
   gui.destroy()
 })
 
+let lastTime = performance.now()
 renderer.setAnimationLoop(() => {
-  controls.update()
+  const now = performance.now()
+  const dt = Math.min(0.1, (now - lastTime) / 1000)
+  lastTime = now
   model.update()
-  env.follow(controls.target)
+  env.update(dt)
   env.render()
 })

@@ -25,7 +25,7 @@ import {
   spindriftLighting,
   type SceneName
 } from '../shared/mpm-snow-scene'
-import { Post, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
+import { DemoWorld, Post, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 // threejs-particles MPM snow in React Three Fiber: the snow sandbox of mpm-snow.ts with <MPM> and <MPMSnowSurface>
 // (Stomakhin et al. 2013 snow on the MLS-MPM core). Same two scenes and URL parameters: `?scene=footprints` (default),
@@ -50,22 +50,51 @@ const reload =
   (value: string, _: string, { initial }: { initial: boolean }) =>
     void (initial || (location.search = search(value)))
 
-/** The static scenery: sky, environment light, fog, the sun with soft shadows, the bed, the snow ring, the mountains. */
+/** The static scenery: alpine snow ring, bed, mountains and DemoWorld background. */
 function Stage() {
   const { gl, scene, camera } = useThree()
-  const stageRef = useRef<ReturnType<typeof snowStage> | null>(null)
+  const span = [(spec.resolution[0] - 1) * spec.cellSize, (spec.resolution[2] - 1) * spec.cellSize]
+  const cx = spec.origin[0] + span[0] / 2
+  const cz = spec.origin[2] + span[1] / 2
+  const cy = spec.ground(cx, cz)
+  const reach = Math.max(span[0], span[1]) / 2 + 2
+
   useEffect(() => {
-    const s = snowStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, spec, camera)
-    stageRef.current = s
-    return () => {
-      stageRef.current = null
-      s.dispose()
-    }
+    const s = snowStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, spec, camera, {
+      skipEnvironment: true
+    })
+    return () => s.dispose()
   }, [gl, scene, camera])
-  useFrame((_, dt) => {
-    stageRef.current?.update(Math.min(0.1, dt))
-  })
-  return null
+
+  return (
+    <DemoWorld
+      omit={['water', 'grass', 'props', 'vehicles']}
+      flatPad={{ radius: Math.max(85, spec.ring + 55), falloff: 160, elevation: cy - 6 }}
+      worldOptions={{ climate: { poleTemperature: -10, equatorTemperature: 8, hadleyBelts: 0 } }}
+      clearCenter={[cx, cz]}
+      clearRadius={165}
+      weather={{ snow: 0.95 }}
+      target={[cx, cy, cz]}
+      extent={reach}
+      sunElevation={spec.sun[0]}
+      sunAzimuth={spec.sun[1]}
+      clouds={{ coverage: 0.24 }}
+      terrain={{ castShadow: false }}
+      sky={{
+        shadowDistance: 80,
+        shadowMapSize: 2048,
+        lighting: { sunIntensity: 6.2, environmentIntensity: 0.38, lightDistance: 80 },
+        fogDensity: 0.0016,
+        skyFog: true
+      }}
+      onReady={(d) => {
+        if (!d?.sun) return
+        d.sun.shadow.bias = -0.0015
+        d.sun.shadow.normalBias = 0.06
+        d.sun.shadow.radius = 3
+      }}
+    />
+  )
 }
 
 type Demo = { walker: 'boots' | 'wheels'; walkSpeed: number; sink: number; showWalker: boolean }

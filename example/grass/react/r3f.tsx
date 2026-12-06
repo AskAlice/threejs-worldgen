@@ -1,48 +1,17 @@
-import * as THREE from 'three/webgpu'
-import { createRoot } from 'react-dom/client'
+import type * as THREE from 'three/webgpu'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Canvas, extend, useFrame, useThree, type ThreeToJSXElements } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { OrbitControls } from '@react-three/drei'
 import { button, folder, useControls } from 'leva'
 import { Grass, GrassMap, presets, type GrassImpl, type GrassLOD, type PresetName } from 'threejs-grass/react'
 import { createGlobePatchGeometry, createGlobeWorld } from '../../shared/globe'
-import { createEnvironment, createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
-
-declare module '@react-three/fiber' {
-  interface ThreeElements extends ThreeToJSXElements<typeof THREE> {}
-}
-extend(THREE as any)
+import { DemoWorld, mount } from '../../shared/r3f-shared'
+import { createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
 
 const globeWorld = createGlobeWorld()
 const globeHeight = globeWorld.height
 const grassMap = new GrassMap({ size: 300, resolution: 1024 })
 paintPath(grassMap)
-
-/** Sky, sun + shadows, IBL, haze and bloom. Takes over rendering (useFrame priority 1). */
-function Environment() {
-  const { gl, scene, camera, controls } = useThree() as any
-  const env = useMemo(() => createEnvironment(gl, scene, camera, { world: globeWorld }), [gl, scene, camera])
-  useEffect(() => () => env.dispose(), [env])
-
-  const light = useControls('Lighting', {
-    elevation: { value: 28, min: 2, max: 89 },
-    azimuth: { value: 50, min: 0, max: 360 },
-    exposure: { value: 0.6, min: 0.2, max: 1.5 },
-    bloom: { value: 0.1, min: 0, max: 1 }
-  })
-  useEffect(() => env.setSun(light.elevation, light.azimuth), [env, light.elevation, light.azimuth])
-  useEffect(() => {
-    gl.toneMappingExposure = light.exposure
-    env.bloomPass.strength.value = light.bloom
-  })
-
-  useFrame(() => {
-    keepAboveGround(camera, globeHeight)
-    if (controls) env.follow(controls.target)
-    env.render()
-  }, 1)
-  return null
-}
 
 function Balls({ refs }: { refs: React.RefObject<THREE.Mesh | null>[] }) {
   useFrame(({ clock }) => {
@@ -63,6 +32,7 @@ function Balls({ refs }: { refs: React.RefObject<THREE.Mesh | null>[] }) {
 }
 
 function Scene() {
+  const camera = useThree((s) => s.camera)
   const terrain = useRef<THREE.Mesh>(null)
   const balls = [useRef<THREE.Mesh>(null), useRef<THREE.Mesh>(null)]
   const geometry = useMemo(
@@ -70,6 +40,14 @@ function Scene() {
     []
   )
   const [grass, setGrass] = useState<GrassImpl | null>(null)
+  const light = useControls('Lighting', {
+    elevation: { value: 28, min: 2, max: 89 },
+    azimuth: { value: 50, min: 0, max: 360 },
+    exposure: { value: 0.6, min: 0.2, max: 1.5 },
+    bloom: { value: 0.1, min: 0, max: 1 }
+  })
+  useEffect(() => void Object.assign(window, { __camera: camera }), [camera])
+  useFrame(() => keepAboveGround(camera, globeHeight))
 
   const look = useControls('Grass', {
     preset: { value: 'kentuckyBluegrass' as string, options: Object.keys(presets) },
@@ -161,7 +139,15 @@ function Scene() {
   const rad = (wind.angle * Math.PI) / 180
   return (
     <>
-      <Environment />
+      <DemoWorld
+        omit={['grass']}
+        world={globeWorld}
+        clearRadius={42}
+        sunElevation={light.elevation}
+        sunAzimuth={light.azimuth}
+        exposure={light.exposure}
+        bloom={{ strength: light.bloom, radius: 0.25, threshold: 3.2 }}
+      />
       <mesh ref={terrain} geometry={geometry} receiveShadow>
         <meshStandardNodeMaterial color="#1c2a10" />
       </mesh>
@@ -225,24 +211,8 @@ function loadMap(map: GrassMap) {
   input.click()
 }
 
-createRoot(document.getElementById('root')!).render(
-  <Canvas
-    dpr={[1, 1.5]}
-    camera={{ position: [-4, globeHeight(-4, 10) + 1.7, 10], fov: 50, near: 0.2, far: 350_000 }}
-    onCreated={({ camera }) => Object.assign(window, { __camera: camera })}
-    gl={async (props) => {
-      const webgpu = !location.search.includes('webgl')
-      const renderer = new THREE.WebGPURenderer({
-        ...(props as any),
-        antialias: true,
-        alpha: false,
-        reversedDepthBuffer: webgpu,
-        forceWebGL: !webgpu
-      })
-      await renderer.init()
-      return renderer
-    }}
-  >
-    <Scene />
-  </Canvas>
+mount(
+  <Scene />,
+  { position: [-4, globeHeight(-4, 10) + 1.7, 10], fov: 50, near: 0.2, far: 350_000 },
+  { depthBuffer: 'logarithmic', toneMappingExposure: 0.6 }
 )

@@ -10,7 +10,6 @@ import {
   PATCH_SIZE,
   SIZE,
   countSurveyHits,
-  createHeightfieldEnvironment,
   createHorizonSkirt,
   createReticle,
   createRockOutcrop,
@@ -23,7 +22,7 @@ import {
   slopeColor,
   surface
 } from '../shared/heightfield-scene'
-import { View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-heightfield in React Three Fiber: the sandbox of heightfield.ts with useHeightSampler. The two sources the
 // package supports, a height function (used as-is) and meshes baked into a heightfield (a 140 m highland patch, a
@@ -74,23 +73,6 @@ function createSandboxAssets() {
 }
 
 type SandboxAssets = ReturnType<typeof createSandboxAssets>
-
-function Stage() {
-  const { gl, scene, camera } = useThree()
-  const envRef = useRef<ReturnType<typeof createHeightfieldEnvironment> | null>(null)
-  useEffect(() => {
-    const env = createHeightfieldEnvironment(gl as unknown as THREE.WebGPURenderer, scene, camera)
-    envRef.current = env
-    return () => {
-      envRef.current = null
-      env.dispose()
-    }
-  }, [gl, scene, camera])
-  useFrame(() => {
-    envRef.current?.update(0)
-  })
-  return null
-}
 
 function Sandbox({ assets }: { assets: SandboxAssets }) {
   const { maxResolution } = useSpec('createHeightSampler', spec.createHeightSampler)
@@ -230,7 +212,24 @@ function Scene() {
 
   return (
     <>
-      <Stage />
+      <DemoWorld
+        omit={[]}
+        flatPad={{ radius: 135, falloff: 190, elevation: -4.5 }}
+        clearRadius={150}
+        target={CAMERA_TARGET}
+        extent={135}
+        sunElevation={19}
+        sunAzimuth={56}
+        exposure={0.54}
+        clouds={{ coverage: 0.42 }}
+        terrain={{ castShadow: false }}
+        sky={{
+          shadowDistance: 260,
+          shadowMapSize: 2048,
+          lighting: { sunIntensity: 3.8, environmentIntensity: 0.36, fogDensity: 0.00085 },
+          skyFog: true
+        }}
+      />
       {assets && <Sandbox assets={assets} />}
       <View position={CAMERA_POSITION} target={CAMERA_TARGET} />
     </>

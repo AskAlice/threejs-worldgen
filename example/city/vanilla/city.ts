@@ -1,11 +1,8 @@
 import * as THREE from 'three/webgpu'
 import { cameraPosition, distance, float, mx_noise_float, positionWorld, smoothstep } from 'three/tsl'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { hash01, mulberry32, seedOf, World, WorldTerrain } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
+import { hash01, mulberry32, seedOf } from 'threejs-biomes'
 import { City, mergeOptions, pointInPolygon, SETTLEMENT_SIZES, type CityInput, type CityPlan } from 'threejs-city'
 import { Props } from 'threejs-props'
-import { Sky } from 'threejs-sky'
 import {
   createBarkMaterial,
   createLeafMaterial,
@@ -15,18 +12,9 @@ import {
   type SpeciesName
 } from 'threejs-trees'
 import { Traffic } from 'threejs-vehicles'
-import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
-import { applyMaterialStatesTo, createMaterialStateUniforms, setMaterialStateUniforms } from 'threejs-weathering'
 import { classOf, createPanel, specOptions, type PanelClass } from '../../shared/panel'
-import {
-  createGlobeWorld,
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import { createGlobeWorld, setGlobeSkySun } from '../../shared/globe'
+import { createDemoWorld } from '../../shared/shared'
 import {
   DEFAULT_PLANNER_MAP,
   drawPlannerMap,
@@ -39,42 +27,59 @@ import {
 } from '../shared/city.panel'
 
 // threejs-city demo: a settlement placed by the settlement planner (generatePopulation, then planCities) on a
-// threejs-biomes world with streaming WorldTerrain (weather-synced via applyMaterialStatesTo), physically based
-// threejs-sky atmosphere + IBL + aerial haze, camera-following adaptive shadows, threejs-water Ocean & Rivers,
-// street/park threejs-trees, and ambient Traffic.
+// DemoWorld (`omit: ['trees', 'scatter', 'props', 'vehicles']` because city renders its own street trees, farm props,
+// and ambient traffic) with weather-synced WorldTerrain, physically based Sky + clouds + Ocean & Rivers.
 // Keys (they drive the panel): 1–6 class · R new seed · N night · W wet · S snow · B burn · D damage · G layout
 
 const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const webgpu = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: webgpu,
-  forceWebGL: !webgpu
-})
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 0.85
-renderer.shadowMap.enabled = true
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 350_000)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.maxPolarAngle = Math.PI * 0.495
-controls.minDistance = 4
-controls.maxDistance = 350_000
-
 const world = createGlobeWorld({ seed: 11 })
 const origin = world.frame.origin
 const best = demoSites(world)
 const planner = plannerPopulation(world)
 let site = best('town')
+
+const env = await createDemoWorld({
+  omit: ['trees', 'scatter', 'props', 'vehicles'],
+  world,
+  exposure: 0.85,
+  near: 0.5,
+  maxPolarAngle: Math.PI * 0.495,
+  minDistance: 4,
+  water: { prepass: true, riverMaxDistance: 2500 },
+  onTerrainMaterial: (mat) => {
+    const microGrain = mx_noise_float(positionWorld.mul(3.8))
+      .mul(0.08)
+      .add(mx_noise_float(positionWorld.mul(14)).mul(0.04))
+    const microFade = float(1).sub(smoothstep(12, 75, distance(positionWorld, cameraPosition)))
+    if (mat.colorNode) {
+      mat.colorNode = mat.colorNode.mul(float(1).add(microGrain.mul(microFade)))
+    }
+  },
+  sky: {
+    clock: { date: '2026-06-21T15:30:00Z', paused: true },
+    shadowRange: 180,
+    shadowDistance: 1200,
+    lighting: {
+      fog: true,
+      fogDensity: 0.00028,
+      environment: true,
+      environmentIntensity: 0.55,
+      environmentThreshold: 2,
+      lightDistance: 1200,
+      autoExposure: false,
+      nightAmbient: 0.18
+    },
+    skyFog: true
+  }
+})
+const { renderer, scene, camera } = env
+const controls = env.controls!
+const sky = env.sky!
+const terrain = env.terrain!
+const prepass = env.waterPrepass
+const ocean = env.ocean!
+const rivers = env.rivers!
 
 // The settlement planner's hex map, in the page: same world, same population that picked `site` (marked on it).
 const mapCanvas = document.getElementById('map') as HTMLCanvasElement
@@ -90,27 +95,6 @@ function drawMap() {
   drawPlannerMap(mapCanvas, world, planner, mapOptions, [site.x, site.z])
 }
 
-// Physically based sky, outdoor PMREM IBL, clouds, aerial haze, and camera-following sun shadows.
-const sky = await Sky.create({
-  renderer,
-  scene,
-  camera,
-  world,
-  clock: { date: '2026-06-21T15:30:00Z', paused: true },
-  observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
-  atmosphere: DEMO_GLOBE_ATMOSPHERE,
-  lighting: {
-    fog: true,
-    fogDensity: 0.00028,
-    environment: true,
-    environmentIntensity: 0.55,
-    environmentThreshold: 2,
-    lightDistance: 1200,
-    autoExposure: false,
-    nightAmbient: 0.18
-  },
-  clouds: DEMO_GLOBE_CLOUDS
-})
 function syncGlobeSun(hour: number, nightBlend = 0) {
   const dayPhase = Math.sin(((hour - 6) / 12) * Math.PI)
   const dayElev = hour >= 6 && hour <= 18 ? 4 + 44 * Math.max(0, dayPhase) : -14
@@ -119,56 +103,12 @@ function syncGlobeSun(hour: number, nightBlend = 0) {
   setGlobeSkySun(sky, elev, az)
 }
 syncGlobeSun(15.5, 0)
-sky.follow(controls.target)
-sky.sun.shadow.mapSize.set(webgpu ? 4096 : 2048, webgpu ? 4096 : 2048)
-sky.sun.shadow.bias = -0.0004
-sky.sun.shadow.normalBias = 0.04
-Object.assign(sky.sun.shadow.camera, { left: -180, right: 180, top: 180, bottom: -180, near: 10, far: 3200 })
+env.follow(controls.target)
 let lastShadowHalf = 180
 
 // Gentle sky/ground ambient fill during day so shadow sides stay readable on WebGL2 and WebGPU alike.
 const dayFill = new THREE.HemisphereLight('#c4dcff', '#5e5545', 0.25)
 scene.add(dayFill)
-
-// Streaming LOD terrain with street-scale micro-texture and weather states synced to the city.
-const terrainWeather = createMaterialStateUniforms()
-const terrain = await WorldTerrain.create({
-  world,
-  camera,
-  scene,
-  origin,
-  createWorker: () => new TerrainWorker(),
-  minChunkSize: 4,
-  lodFactor: 1.8,
-  viewDistance: 240_000,
-  receiveShadow: true,
-  castShadow: false,
-  material: { detail: 1, detailScale: 1.2, detailDistance: 240, bump: 1.1 }
-})
-const microGrain = mx_noise_float(positionWorld.mul(3.8))
-  .mul(0.08)
-  .add(mx_noise_float(positionWorld.mul(14)).mul(0.04))
-const microFade = float(1).sub(smoothstep(12, 75, distance(positionWorld, cameraPosition)))
-const baseTerrainColor = terrain.material.colorNode
-if (baseTerrainColor) {
-  terrain.material.colorNode = baseTerrainColor.mul(float(1).add(microGrain.mul(microFade)))
-}
-applyMaterialStatesTo(terrain.material, terrainWeather, { cutout: false })
-
-// Ocean and flowing rivers from threejs-water.
-const prepass = webgpu ? new WaterPrepass({ camera, resolutionScale: 0.5 }) : null
-const ocean = await Ocean.create({ camera, scene, renderer, world, origin, sun: sky.sun, prepass })
-const rivers = await Rivers.create({
-  camera,
-  scene,
-  renderer,
-  world,
-  origin,
-  sun: sky.sun,
-  maxDistance: 2500,
-  buildBudget: 4,
-  prepass
-})
 
 // Pre-generated tree prototypes (street, park, and countryside species), instanced per city plan.
 const TREE_SPECIES: readonly SpeciesName[] = ['maple', 'oak', 'birch', 'spruce', 'olive', 'palm']
@@ -529,18 +469,11 @@ const onKeyDown = (e: KeyboardEvent) => {
     for (const group of ['walls', 'roofs', 'roads']) setOption(['weather', group, key], v)
   }
 }
-const onResize = () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-}
 addEventListener('keydown', onKeyDown)
-addEventListener('resize', onResize)
 
 function disposeScene() {
   renderer.setAnimationLoop(null)
   removeEventListener('keydown', onKeyDown)
-  removeEventListener('resize', onResize)
   clearTimeout(timer)
   city?.dispose()
   props?.dispose()
@@ -552,14 +485,9 @@ function disposeScene() {
     proto.barkMat.dispose()
     proto.leafMat.dispose()
   }
-  rivers.dispose()
-  ocean.dispose()
-  prepass?.dispose()
-  terrain.dispose()
   dayFill.dispose()
-  sky.dispose()
+  env.dispose()
   gui.destroy()
-  renderer.dispose()
 }
 addEventListener('beforeunload', disposeScene)
 
@@ -599,34 +527,22 @@ renderer.setAnimationLoop(() => {
   const half = Math.round(THREE.MathUtils.clamp(camDist * 0.65, 90, 700) / 20) * 20
   if (half !== lastShadowHalf) {
     lastShadowHalf = half
-    Object.assign(sky.sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half })
-    sky.sun.shadow.camera.updateProjectionMatrix()
+    env.setShadowExtent(half)
   }
 
-  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER)
-  sky.update(0)
-  syncGlobeTerrain(terrain, world, sky.state.sunDirection, origin)
+  env.follow(controls.target)
 
   const nightLevel = Math.max(panelNight, sky.night)
   city.uniforms.night.value = nightLevel
   dayFill.intensity = 0.25 * (1 - sky.night * 0.85)
   renderer.toneMappingExposure = THREE.MathUtils.lerp(0.85, 1.15, sky.night)
 
-  // Sync water horizon/sky reflections with sky lighting.
-  if (sky.lighting) {
-    const fc = sky.lighting.fogColor
-    for (const w of [ocean.uniforms, rivers.uniforms]) {
-      w.horizonColor.value.setRGB(fc[0], fc[1], fc[2])
-      w.skyColor.value.setRGB(fc[0] * 0.55, fc[1] * 0.72, Math.min(1, fc[2] * 1.15))
-    }
-  }
-
   // Sync weather states across terrain, farm props, trees, and traffic.
   const roadW = city.options.weather.roads
   const wKey = `${roadW.wetness}|${roadW.snow}|${roadW.burn}|${roadW.damage}|${nightLevel.toFixed(2)}`
   if (wKey !== lastWeatherKey) {
     lastWeatherKey = wKey
-    setMaterialStateUniforms(terrainWeather, roadW)
+    env.setWeather(roadW)
     props?.set({ states: roadW })
     traffic.fleet.set({ lights: nightLevel, states: roadW })
   }

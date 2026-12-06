@@ -518,8 +518,10 @@ export function snowStage(
   renderer: THREE.WebGPURenderer,
   scene: THREE.Scene,
   spec: SceneSpec,
-  camera?: THREE.Camera
+  camera?: THREE.Camera,
+  options?: { skipEnvironment?: boolean }
 ): { update: (dt?: number) => void; dispose: () => void } {
+  const skipEnvironment = options?.skipEnvironment === true
   const { cellSize: DX, resolution: RES, origin } = spec
   const span = [(RES[0] - 1) * DX, (RES[2] - 1) * DX]
   const center = [origin[0] + span[0] / 2, origin[2] + span[1] / 2]
@@ -530,49 +532,54 @@ export function snowStage(
     scene.add(...objects)
   }
   const cy = spec.ground(center[0], center[1])
-  const world = createGlobeWorld({
-    flatPad: { radius: Math.max(85, spec.ring + 55), falloff: 160, elevation: cy - 6 },
-    climate: { poleTemperature: -10, equatorTemperature: 8, hadleyBelts: 0 }
-  })
-  const activeCamera = camera ?? new THREE.PerspectiveCamera(50, 1, 0.05, 350_000)
-  const terrain = createGlobeTerrain(world, activeCamera, scene, { castShadow: false })
-  const sky = new Sky({
-    renderer,
-    scene,
-    camera: activeCamera,
-    world,
-    clock: { date: '2026-06-21T12:00:00Z', paused: true },
-    observer: {
-      frame: 'planet',
-      planetCenter: DEMO_GLOBE_PLANET_CENTER,
-      latitude: 90,
-      longitude: 0
-    },
-    atmosphere: DEMO_GLOBE_ATMOSPHERE,
-    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.24 },
-    lighting: {
-      shadows: true,
-      lightDistance: 80,
-      sunIntensity: 6.2,
-      environmentIntensity: 0.38,
-      environmentFacesPerFrame: 6,
-      fogDensity: 0.0016,
-      autoExposure: false
-    }
-  })
-  setGlobeSkySun(sky, spec.sun[0], spec.sun[1])
+  let world: ReturnType<typeof createGlobeWorld> | null = null
+  let terrain: ReturnType<typeof createGlobeTerrain> | null = null
+  let sky: Sky | null = null
+  if (!skipEnvironment) {
+    world = createGlobeWorld({
+      flatPad: { radius: Math.max(85, spec.ring + 55), falloff: 160, elevation: cy - 6 },
+      climate: { poleTemperature: -10, equatorTemperature: 8, hadleyBelts: 0 }
+    })
+    const activeCamera = camera ?? new THREE.PerspectiveCamera(50, 1, 0.05, 350_000)
+    terrain = createGlobeTerrain(world, activeCamera, scene, { castShadow: false })
+    sky = new Sky({
+      renderer,
+      scene,
+      camera: activeCamera,
+      world,
+      clock: { date: '2026-06-21T12:00:00Z', paused: true },
+      observer: {
+        frame: 'planet',
+        planetCenter: DEMO_GLOBE_PLANET_CENTER,
+        latitude: 90,
+        longitude: 0
+      },
+      atmosphere: DEMO_GLOBE_ATMOSPHERE,
+      clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.24 },
+      lighting: {
+        shadows: true,
+        lightDistance: 80,
+        sunIntensity: 6.2,
+        environmentIntensity: 0.38,
+        environmentFacesPerFrame: 6,
+        fogDensity: 0.0016,
+        autoExposure: false
+      }
+    })
+    setGlobeSkySun(sky, spec.sun[0], spec.sun[1])
 
-  const sun = sky.sun
-  sun.shadow.mapSize.set(2048, 2048)
-  const reach = Math.max(span[0], span[1]) / 2 + 2
-  Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 200 })
-  sun.shadow.camera.updateProjectionMatrix()
-  sun.shadow.bias = -0.0015
-  sun.shadow.normalBias = 0.06
-  sun.shadow.radius = 3
-  sky.follow(new THREE.Vector3(center[0], cy, center[1]))
-  sky.update(0)
-  syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+    const sun = sky.sun
+    sun.shadow.mapSize.set(2048, 2048)
+    const reach = Math.max(span[0], span[1]) / 2 + 2
+    Object.assign(sun.shadow.camera, { left: -reach, right: reach, top: reach, bottom: -reach, near: 1, far: 200 })
+    sun.shadow.camera.updateProjectionMatrix()
+    sun.shadow.bias = -0.0015
+    sun.shadow.normalBias = 0.06
+    sun.shadow.radius = 3
+    sky.follow(new THREE.Vector3(center[0], cy, center[1]))
+    sky.update(0)
+    syncGlobeTerrain(terrain, world, sky.state.sunDirection)
+  }
 
   // Static snow and ground around and under the simulated patch.
   const textures = getAlpineTextures()
@@ -686,6 +693,7 @@ export function snowStage(
   add(nearRing, farRange)
 
   const update = (dt = 0) => {
+    if (!sky || !terrain || !world) return
     if (camera instanceof THREE.PerspectiveCamera) {
       updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.05)
     }
@@ -697,10 +705,10 @@ export function snowStage(
   return {
     update,
     dispose() {
-      terrain.dispose()
-      sky.dispose()
+      terrain?.dispose()
+      sky?.dispose()
       scene.remove(...added)
-      scene.environment = scene.fog = null
+      if (!skipEnvironment) scene.environment = scene.fog = null
       for (const d of disposables) d.dispose()
     }
   }

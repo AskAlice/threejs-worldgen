@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { FluidSurface, MPMSolver, ParticleSystem, PuddleField, SplashEmitter, WATER_PRESETS } from 'threejs-particles'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
+import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-water.panel'
 import {
   RAIN,
@@ -15,7 +15,6 @@ import {
   waterConfig,
   waterGround,
   waterLoop,
-  waterStage,
   waterView
 } from '../shared/mpm-water-scene'
 
@@ -49,11 +48,48 @@ async function sandbox() {
   const muddy = params.has('muddy')
   const preset = muddy ? WATER_PRESETS.muddy : WATER_PRESETS.clear
   const view = waterView(params)
+  const [initPos, initTarget] = VIEWS[params.get('view') ?? ''] ?? VIEWS.overview
 
-  const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.03, 350_000)
-  const stage = waterStage(renderer, scene, camera)
-  const { sun, skyAvg } = stage
+  const stage = await createDemoWorld({
+    omit: ['water', 'props', 'vehicles'],
+    renderer,
+    near: 0.03,
+    cameraPosition: [initPos[0], initPos[1], initPos[2]],
+    target: [initTarget[0], initTarget[1], initTarget[2]],
+    flatPad: { radius: 24, falloff: 65, elevation: -0.45 },
+    clearRadius: 28,
+    weather: { wetness: 0.65 },
+    terrain: { castShadow: false },
+    sky: {
+      elevation: 58,
+      azimuth: 225,
+      shadowRange: 4.2,
+      shadowDistance: 12,
+      shadowMapSize: 2048,
+      clouds: {
+        coverage: 0.82,
+        density: 1.1,
+        stratus: { amount: 1.2, altitude: [950, 1650], size: [2500, 5000] },
+        cumulus: { amount: 0.65, altitude: [1200, 2100], size: [700, 2200] },
+        depth: 1800
+      },
+      lighting: {
+        sunIntensity: 1.6,
+        environmentIntensity: 0.6,
+        lightDistance: 12,
+        autoExposure: false
+      },
+      fogDensity: 0.0012
+    }
+  })
+  const { scene } = stage
+  const camera = stage.camera as THREE.PerspectiveCamera
+  const controls = stage.controls!
+  const sun = stage.sun!
+  sun.shadow.radius = 3
+  sun.shadow.bias = -0.0005
+  sun.shadow.normalBias = 0.015
+  const skyAvg = new THREE.Color('#aeb8c0').multiplyScalar(1.32)
   // Puddles over the domain, feeding the ground shader through a texture.
   const puddles = new PuddleField(puddleOptions, height)
   const ground = waterGround(puddles, view)
@@ -85,16 +121,12 @@ async function sandbox() {
   const damBreak = () => releaseDam(mpm, view)
   damBreak()
 
-  const controls = new OrbitControls(camera, renderer.domElement)
-  controls.enableDamping = true
-  controls.maxDistance = 350_000
   const setView = (name: string) => {
     const [p, t] = VIEWS[name] ?? VIEWS.overview
     camera.position.fromArray(p)
     controls.target.fromArray(t)
     controls.update()
   }
-  setView(params.get('view') ?? 'overview')
 
   const gui = createPanel(
     [
@@ -142,8 +174,9 @@ async function sandbox() {
     damBreak
   })
 
-  const pauseAt = Number(params.get('pause') ?? Infinity) // `?pause=<s>` freezes the water at that simulated time (screenshots)
+  const pauseAt = Number(params.get('pause') ?? Infinity)
   const { frame, hud: status } = waterLoop(renderer, mpm, splash, puddles, ground, view, pauseAt)
+
   let last = performance.now(),
     fps = 60
   renderer.setAnimationLoop(() => {
@@ -151,13 +184,12 @@ async function sandbox() {
     const dt = Math.min(0.1, (now - last) / 1000)
     last = now
     fps = fps * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
-    controls.update()
     stage.update(dt)
     frame(dt, camera, controls.target, { near: rainNear, far: rainFar })
     rainNear.update(renderer, dt, camera)
     rainFar.update(renderer, dt, camera)
     fluid.render(renderer, camera)
-    renderer.render(scene, camera)
+    stage.render()
     hud.textContent = status(fps)
   })
 }

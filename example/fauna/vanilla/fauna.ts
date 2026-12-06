@@ -29,22 +29,12 @@ import {
   vec4
 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { World, WorldTerrain, createSample, mulberry32 } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
+import { createSample, mulberry32 } from 'threejs-biomes'
 import { FISH_SPECIES, Fauna, Fish } from 'threejs-fauna'
-import { Sky } from 'threejs-sky'
-import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/fauna.panel'
-import {
-  createGlobeWorld,
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import { createGlobeWorld } from '../../shared/globe'
+import { createDemoWorld } from '../../shared/shared'
 
 // Sandbox for threejs-fauna. Default: every fish species swimming in place underwater with PMREM IBL,
 // vertical Beer-Lambert depth fog, animated caustics and marine snow. `?world`: coastal river-mouth
@@ -366,38 +356,59 @@ async function gallery() {
 }
 
 async function worldMode() {
-  const world = createGlobeWorld({ seed: 26 })
-  const frame = world.frame
   const center: [number, number] = [0, 0]
-  const origin = world.frame.origin
+  const underwaterEnv = createUnderwaterEnvironment(renderer)
+  camera.position.set(-28, 20, 48)
+  controls.target.set(25, 0.4, 0)
+  controls.maxDistance = 350_000
+  controls.update()
 
-  const sky = await Sky.create({
+  const env = await createDemoWorld({
+    omit: ['props', 'vehicles'],
     renderer,
     scene,
     camera,
-    world,
-    clock: { date: '2026-08-12T15:30:00Z', paused: true },
-    observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
-    atmosphere: DEMO_GLOBE_ATMOSPHERE,
-    clouds: DEMO_GLOBE_CLOUDS,
-    lighting: {
-      shadows: true,
-      lightDistance: 120,
-      fog: true,
-      fogDensity: 0.00045,
-      environment: true,
-      environmentIntensity: 0.72,
-      autoExposure: false
+    controls,
+    seed: 26,
+    near: 0.1,
+    exposure: 1.05,
+    clearRadius: 18,
+    water: { prepass: true, riverMaxDistance: 2000 },
+    terrain: {
+      buildBudget: 12,
+      jobsPerWorker: 4,
+      castShadow: true,
+      receiveShadow: true,
+      material: { detail: 1.2, detailScale: 1.5, bump: 1.4, detailDistance: 260 }
+    },
+    sky: {
+      elevation: 36,
+      azimuth: 145,
+      shadowRange: 65,
+      shadowDistance: 120,
+      shadowMapSize: 2048,
+      clock: { date: '2026-08-12T15:30:00Z', paused: true },
+      lighting: {
+        shadows: true,
+        lightDistance: 120,
+        fog: true,
+        fogDensity: 0.00045,
+        environment: true,
+        environmentIntensity: 0.72,
+        autoExposure: false
+      },
+      skyFog: true
     }
   })
-  setGlobeSkySun(sky, 36, 145)
-  sky.sun.shadow.mapSize.set(2048, 2048)
-  sky.sun.shadow.bias = -0.0004
-  sky.sun.shadow.normalBias = 0.04
-  Object.assign(sky.sun.shadow.camera, { left: -65, right: 65, top: 65, bottom: -65, near: 1, far: 360 })
-  sky.follow(controls.target)
-
-  const underwaterEnv = createUnderwaterEnvironment(renderer)
+  const world = env.world!
+  const frame = world.frame
+  const origin = world.frame.origin
+  const sky = env.sky!
+  const terrain = env.terrain!
+  const prepass = env.waterPrepass
+  const ocean = env.ocean!
+  const rivers = env.rivers!
+  rivers.set({ absorption: [0.58, 0.24, 0.15], scatterColor: '#134248' })
   let skyEnvTex = scene.environment
 
   const uTime = uniform(0)
@@ -406,23 +417,6 @@ async function worldMode() {
   const underwaterDome = createUnderwaterDome(9000, uTime, uSubmersion)
   underwaterDome.visible = false
   scene.add(underwaterDome)
-
-  // Streaming PBR terrain (riverbed gravel, sandy banks, rock and foliage).
-  const terrain = await WorldTerrain.create({
-    world,
-    camera,
-    scene,
-    createWorker: () => new TerrainWorker(),
-    origin,
-    minChunkSize: 4,
-    lodFactor: 1.8,
-    viewDistance: 240_000,
-    buildBudget: 12,
-    jobsPerWorker: 4,
-    castShadow: true,
-    receiveShadow: true,
-    material: { detail: 1.2, detailScale: 1.5, bump: 1.4, detailDistance: 260 }
-  })
 
   // Enrich submerged riverbeds & shallow shelves with procedural gravel variation + animated sunlight caustics.
   // Evaluated unconditionally outside any `If` so WGSL derivative control flow stays uniform.
@@ -454,39 +448,9 @@ async function worldMode() {
     terrain.material.needsUpdate = true
   }
 
-  // Refractive ocean & river surfaces sharing one WaterPrepass.
-  const prepass = new WaterPrepass({ camera, resolutionScale: 0.75 })
-  const ocean = await Ocean.create({
-    camera,
-    scene,
-    renderer,
-    world,
-    sun: sky.sun,
-    origin,
-    environment: skyEnvTex,
-    prepass
-  })
-  const rivers = await Rivers.create({
-    camera,
-    scene,
-    renderer,
-    world,
-    sun: sky.sun,
-    origin,
-    maxDistance: 2000,
-    absorption: [0.58, 0.24, 0.15],
-    scatterColor: '#134248',
-    environment: skyEnvTex,
-    prepass
-  })
-
   const snow = createMarineSnow(300, [14, 7, 14], uTime, uWaterLevel)
   snow.visible = false
   scene.add(snow)
-
-  camera.position.set(-28, 20, 48)
-  controls.target.set(25, 0.4, 0)
-  controls.maxDistance = 350_000
 
   const fauna = await Fauna.create({
     camera,
@@ -569,9 +533,7 @@ async function worldMode() {
     const depthBelow = Math.max(0, waterLevelAtCam - camera.position.y)
     const submersion = THREE.MathUtils.smoothstep(waterLevelAtCam - camera.position.y, -0.05, 0.18)
 
-    updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER, undefined, 0.1)
-    sky.update(dt)
-    syncGlobeTerrain(terrain, world, sky.state.sunDirection, origin)
+    env.update(dt)
     if (scene.environment && scene.environment !== underwaterEnv.texture) {
       skyEnvTex = scene.environment
       ocean.set({ environment: skyEnvTex })
@@ -598,7 +560,7 @@ async function worldMode() {
       scene.fog.density = THREE.MathUtils.lerp(0.00045, 0.048, submersion)
     }
 
-    if (submersion < 0.98) prepass.update(renderer, scene)
+    if (submersion < 0.98) prepass?.update(renderer, scene)
     renderer.render(scene, camera)
 
     const t = controls.target
@@ -615,10 +577,6 @@ async function worldMode() {
 
   addEventListener('beforeunload', () => {
     underwaterEnv.dispose()
-    prepass.dispose()
-    ocean.dispose()
-    rivers.dispose()
-    terrain.dispose()
-    sky.dispose()
+    env.dispose()
   })
 }

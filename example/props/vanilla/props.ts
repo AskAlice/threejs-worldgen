@@ -15,12 +15,9 @@ import {
   smoothstep,
   vec3
 } from 'three/tsl'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { World, WorldTerrain, createSample } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
+import { createSample } from 'threejs-biomes'
 import { Grass, GrassMap } from 'threejs-grass'
 import { Scatter, disposeLayers } from 'threejs-scatter'
-import { Sky } from 'threejs-sky'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import {
   applyDamage,
@@ -44,45 +41,18 @@ import {
 } from 'threejs-props'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/props.panel'
-import {
-  createGlobeWorld,
-  DEMO_GLOBE_ATMOSPHERE,
-  DEMO_GLOBE_CLOUDS,
-  DEMO_GLOBE_PLANET_CENTER,
-  setGlobeSkySun,
-  syncGlobeTerrain,
-  updateGlobeClipPlanes
-} from '../../shared/globe'
+import { createGlobeWorld } from '../../shared/globe'
+import { createDemoWorld } from '../../shared/shared'
 import { worldGround } from '../../shared/world-ground'
 
 // threejs-props sandbox: a gallery of every prop and variant with seed variation, a decorated town
 // junction, a rural gravel road with a power line, fences and hay, and a pylon line across the fields.
 // Everything sits on a threejs-biomes world under threejs-sky with roadside grass/trees and weathered ground.
 // Every option is in the panel (props.panel.ts lists the few left out, and why), with share-by-URL.
-const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  forceWebGL: params.has('webgl') || !hasWebGPU
-})
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.shadowMap.enabled = true
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 350_000)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.maxDistance = 350_000
 
 // Countryside hills + lush meadow world wrapper over seed 7 on a spherical globe (flat pockets at urban junction, gallery, and close rural foreground).
+const params = new URLSearchParams(location.search)
 const world = createGlobeWorld({ seed: 7 })
-const worldOrigin = world.frame.origin
 const C: [number, number] = [-3000, 2000]
 const G: [number, number] = [C[0] - 130, C[1] - 260]
 const inGallery = (x: number, z: number) => x >= G[0] - 6 && x <= G[0] + 110 && z >= G[1] - 6 && z <= G[1] + 106
@@ -240,46 +210,35 @@ hillyFrame.sample = (x, z, out) => {
   return s
 }
 
-// Position camera on the initial street view before Sky/Grass/Scatter build initial LODs/tiles.
-camera.position.set(C[0] + 18, H(C[0], C[1]) + 9.5, C[1] + 22)
-controls.target.set(C[0] + 2, H(C[0], C[1]) + 2.2, C[1] - 2)
-controls.update()
-
-const sky = await Sky.create({
-  renderer,
-  scene,
-  camera,
+const env = await createDemoWorld({
+  omit: ['props', 'water', 'grass', 'trees', 'scatter', 'vehicles'],
   world,
-  clock: { date: '2026-07-20T15:30:00Z', paused: true },
-  observer: { frame: 'planet', planetCenter: DEMO_GLOBE_PLANET_CENTER },
-  atmosphere: DEMO_GLOBE_ATMOSPHERE,
-  clouds: DEMO_GLOBE_CLOUDS,
-  lighting: {
-    shadows: true,
-    lightDistance: 220,
-    environmentIntensity: 0.4,
-    environmentFacesPerFrame: 6,
-    fogDensity: 0.00045,
-    autoExposure: false
+  depthBuffer: 'standard',
+  toneMapping: THREE.AgXToneMapping,
+  exposure: 1,
+  near: 0.3,
+  cameraPosition: [C[0] + 18, H(C[0], C[1]) + 9.5, C[1] + 22],
+  target: [C[0] + 2, H(C[0], C[1]) + 2.2, C[1] - 2],
+  sky: {
+    elevation: 34,
+    azimuth: 140,
+    shadowRange: 90,
+    shadowDistance: 220,
+    clock: { date: '2026-07-20T15:30:00Z', paused: true },
+    lighting: {
+      shadows: true,
+      lightDistance: 220,
+      environmentIntensity: 0.4,
+      environmentFacesPerFrame: 6,
+      fogDensity: 0.00045,
+      autoExposure: false
+    },
+    skyFog: true
   }
 })
-setGlobeSkySun(sky, 34, 140)
-Object.assign(sky.sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 600 })
-sky.sun.shadow.camera.updateProjectionMatrix()
-sky.follow(controls.target)
-
-const worldTerrain = await WorldTerrain.create({
-  world,
-  camera,
-  scene,
-  origin: worldOrigin,
-  createWorker: () => new TerrainWorker(),
-  lodFactor: 1.8,
-  minChunkSize: 4,
-  viewDistance: 240_000,
-  receiveShadow: true,
-  castShadow: false
-})
+const { renderer, scene, camera } = env
+const controls = env.controls!
+const sky = env.sky!
 
 // Terrain and water around everything: rolling meadow greens + soil/pebble micro-texture & bump,
 // stitched smoothly at its outer border under streaming spherical WorldTerrain.
@@ -1258,25 +1217,19 @@ document.querySelectorAll<HTMLElement>('[data-go]').forEach((a) => {
 applyWeather()
 go('street')
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
-
 const hud = document.getElementById('hud')!
 let frames = 0,
-  last = performance.now()
+  lastTick = performance.now(),
+  last = lastTick
 renderer.setAnimationLoop(() => {
-  controls.update()
-  updateGlobeClipPlanes(camera, DEMO_GLOBE_PLANET_CENTER)
-  sky.update()
-  syncGlobeTerrain(worldTerrain, world, sky.state.sunDirection, worldOrigin)
+  const now = performance.now()
+  const dt = Math.min(0.1, (now - lastTick) / 1000)
+  lastTick = now
+  env.update(dt)
   setTreeEnvironment({ sun: sky.sun })
   updateLightPools()
-  renderer.render(scene, camera)
+  env.render()
   frames++
-  const now = performance.now()
   if (now - last > 500) {
     const counts = new Map<string, number>()
     for (const p of props.options.placements) counts.set(p.kind, (counts.get(p.kind) ?? 0) + 1)

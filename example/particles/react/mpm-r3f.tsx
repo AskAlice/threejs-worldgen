@@ -11,10 +11,10 @@ import {
   jellyContactShadow,
   jellyScene,
   jellyShadowCaster,
-  jellyStage,
   jellyStats
 } from '../shared/mpm-scene'
-import { View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import type { DemoWorld as DemoWorldHandle } from '../../shared/shared'
 
 // threejs-particles MPM in React Three Fiber: the jelly sandbox of mpm.ts with <MPM> and <FluidSurface>.
 // Drawn by default as a glossy refractive crimson gelatin surface with threejs-sky IBL, PCF shadows, soft contact
@@ -40,29 +40,7 @@ const start = {
 const c0 = dropAt(start.block, start.dropHeight),
   edge = (start.block * DX) / 2
 
-type StageHandle = ReturnType<typeof jellyStage>
-
-/** Physical `threejs-sky` atmosphere + clouds, PMREM IBL, fog and shadow-casting sun. */
-function Stage({ stageRef }: { stageRef: { current: StageHandle | null } }) {
-  const { gl, scene, camera } = useThree()
-  useEffect(() => {
-    const s = jellyStage(
-      gl as unknown as THREE.WebGPURenderer,
-      scene as unknown as THREE.Scene,
-      domainCenter,
-      camera,
-      world
-    )
-    stageRef.current = s
-    return () => {
-      stageRef.current = null
-      s.remove()
-    }
-  }, [gl, scene, camera, stageRef])
-  return null
-}
-
-function Jelly({ stageRef }: { stageRef: { current: StageHandle | null } }) {
+function Jelly({ stageRef }: { stageRef: { current: DemoWorldHandle | null } }) {
   const options = useSpec('MPMSolver', spec)
   const [mpm, setMpm] = useState<MPMSolverImpl | null>(null)
   const latest = useRef({ mpm, view: { ...start, follow: false } })
@@ -125,7 +103,7 @@ function Jelly({ stageRef }: { stageRef: { current: StageHandle | null } }) {
       const o = mpm.options.origin
       const cx = o[0] + span / 2
       const cz = o[2] + span / 2
-      stageRef.current?.follow(cx, world.height(cx, cz), cz)
+      stageRef.current?.follow(new THREE.Vector3(cx, world.height(cx, cz), cz))
     }
     const now = performance.now(),
       r = read.current
@@ -164,10 +142,38 @@ function Jelly({ stageRef }: { stageRef: { current: StageHandle | null } }) {
 }
 
 function Scene() {
-  const stageRef = useRef<StageHandle | null>(null)
+  const stageRef = useRef<DemoWorldHandle | null>(null)
   return (
     <>
-      <Stage stageRef={stageRef} />
+      <DemoWorld
+        omit={['props', 'vehicles']}
+        world={world}
+        clearCenter={[domainCenter[0], domainCenter[2]]}
+        clearRadius={Math.max(28, span * 0.9)}
+        target={domainCenter}
+        extent={20}
+        sunElevation={40}
+        sunAzimuth={235}
+        clouds={{ coverage: 0.32 }}
+        terrain={{ castShadow: false }}
+        sky={{
+          shadowDistance: 60,
+          shadowMapSize: 2048,
+          lighting: { sunIntensity: 3.4, environmentIntensity: 0.45, lightDistance: 60 },
+          fogDensity: 0.00055
+        }}
+        onReady={(d) => {
+          if (d?.sun) {
+            d.sun.shadow.radius = 4.5
+            d.sun.shadow.bias = -0.0008
+            d.sun.shadow.normalBias = 0.04
+            d.sun.shadow.intensity = 0.78
+            d.sun.shadow.camera.layers.enable(1)
+          }
+          if (d?.terrain) d.terrain.object.position.y = -0.04
+          stageRef.current = d
+        }}
+      />
       <primitive object={terrain} />
       <Jelly stageRef={stageRef} />
       <View

@@ -1,34 +1,23 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { Grass, GrassMap, TerrainPainter, presets, type BrushMode, type PresetName } from 'threejs-grass'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createEnvironment, createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
+import { createDemoWorld, createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
 
 // `?embed`: chrome-less background mode used by the landing page (no UI, slow camera drift).
 const embed = new URLSearchParams(location.search).has('embed')
-const webgpu = !location.search.includes('webgl')
 
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: webgpu,
-  forceWebGL: !webgpu
+const env = await createDemoWorld({
+  omit: ['grass'],
+  embed,
+  bloom: true,
+  clearRadius: 42
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
-renderer.setSize(innerWidth, innerHeight)
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
-const env = createEnvironment(renderer, scene, camera)
-const height = env.world.height
+const { renderer, scene, camera, height } = env
+const controls = env.controls!
 camera.position.set(-4, height(-4, 10) + 1.7, 10)
-const controls = new OrbitControls(camera, renderer.domElement)
 controls.target.set(2, height(2, -6) + 0.6, -6)
-controls.enableDamping = true
-controls.maxDistance = 350_000
+controls.update()
 
 const terrain = new THREE.Mesh(
   createGlobePatchGeometry(500, 160, height, { lift: 0.08, edgeDrop: 0.9, taperStart: 0.36 }),
@@ -160,7 +149,9 @@ const lightFolder = gui.addFolder('Lighting').close()
 lightFolder.add(params, 'elevation', 2, 89).onFinishChange(() => env.setSun(params.elevation, params.azimuth))
 lightFolder.add(params, 'azimuth', 0, 360).onFinishChange(() => env.setSun(params.elevation, params.azimuth))
 lightFolder.add(params, 'exposure', 0.2, 1.5).onChange((v: number) => (renderer.toneMappingExposure = v))
-lightFolder.add(params, 'bloom', 0, 1).onChange((v: number) => (env.bloomPass.strength.value = v))
+lightFolder.add(params, 'bloom', 0, 1).onChange((v: number) => {
+  if (env.bloomPass) env.bloomPass.strength.value = v
+})
 
 const minimap = createMinimap(grassMap)
 document.body.appendChild(minimap.canvas)
@@ -180,18 +171,20 @@ if (embed) {
 }
 
 let firstFrame = true
+let prev = performance.now()
 const loop = (t: number) => {
+  const dt = Math.min(0.1, (t - prev) / 1000)
+  prev = t
   balls.forEach((ball, i) => {
     const a = t * 0.00035 * (i ? -1 : 1) + i * 2
     const r = 4 + i * 2.5
     ball.position.set(2 + Math.cos(a) * r, 0, -6 + Math.sin(a) * r)
     ball.position.y = height(ball.position.x, ball.position.z) + 0.45
   })
-  controls.update()
   // In embed mode, ride over the hills at a steady eye height while auto-rotating.
   if (embed) camera.position.y += (height(camera.position.x, camera.position.z) + 2 - camera.position.y) * 0.08
+  env.update(dt)
   keepAboveGround(camera, height)
-  env.follow(controls.target)
   env.render() // grass updates itself via scene.onBeforeRender
   minimap.update(camera.position)
   frames++
@@ -209,10 +202,4 @@ renderer.setAnimationLoop(loop)
 addEventListener('message', (e) => {
   if (e.data === 'threejs-grass:pause') renderer.setAnimationLoop(null)
   if (e.data === 'threejs-grass:play') renderer.setAnimationLoop(loop)
-})
-
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
 })

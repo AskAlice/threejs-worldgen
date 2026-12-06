@@ -1,7 +1,6 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
-import { createEnvironment } from '../../shared/shared'
+import { createDemoWorld } from '../../shared/shared'
 import {
   DEFAULT_SPOT_SIZE,
   VolumeBuildingModel,
@@ -27,37 +26,19 @@ const VOLUME_DIMS: Vec3 = [16, 10, 16]
 const CELL_SIZE: Vec3 = DEFAULT_SPOT_SIZE
 
 const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const env = await createDemoWorld({
+  omit: [],
+  fov: 44,
+  cameraPosition: [36, 28, 38],
+  target: [0, 7.5, 0],
+  exposure: 1.04,
+  bloom: true,
+  flatPad: { radius: 48, falloff: 120, elevation: -0.06 },
+  clearRadius: 56,
+  sky: { elevation: 34, azimuth: 220, shadowRange: 42, shadowDistance: 120 }
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 1.04
-renderer.shadowMap.enabled = true
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 350_000)
-camera.position.set(36, 28, 38)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.target.set(0, 7.5, 0)
-controls.maxDistance = 350_000
-controls.update()
-
-const env = createEnvironment(renderer, scene, camera, {
-  flatPad: { radius: 45, falloff: 120, elevation: -0.06 },
-  sunElevation: 34,
-  sunAzimuth: 220
-})
-Object.assign(env.sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 2, far: 160 })
-env.sun.shadow.camera.updateProjectionMatrix()
+const { renderer, scene, camera } = env
+const controls = env.controls!
 
 // Architectural concrete plaza ground plane + subtle structural grid.
 const groundGeo = new THREE.PlaneGeometry(54, 54)
@@ -448,12 +429,6 @@ gui
   })
 gui.close()
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
-
 addEventListener('beforeunload', () => {
   model.dispose()
   colliderMat.dispose()
@@ -467,9 +442,12 @@ addEventListener('beforeunload', () => {
   gui.destroy()
 })
 
+let lastTime = performance.now()
 renderer.setAnimationLoop(() => {
-  controls.update()
+  const now = performance.now()
+  const dt = Math.min(0.1, (now - lastTime) / 1000)
+  lastTime = now
   model.update()
-  env.follow(controls.target)
+  env.update(dt)
   env.render()
 })

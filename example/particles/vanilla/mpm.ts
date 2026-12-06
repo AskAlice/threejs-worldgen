@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { FluidSurface, MPMSolver } from 'threejs-particles'
+import { createDemoWorld } from '../../shared/shared'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
 import { panels } from '../shared/mpm.panel'
 import {
@@ -10,7 +10,6 @@ import {
   jellyContactShadow,
   jellyScene,
   jellyShadowCaster,
-  jellyStage,
   jellyStats
 } from '../shared/mpm-scene'
 
@@ -41,20 +40,55 @@ else await sandbox()
 
 async function sandbox() {
   const { world, DX, RES, span, origin, config, dropAt } = jellyScene()
-
-  const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 350_000)
   const cx0 = origin[0] + span / 2
   const cz0 = origin[2] + span / 2
-  const stage = jellyStage(renderer, scene, [cx0, world.height(cx0, cz0), cz0], camera, world)
-  scene.add(buildTerrain(world, origin, DX, RES[0], 60))
-
+  const cy0 = world.height(cx0, cz0)
+  const domainTarget = new THREE.Vector3(cx0, cy0, cz0)
   const view = {
     block: Number(params.get('block') ?? 24),
     dropHeight: Number(params.get('drop') ?? 1),
     follow: false,
     showParticles: params.has('particles')
   }
+  const center = () => dropAt(view.block, view.dropHeight)
+  const c0 = center(),
+    edge = (view.block * DX) / 2
+
+  const stage = await createDemoWorld({
+    omit: ['props', 'vehicles'],
+    renderer,
+    world,
+    near: 0.1,
+    cameraPosition: [c0[0] + 2.1 * edge, c0[1] + 0.4 * edge, c0[2] + 2.4 * edge],
+    target: [c0[0], c0[1] - view.dropHeight - edge * 0.25, c0[2]],
+    clearCenter: [cx0, cz0],
+    clearRadius: Math.max(28, span * 0.9),
+    terrain: { castShadow: false },
+    sky: {
+      elevation: 40,
+      azimuth: 235,
+      shadowRange: 20,
+      shadowDistance: 60,
+      shadowMapSize: 2048,
+      clouds: { coverage: 0.32 },
+      lighting: { sunIntensity: 3.4, environmentIntensity: 0.45, lightDistance: 60 },
+      fogDensity: 0.00055
+    }
+  })
+  const { scene } = stage
+  const camera = stage.camera as THREE.PerspectiveCamera
+  const controls = stage.controls!
+  if (stage.sun) {
+    stage.sun.shadow.radius = 4.5
+    stage.sun.shadow.bias = -0.0008
+    stage.sun.shadow.normalBias = 0.04
+    stage.sun.shadow.intensity = 0.78
+    stage.sun.shadow.camera.layers.enable(1)
+  }
+  if (stage.terrain) stage.terrain.object.position.y = -0.04
+  stage.follow(domainTarget)
+  scene.add(buildTerrain(world, origin, DX, RES[0], 60))
+
   const mpm = new MPMSolver(renderer, { ...config, height: world.height })
   mpm.object.visible = view.showParticles && mpm.supported
   scene.add(mpm.object)
@@ -71,22 +105,12 @@ async function sandbox() {
   contactShadow.object.visible = mpm.supported
   scene.add(contactShadow.object)
 
-  const center = () => dropAt(view.block, view.dropHeight)
   const drop = () => {
     mpm.clear()
     const half = (view.block * DX) / 4 // `block` particles per edge at Δx/2 spacing
     mpm.emit({ center: center(), size: [half, half, half] })
   }
   drop()
-
-  const c0 = center(),
-    edge = (view.block * DX) / 2
-  camera.position.set(c0[0] + 2.1 * edge, c0[1] + 0.4 * edge, c0[2] + 2.4 * edge)
-  const controls = new OrbitControls(camera, renderer.domElement)
-  controls.target.set(c0[0], c0[1] - view.dropHeight - edge * 0.25, c0[2])
-  controls.enableDamping = true
-  controls.maxDistance = 350_000
-  controls.update()
 
   const gui = createPanel(
     [
@@ -126,6 +150,11 @@ async function sandbox() {
   const { stats, measure, hud: status } = jellyStats(mpm, world)
   let reading = false,
     lastRead = 0
+  addEventListener('resize', () => {
+    camera.aspect = innerWidth / innerHeight
+    camera.updateProjectionMatrix()
+    renderer.setSize(innerWidth, innerHeight)
+  })
   Object.assign(window, { mpmStats: stats })
 
   let last = performance.now(),
@@ -149,14 +178,15 @@ async function sandbox() {
     const o = mpm.options.origin
     const cx = o[0] + span / 2
     const cz = o[2] + span / 2
-    stage.follow(cx, world.height(cx, cz), cz)
+    domainTarget.set(cx, world.height(cx, cz), cz)
+    stage.update(dt, domainTarget)
 
     if (fluid.object.visible) {
       fluid.lighting.fromScene(scene)
       fluid.setEnvironment(scene.environment)
       fluid.render(renderer, camera)
     }
-    renderer.render(scene, camera)
+    stage.render()
     if (mpm.supported && !reading && now - lastRead > 2000) {
       lastRead = now
       reading = true

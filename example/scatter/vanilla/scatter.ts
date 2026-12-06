@@ -3,7 +3,6 @@
 //   scatter.html?lineup   every species preset and rock preset side by side
 //   add &webgl to force the WebGL2 backend, &noimpostors to skip impostor baking
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import {
   createBarkMaterial,
@@ -23,36 +22,20 @@ import {
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createEnvironment, createGroundMaterial, keepAboveGround } from '../../shared/shared'
+import { createDemoWorld, createGroundMaterial, keepAboveGround } from '../../shared/shared'
 
 const params = new URLSearchParams(location.search)
 const lineup = params.has('lineup')
 const hud = document.getElementById('hud')!
-const webgpu = !params.has('webgl')
-
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: webgpu,
-  forceWebGL: !webgpu
+const env = await createDemoWorld({
+  omit: ['scatter', 'trees', 'grass', 'props', 'vehicles'],
+  bloom: true,
+  flatPad: lineup ? { radius: 220, falloff: 220, elevation: -0.06 } : undefined,
+  groundClearance: 1
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-document.body.appendChild(renderer.domElement)
-await renderer.init()
-
-const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.maxDistance = 350_000
-const env = createEnvironment(
-  renderer,
-  scene,
-  camera,
-  lineup ? { flatPad: { radius: 220, falloff: 220, elevation: -0.06 } } : {}
-)
-const height = lineup ? () => 0 : env.world.height
+const { renderer, scene, camera } = env
+const controls = env.controls!
+const height = lineup ? () => 0 : env.height
 
 const ground = new THREE.Mesh(
   lineup
@@ -258,22 +241,16 @@ const sandbox = gui.addFolder('sandbox')
 sandbox.add(sunParams, 'elevation', 2, 85).onChange(() => env.setSun(sunParams.elevation, sunParams.azimuth))
 sandbox.add(sunParams, 'azimuth', 0, 360).onChange(() => env.setSun(sunParams.elevation, sunParams.azimuth))
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
-
 Object.assign(window, { demo: { scene, camera, controls, scatter, renderer } })
 let last = performance.now()
 let fps = 60
 renderer.setAnimationLoop(() => {
   const now = performance.now()
+  const dt = Math.min(0.1, (now - last) / 1000)
   fps = fps * 0.95 + (1000 / Math.max(1, now - last)) * 0.05
   last = now
-  controls.update()
+  env.update(dt)
   keepAboveGround(camera, height, 1)
-  env.follow(controls.target)
   setTreeEnvironment({ sun: env.sun })
   scatter?.update()
   env.render()

@@ -30,10 +30,9 @@ import {
   waterConfig,
   waterGround,
   waterLoop,
-  waterStage,
   waterView
 } from '../shared/mpm-water-scene'
-import { View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 // threejs-particles MPM water in React Three Fiber: the water sandbox of mpm-water.ts with <MPM>, <FluidSurface> and
 // <Particles> (the rain). A dam break collapses onto the terrain, a stream runs off a 0.6 m ledge into a plunge pool, and
@@ -63,30 +62,45 @@ const pauseAt = Number(params.get('pause') ?? Infinity) // `?pause=<s>` freezes 
 // The fluid surface's light: the sun behind thin overcast and the sky's mean colour, set once the stage is up.
 const lighting = new ParticleLighting()
 
-/** The overcast sky (dome and environment), fog, the sun and the ground. */
+/** The overcast DemoWorld environment and the puddle-mapped ground domain. */
 function Stage() {
-  const { gl, scene, camera } = useThree()
-  const stageRef = useRef<ReturnType<typeof waterStage> | null>(null)
-  useEffect(() => {
-    gl.shadowMap.enabled = true
-    gl.shadowMap.type = THREE.PCFShadowMap
-    const s = waterStage(gl as unknown as THREE.WebGPURenderer, scene as unknown as THREE.Scene, camera)
-    stageRef.current = s
-    lighting.set(
-      s.sun.position.clone().sub(s.sun.target.position).toArray(),
-      s.sun.color.clone().multiplyScalar(s.sun.intensity),
-      s.skyAvg
-    )
-    return () => {
-      stageRef.current = null
-      s.remove()
-    }
-  }, [gl, scene, camera])
-  useFrame((_, dt) => {
-    stageRef.current?.update(Math.min(0.1, dt))
-  })
   return (
     <>
+      <DemoWorld
+        omit={['water', 'props', 'vehicles']}
+        flatPad={{ radius: 24, falloff: 65, elevation: -0.45 }}
+        clearRadius={28}
+        weather={{ wetness: 0.65 }}
+        target={[0.15, 0.1, -0.25]}
+        extent={4.2}
+        sunElevation={58}
+        sunAzimuth={225}
+        terrain={{ castShadow: false }}
+        sky={{
+          shadowDistance: 12,
+          shadowMapSize: 2048,
+          clouds: {
+            coverage: 0.82,
+            density: 1.1,
+            stratus: { amount: 1.2, altitude: [950, 1650], size: [2500, 5000] },
+            cumulus: { amount: 0.65, altitude: [1200, 2100], size: [700, 2200] },
+            depth: 1800
+          },
+          lighting: { sunIntensity: 1.6, environmentIntensity: 0.6, lightDistance: 12, autoExposure: false },
+          fogDensity: 0.0012
+        }}
+        onReady={(d) => {
+          if (!d?.sun) return
+          d.sun.shadow.radius = 3
+          d.sun.shadow.bias = -0.0005
+          d.sun.shadow.normalBias = 0.015
+          lighting.set(
+            d.sun.position.clone().sub(d.sun.target.position).toArray(),
+            d.sun.color.clone().multiplyScalar(d.sun.intensity),
+            new THREE.Color('#aeb8c0').multiplyScalar(1.32)
+          )
+        }}
+      />
       {ground.meshes.map((m) => (
         <primitive key={m.uuid} object={m} />
       ))}

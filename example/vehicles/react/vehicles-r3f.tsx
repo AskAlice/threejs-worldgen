@@ -20,7 +20,7 @@ import {
   type VehicleType
 } from 'threejs-vehicles/react'
 import type { Choices, Ranges } from '../../shared/leva-options'
-import { Daylight, GlobeBackdrop, View, mount, useHud, useOptions, type V3 } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useOptions, type V3 } from '../../shared/r3f-shared'
 import {
   FIELD,
   GALLERY_ROWS,
@@ -209,8 +209,10 @@ function Gallery({ night }: { night: number }) {
   )
   return (
     <>
-      <GlobeBackdrop
+      <DemoWorld
+        omit={['vehicles', 'props']}
         flatPad={{ radius: 340, falloff: 220, elevation: -0.15 }}
+        clearRadius={360}
         night={night}
         target={[0, 0, 30]}
         extent={140}
@@ -339,8 +341,10 @@ function Traffic({ night }: { night: number }) {
   )
   return (
     <>
-      <GlobeBackdrop
+      <DemoWorld
+        omit={['vehicles', 'props']}
         flatPad={{ radius: 850, falloff: 350, elevation: -0.05 }}
+        clearRadius={860}
         night={night}
         target={center}
         extent={600}

@@ -23,7 +23,7 @@ import {
 } from '../shared/city.panel'
 import { createGlobeWorld } from '../../shared/globe'
 import { changed } from '../../shared/leva-options'
-import { Daylight, Ground, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-city in React Three Fiber: one <City> on a spherical threejs-biomes world, placed by the settlement planner
 // (generatePopulation, then planCities). The `size` control is the class picker: it moves to a settlement of that
@@ -78,18 +78,16 @@ function Scene() {
 
   return (
     <>
-      <Daylight
+      <DemoWorld
+        omit={['props', 'vehicles']}
         world={world}
         night={options.facade?.night ?? 0}
+        weather={options.weather?.roads}
+        water={{ riverMaxDistance: Math.min(4500, Math.max(2000, r * 2.4)) }}
+        clearCenter={[site.x, site.z]}
+        clearRadius={r + 45}
         target={[site.x, y, site.z]}
         extent={Math.max(300, r * 1.2)}
-      />
-      <Ground
-        world={world}
-        night={options.facade?.night ?? 0}
-        center={[site.x, site.z]}
-        size={r * 3.2}
-        segments={256}
       />
       {/* The site's centre, radius and farm road; radius 0 (the default) = the site's own radius, as in city.ts */}
       <City
