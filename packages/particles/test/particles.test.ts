@@ -1,6 +1,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CustomBlending,
+  DirectionalLight,
+  HemisphereLight,
+  NormalBlending,
+  OneFactor,
+  OneMinusSrcAlphaFactor,
+  PerspectiveCamera,
+  Scene
+} from 'three/webgpu'
+import {
   EmitterClock,
   SOURCE_STRIDE,
   createSourceTable,
@@ -20,6 +30,7 @@ import {
 import { evalCurve, resampleCurve } from '../src/curves.ts'
 import { blackbodyColor, blackbodyRadiance } from '../src/blackbody.ts'
 import { bakeNoiseVolume } from '../src/noise.ts'
+import { ParticleLighting, ParticleSystem } from '../src/system.ts'
 
 test('emitter clock: same total time, same particles, however the frames split', () => {
   const run = (dts: number[]) => {
@@ -216,4 +227,71 @@ test('noise volume: deterministic, tileable, spans the byte range', () => {
     hi = Math.max(hi, a[i])
   }
   assert.ok(hi - lo > 100)
+})
+
+test('ParticleSystem: smoke gradient normals, premultiplied flames, heat haze & WebGL2 fallback', () => {
+  const smoke0 = new ParticleSystem({ capacity: 32, render: { shading: 'smoke', shadowSteps: 0, sort: true } })
+  const smoke2 = new ParticleSystem({ capacity: 32, render: { shading: 'smoke', shadowSteps: 2, sort: false } })
+  assert.equal(smoke0.object.material.blending, NormalBlending)
+  assert.equal(smoke0.object.material.fog, true)
+  assert.equal(smoke0.object.material.depthWrite, false)
+  assert.ok(smoke0.object.material.colorNode && smoke0.object.material.opacityNode)
+  assert.ok(smoke2.object.material.colorNode && smoke2.object.material.opacityNode)
+  smoke0.set({ render: { detail: 0.4, absorption: 3.2 } })
+  assert.equal(smoke0.uniforms.detail.value, 0.4)
+  assert.equal(smoke0.uniforms.absorption.value, 3.2)
+
+  const flames = new ParticleSystem({
+    capacity: 256,
+    rate: 120,
+    life: [1, 1],
+    render: { shading: 'flame', blending: 'premultiplied', intensity: 1.15, opacity: 0.88 }
+  })
+  assert.equal(flames.object.material.blending, CustomBlending)
+  assert.equal(flames.object.material.blendSrc, OneFactor)
+  assert.equal(flames.object.material.blendDst, OneMinusSrcAlphaFactor)
+  assert.equal(flames.object.material.blendSrcAlpha, OneFactor)
+  assert.equal(flames.object.material.blendDstAlpha, OneMinusSrcAlphaFactor)
+  assert.equal(flames.object.material.fog, false)
+  assert.equal(flames.uniforms.intensity.value, 1.15)
+  assert.equal(flames.uniforms.opacity.value, 0.88)
+
+  const haze = new ParticleSystem({
+    capacity: 16,
+    render: { shading: 'haze', blending: 'alpha', refraction: 0.008, opacity: 0.85 }
+  })
+  assert.equal(haze.object.material.blending, NormalBlending)
+  assert.equal(haze.object.material.fog, false)
+  assert.equal(haze.uniforms.refraction.value, 0.008)
+
+  const cam = new PerspectiveCamera(50, 16 / 9, 0.1, 1000)
+  cam.position.set(0, 2, 10)
+  const webgpuMock = { backend: { isWebGPUBackend: true }, domElement: { height: 720 } } as never
+  const passes = flames.prepare(webgpuMock, 1 / 20, cam)
+  assert.equal(passes.length, 2)
+  assert.equal(flames.clock.spawned, 6)
+
+  const webglMock = {
+    backend: { isWebGPUBackend: false },
+    compute: () => {
+      throw new Error('compute must not run on non-WebGPU backend')
+    }
+  } as never
+  assert.deepEqual(haze.prepare(webglMock, 1 / 60, cam), [])
+  assert.equal(haze.object.visible, false)
+
+  const scene = new Scene()
+  const sun = new DirectionalLight('#ffd0a0', 2)
+  sun.position.set(-10, 4, -5)
+  const fill = new HemisphereLight('#6e8ec4', '#261e16', 0.5)
+  scene.add(sun, sun.target, fill)
+  const lighting = new ParticleLighting().fromScene(scene)
+  assert.ok(lighting.uniforms.sunDirection.value.y > 0)
+  assert.ok(lighting.uniforms.sunColor.value.r > 1)
+  assert.ok(lighting.uniforms.ambient.value.b > 0)
+
+  smoke0.dispose()
+  smoke2.dispose()
+  flames.dispose()
+  haze.dispose()
 })

@@ -787,13 +787,17 @@ export class ParticleSystem {
         const ca: any = ang.cos().toVar(),
           sa: any = ang.sin().toVar()
         const rc: any = (vec2 as any)(c.x.mul(ca).sub(c.y.mul(sa)), c.x.mul(sa).add(c.y.mul(ca))).toVar()
-        const density = (o2: any) => {
-          // Warped, billowing, evolving noise dominates the shape; the radial falloff only keeps it inside the quad.
-          const p = vec3(o2.mul(0.55).add(vSeed.mul(13)), vSeed.mul(7).add(vT.mul(0.3)).add(u.time.mul(0.01)))
+        const noisePos = (o2: any) =>
+          vec3(o2.mul(0.55).add(vSeed.mul(13)), vSeed.mul(7).add(vT.mul(0.3)).add(u.time.mul(0.01)))
+        const noiseDensity = (p: any) => {
           const warp = sampleNoise(N, p.mul(0.5).add(3.1)).xyz.sub(0.5).mul(0.35)
           const n1 = sampleNoise(N, p.add(warp)).w
           const n2 = sampleNoise(N, p.mul(2.7).add(warp.mul(2))).w
-          const n = mix(float(0.55), n1.mul(0.65).add(n2.mul(0.35)), det)
+          return n1.mul(0.65).add(n2.mul(0.35))
+        }
+        const puffDensity = (o2: any, noiseVal: any) => {
+          // Warped, billowing, evolving noise dominates the shape; the radial falloff only keeps it inside the quad.
+          const n = mix(float(0.55), noiseVal, det)
           const r2 = dot(o2, o2).mul(4)
           // Soft gaussian-like falloff, so overlapping puffs blend with no visible rims.
           const falloff = exp(r2.mul(-3))
@@ -801,22 +805,38 @@ export class ParticleSystem {
           // In the cap the billows are denser and sharply edged.
           return clamp(soft2.mul(mix(float(1), float(2.4), vCap)).add(vCap.mul(0.15)), 0, 1)
         }
-        const dens = density(rc).toVar()
+        const density = (o2: any) => puffDensity(o2, noiseDensity(noisePos(o2)))
+        const p0 = noisePos(rc).toVar()
+        const b0 = noiseDensity(p0).toVar()
+        const dens = puffDensity(rc, b0).toVar()
         const Ldir = L.sunDirection
-        // Self-shadow: a few density taps towards the sun across the billboard; skipped (branch) when far away.
+        // Self-shadow: density taps towards the sun and 3D noise density gradients for sculpted curls; skipped far away.
         const shadow = float(0).toVar()
-        if (r.shadowSteps > 0) {
-          const sx: any = dot(Ldir, vSide),
-            sy: any = dot(Ldir, vAxis)
-          const sdir = (vec2 as any)(sx.mul(ca).add(sy.mul(sa)), sy.mul(ca).sub(sx.mul(sa)))
-            .mul(0.16)
-            .toVar()
-          If(det.greaterThan(0.05), () => {
+        const grad = vec3(0).toVar()
+        If(det.greaterThan(0.05), () => {
+          if (r.shadowSteps > 0) {
+            const sx: any = dot(Ldir, vSide),
+              sy: any = dot(Ldir, vAxis)
+            const sdir = (vec2 as any)(sx.mul(ca).sub(sy.mul(sa)), sx.mul(sa).add(sy.mul(ca)))
+              .mul(0.16)
+              .toVar()
             let sum: any = float(0)
             for (let k = 1; k <= r.shadowSteps; k++) sum = sum.add(density(rc.add(sdir.mul(k))))
             shadow.assign(sum.mul(det))
-          })
-        }
+          }
+          const ep = 0.018
+          const invStep = 0.55 / ep
+          const gx = noiseDensity(p0.add(vec3(ep, 0, 0)))
+            .sub(b0)
+            .mul(invStep)
+          const gy = noiseDensity(p0.add(vec3(0, ep, 0)))
+            .sub(b0)
+            .mul(invStep)
+          const gz = noiseDensity(p0.add(vec3(0, 0, ep)))
+            .sub(b0)
+            .mul(invStep)
+          grad.assign(vec3(gx.mul(ca).add(gy.mul(sa)), gy.mul(ca).sub(gx.mul(sa)), gz))
+        })
         const Tself = exp(
           shadow
             .mul(u.absorption)
@@ -824,11 +844,12 @@ export class ParticleSystem {
             .mul(float(1).sub(vCap.mul(0.4)))
         )
         const r2 = clamp(dot(c, c).mul(4), 0, 1)
+        const bump = grad.mul(det.mul(mix(float(0.32), float(0.48), vCap)))
         const Nrm = normalize(
           vSide
-            .mul(c.x)
-            .add(vAxis.mul(c.y))
-            .add(vToCam.mul(sqrt(float(1).sub(r2)).add(0.6)))
+            .mul(c.x.sub(bump.x))
+            .add(vAxis.mul(c.y.sub(bump.y)))
+            .add(vToCam.mul(max(float(0.25), sqrt(float(1).sub(r2)).add(0.6).sub(bump.z.mul(0.4)))))
         )
         const g = u.anisotropy
         const cosT = dot(Ldir.negate(), vToCam)
