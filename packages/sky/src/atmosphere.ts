@@ -11,6 +11,7 @@ import {
   Fn,
   If,
   Loop,
+  abs,
   cameraFar,
   cameraPosition,
   cameraProjectionMatrix,
@@ -19,12 +20,15 @@ import {
   exp,
   float,
   fwidth,
+  interleavedGradientNoise,
   length,
   max,
   min,
   mix,
   normalize,
   positionLocal,
+  screenCoordinate,
+  sign,
   smoothstep,
   sqrt,
   uniform,
@@ -34,7 +38,7 @@ import {
 import { moonCoverage, moonRadiance } from './moon.ts'
 import { createNightLightUniforms, nightLightsNode } from './night-lights.ts'
 import type { SkyState } from './observer.ts'
-import type { AtmosphereOptions } from './scattering.ts'
+import { MULTIPLE_SCATTER_PARAMS, type AtmosphereOptions } from './scattering.ts'
 import { hexToLinear } from './util.ts'
 
 /** Creates the uniforms shared by every sky layer. `Sky` owns one set and drives it every frame. */
@@ -209,6 +213,7 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
     const viewT = vec3(1).toVar()
     const sumR = vec3(0).toVar(),
       sumM = vec3(0).toVar(),
+      sumMs = vec3(0).toVar(),
       moonR = float(0).toVar(),
       moonM = float(0).toVar()
 
@@ -274,6 +279,48 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
           const T = extinctionOf(odR.add(L.lr), odM.add(L.lm), odO.add(L.lo)).mul(L.lit)
           sumR.addAssign(T.mul(dr))
           sumM.addAssign(T.mul(dm))
+          // Hillaire isotropic multiple scattering (`f_ms`), matching `scattering.ts`.
+          const P = MULTIPLE_SCATTER_PARAMS
+          const vT = extinctionOf(odR, odM, odO)
+          const hClamped = max(h, 0)
+          const odVertR = u.rayleighScaleHeight.mul(dd.r)
+          const odVertMs = u.mieScaleHeight.mul(dd.m)
+          const odVertMt = mieExt.mul(odVertMs)
+          const oFrac = float(1).sub(
+            smoothstep(u.ozoneCenter.sub(u.ozoneWidth), u.ozoneCenter.add(u.ozoneWidth), hClamped)
+          )
+          const odVertO = oFrac.mul(u.ozoneWidth).mul(u.density)
+          const tauS = u.rayleigh.mul(odVertR).add(u.mie.mul(odVertMs))
+          const tauT = u.rayleigh.mul(odVertR).add(odVertMt).add(u.ozone.mul(odVertO))
+          const sigmaS = u.rayleigh.mul(dd.r).add(u.mie.mul(dd.m))
+          const sigmaT = sigmaS.add(u.mieAbsorption.mul(dd.m)).add(u.ozone.mul(dd.o))
+          const omega = sigmaS.div(max(sigmaT, vec3(1e-18)))
+          const pAtm = vec3(1)
+            .sub(exp(tauS.mul(-P.hemiAirmass)))
+            .mul(omega)
+            .mul(P.atmWeight)
+          const pGround = u.groundColor.mul(P.groundWeight).mul(exp(tauT.mul(-P.groundTauScale)))
+          const fms = pAtm.add(pGround).clamp(0, 0.85)
+          const gainMs = fms.div(max(vec3(1).sub(fms), vec3(1e-4)))
+          const muS = dot(pos, s).div(r)
+          const muPos = max(muS, 0)
+          const msAirmass = float(1).div(muPos.add(float(P.sunAirmassScale).mul(exp(muPos.mul(-11)))))
+          const twilight = smoothstep(P.twilightMin, P.twilightMax, muS)
+          const hUpper = hClamped.add(u.rayleighScaleHeight.mul(P.upperStepH))
+          const odRU = u.rayleighScaleHeight.mul(exp(hUpper.div(u.rayleighScaleHeight).negate())).mul(u.density)
+          const odMU = mieExt
+            .mul(u.mieScaleHeight)
+            .mul(exp(hUpper.div(u.mieScaleHeight).negate()))
+            .mul(u.density)
+          const oFracU = float(1).sub(
+            smoothstep(u.ozoneCenter.sub(u.ozoneWidth), u.ozoneCenter.add(u.ozoneWidth), hUpper)
+          )
+          const odOU = oFracU.mul(u.ozoneWidth).mul(u.density)
+          const tauU = u.rayleigh.mul(odRU).add(odMU).add(u.ozone.mul(odOU))
+          const tMs = exp(tauU.mul(msAirmass).negate()).mul(twilight)
+          const lMs = tMs.mul(gainMs).div(4 * PI)
+          const stepSigmaS = u.rayleigh.mul(dr).add(u.mie.mul(dm))
+          sumMs.addAssign(vT.mul(stepSigmaS).mul(lMs))
           // Moonlight: cheap airmass estimate instead of a second light march.
           const mu = dot(pos, md).div(r)
           const airmass = float(1).div(max(mu, 0).add(float(0.025).mul(exp(max(mu, 0).mul(-11)))))
@@ -303,7 +350,7 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
             .div(g2.add(2).mul(max(g2.add(1).sub(g.mul(2).mul(c)), 1e-6).pow(1.5)))
         })
         const ps = phase(mu)
-        color.assign(u.rayleigh.mul(sumR).mul(ps.r).add(sumM.mul(u.mie).mul(ps.m)).mul(u.sunIntensity))
+        color.assign(u.rayleigh.mul(sumR).mul(ps.r).add(sumM.mul(u.mie).mul(ps.m)).add(sumMs).mul(u.sunIntensity))
         const pm = phase(dot(d, md))
         const moonI = u.sunIntensity
           .mul(u.moonSkyIntensity)
@@ -370,7 +417,12 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
         })
       }
     })
-    return color
+    // Sub-LSB triangular-PDF dithering in screen space eliminates concentric 8-bit twilight banding.
+    const ditherN = interleavedGradientNoise(screenCoordinate.xy)
+    const ditherV = ditherN.mul(2).sub(1)
+    const tpdf = sign(ditherV).mul(float(1).sub(sqrt(max(float(1).sub(abs(ditherV)), 0))))
+    const lsb = max(sqrt(max(color, vec3(0))).mul(1.25 / 255), vec3(1e-5))
+    return max(color.add(lsb.mul(tpdf)), vec3(0))
   })()
 }
 

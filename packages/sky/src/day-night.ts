@@ -13,10 +13,21 @@ import {
   HemisphereLight,
   Scene,
   Vector3,
+  type Data3DTexture,
+  type Mesh,
   type Object3D,
   type WebGPURenderer
 } from 'three/webgpu'
 import { createSkyDome, type SkyUniforms } from './atmosphere.ts'
+import {
+  CLOUD_NOISE_SIZE,
+  bakeCloudNoiseVolume,
+  createCloudDome,
+  createCloudNoiseTexture,
+  createCloudUniforms,
+  getCloudEnvState,
+  type CloudUniforms
+} from './clouds.ts'
 import type { SkyState } from './observer.ts'
 import { luminance, skyRadiance, transmittance, type AtmosphereOptions } from './scattering.ts'
 import { DEG, hexToLinear, kelvinToRgb, smoothstep, type Vec3 } from './util.ts'
@@ -230,6 +241,12 @@ export class DayNight {
   readonly target = new Vector3()
 
   private readonly envScene = new Scene()
+  private readonly envCloudUniforms: CloudUniforms = createCloudUniforms()
+  private readonly envCloudTexture: Data3DTexture = createCloudNoiseTexture(1, CLOUD_NOISE_SIZE)
+  private readonly envCloudDome: Mesh
+  private envCloudSeed = 1
+  private lastCloudEnabled = false
+  private lastCloudThreshold = -1
   private readonly cubeCamera: CubeCamera
   private targets: CubeRenderTarget[] = []
   private face = -1
@@ -256,6 +273,13 @@ export class DayNight {
     this.sun.shadow.normalBias = 0.03
     Object.assign(this.sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 400 })
     this.envScene.add(createSkyDome(uniforms, { discs: false, steps: 10, lightSteps: 4 }))
+    this.envCloudDome = createCloudDome(this.envCloudUniforms, this.envCloudTexture, {
+      steps: 8,
+      lightSteps: 2,
+      jitter: false
+    })
+    this.envCloudDome.visible = false
+    this.envScene.add(this.envCloudDome)
     this.cubeCamera = new CubeCamera(0.1, 10, null as unknown as CubeRenderTarget)
   }
 
@@ -334,7 +358,52 @@ export class DayNight {
         if (s.fogDensity > 0 && scene.fog instanceof FogExp2) scene.fog.density = s.fogDensity * lighting.hazeFade
       }
     }
+    this.syncEnvClouds(state)
     if (scene && this.renderer && s.environment) this.updateEnvironment(state, lighting)
+  }
+
+  private syncEnvClouds(state: SkyState) {
+    const snap = getCloudEnvState(state)
+    if (!snap) {
+      this.envCloudDome.visible = false
+      return
+    }
+    const src = snap.uniforms,
+      dst = this.envCloudUniforms
+    if (snap.seed !== this.envCloudSeed) {
+      this.envCloudSeed = snap.seed
+      ;(this.envCloudTexture.image.data as Uint8Array).set(bakeCloudNoiseVolume(CLOUD_NOISE_SIZE, snap.seed))
+      this.envCloudTexture.needsUpdate = true
+    }
+    // CubeCamera in envScene sits at (0, 0, 0), so o = cameraPosition - planetCenter = state.cameraToPlanet.
+    dst.planetCenter.value.set(-state.cameraToPlanet[0], -state.cameraToPlanet[1], -state.cameraToPlanet[2])
+    dst.planetRadius.value = src.planetRadius.value
+    dst.rotation.value.copy(src.rotation.value)
+    dst.wind.value.copy(src.wind.value)
+    dst.offset.value.copy(src.offset.value)
+    dst.base.value = src.base.value
+    dst.top.value = src.top.value
+    dst.feature.value = src.feature.value
+    dst.threshold.value = src.threshold.value
+    dst.cirrusBottom.value = src.cirrusBottom.value
+    dst.cirrusTop.value = src.cirrusTop.value
+    dst.cirrusDensity.value = src.cirrusDensity.value
+    dst.cirrusThreshold.value = src.cirrusThreshold.value
+    dst.cirrusFeature.value = src.cirrusFeature.value
+    dst.cirrusOrientation.value.copy(src.cirrusOrientation.value)
+    dst.cirrusWind.value.copy(src.cirrusWind.value)
+    dst.density.value = src.density.value
+    dst.extinction.value = src.extinction.value
+    dst.sunDirection.value.copy(src.sunDirection.value)
+    dst.sunColor.value.copy(src.sunColor.value)
+    dst.moonColor.value.copy(src.moonColor.value)
+    dst.ambientColor.value.copy(src.ambientColor.value)
+    dst.hazeColor.value.copy(src.hazeColor.value)
+    dst.haze.value = src.haze.value
+    dst.color.value.copy(src.color.value)
+    dst.silverLining.value = src.silverLining.value
+    dst.opacity.value = src.opacity.value
+    this.envCloudDome.visible = snap.enabled
   }
 
   private updateEnvironment(state: SkyState, lighting: Lighting) {
@@ -346,10 +415,15 @@ export class DayNight {
       const sun = new Vector3(...state.sunDirection),
         moon = new Vector3(...state.moonDirection)
       const moved = Math.max(sun.angleTo(this.lastSun), moon.angleTo(this.lastMoon)) / DEG > s.environmentThreshold
-      if (!(this.forceEnv || moved || Math.abs(lighting.night - this.lastNight) > 0.05)) return
+      const cloudChanged =
+        this.envCloudDome.visible !== this.lastCloudEnabled ||
+        Math.abs(this.envCloudUniforms.threshold.value - this.lastCloudThreshold) > 0.02
+      if (!(this.forceEnv || moved || cloudChanged || Math.abs(lighting.night - this.lastNight) > 0.05)) return
       this.lastSun.copy(sun)
       this.lastMoon.copy(moon)
       this.lastNight = lighting.night
+      this.lastCloudEnabled = this.envCloudDome.visible
+      this.lastCloudThreshold = this.envCloudUniforms.threshold.value
       this.face = 0
     }
     if (this.targets.length === 0) {
@@ -399,5 +473,6 @@ export class DayNight {
       o.geometry?.dispose()
       o.material?.dispose()
     })
+    this.envCloudTexture.dispose()
   }
 }

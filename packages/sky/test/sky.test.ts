@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { Sky } from '../src/sky.ts'
 import { DEFAULT_SHOOTING_STARS, meteorsAt } from '../src/shooting-stars.ts'
 import { DEFAULT_LIGHTING, computeLighting } from '../src/day-night.ts'
 import { StarSystem } from '../src/bodies.ts'
@@ -108,4 +109,21 @@ test('day/night phase follows the sun angle as the planet turns', () => {
   assert.ok(dusk.l.night > 0 && dusk.l.night < 1, `mid-twilight night ${dusk.l.night}`)
   const narrow = computeLighting(dusk.st, DEFAULT_ATMOSPHERE, { ...DEFAULT_LIGHTING, twilight: [0, -4] }, ctx)
   assert.equal(narrow.night, 1)
+})
+
+test('Sky constructs in Node, syncs low-step clouds into DayNight.envScene, and disposes cleanly', async () => {
+  const sky = await Sky.create({ clouds: { coverage: 0.99 } })
+  sky.update(0.016)
+  const envScene = (sky.dayNight as unknown as { envScene: { children: { name: string; visible: boolean }[] } })
+    .envScene
+  const names = envScene.children.map((c) => c.name)
+  assert.ok(names.includes('SkyDome'))
+  assert.ok(names.includes('Clouds'))
+  assert.equal(envScene.children.find((c) => c.name === 'Clouds')?.visible, true)
+  assert.ok(sky.clouds.transmittanceAt(0, 0, 0) < 1)
+  sky.set({ clouds: { enabled: false } })
+  sky.update(0.016)
+  assert.equal(envScene.children.find((c) => c.name === 'Clouds')?.visible, false)
+  assert.equal(sky.clouds.transmittanceAt(0, 0, 0), 1)
+  sky.dispose()
 })

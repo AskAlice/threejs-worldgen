@@ -6,13 +6,13 @@
 **Photorealism Audit:** `threejs-sky` (`sky.ts`: 4.5/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately; landing screenshot recapture runs in Wave 3 `common #30`).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Lunar crater bump gradients evaluate 3D tangent-plane derivatives rotated cleanly between Moon body coordinates and render space (`transpose(u.moonMatrix)`), and sunlit lunar surface peak luminance remains below white-clip threshold under `Sky` daylight exposure (crisp mare/highland & terminator relief instead of a `#ffffff` disc)
-- [ ] `skyColorNode` (`packages/sky/src/atmosphere.ts:373`) applies sub-LSB triangular dithering (zero concentric 8-bit sky gradient banding) plus Hillaire isotropic multiple-scattering twilight/zenith warmth shared via `scattering.ts`
-- [ ] Volumetric clouds (`clouds.ts`) sample a tileable `64³`/`96³` 3D Perlin-Worley `Data3DTexture` with IGN/blue-noise ray-start jitter (eliminating 24-step slicing), evaluate dual-lobe HG (`g1 ~ 0.78`, `g2 ~ -0.25`) + Beer-Powder multiple scattering, and bake a fast low-step cloud shell into `DayNight.envScene` (`day-night.ts:258`)
-- [ ] Night views render crisp 1–2 px pinpoint stars (`l0` cells `48 -> 96`, `autoExposure`-aware gain), filamentary domain-warped Milky Way dust lanes, and fine coastal/filament orbital city-light networks instead of 20 km blobs
-- [ ] `example/sky/vanilla/sky.ts` showcases `WorldTerrain` + water patch instead of the 3-sine `PlaneGeometry` (`#4d6b3a`) and grey `BoxGeometry`; `threejs-sky` tests & typecheck pass
+- [x] Lunar crater bump gradients evaluate 3D tangent-plane derivatives rotated cleanly between Moon body coordinates and render space (`transpose(u.moonMatrix)`), and sunlit lunar surface peak luminance remains below white-clip threshold under `Sky` daylight exposure (crisp mare/highland & terminator relief instead of a `#ffffff` disc)
+- [x] `skyColorNode` (`packages/sky/src/atmosphere.ts:373`) applies sub-LSB triangular dithering (zero concentric 8-bit sky gradient banding) plus Hillaire isotropic multiple-scattering twilight/zenith warmth shared via `scattering.ts`
+- [x] Volumetric clouds (`clouds.ts`) sample a tileable `64³`/`96³` 3D Perlin-Worley `Data3DTexture` with IGN/blue-noise ray-start jitter (eliminating 24-step slicing), evaluate dual-lobe HG (`g1 ~ 0.78`, `g2 ~ -0.25`) + Beer-Powder multiple scattering, and bake a fast low-step cloud shell into `DayNight.envScene` (`day-night.ts:258`)
+- [x] Night views render crisp 1–2 px pinpoint stars (`l0` cells `48 -> 96`, `autoExposure`-aware gain), filamentary domain-warped Milky Way dust lanes, and fine coastal/filament orbital city-light networks instead of 20 km blobs
+- [x] `example/sky/vanilla/sky.ts` showcases `WorldTerrain` + water patch instead of the 3-sine `PlaneGeometry` (`#4d6b3a`) and grey `BoxGeometry`; `threejs-sky` tests & typecheck pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `sky #01`, `sky #02`, and `sky #03` (`landing/media/sky/moon.jpg` recapture handled by Wave 3 `common #30`).*
