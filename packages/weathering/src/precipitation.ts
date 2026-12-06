@@ -1,8 +1,12 @@
 import {
+  BackSide,
+  BufferAttribute,
+  BufferGeometry,
   Color,
   Group,
   Mesh,
   MeshBasicNodeMaterial,
+  Sphere,
   Vector3,
   type Camera,
   type InstancedBufferAttribute,
@@ -11,11 +15,16 @@ import {
 } from 'three/webgpu'
 import {
   abs,
+  attribute,
+  clamp,
   cos,
   float,
   floor,
   instancedBufferAttribute,
   length,
+  max,
+  mix,
+  mx_noise_float,
   normalize,
   positionGeometry,
   sin,
@@ -23,6 +32,7 @@ import {
   uniform,
   uv,
   varying,
+  vec2,
   vec3
 } from 'three/tsl'
 import { hash01, seedOf } from 'threejs-biomes'
@@ -201,7 +211,9 @@ export class Precipitation {
     /** Local radial up axis (world +Y on flat worlds). */ up: uniform(new Vector3(0, 1, 0)),
     /** Local tangent east axis. */ east: uniform(new Vector3(1, 0, 0)),
     /** Local tangent south axis. */ south: uniform(new Vector3(0, 0, 1)),
-    /** Ambient scene light & flash tint factor. */ lightFactor: uniform(new Color('#ffffff'))
+    /** Ambient scene light & flash tint factor. */ lightFactor: uniform(new Color('#ffffff')),
+    /** Distant rain/spindrift curtain opacity scalar (0…1). */ curtainIntensity: uniform(0),
+    /** Share of snow in curtains (0 = rain shafts, 1 = blowing spindrift). */ snowShare: uniform(0)
   }
 
   private origin: [number, number, number] = [0, 0, 0]
@@ -209,6 +221,7 @@ export class Precipitation {
   private rainMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial> | null = null
   private snowMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial> | null = null
   private splashMesh: Mesh<InstancedBufferGeometry, MeshBasicNodeMaterial> | null = null
+  private curtainMesh: Mesh<BufferGeometry, MeshBasicNodeMaterial> | null = null
   private layoutKey = ''
   private lastTime: number | null = null
   private driftX = 0
@@ -254,7 +267,7 @@ export class Precipitation {
   setLighting(color: Color | string, intensity = 1): this {
     if (typeof color === 'string') this.uniforms.lightFactor.value.set(color)
     else this.uniforms.lightFactor.value.copy(color)
-    this.uniforms.lightFactor.value.multiplyScalar(Math.max(0.08, intensity))
+    this.uniforms.lightFactor.value.multiplyScalar(Math.max(0.02, intensity))
     return this
   }
 
@@ -285,6 +298,11 @@ export class Precipitation {
       this.rainMesh = new Mesh(rain, this.rainMaterial(rain))
       this.snowMesh = new Mesh(snow, this.snowMaterial(snow))
       this.splashMesh = new Mesh(splash, this.splashMaterial(splash))
+      this.curtainMesh = new Mesh(createCurtainGeometry(), this.curtainMaterial())
+      this.curtainMesh.frustumCulled = false
+      this.curtainMesh.renderOrder = 9
+      this.curtainMesh.visible = false
+      this.object.add(this.curtainMesh)
       for (const m of [this.rainMesh, this.snowMesh, this.splashMesh]) {
         m.frustumCulled = false // always around the camera
         m.renderOrder = 10
@@ -344,18 +362,37 @@ export class Precipitation {
     u.drift.value.set(this.driftX, 0, this.driftZ)
     u.wind.value.set(s.windX, 0, s.windZ)
     u.camera.value.copy(cam)
-    const radialAlt = sphere ? Math.hypot(fx, fy, fz) - (this.weather.world?.options.radius ?? 60_000) : fy
+    const R = this.weather.world?.options.radius ?? 60_000
+    const planetLen = sphere
+      ? this.planetCenter
+        ? Math.hypot(cam.x - this.planetCenter[0], cam.y - this.planetCenter[1], cam.z - this.planetCenter[2])
+        : Math.hypot(fx, fy, fz)
+      : 0
+    const radialAlt = sphere ? planetLen - R : fy
     u.anchor.value.set(
-      mod(sphere ? Math.atan2(fx, fz) * 60_000 : fx, o.radius * 2),
+      mod(sphere ? Math.atan2(fx, fz) * R : fx, o.radius * 2),
       mod(radialAlt, o.height),
-      mod(sphere ? Math.asin(Math.max(-1, Math.min(1, fy / (Math.hypot(fx, fy, fz) || 1)))) * 60_000 : fz, o.radius * 2)
+      mod(sphere ? Math.asin(Math.max(-1, Math.min(1, fy / (Math.hypot(fx, fy, fz) || 1)))) * R : fz, o.radius * 2)
     )
     u.cycle.value = mod(time, PERIOD)
 
-    const density = Math.min(1, Math.max(0, s.precipitation / o.heavyRate)) ** 0.7
+    // Fade precipitation out smoothly in orbital/exospheric space unless explicitly overridden.
+    let spaceFade = 1
+    if (sphere && !o.override && this.weather.world && radialAlt > 2400) {
+      const t = Math.min(1, (radialAlt - 2400) / 1800)
+      spaceFade = 1 - t * t * (3 - 2 * t)
+    }
+    const density = Math.min(1, Math.max(0, s.precipitation / o.heavyRate)) ** 0.7 * spaceFade
     this.rainMesh!.geometry.instanceCount = Math.round(o.maxRain * density * (1 - s.snowFraction))
     this.snowMesh!.geometry.instanceCount = Math.round(o.maxSnow * density * s.snowFraction)
     this.updateSplashes(time, fx, fy, fz, sphere, density * (1 - s.snowFraction))
+
+    const windFactor = 0.78 + 0.35 * Math.min(1, s.windSpeed / 18)
+    const curtainNorm = density > 0.14 ? Math.min(1, ((density - 0.14) / 0.86) * windFactor) : 0
+    const curtainIntensity = curtainNorm * curtainNorm * (3 - 2 * curtainNorm)
+    u.curtainIntensity.value = curtainIntensity
+    u.snowShare.value = s.snowFraction
+    if (this.curtainMesh) this.curtainMesh.visible = curtainIntensity > 0.002
   }
 
   // Each slot replays a short splash with its own period; a new cycle puts it somewhere new.
@@ -483,11 +520,82 @@ export class Precipitation {
     )
     const { center, fade } = this.particle(rand, velocity, flutter)
     m.positionNode = sphereBillboard(center, positionGeometry, u.snowSize.mul(rand.y.mul(0.8).add(0.6)))
+    const rot = rand.x.mul(Math.PI * 2).add(u.cycle.mul(rand.w.sub(0.5).mul(2.4)))
+    const vSeed = varying(rand.z)
+    const vCos = varying(cos(rot))
+    const vSin = varying(sin(rot))
+    const c = uv().sub(0.5)
+    const r = length(c)
+    const rc = vec2(c.x.mul(vCos).sub(c.y.mul(vSin)), c.x.mul(vSin).add(c.y.mul(vCos)))
+    // Subtle 6-fold crystalline modulation + non-negative noise edge erosion (never clips quad edges).
+    const d0 = abs(rc.x)
+    const d1 = abs(rc.x.mul(0.5).add(rc.y.mul(0.8660254)))
+    const d2 = abs(rc.x.mul(0.5).sub(rc.y.mul(0.8660254)))
+    const hex = max(d0, max(d1, d2))
+    const valley = clamp(float(1).sub(hex.div(max(r, 1e-4))), 0, 0.2)
+    const n1 = clamp(
+      mx_noise_float(vec3(rc.mul(6.5), vSeed.mul(37)))
+        .mul(0.5)
+        .add(0.5),
+      0,
+      1
+    )
+    const n2 = clamp(
+      mx_noise_float(vec3(rc.mul(14), vSeed.mul(53).add(7)))
+        .mul(0.5)
+        .add(0.5),
+      0,
+      1
+    )
+    const eroded = r.add(n1.mul(0.11)).add(n2.mul(0.05)).add(valley.mul(0.45))
     const lightVec = vec3(u.lightFactor.r, u.lightFactor.g, u.lightFactor.b)
     m.colorNode = vec3(u.snowColor.r, u.snowColor.g, u.snowColor.b).mul(lightVec)
-    m.opacityNode = smoothstep(0.5, 0.15, length(uv().sub(0.5)))
-      .mul(u.snowOpacity)
-      .mul(fade)
+    m.opacityNode = smoothstep(0.47, 0.13, eroded).mul(u.snowOpacity).mul(fade)
+    return m
+  }
+
+  private curtainMaterial() {
+    const m = new MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: BackSide })
+    m.name = 'PrecipitationCurtains'
+    const u = this.uniforms
+    const layer = attribute<'vec3'>('aLayer', 'vec3')
+    const corner = positionGeometry
+    const rShell = u.box.x.mul(0.5).mul(layer.x)
+    const hShell = max(u.box.y.mul(2.4), rShell.mul(1.35))
+    const windTilt = vec3(u.wind.x, 0, u.wind.z).mul(corner.y.mul(-0.45))
+    const localPos = vec3(corner.x.mul(rShell), corner.y.mul(hShell), corner.z.mul(rShell)).add(windTilt)
+    m.positionNode = u.camera.add(u.east.mul(localPos.x)).add(u.up.mul(localPos.y)).add(u.south.mul(localPos.z))
+
+    const vCyl = varying(vec3(corner.x, corner.y, corner.z))
+    const vLayer = varying(layer)
+    const cylDir = normalize(vec3(vCyl.x, 0, vCyl.z))
+    const fallRate = mix(u.rainSpeed.mul(0.42), u.snowSpeed.mul(0.85), u.snowShare)
+    const scrollY = u.cycle.mul(fallRate).div(max(u.box.y, 1))
+    const windDrift = vec3(u.drift.x, 0, u.drift.z).mul(0.035)
+    const yFreq = mix(float(1.6), float(5.5), u.snowShare)
+    const xzFreq = float(4.2).add(vLayer.z.mul(1.3))
+    const p1 = vec3(cylDir.x.mul(xzFreq), vCyl.y.mul(yFreq).add(scrollY), cylDir.z.mul(xzFreq))
+      .add(windDrift)
+      .add(vLayer.z.mul(17.3))
+    const p2 = vec3(
+      cylDir.x.mul(xzFreq.mul(2.7)),
+      vCyl.y.mul(yFreq.mul(1.8)).add(scrollY.mul(1.45)),
+      cylDir.z.mul(xzFreq.mul(2.7))
+    )
+      .sub(windDrift.mul(0.6))
+      .add(vLayer.z.mul(31.7))
+    const n1 = clamp(mx_noise_float(p1).mul(0.5).add(0.5), 0, 1)
+    const n2 = clamp(mx_noise_float(p2).mul(0.5).add(0.5), 0, 1)
+    const shaft = smoothstep(0.28, 0.82, n1.mul(0.68).add(n2.mul(0.32)))
+    const vertFade = smoothstep(0, 0.28, uv().y).mul(smoothstep(1, 0.72, uv().y))
+    const lightVec = vec3(u.lightFactor.r, u.lightFactor.g, u.lightFactor.b)
+    const baseColor = mix(
+      vec3(u.rainColor.r, u.rainColor.g, u.rainColor.b),
+      vec3(u.snowColor.r, u.snowColor.g, u.snowColor.b),
+      u.snowShare
+    )
+    m.colorNode = baseColor.mul(lightVec)
+    m.opacityNode = shaft.mul(vLayer.y).mul(vertFade).mul(u.curtainIntensity)
     return m
   }
 
@@ -512,12 +620,16 @@ export class Precipitation {
   }
 
   private disposeMeshes() {
-    for (const m of [this.rainMesh, this.snowMesh, this.splashMesh]) {
+    for (const m of [this.rainMesh, this.snowMesh, this.splashMesh, this.curtainMesh]) {
       if (!m) continue
       m.removeFromParent()
       m.geometry.dispose()
       m.material.dispose()
     }
+    this.rainMesh = null
+    this.snowMesh = null
+    this.splashMesh = null
+    this.curtainMesh = null
   }
 
   /** Removes everything from the scene and frees GPU resources. */
@@ -528,3 +640,66 @@ export class Precipitation {
 }
 
 const _v = new Vector3()
+
+/**
+ * Three concentric open-ended unit cylinder shells (scaled in the shader beyond `radius`) for
+ * distant scrolling rain shafts and blowing snow spindrift.
+ */
+function createCurtainGeometry(): BufferGeometry {
+  const layers: readonly [radiusScale: number, opacity: number, seed: number][] = [
+    [1.18, 0.085, 0],
+    [1.95, 0.115, 1],
+    [3.05, 0.14, 2]
+  ]
+  const segs = 48
+  const vertsPerLayer = (segs + 1) * 2
+  const idxPerLayer = segs * 6
+  const pos = new Float32Array(layers.length * vertsPerLayer * 3)
+  const uvArr = new Float32Array(layers.length * vertsPerLayer * 2)
+  const layerAttr = new Float32Array(layers.length * vertsPerLayer * 3)
+  const indices = new Uint16Array(layers.length * idxPerLayer)
+
+  for (let l = 0; l < layers.length; l++) {
+    const [rScale, op, seed] = layers[l]
+    const vBase = l * vertsPerLayer
+    const iBase = l * idxPerLayer
+    for (let i = 0; i <= segs; i++) {
+      const u = i / segs
+      const a = u * Math.PI * 2
+      const cx = Math.cos(a)
+      const cz = Math.sin(a)
+      for (let row = 0; row < 2; row++) {
+        const vi = vBase + i * 2 + row
+        pos[vi * 3] = cx
+        pos[vi * 3 + 1] = row - 0.5
+        pos[vi * 3 + 2] = cz
+        uvArr[vi * 2] = u
+        uvArr[vi * 2 + 1] = row
+        layerAttr[vi * 3] = rScale
+        layerAttr[vi * 3 + 1] = op
+        layerAttr[vi * 3 + 2] = seed
+      }
+      if (i < segs) {
+        const a0 = vBase + i * 2
+        const a1 = a0 + 1
+        const b0 = a0 + 2
+        const b1 = a0 + 3
+        const k = iBase + i * 6
+        indices[k] = a0
+        indices[k + 1] = a1
+        indices[k + 2] = b0
+        indices[k + 3] = a1
+        indices[k + 4] = b1
+        indices[k + 5] = b0
+      }
+    }
+  }
+
+  const g = new BufferGeometry()
+  g.setAttribute('position', new BufferAttribute(pos, 3))
+  g.setAttribute('uv', new BufferAttribute(uvArr, 2))
+  g.setAttribute('aLayer', new BufferAttribute(layerAttr, 3))
+  g.setIndex(new BufferAttribute(indices, 1))
+  g.boundingSphere = new Sphere(new Vector3(), 1e9)
+  return g
+}

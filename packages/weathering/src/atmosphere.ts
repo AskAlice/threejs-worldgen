@@ -24,6 +24,7 @@ import {
   fract,
   length,
   max,
+  min,
   mix,
   normalize,
   positionWorld,
@@ -343,13 +344,16 @@ export class WeatherAtmosphere {
       const rd = normalize(positionWorld.sub(cameraPosition))
       const s = u.sunDirection
 
-      // Closest approach ray-sphere intersection. Use `R_core` for ground truncation with a smooth
-      // transition into `tFar` so coarse horizon chords or seabed trenches never expose dark seams.
+      // Closest approach ray-sphere intersection. Align `R_core` with `aerialVeil`'s `rSolid`
+      // crossfade band around `R` so coarse horizon chords or seabed trenches smoothly blend into
+      // `tFar` with zero inner double-rim seam.
       const b = dot(ro, rd)
       const closest = ro.sub(rd.mul(b))
       const p2 = dot(closest, closest)
       const hA2 = Ra.mul(Ra).sub(p2)
-      const R_core = R.mul(0.985)
+      const limbMargin = H.mul(0.06).min(R.mul(0.0025))
+      const R_core = R.sub(limbMargin)
+      const rCoreInner = R_core.sub(H.mul(0.12).min(R.mul(0.004)))
       const rCore2 = R_core.mul(R_core)
       const hG2 = rCore2.sub(p2)
       const groundT = b.negate().sub(sqrt(max(hG2, 0)))
@@ -368,8 +372,8 @@ export class WeatherAtmosphere {
           const hA = sqrt(hA2)
           const t0 = max(b.negate().sub(hA), 0)
           const tFar = b.negate().add(hA)
-          const coreWeight = smoothstep(rCore2.mul(0.992), rCore2, p2).oneMinus()
-          const t1 = hitsGround.select(mix(tFar, groundT, coreWeight), tFar)
+          const coreWeight = hitsGround.select(smoothstep(rCoreInner.mul(rCoreInner), rCore2, p2).oneMinus(), float(0))
+          const t1 = mix(tFar, groundT, coreWeight)
           const steps = 10
           const lightSteps = 4
           const ds = t1.sub(t0).div(steps)
@@ -444,7 +448,7 @@ export class WeatherAtmosphere {
           const sunAngle = dot(rd, s)
           const sunDisc = smoothstep(0.99985, 0.99996, sunAngle).mul(32)
           const sunGlow = pow(max(sunAngle, 0), 320).mul(1.4)
-          const sunContrib = viewT.mul(sunDisc.add(sunGlow)).mul(hitsGround.select(0, 1))
+          const sunContrib = viewT.mul(sunDisc.add(sunGlow)).mul(float(1).sub(coreWeight))
 
           // Soft twilight airglow + lightning cloud-sky pulse.
           const flash = vec3(0.45, 0.62, 1.0).mul(u.lightningFlash).mul(0.35)
@@ -483,12 +487,15 @@ export class WeatherAtmosphere {
       // Fade out aerial shell below top of clouds so ground fog takes over smoothly without seams.
       const altFade = smoothstep(H.mul(0.55), H.mul(1.35), camAlt)
 
-      // Analytic test that ray actually lands inside the solid globe disc (outer limb belongs to skyDome).
+      // Analytic solid-globe crossfade: keep `aerialVeil` full across the entire solid disc `<= R`
+      // and taper smoothly to zero by `rSolid` just outside `R` where `skyDome` carries the outer limb.
       const b = dot(ro, rd)
       const closest = ro.sub(rd.mul(b))
-      const rSolid = R.mul(0.996)
+      const limbMargin = H.mul(0.06).min(R.mul(0.0025))
+      const rSolid = R.add(limbMargin)
+      const rBand = rSolid.mul(rSolid).sub(R.mul(R))
       const hG2 = rSolid.mul(rSolid).sub(dot(closest, closest))
-      const discMask = smoothstep(0, R.mul(R).mul(0.004), hG2)
+      const discMask = smoothstep(0, rBand, hG2)
 
       // Surface normal estimate at solid planet hit point.
       const hitT = b.negate().sub(sqrt(max(hG2, 0)))
