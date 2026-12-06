@@ -6,13 +6,13 @@
 **Photorealism Audit:** `threejs-props` (`props.ts`: 3.4/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] `props.html` with `snow = 1`, `wetness = 1`, or `burn > 0` weathers the surrounding ground consistently with soil/grass/pebble micro-texture & bump alongside roads and props (no white snowy props on dry brown dirt)
-- [ ] `props.html` with `night = 1` renders warm pooled illumination beneath lit `street-light` placements onto wet/dry asphalt and sidewalks instead of a pitch-black void
-- [ ] `cables` in `packages/props/src/props.ts:252-255` keep `castShadow = false` and `segments >= 16` (zero dotted dash shadows in `rural` / `pylons`), and snow on `'cable'` surfaces attenuates cleanly (`snow * 0.25`) instead of chalk white
-- [ ] `RoadSurface` (`packages/props/src/roads.ts`) adds `bump()` normal relief across cobblestones, asphalt aggregate, sidewalk joints, gravel, and dirt ruts plus horizontal `fwidth` in `bond()` (`L176`) and junction crosswalk markings; `createPropMaterial` (`materials.ts`) adds `bump()` normals for wood, stone mortar, hay, concrete, metal, and dielectric `'glass'` (`metalness: 0.05`)
-- [ ] `example/props/vanilla/props.ts` switches to `AgXToneMapping`, integrates `threejs-sky`, blends the dirt-lane T-junction seam (`L230-240`), scatters roadside grass/trees, and moves `spots` (`street`, `gallery`, `rural`, `pylons`) ~2.5× closer; `packages/props` tests & `check:options` pass
+- [x] `props.html` with `snow = 1`, `wetness = 1`, or `burn > 0` weathers the surrounding ground consistently with soil/grass/pebble micro-texture & bump alongside roads and props (no white snowy props on dry brown dirt)
+- [x] `props.html` with `night = 1` renders warm pooled illumination beneath lit `street-light` placements onto wet/dry asphalt and sidewalks instead of a pitch-black void
+- [x] `cables` in `packages/props/src/props.ts:252-255` keep `castShadow = false` and `segments >= 16` (zero dotted dash shadows in `rural` / `pylons`), and snow on `'cable'` surfaces attenuates cleanly (`snow * 0.25`) instead of chalk white
+- [x] `RoadSurface` (`packages/props/src/roads.ts`) adds `bump()` normal relief across cobblestones, asphalt aggregate, sidewalk joints, gravel, and dirt ruts plus horizontal `fwidth` in `bond()` (`L176`) and junction crosswalk markings; `createPropMaterial` (`materials.ts`) adds `bump()` normals for wood, stone mortar, hay, concrete, metal, and dielectric `'glass'` (`metalness: 0.05`)
+- [x] `example/props/vanilla/props.ts` switches to `AgXToneMapping`, integrates `threejs-sky`, blends the dirt-lane T-junction seam (`L230-240`), scatters roadside grass/trees, and moves `spots` (`street`, `gallery`, `rural`, `pylons`) ~2.5× closer; `packages/props` tests & `check:options` pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `props #01` + `props #02`.*

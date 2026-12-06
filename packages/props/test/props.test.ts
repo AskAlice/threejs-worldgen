@@ -1,19 +1,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu'
-import { float } from 'three/tsl'
+import { float, normalView, time } from 'three/tsl'
 import { World, createSample } from 'threejs-biomes'
 import {
   buildProp,
+  bump,
   catenaryParameter,
   catenaryPoints,
   CENTRE_LINES,
+  createPropMaterial,
+  createPropUniforms,
   decorateRoads,
+  DEFAULT_PROPS,
+  DEFAULT_ROAD_SURFACE,
   planPowerLine,
   propAssets,
   PROP_KIND_IDS,
   PROP_KINDS,
+  PROP_MATERIALS,
   Props,
+  RoadPath,
   roadRibbon,
   ROAD_PART,
   RoadSurface,
@@ -333,4 +340,97 @@ test('RoadSurface: marking options reach the uniforms, per-edge inputs override 
   assert.equal(edge.uniforms.lanes.value, 1, 'the look is still the fallback')
   assert.equal(edge.uniforms.centre.value, 0)
   edge.dispose()
+})
+
+test('cables: segments >= 16 by default and castShadow stays false', () => {
+  assert.ok(DEFAULT_PROPS.cables.segments >= 16, `expected segments >= 16, got ${DEFAULT_PROPS.cables.segments}`)
+  const placements: PropPlacement[] = [
+    { kind: 'power-pole', x: 0, y: 0, z: 0, yaw: 0, seed: 1, line: 1 },
+    { kind: 'power-pole', x: 0, y: 0, z: 40, yaw: 0, seed: 2, line: 1 }
+  ]
+  const props = new Props({ placements, castShadow: true })
+  const cables = props.meshes.get('cables')
+  assert.ok(cables)
+  assert.equal(cables.count, 3 * DEFAULT_PROPS.cables.segments)
+  assert.equal(cables.castShadow, false)
+  assert.equal(props.meshes.get('cylinder|wood')?.castShadow, true)
+  props.set({ castShadow: true })
+  assert.equal(cables.castShadow, false, 'set({ castShadow: true }) must keep cable shadows disabled')
+  props.dispose()
+})
+
+test('createPropMaterial: bump normals, dielectric glass, and cable snow attenuation', () => {
+  const uniforms = createPropUniforms()
+  const ctx = { uniforms, night: uniforms.night, time }
+  const baseScalar = (node: unknown): number | undefined => {
+    let cur = node as Record<string, unknown> | undefined
+    while (cur && typeof cur === 'object') {
+      if ('value' in cur && typeof cur.value === 'number') return cur.value
+      cur = (cur.aNode ?? cur.node ?? cur.xNode) as Record<string, unknown> | undefined
+    }
+    return undefined
+  }
+  const hasConst = (root: unknown, target: number): boolean => {
+    const seen = new Set<unknown>()
+    const stack = [root]
+    while (stack.length) {
+      const cur = stack.pop()
+      if (!cur || typeof cur !== 'object' || seen.has(cur)) continue
+      seen.add(cur)
+      if ('value' in cur && cur.value === target) return true
+      for (const v of Object.values(cur)) stack.push(v)
+    }
+    return false
+  }
+  for (const id of ['wood', 'stone', 'hay', 'concrete', 'steel', 'adobe', 'paint', 'glass'] as const) {
+    const mat = createPropMaterial(id, ctx)
+    assert.equal(mat.name, `props/${id}`)
+    assert.ok(mat.normalNode, `${id} should set normalNode bump relief`)
+    if (id === 'glass') {
+      const mVal = baseScalar(mat.metalnessNode)
+      const rVal = baseScalar(mat.roughnessNode)
+      assert.equal(mVal, 0.05, `glass metalness should be dielectric (0.05), got ${mVal}`)
+      assert.ok(rVal !== undefined && rVal <= 0.1, `glass roughness should be low, got ${rVal}`)
+    }
+    mat.dispose()
+  }
+  const cable = createPropMaterial('cable', ctx)
+  assert.ok(hasConst(cable.colorNode, 0.25), 'cable snow should attenuate by 0.25')
+  cable.dispose()
+  for (const id of PROP_MATERIALS) {
+    const mat = createPropMaterial(id, ctx)
+    assert.ok(mat.colorNode && mat.normalNode)
+    mat.dispose()
+  }
+  assert.ok(bump(normalView, float(0)))
+})
+
+test('RoadSurface & RoadPath: bump normalNode, crosswalk and stopBar uniforms/context', () => {
+  assert.equal(DEFAULT_ROAD_SURFACE.crosswalk, false)
+  assert.equal(DEFAULT_ROAD_SURFACE.stopBar, false)
+  const r = new RoadSurface({ crosswalk: true, stopBar: true })
+  assert.ok(r.material.normalNode, 'RoadSurface should compute bump normalNode')
+  assert.equal(r.uniforms.crosswalk.value, 1)
+  assert.equal(r.uniforms.stopBar.value, 1)
+  r.set({ crosswalk: false, stopBar: false })
+  assert.equal(r.uniforms.crosswalk.value, 0)
+  assert.equal(r.uniforms.stopBar.value, 0)
+  r.set({ crosswalk: true })
+  r.reset()
+  assert.equal(r.uniforms.crosswalk.value, 0)
+  assert.equal(r.uniforms.stopBar.value, 0)
+  r.dispose()
+
+  const path = new RoadPath({
+    points: [
+      [0, 0],
+      [0, 40]
+    ],
+    width: 10,
+    surface: { crosswalk: true, stopBar: true },
+    part: float(ROAD_PART.junction)
+  })
+  assert.equal(path.surface.uniforms.crosswalk.value, 1)
+  assert.equal(path.surface.uniforms.stopBar.value, 1)
+  path.dispose()
 })
