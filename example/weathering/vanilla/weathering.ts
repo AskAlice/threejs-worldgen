@@ -4,14 +4,24 @@ import {
   attribute,
   instancedBufferAttribute,
   modelWorldMatrix,
+  normalize,
   pass,
   positionWorld,
   uniform,
   vec4
 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { World, WorldTerrain, createSample } from 'threejs-biomes'
+import {
+  SurfaceControls,
+  World,
+  WorldTerrain,
+  bakePlanetMaps,
+  createPlanetTextures,
+  createSample,
+  earthLike
+} from 'threejs-biomes'
 import TerrainWorker from 'threejs-biomes/worker?worker'
+import { createPlanetNightLightsTexture, generatePlanetPopulation, renderPlanetNightLights } from 'threejs-city'
 import type { Scatter } from 'threejs-scatter'
 import type { VegetationSpecies } from 'threejs-trees'
 import { Sky } from 'threejs-sky'
@@ -22,20 +32,27 @@ import {
   StateLook,
   StormDamage,
   Weather,
+  WeatherAtmosphere,
+  WeatherClouds,
   Wildfire,
   applyMaterialStatesTo
 } from 'threejs-weathering'
 import { classOf, createPanel } from '../../shared/panel'
 import { keepAboveGround } from '../../shared/shared'
 
-// threejs-weathering sandbox: a 1 km patch of a threejs-biomes world (its streaming terrain and material), a
-// threejs-trees forest placed by the biomes, and a threejs-sky sun, atmosphere and fog, under seeded weather.
-// Scrub time, change the weather, shift-click to start a fire and watch it spread with the wind, scar the
-// ground and regrow. ?webgl forces WebGL 2 (no GPU particles there); ?notrees skips the forest, ?noimpostors
-// skips baking far-tree impostors, ?nowater skips the rivers and sea.
+// threejs-weathering sandbox: seeded weather, clouds, atmosphere, wet/snowy/burnt states, rain, lightning,
+// wildfire, and forests — works on both a flat world (`?surface=plane`) and a spherical planet (`?surface=sphere`).
+// ?webgl forces WebGL 2 (no GPU particles there); ?notrees skips the forest, ?noimpostors skips baking
+// far-tree impostors, ?nowater skips the rivers and sea.
 const params = new URLSearchParams(location.search)
+const planet = params.get('surface') === 'sphere'
+const urlDistance = params.has('distance') ? Number(params.get('distance')) : NaN
 const hud = document.getElementById('hud')!
-const renderer = new THREE.WebGPURenderer({ antialias: true, forceWebGL: params.has('webgl') })
+const renderer = new THREE.WebGPURenderer({
+  antialias: true,
+  reversedDepthBuffer: planet,
+  forceWebGL: params.has('webgl')
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.AgXToneMapping
@@ -44,23 +61,31 @@ document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.5, 30_000)
-const world = new World({ seed: 7 })
+const camera = new THREE.PerspectiveCamera(planet ? 50 : 55, innerWidth / innerHeight, 0.5, planet ? 2_000_000 : 30_000)
+const world = new World(planet ? earthLike({ seed: 7, radius: 60_000 }) : { seed: 7 })
 const height = (x: number, z: number) => world.height(x, z)
 
 // A dry summer: the centre is wet deciduous forest, which at default cover is rarely dry enough to burn.
-const weather = new Weather({ seed: 7, fronts: { coverage: -0.5 } }, world)
+const weather = new Weather({ seed: 7, fronts: { coverage: planet ? -0.05 : -0.5 } }, world)
 const SIZE = 1024
 const field = new StateField({ size: SIZE, resolution: 128 })
 const look = new StateLook()
 const clock = { time: 13 * 3600, scale: 60, paused: false }
 const shaderTime = uniform(0) // scrubbable animation time for drips and embers
 
-camera.position.set(-260, height(-260, 260) + 90, 260)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.target.set(0, height(0, 0) + 5, 0)
-controls.enableDamping = true
-controls.maxDistance = 4000
+let orbitControls: OrbitControls | null = null
+let sphereControls: SurfaceControls | null = null
+if (planet) {
+  const dist = Number.isFinite(urlDistance) && urlDistance > 0 ? urlDistance : 132_000
+  sphereControls = new SurfaceControls(camera, renderer.domElement, world, { distance: dist, minElevation: 0.05 })
+  sphereControls.update()
+} else {
+  camera.position.set(-260, height(-260, 260) + 90, 260)
+  orbitControls = new OrbitControls(camera, renderer.domElement)
+  orbitControls.target.set(0, height(0, 0) + 5, 0)
+  orbitControls.enableDamping = true
+  orbitControls.maxDistance = 4000
+}
 
 hud.textContent = 'building terrain and sky…'
 const terrain = await WorldTerrain.create({
@@ -68,20 +93,69 @@ const terrain = await WorldTerrain.create({
   camera,
   scene,
   createWorker: () => new TerrainWorker(),
-  castShadow: true
+  origin: sphereControls?.origin,
+  castShadow: !planet
 })
-const sky = await Sky.create({
-  renderer,
-  scene,
+
+const sunDir = new THREE.Vector3(-0.64, -0.087, 0.763).normalize()
+let sky: Awaited<ReturnType<typeof Sky.create>> | null = null
+let sphereSun: THREE.DirectionalLight | null = null
+let atmosphere: WeatherAtmosphere | null = null
+
+if (planet) {
+  scene.background = new THREE.Color('#010207')
+  sphereSun = new THREE.DirectionalLight('#fff5e6', 3.0)
+  sphereSun.position.copy(sunDir)
+  scene.add(sphereSun, new THREE.HemisphereLight('#a9cbff', '#2b241c', 0.55))
+
+  const baked = bakePlanetMaps(world, { width: 2048, height: 1024 })
+  const tex = createPlanetTextures(baked)
+  const pop = generatePlanetPopulation(world, { seed: 7 })
+  const nightTex = createPlanetNightLightsTexture(
+    renderPlanetNightLights(pop, { width: 2048, height: 1024 }),
+    2048,
+    1024
+  )
+  terrain.setPlanetMaps({
+    albedoMap: tex.albedoMap,
+    surfaceMaskMap: tex.surfaceMaskMap,
+    nightLightsMap: nightTex,
+    nightLightsIntensity: 3.4
+  })
+
+  atmosphere = new WeatherAtmosphere({ weather, camera, height: 2200, stars: 0.85, aerialStrength: 0.45 })
+  scene.add(atmosphere.object)
+} else {
+  sky = await Sky.create({
+    renderer,
+    scene,
+    camera,
+    world,
+    clock: { date: '2026-07-20T12:00:00Z', paused: true },
+    observer: { latitude: 44, longitude: 0 },
+    lighting: { autoExposure: true },
+    clouds: { enabled: false }
+  })
+  sky.follow(orbitControls!.target)
+}
+
+const clouds = new WeatherClouds({
+  weather,
   camera,
-  world,
-  clock: { date: '2026-07-20T12:00:00Z', paused: true },
-  observer: { latitude: 44, longitude: 0 },
-  lighting: { autoExposure: true },
-  // Fire weather: a few fair-weather cumulus, no cirrus, little stratus (the weather sets the coverage).
-  clouds: { cirrus: { amount: 0 }, stratus: { amount: 0.15 } }
+  altitude: planet ? 1650 : 1400,
+  coverage: -0.12,
+  opacity: 0.85,
+  mapWidth: planet ? 2048 : 512,
+  mapHeight: planet ? 1024 : 256
 })
-sky.follow(controls.target)
+scene.add(clouds.object)
+if (planet) {
+  terrain.setPlanetMaps({
+    cloudMap: clouds.cloudMap,
+    cloudShadowStrength: 0.78,
+    cloudAltitude: clouds.options.altitude
+  })
+}
 
 const fire = new Wildfire({
   world,
@@ -103,7 +177,12 @@ const fieldNodes = field.node()
 applyMaterialStatesTo(
   terrain.material,
   { wetness: fieldNodes.wetness, snow: fieldNodes.snow, ...fireNodes },
-  { look, time: shaderTime, streaks: false }
+  {
+    look,
+    time: shaderTime,
+    upDirection: planet ? normalize(positionWorld.sub(terrain.uniforms.planetCenter)) : undefined,
+    streaks: false
+  }
 )
 
 // The forest: threejs-trees species where the biomes say they grow, wet / snowy / burnt / damaged from the same states.
@@ -156,7 +235,7 @@ const instanceOriginXZ = Fn((builder: any) => {
 })
 let scatter: Scatter | null = null
 let setTreeEnvironment: typeof import('threejs-trees').setTreeEnvironment | null = null
-if (!params.has('notrees')) {
+if (!params.has('notrees') && !planet) {
   hud.textContent = 'growing trees…'
   // Loaded on demand, so ?notrees runs without the forest packages.
   const [{ Scatter, disposeLayers }, trees] = await Promise.all([import('threejs-scatter'), import('threejs-trees')])
@@ -183,10 +262,10 @@ if (!params.has('notrees')) {
   })
 }
 // Water: threejs-water rivers and sea (on demand; ?nowater skips them).
-if (!params.has('nowater')) {
+if (!params.has('nowater') && !planet) {
   const { Ocean, Rivers } = await import('threejs-water')
-  await Ocean.create({ camera, scene, renderer, world, sun: sky.sun })
-  await Rivers.create({ camera, scene, renderer, world, sun: sky.sun })
+  await Ocean.create({ camera, scene, renderer, world, sun: sky!.sun })
+  await Rivers.create({ camera, scene, renderer, world, sun: sky!.sun })
 }
 const storms = new StormDamage(weather, { field })
 
@@ -215,10 +294,12 @@ Object.assign(window, {
   clock,
   scene,
   camera,
-  controls,
+  controls: sphereControls ?? orbitControls,
   renderer,
   pipeline,
   sky,
+  clouds,
+  atmosphere,
   terrain,
   scatter
 }) // for the console
@@ -276,12 +357,28 @@ const gui = createPanel([
           if (path.join('.') === 'look.bloom.enabled') buildPipeline()
         }
       },
+      classOf('WeatherClouds', clouds, clouds.options, { skip: ['surface', 'radius', 'mapWidth', 'mapHeight'] }),
+      ...(atmosphere
+        ? [
+            classOf('WeatherAtmosphere', atmosphere, atmosphere.options, {
+              skip: ['surface', 'radius', 'spaceColor'],
+              ranges: { height: [1000, 30_000, 100], mieG: [0, 0.95, 0.01], stars: [0, 2, 0.05] }
+            })
+          ]
+        : []),
       classOf('StateLook', look, look.options),
       classOf('StormDamage', storms, storms.options)
     ]
   }
 ])
+const ui = { surface: planet ? 'sphere' : 'plane' }
 const sandbox = gui.addFolder('sandbox')
+sandbox
+  .add(ui, 'surface', ['plane', 'sphere'])
+  .name('surface (reloads)')
+  .onChange((v: string) => {
+    location.search = `?surface=${v === 'sphere' ? 'sphere' : 'plane'}`
+  })
 sandbox.add(clock, 'scale', 0, 3600, 1).name('time scale (s per s)')
 sandbox.add(clock, 'paused')
 sandbox
@@ -320,8 +417,19 @@ renderer.setAnimationLoop(() => {
   last = now
   if (!clock.paused) clock.time += dt * clock.scale
   shaderTime.value = clock.time % 3600
-  controls.update()
-  keepAboveGround(camera, height, 2)
+  if (sphereControls) {
+    sphereControls.update()
+    terrain.setOrigin(sphereControls.origin)
+    rain.setOrigin(sphereControls.origin)
+    lightning.setOrigin(sphereControls.origin)
+    clouds.setOrigin(sphereControls.origin)
+    atmosphere?.setOrigin(sphereControls.origin)
+    field.setOrigin(sphereControls.origin)
+    fire.setOrigin(sphereControls.origin)
+  } else {
+    orbitControls!.update()
+    keepAboveGround(camera, height, 2)
+  }
 
   field.updateFromWeather(weather, clock.time, 3)
   field.update()
@@ -330,35 +438,51 @@ renderer.setAnimationLoop(() => {
   storms.update(clock.time)
   scatter?.update()
 
-  // Sky time follows the sandbox clock; clouds and fog follow the weather (throttled: they rebuild a little).
   const w = rain.sample
   const hour = (clock.time % 86400) / 3600
-  if (Math.abs(hour - skyHour) > 0.01) {
-    sky.setTimeOfDay(hour)
-    skyHour = hour
-  }
-  if (now - slow > 2000) {
-    slow = now
-    const cover = Math.round(w.cloudCover * 20) / 20,
-      fog = Math.round((0.00015 + w.fog * 0.01 + Math.min(1, w.precipitation / 10) * 0.003) * 1e5) / 1e5
-    if (cover !== skyCloud) {
-      sky.set({ clouds: { coverage: cover } })
-      skyCloud = cover
+  if (planet) {
+    const dayAngle = (((clock.time - 13 * 3600) / 86400) * Math.PI * 2) % (Math.PI * 2)
+    const az = -0.7 + dayAngle
+    const el = -0.087
+    sunDir.set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)).normalize()
+    sphereSun!.position.copy(sunDir)
+    terrain.setPlanetFrame(
+      [-sphereControls!.origin[0], -sphereControls!.origin[1], -sphereControls!.origin[2]],
+      world.options.radius,
+      [sunDir.x, sunDir.y, sunDir.z]
+    )
+    clouds.setSunDirection(sunDir).setLightningFlash(lightning.flash).update(clock.time)
+    terrain.uniforms.cloudOffset.value = clouds.driftOffset
+    atmosphere?.setSunDirection(sunDir).setLightningFlash(lightning.flash).update()
+  } else if (sky) {
+    if (Math.abs(hour - skyHour) > 0.01) {
+      sky.setTimeOfDay(hour)
+      skyHour = hour
     }
-    if (fog !== skyFog) {
-      sky.set({ lighting: { fogDensity: fog } })
-      skyFog = fog
+    if (now - slow > 2000) {
+      slow = now
+      const fog = Math.round((0.00015 + w.fog * 0.01 + Math.min(1, w.precipitation / 10) * 0.003) * 1e5) / 1e5
+      if (fog !== skyFog) {
+        sky.set({ lighting: { fogDensity: fog } })
+        skyFog = fog
+      }
+      if (Math.abs(w.cloudCover - skyCloud) > 0.08) {
+        skyCloud = w.cloudCover
+        clouds.set({ coverage: (w.cloudCover - 0.5) * 0.6 })
+      }
     }
+    sky.update(0)
+    clouds.setSunDirection(sky.sun.position).setLightningFlash(lightning.flash).update(clock.time)
+    // The fire lights its smoke with the clear sun...
+    fire.update(clock.time, 8, dt)
+    fire.sunTransmittance(orbitControls!.target.x, orbitControls!.target.z, tint)
+    sky.sun.color.multiply(tintColor.setRGB(0.4 + 0.6 * tint[0], 0.4 + 0.6 * tint[1], 0.4 + 0.6 * tint[2]))
+    setTreeEnvironment?.({ sun: sky.sun, windStrength: Math.min(1.5, w.windSpeed / 12) })
   }
-  sky.update(0)
-  // The fire lights its smoke with the clear sun (its own self-shadowing does the rest)...
-  fire.update(clock.time, 8, dt)
-  // ...then the plume dims and reddens the sun for everything under it, where you look.
-  fire.sunTransmittance(controls.target.x, controls.target.z, tint)
-  sky.sun.color.multiply(tintColor.setRGB(0.4 + 0.6 * tint[0], 0.4 + 0.6 * tint[1], 0.4 + 0.6 * tint[2]))
-  setTreeEnvironment?.({ sun: sky.sun, windStrength: Math.min(1.5, w.windSpeed / 12) })
+  if (planet) fire.update(clock.time, 8, dt)
 
-  pipeline.render()
+  if (planet) renderer.render(scene, camera)
+  else pipeline.render()
 
   const s = fire.sim.stats
   const day = Math.floor(clock.time / 86400),
