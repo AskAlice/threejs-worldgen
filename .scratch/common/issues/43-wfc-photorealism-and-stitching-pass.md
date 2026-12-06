@@ -15,7 +15,7 @@ GLB-retainable asset changes.
 
 **Blocked by:** 41 (done), 42 (done), 45, 46
 
-**Status:** blocked
+**Status:** in-progress
 
 ## Acceptance
 
@@ -43,3 +43,4 @@ GLB-retainable asset changes.
   chunk, which is 130 draw calls for 2 small buildings. Merge sub-parts per material across subtypes (or BatchedMesh)
   as part of this pass. Also, the R3F demo takes 20–40 s to compile its TSL noise shaders under SwiftShader; keep
   headless screenshots in mind.
+- 2026-12-06 (coordinator): Unblocked (45, 46, 50 landed). Split into two parallel Gemini 4 Neon agents with disjoint files: 43a Blender tilesets (`scripts/blender/cfg_*.py`, `wfc_*.py`: seams, stitching test scene, the 45 review fixes, variants) and 43b TS (`packages/wave-function-collapse/**`, `example/wave-function-collapse/**`: draw-call merging, socket-tile demo on real tiles, plausibility constraints, 10-seed contact sheet). Neither touches ticket 52's files.
