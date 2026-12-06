@@ -26,11 +26,12 @@
     }
   },
   "scripts": {
-    "build": "tsup src/index.ts src/core.ts src/react.tsx --format esm --dts --clean --external three --external react --external @react-three/fiber",
+    "build": "tsup src/index.ts src/core.ts src/react.tsx --format esm --dts --clean --external three --external react --external @react-three/fiber --external @react-three/rapier",
     "prepublishOnly": "npm run build"
   },
   "peerDependencies": {
     "@react-three/fiber": ">=9",
+    "@react-three/rapier": ">=1",
     "react": ">=19",
     "three": ">=0.186.0"
   },
@@ -39,6 +40,9 @@
       "optional": true
     },
     "@react-three/fiber": {
+      "optional": true
+    },
+    "@react-three/rapier": {
       "optional": true
     }
   },

@@ -39,3 +39,7 @@ GLB-retainable asset changes.
     belt course on intermediate floors and corbels only under the cornice.
   - The coordinator's diff of 45's `configset.json` symmetry table against the TS `CONFIG_TABLE` found 0 mismatches
     in 256.
+- 2026-12-06: From ticket 47: `VolumeInstancedView` makes one InstancedMesh per (asset, mirrored, material part) per
+  chunk, which is 130 draw calls for 2 small buildings. Merge sub-parts per material across subtypes (or BatchedMesh)
+  as part of this pass. Also, the R3F demo takes 20–40 s to compile its TSL noise shaders under SwiftShader; keep
+  headless screenshots in mind.

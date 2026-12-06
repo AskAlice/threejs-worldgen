@@ -168,6 +168,79 @@ const result = solver.solve()
 
 ## React Three Fiber
 
+`threejs-wave-function-collapse/react` provides a native React Three Fiber API for the dual-grid volume pipeline alongside the socket-based `<WFCBuilding />` and generator-agnostic `<SynthesisView />`. `react`, `@react-three/fiber`, and `@react-three/rapier` are optional peer dependencies.
+
+### Declarative CSG volumes & voxel editor
+
+Compose occupancy declaratively with `<Volume>`, `<Fill>`, `<Carve>`, and `<Footprint>`, load assets via Suspense `<ConfigSet src>`, and wire native pointer picking (`instanceId` mapped back to `spot` and `point`, with per-instance `aTint` hover highlight and zero material swaps):
+
+```tsx
+import { Suspense } from 'react'
+import {
+  BuildingColliders,
+  Carve,
+  ConfigSet,
+  Fill,
+  Footprint,
+  Volume,
+  WFCBuilding,
+  useConfigSet,
+  useVolume
+} from 'threejs-wave-function-collapse/react'
+
+useConfigSet.preload('/assets/cfg/configset.json')
+
+function EditableBuilding() {
+  const volume = useVolume()
+  return (
+    <>
+      <WFCBuilding
+        onPointPick={(p) => volume.toggle(p)}
+        animateCollapse={false}
+        variant="concrete"
+      />
+      <BuildingColliders />
+    </>
+  )
+}
+
+export function Scene({ lot }: { lot: readonly (readonly [number, number])[] }) {
+  return (
+    <Suspense fallback={null}>
+      <ConfigSet src="/assets/cfg/configset.json">
+        <Volume cell={[3, 3.2, 3]} seed={7}>
+          <Fill box={[[1, 0, 1], [8, 5, 6]]} />
+          <Carve box={[[3, 3, 2], [6, 5, 4]]} />
+          <Footprint polygon={lot} floors={[3, 6]} />
+          <EditableBuilding />
+        </Volume>
+      </ConfigSet>
+    </Suspense>
+  )
+}
+```
+
+### One-line `<Building />`
+
+Run the full massing → `VolumeGrid` → `ConfigurationLayer` → detail WFC → instanced rendering pipeline in one line:
+
+```tsx
+import { Building } from 'threejs-wave-function-collapse/react'
+
+<Building lot={polygon} style="brownstone" floors={[3, 6]} seed={3} />
+```
+
+### Hooks, worker concurrency & StrictMode disposal
+
+- `useVolume()` — imperative editing on the enclosing `<Volume>` (`set`, `fillBox`, `carve`, `toggle`, `undo`, `redo`, `reset`).
+- `useConfigSet(src?)` / `useConfigSet.preload(url)` — read the active `<ConfigSet>` context or suspend-load a `configset.json` + GLB library (falls back to the plain-grey synthetic configset when `src` is omitted).
+- `useWFC(volume, configSet, options)` — runs full and incremental solves via `VolumeSolverClient` (Web Worker with transferable typed arrays in browsers, deterministic sync fallback in Node/SSR) and commits updates via `startTransition`, returning `{ placements, chunks, solution, status, progress, stats, solve }`.
+- `useBuildingColliders()` & `<BuildingColliders />` — returns greedy-merged `{ center, halfExtents }` boxes and optionally mounts `@react-three/rapier` `<CuboidCollider>`s when the optional peer dependency is installed.
+- `ref` on `<WFCBuilding>` / `<VolumeBuilding>` / `<Building>` exposes `{ solve, volume, stats, view, placements, colliders }`.
+- All GPU resources (`AssetLibrary`, `VolumeInstancedView`, `VolumeSolverClient`) are created and disposed within a single effect lifecycle for React StrictMode safety.
+
+### Socket-based `<WFCBuilding />` (ticket 42)
+
 ```tsx
 import { WFCBuilding } from 'threejs-wave-function-collapse/react'
 

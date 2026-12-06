@@ -1,8 +1,15 @@
 /**
- * React Three Fiber entry point: `<WFCBuilding>` and `<SynthesisView>`, plus everything from
- * `threejs-wave-function-collapse` (the imperative `WFCModel` class is also re-exported as `WFCModelImpl`).
+ * React Three Fiber entry point for `threejs-wave-function-collapse/react`:
  *
- * `react` and `@react-three/fiber` are optional peer dependencies; the core and three.js layers never import them.
+ * - Ticket 47 dual-grid volume building API: `<Volume>`, `<Fill>`, `<Carve>`, `<Footprint>`,
+ *   `<ConfigSet>`, `<Building>`, `<VolumeBuilding>`, `<BuildingColliders>`, and hooks
+ *   `useVolume`, `useWFC`, `useConfigSet` (+ `.preload`), and `useBuildingColliders`.
+ * - Ticket 42 socket WFC & generator-agnostic API: `<WFCBuilding>` (supports both dual-grid
+ *   volume mode with `onPointPick` and legacy socket `{ manifest, library } | { manifestUrl }`
+ *   mode) and `<SynthesisView>`, plus everything from `threejs-wave-function-collapse`.
+ *
+ * `react`, `@react-three/fiber`, and `@react-three/rapier` are optional peer dependencies;
+ * the core and three.js layers never import them.
  *
  * @module threejs-wave-function-collapse/react
  */
@@ -13,13 +20,15 @@ import type { TilesetManifest } from './core/contract.ts'
 import type { AssetLibrary, LoadAssetLibraryOptions } from './three/assets.ts'
 import { InstancedSynthesisView, type InstancedSynthesisOptions } from './three/instancing.ts'
 import { WFCModel as WFCModelImpl, type WFCModelOptions } from './three/wfc-model.ts'
+import { VolumeBuilding, type VolumeBuildingHandle, type VolumeBuildingProps } from './react/volume-building.ts'
 
 export * from './index.ts'
+export * from './react/index.ts'
 /** Imperative {@link WFCModelImpl | WFCModel} class alias for React consumers. */
 export { WFCModel as WFCModelImpl } from './three/wfc-model.ts'
 
-/** Props for `<WFCBuilding>`: supply either `{ manifest, library }` or `{ manifestUrl }` plus any {@link WFCModelOptions}. */
-export interface WFCBuildingProps extends Partial<WFCModelOptions> {
+/** Props for legacy socket-WFC `<WFCBuilding>`: supply `{ manifest, library }` or `{ manifestUrl }` plus {@link WFCModelOptions}. */
+export interface WFCBuildingLegacyProps extends Partial<WFCModelOptions> {
   /** Receives the underlying imperative {@link WFCModelImpl} instance. */
   ref?: Ref<WFCModelImpl | null>
   /** Pre-loaded tileset manifest (pair with {@link library}). */
@@ -32,11 +41,17 @@ export interface WFCBuildingProps extends Partial<WFCModelOptions> {
   loaderOptions?: LoadAssetLibraryOptions
 }
 
-/**
- * Declarative React Three Fiber wrapper around {@link WFCModelImpl}.
- * StrictMode-safe: each mount effect constructs and disposes its own instance.
- */
-export function WFCBuilding({
+/** Props for dual-grid volume `<WFCBuilding>`: inherits enclosing `<Volume>` and `<ConfigSet>`. */
+export interface WFCBuildingVolumeProps extends VolumeBuildingProps {
+  manifest?: undefined
+  library?: undefined
+  manifestUrl?: undefined
+}
+
+/** Union props accepted by `<WFCBuilding>` (either legacy socket-WFC mode or dual-grid volume mode). */
+export type WFCBuildingProps = WFCBuildingLegacyProps | WFCBuildingVolumeProps
+
+function LegacyWFCBuilding({
   ref,
   manifest,
   library,
@@ -45,7 +60,7 @@ export function WFCBuilding({
   footprint,
   customConstraints,
   ...jsonOptions
-}: WFCBuildingProps): React.JSX.Element | null {
+}: WFCBuildingLegacyProps): React.JSX.Element | null {
   const [model, setModel] = useState<WFCModelImpl | null>(null)
 
   useEffect(() => {
@@ -84,6 +99,28 @@ export function WFCBuilding({
   useFrame(() => model?.update())
 
   return model && <primitive object={model.object} />
+}
+
+/**
+ * Declarative React Three Fiber WFC building component.
+ *
+ * - Inside `<Volume>` (or with `volume` / `onPointPick` / `animateCollapse`), renders the dual-grid
+ *   volume pipeline with native pointer picking, per-instance hover highlight, worker solves, and
+ *   `ref` exposing `{ solve, volume, stats }`.
+ * - With `{ manifest, library }` or `{ manifestUrl }`, renders the socket-based {@link WFCModelImpl}.
+ *
+ * StrictMode-safe in both modes: each mount effect constructs and disposes its own GPU view.
+ */
+export function WFCBuilding(props: WFCBuildingLegacyProps): React.JSX.Element | null
+export function WFCBuilding(props: WFCBuildingVolumeProps): React.JSX.Element | null
+export function WFCBuilding(props: WFCBuildingProps): React.JSX.Element | null {
+  if ('manifest' in props && props.manifest !== undefined) {
+    return <LegacyWFCBuilding {...(props as WFCBuildingLegacyProps)} />
+  }
+  if ('manifestUrl' in props && props.manifestUrl !== undefined) {
+    return <LegacyWFCBuilding {...(props as WFCBuildingLegacyProps)} />
+  }
+  return <VolumeBuilding {...(props as VolumeBuildingProps)} />
 }
 
 /** Props for `<SynthesisView>`: renders any generator's {@link SynthesisPlacement} list via {@link InstancedSynthesisView}. */
@@ -132,3 +169,5 @@ export function SynthesisView({
 
   return view && <primitive object={view.object} />
 }
+
+export type { VolumeBuildingHandle }
