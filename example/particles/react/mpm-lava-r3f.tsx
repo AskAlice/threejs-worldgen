@@ -1,6 +1,4 @@
 import * as THREE from 'three/webgpu'
-import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { saturation } from 'three/tsl'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
@@ -20,7 +18,20 @@ import {
   type ParticleSystemImpl
 } from 'threejs-particles/react'
 import { panels } from '../shared/mpm-lava.panel'
-import { HAZE, SPARKS, check, emitLayer, lavaConfig, lavaInput, lavaScene, lavaStats } from '../shared/mpm-lava-scene'
+import {
+  FUME,
+  HAZE,
+  SPARKS,
+  check,
+  createVentFissure,
+  emitLayer,
+  fumeSources,
+  lavaConfig,
+  lavaInput,
+  lavaPost,
+  lavaScene,
+  lavaStats
+} from '../shared/mpm-lava-scene'
 import { Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-particles MPM lava in React Three Fiber: the lava sandbox of mpm-lava.ts with <MPM>, <MPMLava> and <Particles>
@@ -72,8 +83,11 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
   const lavaOptions = useSpec('MPMLava', lavaSpec)
   const [mpm, setMpm] = useState<MPMSolverImpl | null>(null)
   const lava = useRef<MPMLavaImpl>(null)
-  const haze = useRef<ParticleSystemImpl>(null),
+  const fume = useRef<ParticleSystemImpl>(null),
+    haze = useRef<ParticleSystemImpl>(null),
     sparks = useRef<ParticleSystemImpl>(null)
+  const fissure = useMemo(() => createVentFissure(world, v), [])
+  useEffect(() => () => fissure.dispose(), [fissure])
   const demo = useControls('demo', {
     preset: {
       value: presetName as string,
@@ -89,10 +103,20 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
     follow: { value: false, label: 'domain follows camera target' },
     'clear the lava': button(() => latest.current?.clear())
   }) as Demo & { night: boolean }
+  const ventActive = useRef(demo.vent)
+  ventActive.current = demo.vent
   const latest = useRef(mpm)
   latest.current = mpm
   useEffect(() => void (mpm && (mpm.object.visible = false)), [mpm]) // MPMLava draws the lava
   useEffect(() => void (lava.current && params.has('nolava') && (lava.current.object.visible = false))) // debug: the scene without the lava surface
+  useEffect(() => {
+    if (fume.current) {
+      fume.current.object.renderOrder = 1001
+      fume.current.setSources(fumeSources(v, undefined, ventActive.current))
+    }
+    if (sparks.current) sparks.current.object.renderOrder = 1002
+    if (haze.current) haze.current.object.renderOrder = 1003
+  }, [mpm])
   // Day: late morning; night: a moonless hour before midnight (the lava is the light).
   useEffect(() => void sky.setTimeOfDay(demo.night ? 22.5 : 10.5), [sky, demo.night])
   const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3 } | null
@@ -110,14 +134,18 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
     if (fog) aerial?.hazeColor?.value.setRGB(fog[0], fog[1], fog[2])
   })
 
-  // Read-back every 1.5 s: haze/spark sources, the lava light, and flow statistics for the HUD.
+  // Read-back every 1.5 s: fume/haze/spark sources, smooth per-frame glow lights, and flow statistics for the HUD.
   const [stats, setStats] = useState<ReturnType<typeof lavaStats> | null>(null)
   const read = useRef({ busy: false, last: performance.now() })
   const fps = useRef(60)
   useFrame((_, dt) => {
     fps.current = fps.current * 0.95 + (1 / Math.max(1e-3, Math.min(0.1, dt))) * 0.05
-    if (!stats && mpm && lava.current && haze.current && sparks.current)
-      setStats(lavaStats(gl, mpm, lava.current, haze.current, sparks.current, glows, v))
+    if (!stats && mpm && lava.current && haze.current && sparks.current && fume.current)
+      setStats(
+        lavaStats(gl, mpm, lava.current, haze.current, sparks.current, glows, v, fume.current, () => ventActive.current)
+      )
+    stats?.updateLights(dt)
+    fissure.update(mpm?.time ?? 0, demo.vent && Boolean(mpm?.supported))
     const now = performance.now(),
       r = read.current
     if (stats && mpm && !r.busy && mpm.time > 0.5 && now - r.last > 1500) {
@@ -131,14 +159,16 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
       `threejs-particles · <MPM> + <MPMLava> + <Particles>\n${stats?.hud(fps.current, `${presetName}${demo.night ? ' · night' : ''}`) ?? 'starting…'}`
   )
   useEffect(
-    () => void Object.assign(window, { mpm, lava, world, sky, terrain, lavaStats: stats?.stats, vent: v }),
-    [mpm, stats]
+    () =>
+      void Object.assign(window, { mpm, lava, world, sky, terrain, fissure, fume, lavaStats: stats?.stats, vent: v }),
+    [mpm, stats, fissure]
   ) // for the console
 
   return (
     <>
-      {glows.map((light, i) => (
-        <primitive key={i} object={light} />
+      <primitive object={fissure.group} />
+      {glows.map((light) => (
+        <primitive key={light.uuid} object={light} />
       ))}
       {/* MPMLava steps the solver with its thermal step, so <MPM> doesn't step itself. */}
       <MPM
@@ -162,7 +192,8 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
             lighting={lighting}
             timeStep={1 / 60}
           />
-          {/* Heat haze and sparks over the hottest lava (their sources come from the read-back). */}
+          {/* Volcanic fume, heat haze and sparks over the vent fissure and hottest lava (sources come from the read-back). */}
+          <Particles ref={fume} {...FUME} lighting={lighting} />
           <Particles ref={haze} {...HAZE} lighting={lighting} />
           <Particles ref={sparks} {...SPARKS} lighting={lighting} />
         </>
@@ -183,11 +214,11 @@ function Scene() {
         ref={setSky}
         observer={{ latitude: 19.4, longitude: -155.3 }}
         clock={{ date: '2026-03-04T12:00:00Z', paused: true }}
-        lighting={{ autoExposure: true, exposureRange: [0.25, 0.7] }}
+        lighting={{ autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }}
       />
       {sky && <Eruption sky={sky} terrain={terrain} />}
-      {/* Bloom: the glare of incandescent lava; AgX's "punchy" look, a saturation lift so incandescence stays orange. */}
-      <Post output={(color) => saturation(color.add(bloom(color, 0.35, 0.5, 0.6)), 1.35)} />
+      {/* Bloom + scoped saturation lift: keeps HDR lava incandescence orange into AgX without oversaturating sky or basalt. */}
+      <Post output={lavaPost} />
       <View position={view0.position} target={view0.target} />
     </>
   )

@@ -1,14 +1,26 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { pass, saturation } from 'three/tsl'
+import { pass } from 'three/tsl'
 import { WorldTerrain } from 'threejs-biomes'
 import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky } from 'threejs-sky'
 import { LAVA_PRESETS, MPMLava, MPMSolver, ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
 import { panels } from '../shared/mpm-lava.panel'
-import { HAZE, SPARKS, check, emitLayer, lavaConfig, lavaInput, lavaScene, lavaStats } from '../shared/mpm-lava-scene'
+import {
+  FUME,
+  HAZE,
+  SPARKS,
+  check,
+  createVentFissure,
+  emitLayer,
+  fumeSources,
+  lavaConfig,
+  lavaInput,
+  lavaPost,
+  lavaScene,
+  lavaStats
+} from '../shared/mpm-lava-scene'
 
 // threejs-particles MPM lava sandbox (#74): a vent on the flank of a volcano in a threejs-biomes world pours basalt down
 // the slope. The lava cools by radiation, convection and contact with the ground, its viscosity climbs (Arrhenius), a
@@ -49,7 +61,7 @@ async function sandbox() {
     observer: { latitude: 19.4, longitude: -155.3 },
     clock: { date: '2026-03-04T12:00:00Z', paused: true }, // a day after full moon: a moonlit night
     // Exposure capped like a camera at an eruption: at night it exposes for the lava, not for the dark land around it.
-    lighting: { autoExposure: true, exposureRange: [0.25, 0.7] }
+    lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }
   })
   // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
   const glows = Array.from({ length: 4 }, () => new THREE.PointLight('#ff8a3c', 0, 0, 2))
@@ -63,10 +75,17 @@ async function sandbox() {
   scene.add(lava.object)
   if (params.has('nolava')) lava.object.visible = false // debug: the scene without the lava surface
 
-  // Heat haze and sparks over the hottest lava.
+  // Grounded basalt breakout fissure around the vent mouth, plus wispy backlit volcanic fume, heat haze and sparks.
+  const fissure = createVentFissure(world, v)
+  scene.add(fissure.group)
+  const fume = new ParticleSystem({ ...FUME, lighting })
   const haze = new ParticleSystem({ ...HAZE, lighting })
   const sparks = new ParticleSystem({ ...SPARKS, lighting })
-  scene.add(haze.object, sparks.object)
+  fume.object.renderOrder = 1001
+  sparks.object.renderOrder = 1002
+  haze.object.renderOrder = 1003
+  fume.setSources(fumeSources(v, undefined, true))
+  scene.add(fume.object, haze.object, sparks.object)
 
   // The vent: near the uphill edge of the domain, pouring downhill.
   const view = {
@@ -85,11 +104,10 @@ async function sandbox() {
 
   camera.position.set(...view0.position)
   const controls = new OrbitControls(camera, renderer.domElement)
-  // Bloom: the glare of incandescent lava (only what is brighter than white after exposure blooms).
+  // Bloom + scoped saturation lift: keeps HDR lava incandescence orange into AgX without oversaturating sky or basalt.
   const pipeline = new THREE.RenderPipeline(renderer)
   const color = pass(scene, camera).getTextureNode('output')
-  // AgX's "punchy" look: a saturation lift into the tone mapper, so incandescence stays orange instead of going pastel.
-  pipeline.outputNode = saturation(color.add(bloom(color, 0.35, 0.5, 0.6)), 1.35)
+  pipeline.outputNode = lavaPost(color)
   controls.target.set(...view0.target)
   controls.enableDamping = true
 
@@ -134,8 +152,13 @@ async function sandbox() {
     renderer.setSize(innerWidth, innerHeight)
   })
 
-  // Read-back every 1.5 s: haze/spark sources, the lava light, and flow statistics for the HUD.
-  const { stats, measure, hud: status } = lavaStats(renderer, mpm, lava, haze, sparks, glows, v)
+  // Read-back every 1.5 s: fume/haze/spark sources and smooth per-frame glow light targets, plus flow statistics for the HUD.
+  const {
+    stats,
+    measure,
+    updateLights,
+    hud: status
+  } = lavaStats(renderer, mpm, lava, haze, sparks, glows, v, fume, () => view.vent)
   let reading = false,
     lastRead = performance.now()
   Object.assign(window, {
@@ -148,6 +171,8 @@ async function sandbox() {
     scene,
     sky,
     terrain,
+    fissure,
+    fume,
     lavaStats: stats,
     view,
     setDayNight,
@@ -180,12 +205,16 @@ async function sandbox() {
     lava.setEnvironment(scene.environment)
     lighting.fromScene(scene)
     lava.uniforms.environmentIntensity.value = scene.environmentIntensity
+    updateLights(dt)
+    fissure.update(mpm.time, view.vent && mpm.supported)
     const passes = [
       ...lava.prepare(step),
+      ...fume.prepare(renderer, step, camera),
       ...haze.prepare(renderer, step, camera),
       ...sparks.prepare(renderer, step, camera)
     ]
     if (passes.length) renderer.compute(passes)
+    if (mpm.supported) fume.sort(renderer)
     lava.render(renderer, camera)
     pipeline.render()
     if (!reading && mpm.time > 0.5 && now - lastRead > 1500) {
