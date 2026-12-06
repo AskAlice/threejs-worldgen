@@ -24,3 +24,7 @@
 
 - 2026-12-06: Split from ticket 28 (common) on request: one ticket per area, GLB-retainable changes only.
 - 2026-12-06: Added a texture-budget criterion after ticket 30. Its baked cache is 143 MB, and one brownstone GLB with embedded textures was 16 MB.
+- 2026-12-06: Ticket 34's round trip produced 18–26 MB GLBs per suburban house (textures embedded per file). Per-asset
+  export must share or dedupe texture sets and downscale or convert them (KTX2/WebP) to stay in budget. The Blender
+  5.3 exporter also warns "More than one shader node tex image used for a texture" on the `toon_kit.mat()` ORM split
+  (harmless so far).
