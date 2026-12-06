@@ -74,14 +74,16 @@ import { Forest, Tree } from 'threejs-trees/react'
 
 | Export | |
 |---|---|
-| `generateTree(params, seed, { detail })` | `{ trunk, leaves, fruit, bounds }`. `detail` < 1 gives a lighter mesh with the same silhouette. Missing params come from the defaults. |
-| `generateTreeLevels(params, seed, details)` | Several detail levels sharing one grown skeleton. |
+| `generateTree(params, seed, { detail, height, scale })` | `{ trunk, leaves, fruit, bounds }`. `detail` < 1 gives a lighter mesh with the same silhouette; `height` / `scale` rescale the tree uniformly around `y = 0`. Missing params come from the defaults. |
+| `generateTreeLevels(params, seed, details, opts)` | Several detail levels sharing one grown skeleton. |
+| `scaleTreeGeometry(tree, factor)` | Uniformly scales a generated `TreeGeometry` around `(0, 0, 0)` and updates its bounds. |
 | `growSkeleton(params, rand)` | The space-colonisation skeleton (nodes, parents, pipe-model radii). |
 | `generateRock(params, seed)` | Displaced icosphere (fBm lumps, Worley facets and cracks), flattened base, moss on top. |
 | `mergeTreeGeometry(tree)` | One geometry with groups 0 = bark, 1 = leaves, 2 = fruit. |
 | `createVegetationLayers(options)` | `ScatterLayer[]` for `threejs-scatter`. |
-| `species`, `rocks` | Presets. `SpeciesName` keys: `oak beech maple birch spruce pine fir redwood acacia baobab palm jungleEmergent olive cypress mangrove deadSnag cactus shrub dwarfShrub thornShrub fern reed apple berryBush flowers tallGrassTuft succulent bamboo lilyPad`; rocks: `boulder rock pebble scree cliffChunk`. |
+| `species`, `streetTrees`, `rocks` | Presets. `SpeciesName` keys: `oak beech maple birch spruce pine fir redwood acacia baobab palm jungleEmergent olive cypress mangrove deadSnag cactus shrub dwarfShrub thornShrub fern reed apple berryBush flowers tallGrassTuft succulent bamboo lilyPad`; `streetTrees`: mature 10–18 m street presets (`maple oak beech birch apple cypress`); rocks: `boulder rock pebble scree cliffChunk`. |
 | `createBarkMaterial`, `createLeafMaterial`, `createFruitMaterial`, `createRockMaterial` | TSL node materials. |
+| `drawLeafPBRTextures`, `drawBarkPBRTextures`, `getTreePBRMaterialData`, `createGLBTreeMaterials` | Deterministic GLB-ready PBR textures (alpha-masked leaf cards, vein normals, ORM roughness/AO, transmission/diffuse-transmission data, seamless species bark with birch lenticels) and standard `MeshPhysicalMaterial`s that survive glTF/GLB export. |
 | `treeUniforms`, `setTreeEnvironment` | Shared wind, sun and global weather uniforms. |
 
 Every geometry has `position`, `normal`, `uv`, `color` (linear) and `cardRandom` (one random per leaf card, frond or
@@ -110,9 +112,9 @@ All lengths in metres; plain JSON. Spread a preset and override: `{ ...species.o
 | `rootFlare`, `buttress` | 0.35, 0 | Wider base; lobed buttress roots (cypress, jungle). |
 | `propRoots` | 0 | Arching prop roots (mangrove). |
 | `radialSegments` | 9 | Trunk sides; branches use fewer. |
-| `leafShape` | `'broad'` | `broad`, `needle`, `palm`, `fern`, `blade`, `none`. |
-| `leafSize`, `leafDensity`, `leafDepth` | 0.75, 2, 3 | Card size, cards per twig node, nodes from the tips that carry leaves. |
-| `barkColor`, `barkContrast`, `barkMarks` | `#54463a`, 0.75, 0 | Bark colour, furrow depth, birch marks. |
+| `leafShape` | `'oak'` | `broad`, `oak`, `maple`, `beech`, `birch`, `apple`, `cypress`, `needle`, `palm`, `fern`, `blade`, `none`. |
+| `leafSize`, `leafDensity`, `leafDepth`, `leafTranslucency` | 0.75, 2.3, 4, 0.22 | Card size, cards per twig node, nodes from tips carrying leaves, diffuse transmission factor (0..1). |
+| `barkColor`, `barkContrast`, `barkMarks`, `barkStyle` | `#54463a`, 0.78, 0, `'furrowed'` | Bark colour, furrow depth, birch lenticels, PBR bark archetype (`furrowed`, `smooth`, `birch`, `fibrous`, `plated`, `ringed`). |
 | `leafColor`, `leafColorVariation` | `#4a6b2a`, 0.15 | |
 | `fruit`, `fruitSize`, `fruitColors` | 0, 0.08, `['#b3261e']` | Fruit per twig node (apples, berries) or flower heads per stalk; seeded palette. |
 | `spacing` | 9 | Suggested scatter spacing. |
