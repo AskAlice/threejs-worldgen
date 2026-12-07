@@ -1,6 +1,6 @@
 # 59: Downtown street asphalt and world lawn still tile visibly
 
-**Status:** ready
+**Status:** in-progress
 **Blocked by:** 54 and 57 if done through `toon_kit`/`bake.py` (same files); otherwise none
 **Found:** 2026-12-06, ticket 56 agent report, confirmed in coordinator review (`renders/56/after/world-avenue.png`)
 **Files:** `scripts/blender/city_street.py` (street asphalt), `scripts/blender/world.py` (ground `Lawn`), possibly `scripts/blender/bake.py`
