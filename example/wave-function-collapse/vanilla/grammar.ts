@@ -95,6 +95,7 @@ let activeMorph = Number.isFinite(morphParam) ? Math.max(-1, Math.min(1, morphPa
 let showOverlay = params.get('overlay') === '1'
 let showDecorations = params.get('decor') !== '0'
 const activeVariant = params.get('variant') || 'auto'
+const closeupParam = params.get('closeup')
 
 const tilesetParam = params.get('tileset')
 const forceSynthetic = params.has('synthetic') || tilesetParam === 'synthetic'
@@ -141,6 +142,72 @@ scene.add(model.object)
 const frameCameraToModel = () => {
   const res = model.result
   if (!res) return
+  if (closeupParam === 'mansard') {
+    const vol = res.payload.building.volumes.find(
+      (v) => !v.isOpen && v.floors > 0 && (v.roofStyle === 'mansard' || v.roofStyle === 'hip')
+    )
+    if (vol && vol.outerContour.length >= 3) {
+      // Pick the front-most eave segment facing the camera (`+X, +Z` in 3D = `+x, -y` in 2D) at ~5 m distance.
+      let bestScore = -Infinity
+      let mx = 0
+      let mz = 0
+      let nx = 0.7
+      let nz = 0.7
+      const pts = vol.outerContour
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i]
+        const b = pts[(i + 1) % pts.length]
+        const dx = b[0] - a[0]
+        const dy = b[1] - a[1]
+        const len = Math.hypot(dx, dy)
+        if (len < 1.5) continue
+        const onx = dy / len
+        const onz = dx / len
+        const midX = (a[0] + b[0]) * 0.5
+        const midZ = -((a[1] + b[1]) * 0.5)
+        const score = (onx + onz) * 10 + midX + midZ
+        if (score > bestScore) {
+          bestScore = score
+          mx = midX
+          mz = midZ
+          nx = onx
+          nz = onz
+        }
+      }
+      const targetY = vol.height + 1.05
+      camera.position.set(mx + nx * 4.4, targetY + 2.4, mz + nz * 4.4)
+      controls.target.set(mx - nx * 0.6, targetY, mz - nz * 0.6)
+      controls.update()
+      return
+    }
+  } else if (closeupParam === 'flat') {
+    // Prefer framing a flat-roof prop (`rflat_s` skylight/HVAC pad) alongside the shell membrane at ~5 m.
+    const roofProp = res.placements.find((p) => p.tags?.includes('prop') && p.tags?.includes('roof'))
+    if (roofProp) {
+      const [px, py, pz] = roofProp.position
+      camera.position.set(px + 3.2, py + 2.5, pz + 3.0)
+      controls.target.set(px, py + 0.25, pz)
+      controls.update()
+      return
+    }
+    const flatVols = res.payload.building.volumes.filter((v) => !v.isOpen && v.floors > 0 && v.roofStyle === 'flat')
+    const vol = flatVols.sort((a, b) => b.outerContour.length - a.outerContour.length || b.height - a.height)[0]
+    if (vol && vol.outerContour.length >= 3) {
+      let cx = 0
+      let cy = 0
+      for (const p of vol.outerContour) {
+        cx += p[0] / vol.outerContour.length
+        cy += p[1] / vol.outerContour.length
+      }
+      const tx = cx
+      const tz = -cy
+      const ty = vol.height + 0.12
+      camera.position.set(tx + 3.1, ty + 2.7, tz + 2.8)
+      controls.target.set(tx, ty, tz)
+      controls.update()
+      return
+    }
+  }
   const [minX, minY, maxX, maxY] = res.payload.embedded.bounds2D
   const span = Math.max(14, Math.hypot(maxX - minX, maxY - minY))
   const maxH = res.payload.building.volumes.reduce((m, v) => Math.max(m, v.height), 9)

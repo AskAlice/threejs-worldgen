@@ -21,42 +21,48 @@ export const ARCHITECTURAL_EXAMPLE_PRESETS: readonly ArchitecturalExamplePreset[
 ] as const
 
 /**
- * Create a rich L-wing + courtyard architectural block (`90°` convex corners, `270°` reflex corners,
- * and `main` / `wing` / `courtyard` T-junctions) so the grammar automatically discovers wing
- * bump-outs, courtyard notches, and stepped corners.
+ * Create an enclosed quadrangular courtyard-house block (`main` taller back L-wing with a stepped
+ * outer corner, `wing` lower front L-wing, and a central open `courtyard` enclosed on all 4 sides).
+ * Carrying both `90°` convex and `270°` reflex exterior corners lets Merrell's grammar builder
+ * automatically discover perimeter bump-outs, stepped wings, and courtyard variations while every
+ * derived layout preserves a genuine inner courtyard.
  */
 function buildCourtyardHouseExample(): PlanarGraph {
   const polygons: PlanarPolygonInput[] = [
-    // Main L-shaped building block (5 convex 90° corners + 1 reflex 270° corner).
+    // Taller north-west L-block with a stepped NW corner (introduces both +90° and -90° exterior turns).
     {
       label: 'main',
       vertices: [
         [0, 0],
-        [12, 0],
-        [12, 6],
-        [6, 6],
-        [6, 12],
-        [0, 12]
+        [6, 0],
+        [6, 14],
+        [20, 14],
+        [20, 20],
+        [3, 20],
+        [3, 17],
+        [0, 17]
       ]
     },
-    // Attached lower wing sharing edges with `main` and `courtyard`.
+    // Lower south-east L-wing enclosing the remaining two sides of the inner courtyard.
     {
       label: 'wing',
       vertices: [
-        [12, 0],
-        [18, 0],
-        [18, 6],
-        [12, 6]
+        [6, 0],
+        [20, 0],
+        [20, 14],
+        [14, 14],
+        [14, 6],
+        [6, 6]
       ]
     },
-    // Open courtyard tucked into the reflex corner of the L-block.
+    // Inner open courtyard completely enclosed on all 4 sides by `main` and `wing`.
     {
       label: 'courtyard',
       vertices: [
         [6, 6],
-        [12, 6],
-        [12, 12],
-        [6, 12]
+        [14, 6],
+        [14, 14],
+        [6, 14]
       ]
     }
   ]
