@@ -66,10 +66,31 @@ describe('Ticket 58: Socket-tile facade coherence (WaveFunctionCollapseSolver)',
       assert.equal(
         coh.coherent,
         true,
-        `seed=${seed} incoherent: materials=${coh.wallMaterials.join(',')} bands=${coh.windowlessBands.join(';')} mixedWin=${coh.mixedFloorWindows.join(';')} stack=${coh.verticalStackViolations.slice(0, 3).join(';')} ground=${coh.groundViolations.slice(0, 3).join(';')}`
+        `seed=${seed} incoherent: materials=${coh.wallMaterials.join(',')} bands=${coh.windowlessBands.join(';')} mixedWin=${coh.mixedFloorWindows.join(';')} stack=${coh.verticalStackViolations.slice(0, 3).join(';')} ground=${coh.groundViolations.slice(0, 3).join(';')} plainRuns=${coh.plainRunViolations.slice(0, 3).join(';')}`
       )
+      assert.deepEqual(coh.plainRunViolations, [])
       assert.equal(coh.wallMaterials.length, 1, `seed=${seed} expected exactly 1 upper wall material`)
       seenMaterials.add(coh.wallMaterials[0])
+
+      // Verify zero sawtooth adjacent gable_peak pairs.
+      for (let y = 0; y < size[1]; y++) {
+        for (let z = 0; z < size[2]; z++) {
+          for (let x = 0; x < size[0]; x++) {
+            const c = res.payload.get(x, y, z)
+            if (!c || !c.tileId.includes('gable_peak')) continue
+            for (const [dx, dz] of [
+              [1, 0],
+              [0, 1]
+            ]) {
+              const n = res.payload.get(x + dx, y, z + dz)
+              assert.ok(
+                !(n && n.tileId.includes('gable_peak')),
+                `seed=${seed} placed adjacent gable_peak sawtooth pair at (${x},${y},${z})`
+              )
+            }
+          }
+        }
+      }
 
       // Determinism: repeating the same seed yields identical cells.
       const repeat = solver.solve({ seed })
@@ -92,6 +113,23 @@ describe('Ticket 58: Socket-tile facade coherence (WaveFunctionCollapseSolver)',
       const coh = verifyGridCoherence(solver.compiled, res.payload)
       assert.equal(coh.coherent, true)
       assert.deepEqual(coh.wallMaterials, [mat])
+    }
+
+    // Courtyard footprint (previously produced 4 adjacent ground_plain walls on seed 4) stays bounded <= 2.
+    const courtyardFp = (x: number, z: number) => {
+      const inBox = x >= 1 && x < 9 && z >= 1 && z < 9
+      if (!inBox) return false
+      const relX = (x - 1) / 7
+      const relZ = (z - 1) / 7
+      return !(relX > 0.3 && relX < 0.7 && relZ > 0.3 && relZ < 0.7) ? 5 : false
+    }
+    for (const seed of [4, 8]) {
+      const solver = new WaveFunctionCollapseSolver(manifest, { seed, size, footprint: courtyardFp })
+      const res = solver.solve()
+      assert.equal(res.status, 'solved', `courtyard seed=${seed} failed`)
+      const coh = verifyGridCoherence(solver.compiled, res.payload)
+      assert.equal(coh.coherent, true, `courtyard seed=${seed} incoherent: ${coh.plainRunViolations.join(';')}`)
+      assert.deepEqual(coh.plainRunViolations, [])
     }
   })
 

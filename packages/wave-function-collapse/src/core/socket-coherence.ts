@@ -530,7 +530,7 @@ export function getCoherentCompatBits(
     }
   }
 
-  // 2. Prevent consecutive blank plain piers on upper facades when windows exist in that family.
+  // 2. Prevent consecutive blank plain piers on upper facades (and ground facades) when windows/entrances exist.
   if (coherence.forbidWindowlessBands) {
     for (let p = 0; p < P; p++) {
       if (!analysis.protoIsUpperWall[p] || analysis.protoRole[p] !== 'plain') continue
@@ -543,6 +543,33 @@ export function getCoherentCompatBits(
         if (analysis.protoFacing[q] !== pFace) continue
         clearPair(latA, latB, p, q)
         clearPair(latB, latA, p, q)
+      }
+    }
+
+    // Also prevent consecutive blank ground plain walls when ground windows or entrances are available.
+    if (analysis.groundWindowTileIds.length > 0 || analysis.groundEntranceTileIds.length > 0) {
+      for (let p = 0; p < P; p++) {
+        if (!analysis.protoIsGroundWall[p] || analysis.protoRole[p] !== 'plain') continue
+        const pFace = analysis.protoFacing[p]
+        const [latA, latB] = LATERAL_FACE_INDICES[pFace]
+        for (let q = 0; q < P; q++) {
+          if (!analysis.protoIsGroundWall[q] || analysis.protoRole[q] !== 'plain') continue
+          if (analysis.protoFacing[q] !== pFace) continue
+          clearPair(latA, latB, p, q)
+          clearPair(latB, latA, p, q)
+        }
+      }
+    }
+
+    // Prevent sawtooth chains of side-by-side miniature gable peaks (`roof_gable_peak` <-> `roof_gable_peak`).
+    for (let p = 0; p < P; p++) {
+      if (!compiled.prototypes[p].tileId.includes('gable_peak')) continue
+      for (let q = p; q < P; q++) {
+        if (!compiled.prototypes[q].tileId.includes('gable_peak')) continue
+        for (let fi = 0; fi < 4; fi++) {
+          const oppIdx = FACE_INDEX[OPPOSITE_HORIZ[HORIZONTAL_FACES[fi]]]
+          clearPair(fi, oppIdx, p, q)
+        }
       }
     }
   }
@@ -979,6 +1006,8 @@ export interface GridCoherenceReport {
   readonly verticalStackViolations: readonly string[]
   /** Ground-floor facade runs that broke storefront continuity or placed adjacent entrances. */
   readonly groundViolations: readonly string[]
+  /** Facade runs with more than 2 adjacent plain-wall columns in a row (`"facing:plane@y: len=N"`). */
+  readonly plainRunViolations: readonly string[]
 }
 
 /**
@@ -1004,6 +1033,7 @@ export function verifyGridCoherence(
   const mixedFloorWindows: string[] = []
   const verticalStackViolations: string[] = []
   const groundViolations: string[] = []
+  const plainRunViolations: string[] = []
 
   const protoAt = (x: number, y: number, z: number): number => {
     const c = grid.get(x, y, z)
@@ -1107,6 +1137,39 @@ export function verifyGridCoherence(
     }
   }
 
+  // Detect any horizontal run of > 2 adjacent plain-wall columns along a facade plane (upper or ground).
+  for (let y = 0; y < ny; y++) {
+    for (let f = 0; f < 4; f++) {
+      const alongX = f === 0 || f === 2
+      const outerMax = alongX ? nz : nx
+      const innerMax = alongX ? nx : nz
+      for (let o = 0; o < outerMax; o++) {
+        let run = 0
+        for (let i = 0; i <= innerMax; i++) {
+          let isPlain = false
+          if (i < innerMax) {
+            const x = alongX ? i : o
+            const z = alongX ? o : i
+            const p = protoAt(x, y, z)
+            if (p >= 0 && analysis.protoFacing[p] === f && analysis.protoRole[p] === 'plain') {
+              if ((y >= 1 && analysis.protoIsUpperWall[p]) || (y === 0 && analysis.protoIsGroundWall[p])) {
+                isPlain = true
+              }
+            }
+          }
+          if (isPlain) {
+            run++
+          } else {
+            if (run > 2) {
+              plainRunViolations.push(`facing=${f} plane=${o}@y=${y}: ${run} adjacent plain walls`)
+            }
+            run = 0
+          }
+        }
+      }
+    }
+  }
+
   const wallMaterials = [...wallMaterialsSet]
   return {
     coherent:
@@ -1114,11 +1177,13 @@ export function verifyGridCoherence(
       windowlessBands.length === 0 &&
       mixedFloorWindows.length === 0 &&
       verticalStackViolations.length === 0 &&
-      groundViolations.length === 0,
+      groundViolations.length === 0 &&
+      plainRunViolations.length === 0,
     wallMaterials,
     windowlessBands,
     mixedFloorWindows,
     verticalStackViolations,
-    groundViolations
+    groundViolations,
+    plainRunViolations
   }
 }

@@ -80,6 +80,52 @@ function assertFacadeCoherenceInvariants(
   let balconyCount = 0
   let storefrontCount = 0
 
+  // Check max adjacent plain-wall runs along every facade plane (upper and ground).
+  for (let y = 0; y < sy; y++) {
+    for (const byte of [0x33, 0xcc, 0x55, 0xaa]) {
+      const alongX = byte === 0x33 || byte === 0xcc
+      const outerMax = alongX ? sz : sx
+      const innerMax = alongX ? sx : sz
+      for (let o = 0; o < outerMax; o++) {
+        let run = 0
+        for (let i = 0; i <= innerMax; i++) {
+          let isPlain = false
+          if (i < innerMax) {
+            const x = alongX ? i : o
+            const z = alongX ? o : i
+            if (byteAt(x, y, z) === byte && !isResAt(x, y, z)) {
+              const sub = subAt(x, y, z)
+              if (sub) {
+                const cat = sub.def.category.toLowerCase()
+                const tags = sub.tagSet
+                if (y >= 1) {
+                  isPlain = cat === 'base' || tags.has('plain')
+                } else {
+                  isPlain =
+                    (cat === 'base' || tags.has('plain') || tags.has('ground')) &&
+                    !tags.has('storefront') &&
+                    !tags.has('entrance') &&
+                    !tags.has('door') &&
+                    !tags.has('window') &&
+                    !tags.has('fire_escape')
+                }
+              }
+            }
+          }
+          if (isPlain) {
+            run++
+          } else {
+            assert.ok(
+              run <= 2,
+              `[${options.label}] Facade byte=0x${byte.toString(16)} plane=${o}@y=${y} had ${run} adjacent plain walls (max 2)`
+            )
+            run = 0
+          }
+        }
+      }
+    }
+  }
+
   for (let y = 0; y < sy; y++) {
     for (let z = 0; z < sz; z++) {
       for (let x = 0; x < sx; x++) {
@@ -505,5 +551,98 @@ describe('Detail WFC facade coherence (ticket 50 acceptance)', () => {
     console.log(
       `[benchmark] real Blender configset 64×16×64: full=${citySol.stats.elapsedMs.toFixed(1)}ms | 1-pt edit=${inc.solution.stats.elapsedMs.toFixed(2)}ms`
     )
+  })
+
+  it('bounds adjacent plain-wall runs to <= 2 across 10 seeds (including seed 2) while allowing forced-plain regions', (t) => {
+    const raw = loadRealConfigSetIfPresent()
+    const manifest = raw ? normalizeConfigSetManifest(raw) : createSyntheticConfigSet()
+    const compiled = compileConfigSet(manifest)
+    const grid = buildCourtyardTestGrid()
+
+    // Seeds 1..10 (seed 2 previously produced 6 adjacent plain brick columns across a whole facade).
+    for (let seed = 1; seed <= 10; seed++) {
+      const sol = solveVolumeDetail(grid, compiled, {
+        seed,
+        enableMultiBlocks: true,
+        regionRules: [
+          {
+            min: [0, 0, 0],
+            max: [14, 0, 14],
+            facing: ['pz'],
+            requireTags: ['storefront'],
+            filterMode: 'matching-only'
+          }
+        ]
+      })
+      assert.equal(sol.status, 'solved', `seed=${seed} failed to solve`)
+      assertFacadeCoherenceInvariants(compiled, sol, {
+        expectStreetPzStorefronts: true,
+        label: `maxPlainRun<=2 seed=${seed}`
+      })
+    }
+
+    // Strict maxPlainRun: 1 prevents even pairs of adjacent plain columns.
+    const compiledMax1 = compileConfigSet(manifest, { facadeCoherence: { maxPlainRun: 1 } })
+    const solMax1 = solveVolumeDetail(grid, compiledMax1, {
+      seed: 2,
+      enableMultiBlocks: false,
+      facadeCoherence: { maxPlainRun: 1 }
+    })
+    assert.equal(solMax1.status, 'solved')
+    const [sx, sy, sz] = solMax1.spotDims
+    for (let y = 1; y < sy; y++) {
+      for (const byte of [0x33, 0xcc, 0x55, 0xaa]) {
+        const alongX = byte === 0x33 || byte === 0xcc
+        const outerMax = alongX ? sz : sx
+        const innerMax = alongX ? sx : sz
+        for (let o = 0; o < outerMax; o++) {
+          let run = 0
+          for (let i = 0; i <= innerMax; i++) {
+            let isPlain = false
+            if (i < innerMax) {
+              const x = alongX ? i : o
+              const z = alongX ? o : i
+              const idx = x + sx * (z + sz * y)
+              if (
+                solMax1.spotBytes[idx] === byte &&
+                solMax1.reservedSpots[idx] === 0 &&
+                solMax1.subtypeIndices[idx] >= 0
+              ) {
+                const sub = compiledMax1.subtypes[solMax1.subtypeIndices[idx]]
+                isPlain = sub.def.category.toLowerCase() === 'base' || sub.tagSet.has('plain')
+              }
+            }
+            if (isPlain) run++
+            else {
+              assert.ok(run <= 1, `maxPlainRun=1 violated at y=${y} byte=0x${byte.toString(16)}: run=${run}`)
+              run = 0
+            }
+          }
+        }
+      }
+    }
+
+    // When an explicit regionRule forces plain-only on 4+ columns (no window/feature placeable), solve still succeeds.
+    const smallGrid = new VolumeGrid([10, 5, 10])
+    smallGrid.fillBox([2, 0, 2], [7, 3, 7])
+    const forcedPlain = solveVolumeDetail(smallGrid, compiled, {
+      seed: 2,
+      enableMultiBlocks: false,
+      regionRules: [
+        {
+          min: [2, 1, 7],
+          max: [7, 3, 7],
+          facing: ['pz'],
+          categories: ['base'],
+          filterMode: 'strict'
+        }
+      ]
+    })
+    assert.equal(
+      forcedPlain.status,
+      'solved',
+      'Expected forced-plain regionRule to fall back cleanly without contradiction'
+    )
+    if (!raw) t.diagnostic('Tested with synthetic configset (real configset.json not present)')
   })
 })

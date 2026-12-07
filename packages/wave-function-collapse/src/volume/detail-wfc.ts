@@ -95,6 +95,11 @@ export interface FacadeCoherenceOptions {
   readonly suppressMixedLouvers?: boolean
   /** Rebalance subtype weights so plain wall and window rhythm dominate (default `true`). */
   readonly rebalanceWeights?: boolean
+  /**
+   * Maximum adjacent plain-wall columns allowed in a row along a facade plane when a window or feature
+   * variant is placeable (default `2`; set `0` to disable).
+   */
+  readonly maxPlainRun?: number
 }
 
 /** Resolved non-optional facade coherence configuration. */
@@ -106,6 +111,7 @@ interface ResolvedFacadeCoherence {
   readonly continuousStorefronts: boolean
   readonly suppressMixedLouvers: boolean
   readonly rebalanceWeights: boolean
+  readonly maxPlainRun: number
 }
 
 function resolveFacadeCoherence(opt?: boolean | FacadeCoherenceOptions): ResolvedFacadeCoherence {
@@ -117,7 +123,8 @@ function resolveFacadeCoherence(opt?: boolean | FacadeCoherenceOptions): Resolve
       enforceLevelRoles: false,
       continuousStorefronts: false,
       suppressMixedLouvers: false,
-      rebalanceWeights: false
+      rebalanceWeights: false,
+      maxPlainRun: 0
     }
   }
   if (opt === undefined || opt === true) {
@@ -128,7 +135,8 @@ function resolveFacadeCoherence(opt?: boolean | FacadeCoherenceOptions): Resolve
       enforceLevelRoles: true,
       continuousStorefronts: true,
       suppressMixedLouvers: true,
-      rebalanceWeights: true
+      rebalanceWeights: true,
+      maxPlainRun: 2
     }
   }
   const enabled = opt.enabled ?? true
@@ -139,7 +147,8 @@ function resolveFacadeCoherence(opt?: boolean | FacadeCoherenceOptions): Resolve
     enforceLevelRoles: enabled && (opt.enforceLevelRoles ?? true),
     continuousStorefronts: enabled && (opt.continuousStorefronts ?? true),
     suppressMixedLouvers: enabled && (opt.suppressMixedLouvers ?? true),
-    rebalanceWeights: enabled && (opt.rebalanceWeights ?? true)
+    rebalanceWeights: enabled && (opt.rebalanceWeights ?? true),
+    maxPlainRun: enabled ? Math.max(0, Math.floor(opt.maxPlainRun ?? 2)) : 0
   }
 }
 
@@ -250,6 +259,8 @@ interface DetailPrototypeMeta {
   readonly isWorldOriented: boolean
   readonly worldTransform: TransformId
   readonly levelMode: PrototypeLevelMode
+  /** Plain-wall horizontal run step (`1..maxPlainRun`), or `0` for non-plain / fallback prototypes. */
+  readonly plainRunStep: number
 }
 
 /**
@@ -290,8 +301,18 @@ export interface CompiledConfigSet {
   readonly wallAllUpperWindowProtoMask: Uint32Array
   /** Prototype bitmask of mechanical / louvered vent / ladder wall variants. */
   readonly wallMechanicalProtoMask: Uint32Array
+  /** Union prototype bitmask of all upper-floor plain wall prototypes (run-bounded + fallback). */
+  readonly wallUpperPlainAllProtoMask: Uint32Array
+  /** Prototype bitmask of unconstrained upper-floor plain wall fallback prototypes (used only if no feature is placeable). */
+  readonly wallUpperPlainFreeProtoMask: Uint32Array
+  /** Union prototype bitmask of all ground-floor plain/plinth wall prototypes (run-bounded + fallback). */
+  readonly wallGroundPlainAllProtoMask: Uint32Array
+  /** Prototype bitmask of unconstrained ground-floor plain/plinth fallback prototypes (used only if no feature is placeable). */
+  readonly wallGroundPlainFreeProtoMask: Uint32Array
   /** Whether this compiled configset includes architectural facade coherence sockets and roles. */
   readonly coherenceCompiled: boolean
+  /** Max adjacent plain-wall column run length compiled into this configset (`0` if disabled). */
+  readonly maxPlainRunCompiled: number
 }
 
 /** Concrete collapsed detail state across all dual spots of a volume. */
@@ -371,6 +392,66 @@ const STOREFRONT_SOCKET = 'storefront_s'
 const GWALL_SOCKET = 'gwall_s'
 /** Horizontal ground-floor socket for entrance doors (matches `gwall_s`, never adjacent doors or storefronts). */
 const GDOOR_SOCKET = 'gdoor_s'
+/** Horizontal upper-floor socket for non-plain feature walls (windows, balconies, bays, fire escapes, etc.). */
+const UFEAT_SOCKET = '__ufeat__'
+/** Horizontal upper-floor socket on the left (`nx`) of the first plain column in a bounded plain run. */
+const UPLAIN_START = '__uplain_start__'
+/** Horizontal upper-floor socket on the right (`px`) of the final allowed plain column in a bounded plain run. */
+const UPLAIN_END = '__uplain_end__'
+/** Horizontal upper-floor socket prefix emitted on `px` of plain run step `k < maxPlainRun`. */
+const UPLAIN_OUT_PREFIX = '__uplain_out_'
+/** Horizontal upper-floor socket prefix emitted on `nx` of plain run step `k + 1`. */
+const UPLAIN_IN_PREFIX = '__uplain_in_'
+/** Unconstrained upper-floor plain fallback socket (kept only when rules leave no feature variant placeable). */
+const UPLAIN_FALLBACK = '__uplain_free__'
+/** Horizontal ground-floor plain-run sockets (parallel to upper plain runs; never match `storefront_s`). */
+const GPLAIN_START = '__gplain_start__'
+const GPLAIN_END = '__gplain_end__'
+const GPLAIN_OUT_PREFIX = '__gplain_out_'
+const GPLAIN_IN_PREFIX = '__gplain_in_'
+const GPLAIN_FALLBACK = '__gplain_free__'
+
+function isUpperRunSocket(s: string): boolean {
+  return (
+    s === UFEAT_SOCKET ||
+    s === UPLAIN_START ||
+    s === UPLAIN_END ||
+    s === UPLAIN_FALLBACK ||
+    s.startsWith(UPLAIN_OUT_PREFIX) ||
+    s.startsWith(UPLAIN_IN_PREFIX)
+  )
+}
+
+function isGroundRunSocket(s: string): boolean {
+  return (
+    s === GPLAIN_START ||
+    s === GPLAIN_END ||
+    s === GPLAIN_FALLBACK ||
+    s.startsWith(GPLAIN_OUT_PREFIX) ||
+    s.startsWith(GPLAIN_IN_PREFIX)
+  )
+}
+
+function matchRunPair(
+  sA: string,
+  sB: string,
+  startSock: string,
+  endSock: string,
+  outPrefix: string,
+  inPrefix: string,
+  isFeature: (s: string) => boolean
+): boolean {
+  if (isFeature(sA) && isFeature(sB)) return true
+  if (isFeature(sA) && (sB === startSock || sB === endSock || sB.startsWith(outPrefix))) return true
+  if (isFeature(sB) && (sA === startSock || sA === endSock || sA.startsWith(outPrefix))) return true
+  if (sA.startsWith(outPrefix) && sB.startsWith(inPrefix)) {
+    return sA.slice(outPrefix.length) === sB.slice(inPrefix.length)
+  }
+  if (sB.startsWith(outPrefix) && sA.startsWith(inPrefix)) {
+    return sB.slice(outPrefix.length) === sA.slice(inPrefix.length)
+  }
+  return false
+}
 
 /** Infer the architectural facade role of a straight-wall (`00110011`) subtype from its tags and category. */
 function classifyWallSubtypeRole(sub: CompiledConfigSubtype): WallSubtypeRole {
@@ -396,6 +477,7 @@ function canSocketTerminateAtForeign(
   downCappedSockets: ReadonlySet<string>
 ): boolean {
   if (s === OPEN_DETAIL_SOCKET || s === EMPTY_SOCKET || s === OPEN_GROUND_TOP || s === OPEN_CAP_TOP) return true
+  if (s.startsWith(UPLAIN_IN_PREFIX) || s.startsWith(GPLAIN_IN_PREFIX)) return false
   if (face === 'py') {
     const pv = parseVerticalSocket(s)
     return !pv || pv.kind === 'empty' || !upCappedSockets.has(pv.name)
@@ -460,6 +542,37 @@ function detailSocketsMatch(
 
   // Horizontal same-canonical faces:
   if (sA === OPEN_DETAIL_SOCKET && sB === OPEN_DETAIL_SOCKET) return true
+  if (isUpperRunSocket(sA) || isUpperRunSocket(sB)) {
+    if (sA === UPLAIN_FALLBACK || sB === UPLAIN_FALLBACK) {
+      return (isUpperRunSocket(sA) || sA === OPEN_DETAIL_SOCKET) && (isUpperRunSocket(sB) || sB === OPEN_DETAIL_SOCKET)
+    }
+    return matchRunPair(
+      sA,
+      sB,
+      UPLAIN_START,
+      UPLAIN_END,
+      UPLAIN_OUT_PREFIX,
+      UPLAIN_IN_PREFIX,
+      (s) => s === UFEAT_SOCKET
+    )
+  }
+  if (isGroundRunSocket(sA) || isGroundRunSocket(sB)) {
+    if (sA === STOREFRONT_SOCKET || sB === STOREFRONT_SOCKET) return false
+    if (sA === GPLAIN_FALLBACK || sB === GPLAIN_FALLBACK) {
+      const okA = isGroundRunSocket(sA) || sA === GDOOR_SOCKET || sA === GWALL_SOCKET
+      const okB = isGroundRunSocket(sB) || sB === GDOOR_SOCKET || sB === GWALL_SOCKET
+      return okA && okB
+    }
+    return matchRunPair(
+      sA,
+      sB,
+      GPLAIN_START,
+      GPLAIN_END,
+      GPLAIN_OUT_PREFIX,
+      GPLAIN_IN_PREFIX,
+      (s) => s === GDOOR_SOCKET || s === GWALL_SOCKET
+    )
+  }
   if (sA === OPEN_DETAIL_SOCKET || sB === OPEN_DETAIL_SOCKET) return false
   if ((sA === GDOOR_SOCKET && sB === GWALL_SOCKET) || (sA === GWALL_SOCKET && sB === GDOOR_SOCKET)) return true
   if (sA === GDOOR_SOCKET && sB === GDOOR_SOCKET) return false
@@ -498,6 +611,11 @@ interface SubtypeEmitVariant {
   readonly rotationsOnlyCosmetic: boolean
   readonly isUpperWindow: boolean
   readonly isMechanical: boolean
+  readonly isUpperPlain?: boolean
+  readonly isUpperPlainFree?: boolean
+  readonly isGroundPlain?: boolean
+  readonly isGroundPlainFree?: boolean
+  readonly plainRunStep?: number
 }
 
 /**
@@ -514,7 +632,8 @@ export function compileConfigSet(
     coherence.verticalStacking &&
     coherence.enforceLevelRoles &&
     coherence.continuousStorefronts &&
-    coherence.rebalanceWeights
+    coherence.rebalanceWeights &&
+    coherence.maxPlainRun === 2
   const useRawCache = !coherence.enabled
 
   const manifest = normalizeConfigSetManifest(rawManifest)
@@ -625,7 +744,8 @@ export function compileConfigSet(
     cosmeticTransform: 0,
     isWorldOriented: false,
     worldTransform: 0,
-    levelMode: 'any'
+    levelMode: 'any',
+    plainRunStep: 0
   })
 
   const neutralProtoIndex = addProto('__detail_neutral__', 1, ALL_OPEN_SOCKETS, [], false, false, {
@@ -635,7 +755,8 @@ export function compileConfigSet(
     cosmeticTransform: 0,
     isWorldOriented: false,
     worldTransform: 0,
-    levelMode: 'any'
+    levelMode: 'any',
+    plainRunStep: 0
   })
 
   const byteProtoLists: number[][] = Array.from({ length: 256 }, () => [])
@@ -662,10 +783,14 @@ export function compileConfigSet(
     }
   }
 
-  // Track wall window and mechanical prototype indices for fast per-floor facade coherence filtering.
+  // Track wall window, mechanical, and plain-run prototype indices for fast per-floor facade coherence filtering.
   const wallUpperWindowSubtypes: number[] = []
   const wallWindowProtoIndicesBySub = new Map<number, number[]>()
   const wallMechanicalProtoIndices: number[] = []
+  const wallUpperPlainAllProtoIndices: number[] = []
+  const wallUpperPlainFreeProtoIndices: number[] = []
+  const wallGroundPlainAllProtoIndices: number[] = []
+  const wallGroundPlainFreeProtoIndices: number[] = []
 
   // Per-subtype variant emitters (handles wall coherence roles, corner vertical stacking, and roof/deck level roles).
   const buildEmitVariants = (canonical: number, subIdx: number, siblings: readonly number[]): SubtypeEmitVariant[] => {
@@ -699,47 +824,167 @@ export function compileConfigSet(
       const roles = coherence.enforceLevelRoles
       const contSf = coherence.continuousStorefronts
       const rebal = coherence.rebalanceWeights
+      const maxRun = coherence.maxPlainRun
+      const hasUpperFeature = siblings.some((i) => {
+        const r = classifyWallSubtypeRole(subtypes[i])
+        return r === 'upper_window' || r === 'balcony' || r === 'bay' || r === 'fire_escape'
+      })
+      const boundUpperPlain = maxRun > 0 && hasUpperFeature
+      const hasGroundDoor = siblings.some((i) => classifyWallSubtypeRole(subtypes[i]) === 'door')
+      const boundGroundPlain = maxRun > 0 && contSf && hasGroundDoor
+      const upperPlainSubCount = Math.max(
+        1,
+        siblings.filter((i) => classifyWallSubtypeRole(subtypes[i]) === 'plain').length
+      )
+      const groundPlainSubCount = Math.max(
+        1,
+        siblings.filter((i) => {
+          const r = classifyWallSubtypeRole(subtypes[i])
+          return r === 'ground_plinth' || r === 'plain'
+        }).length
+      )
 
-      if (role === 'plain') {
-        const hasGroundPlinth = siblings.some((i) => classifyWallSubtypeRole(subtypes[i]) === 'ground_plinth')
-        const groundSockets: TileSockets = {
-          ...ALL_OPEN_SOCKETS,
-          px: contSf ? GWALL_SOCKET : OPEN_DETAIL_SOCKET,
-          nx: contSf ? GWALL_SOCKET : OPEN_DETAIL_SOCKET,
-          py: stack ? OPEN_GROUND_TOP : OPEN_DETAIL_SOCKET
-        }
-        const upperSockets: TileSockets = {
-          ...ALL_OPEN_SOCKETS,
-          py: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET,
-          ny: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET
-        }
-        if (roles || stack || contSf) {
-          const out: SubtypeEmitVariant[] = []
-          // When dedicated ground-floor plinth subtypes exist, keep un-plinthed upper plain wall off y = 0.
-          if (!(roles && hasGroundPlinth)) {
-            out.push({
-              suffix: '__g',
-              sockets: groundSockets,
-              weight: rebal ? Math.max(sub.weight, 2.4) : sub.weight,
-              levelMode: 'ground-only',
-              hasEffectiveSockets: contSf || stack,
+      const emitBoundedGroundPlain = (baseWeight: number, suffixPrefix: string): SubtypeEmitVariant[] => {
+        if (!boundGroundPlain) {
+          return [
+            {
+              suffix: suffixPrefix,
+              sockets: {
+                ...sub.sockets,
+                px: contSf ? GWALL_SOCKET : sub.sockets.px,
+                nx: contSf ? GWALL_SOCKET : sub.sockets.nx,
+                py: stack ? OPEN_GROUND_TOP : sub.sockets.py
+              },
+              weight: baseWeight,
+              levelMode: roles ? 'ground-only' : 'any',
+              hasEffectiveSockets: sub.hasSockets || contSf || stack,
               allowCosmetic: false,
               rotationsOnlyCosmetic: false,
               isUpperWindow: false,
-              isMechanical: false
-            })
-          }
+              isMechanical: false,
+              isGroundPlain: true
+            }
+          ]
+        }
+        const out: SubtypeEmitVariant[] = []
+        for (let step = 1; step <= maxRun; step++) {
+          const nxSock = step === 1 ? GPLAIN_START : `${GPLAIN_IN_PREFIX}${step - 1}`
+          const pxSock = step === maxRun ? GPLAIN_END : `${GPLAIN_OUT_PREFIX}${step}`
+          const stepWeight = rebal
+            ? (step === 1 ? Math.max(baseWeight, 2.2) : Math.max(baseWeight * 0.5, 0.9) / step) / groundPlainSubCount
+            : baseWeight / maxRun
           out.push({
-            suffix: '__u',
-            sockets: upperSockets,
-            weight: rebal ? Math.max(sub.weight, 2.2) : sub.weight,
-            levelMode: 'upper-only',
-            hasEffectiveSockets: stack,
+            suffix: `${suffixPrefix}_r${step}`,
+            sockets: {
+              ...sub.sockets,
+              px: pxSock,
+              nx: nxSock,
+              py: stack ? OPEN_GROUND_TOP : sub.sockets.py
+            },
+            weight: stepWeight,
+            levelMode: roles ? 'ground-only' : 'any',
+            hasEffectiveSockets: true,
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
-            isMechanical: false
+            isMechanical: false,
+            isGroundPlain: true,
+            plainRunStep: step
           })
+        }
+        out.push({
+          suffix: `${suffixPrefix}_free`,
+          sockets: {
+            ...sub.sockets,
+            px: GPLAIN_FALLBACK,
+            nx: GPLAIN_FALLBACK,
+            py: stack ? OPEN_GROUND_TOP : sub.sockets.py
+          },
+          weight: 0.01,
+          levelMode: roles ? 'ground-only' : 'any',
+          hasEffectiveSockets: true,
+          allowCosmetic: false,
+          rotationsOnlyCosmetic: false,
+          isUpperWindow: false,
+          isMechanical: false,
+          isGroundPlain: true,
+          isGroundPlainFree: true,
+          plainRunStep: 0
+        })
+        return out
+      }
+
+      if (role === 'plain') {
+        const hasGroundPlinth = siblings.some((i) => classifyWallSubtypeRole(subtypes[i]) === 'ground_plinth')
+        if (roles || stack || contSf || boundUpperPlain) {
+          const out: SubtypeEmitVariant[] = []
+          // When dedicated ground-floor plinth subtypes exist, keep un-plinthed upper plain wall off y = 0.
+          if (!(roles && hasGroundPlinth)) {
+            out.push(...emitBoundedGroundPlain(rebal ? Math.max(sub.weight, 2.2) : sub.weight, '__g'))
+          }
+          if (boundUpperPlain) {
+            for (let step = 1; step <= maxRun; step++) {
+              const nxSock = step === 1 ? UPLAIN_START : `${UPLAIN_IN_PREFIX}${step - 1}`
+              const pxSock = step === maxRun ? UPLAIN_END : `${UPLAIN_OUT_PREFIX}${step}`
+              const stepWeight = rebal ? (step === 1 ? 1.5 : 0.65 / step) / upperPlainSubCount : sub.weight / maxRun
+              out.push({
+                suffix: `__u_r${step}`,
+                sockets: {
+                  ...ALL_OPEN_SOCKETS,
+                  px: pxSock,
+                  nx: nxSock,
+                  py: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET,
+                  ny: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET
+                },
+                weight: stepWeight,
+                levelMode: 'upper-only',
+                hasEffectiveSockets: true,
+                allowCosmetic: false,
+                rotationsOnlyCosmetic: false,
+                isUpperWindow: false,
+                isMechanical: false,
+                isUpperPlain: true,
+                plainRunStep: step
+              })
+            }
+            out.push({
+              suffix: '__u_free',
+              sockets: {
+                ...ALL_OPEN_SOCKETS,
+                px: UPLAIN_FALLBACK,
+                nx: UPLAIN_FALLBACK,
+                py: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET,
+                ny: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET
+              },
+              weight: 0.01,
+              levelMode: 'upper-only',
+              hasEffectiveSockets: true,
+              allowCosmetic: false,
+              rotationsOnlyCosmetic: false,
+              isUpperWindow: false,
+              isMechanical: false,
+              isUpperPlain: true,
+              isUpperPlainFree: true,
+              plainRunStep: 0
+            })
+          } else {
+            out.push({
+              suffix: '__u',
+              sockets: {
+                ...ALL_OPEN_SOCKETS,
+                py: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET,
+                ny: stack ? 'vplain_col_0' : OPEN_DETAIL_SOCKET
+              },
+              weight: rebal ? Math.max(sub.weight, 1.8) / upperPlainSubCount : sub.weight,
+              levelMode: 'upper-only',
+              hasEffectiveSockets: stack,
+              allowCosmetic: false,
+              rotationsOnlyCosmetic: false,
+              isUpperWindow: false,
+              isMechanical: false,
+              isUpperPlain: true
+            })
+          }
           return out
         }
       }
@@ -791,30 +1036,17 @@ export function compileConfigSet(
       }
 
       if (role === 'ground_plinth') {
-        const sockets: TileSockets = {
-          ...sub.sockets,
-          px: contSf ? GWALL_SOCKET : sub.sockets.px,
-          nx: contSf ? GWALL_SOCKET : sub.sockets.nx,
-          py: stack ? OPEN_GROUND_TOP : sub.sockets.py
-        }
-        return [
-          {
-            suffix: '',
-            sockets,
-            weight: rebal ? Math.max(sub.weight, 3.0) : sub.weight,
-            levelMode: roles ? 'ground-only' : 'any',
-            hasEffectiveSockets: sub.hasSockets || contSf || stack,
-            allowCosmetic: false,
-            rotationsOnlyCosmetic: false,
-            isUpperWindow: false,
-            isMechanical: false
-          }
-        ]
+        return emitBoundedGroundPlain(rebal ? Math.max(sub.weight, 2.4) : sub.weight, '')
       }
+
+      const upperFeatPx = boundUpperPlain && sub.sockets.px === OPEN_DETAIL_SOCKET ? UFEAT_SOCKET : sub.sockets.px
+      const upperFeatNx = boundUpperPlain && sub.sockets.nx === OPEN_DETAIL_SOCKET ? UFEAT_SOCKET : sub.sockets.nx
 
       if (role === 'upper_window') {
         const sockets: TileSockets = {
           ...sub.sockets,
+          px: upperFeatPx,
+          nx: upperFeatNx,
           py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vwin_col_0' : sub.sockets.py,
           ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vwin_col_0' : sub.sockets.ny
         }
@@ -824,7 +1056,7 @@ export function compileConfigSet(
             sockets,
             weight: rebal ? Math.max(sub.weight, 6.2) : sub.weight,
             levelMode: roles ? 'upper-only' : 'any',
-            hasEffectiveSockets: sub.hasSockets || stack,
+            hasEffectiveSockets: sub.hasSockets || stack || boundUpperPlain,
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: true,
@@ -836,6 +1068,8 @@ export function compileConfigSet(
       if (role === 'balcony') {
         const sockets: TileSockets = {
           ...sub.sockets,
+          px: upperFeatPx,
+          nx: upperFeatNx,
           py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vbalcony_0' : sub.sockets.py,
           ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vbalcony_0' : sub.sockets.ny
         }
@@ -845,7 +1079,7 @@ export function compileConfigSet(
             sockets,
             weight: rebal ? Math.min(sub.weight, 0.8) : sub.weight,
             levelMode: roles ? 'upper-only' : 'any',
-            hasEffectiveSockets: sub.hasSockets || stack,
+            hasEffectiveSockets: sub.hasSockets || stack || boundUpperPlain,
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
@@ -857,6 +1091,8 @@ export function compileConfigSet(
       if (role === 'bay') {
         const sockets: TileSockets = {
           ...sub.sockets,
+          px: upperFeatPx,
+          nx: upperFeatNx,
           py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vbay_0' : sub.sockets.py,
           ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vbay_0' : sub.sockets.ny
         }
@@ -866,7 +1102,7 @@ export function compileConfigSet(
             sockets,
             weight: rebal ? Math.min(sub.weight, 0.55) : sub.weight,
             levelMode: roles ? 'upper-only' : 'any',
-            hasEffectiveSockets: sub.hasSockets || stack,
+            hasEffectiveSockets: sub.hasSockets || stack || boundUpperPlain,
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
@@ -880,8 +1116,8 @@ export function compileConfigSet(
         const isTopCap = !isGroundFe && sub.sockets.py === OPEN_DETAIL_SOCKET && sub.sockets.ny !== OPEN_DETAIL_SOCKET
         const sockets: TileSockets = {
           ...sub.sockets,
-          px: isGroundFe && contSf ? GWALL_SOCKET : sub.sockets.px,
-          nx: isGroundFe && contSf ? GWALL_SOCKET : sub.sockets.nx,
+          px: isGroundFe ? (contSf ? GWALL_SOCKET : sub.sockets.px) : upperFeatPx,
+          nx: isGroundFe ? (contSf ? GWALL_SOCKET : sub.sockets.nx) : upperFeatNx,
           py: isTopCap && stack ? OPEN_CAP_TOP : sub.sockets.py
         }
         return [
@@ -890,7 +1126,8 @@ export function compileConfigSet(
             sockets,
             weight: rebal ? Math.min(sub.weight, isGroundFe ? 0.35 : 0.45) : sub.weight,
             levelMode: roles ? (isGroundFe ? 'ground-only' : 'upper-only') : 'any',
-            hasEffectiveSockets: sub.hasSockets || (isGroundFe && contSf) || (isTopCap && stack),
+            hasEffectiveSockets:
+              sub.hasSockets || (isGroundFe && contSf) || (!isGroundFe && boundUpperPlain) || (isTopCap && stack),
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
@@ -903,10 +1140,10 @@ export function compileConfigSet(
         return [
           {
             suffix: '',
-            sockets: sub.sockets,
+            sockets: { ...sub.sockets, px: upperFeatPx, nx: upperFeatNx },
             weight: rebal ? Math.min(sub.weight, 0.2) : sub.weight,
             levelMode: roles ? 'upper-only' : 'any',
-            hasEffectiveSockets: sub.hasSockets,
+            hasEffectiveSockets: sub.hasSockets || boundUpperPlain,
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
@@ -918,6 +1155,8 @@ export function compileConfigSet(
       if (role === 'mechanical') {
         const sockets: TileSockets = {
           ...sub.sockets,
+          px: upperFeatPx,
+          nx: upperFeatNx,
           py: stack && sub.sockets.py === OPEN_DETAIL_SOCKET ? 'vmech_col_0' : sub.sockets.py,
           ny: stack && sub.sockets.ny === OPEN_DETAIL_SOCKET ? 'vmech_col_0' : sub.sockets.ny
         }
@@ -927,11 +1166,27 @@ export function compileConfigSet(
             sockets,
             weight: rebal ? Math.min(sub.weight, 0.15) : sub.weight,
             levelMode: roles ? 'upper-only' : 'any',
-            hasEffectiveSockets: sub.hasSockets || stack,
+            hasEffectiveSockets: sub.hasSockets || stack || boundUpperPlain,
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
             isMechanical: true
+          }
+        ]
+      }
+
+      if (boundUpperPlain) {
+        return [
+          {
+            suffix: '',
+            sockets: { ...sub.sockets, px: upperFeatPx, nx: upperFeatNx },
+            weight: sub.weight,
+            levelMode: 'any',
+            hasEffectiveSockets: true,
+            allowCosmetic: false,
+            rotationsOnlyCosmetic: false,
+            isUpperWindow: false,
+            isMechanical: false
           }
         ]
       }
@@ -1075,7 +1330,8 @@ export function compileConfigSet(
                   cosmeticTransform: c as TransformId,
                   isWorldOriented: false,
                   worldTransform: 0,
-                  levelMode: variant.levelMode
+                  levelMode: variant.levelMode,
+                  plainRunStep: variant.plainRunStep ?? 0
                 }
               )
               created.push(p)
@@ -1095,7 +1351,8 @@ export function compileConfigSet(
                 cosmeticTransform: 0,
                 isWorldOriented: false,
                 worldTransform: 0,
-                levelMode: variant.levelMode
+                levelMode: variant.levelMode,
+                plainRunStep: variant.plainRunStep ?? 0
               }
             )
             created.push(p)
@@ -1115,6 +1372,18 @@ export function compileConfigSet(
           }
           if (variant.isMechanical) {
             for (let i = 0; i < created.length; i++) wallMechanicalProtoIndices.push(created[i])
+          }
+          if (variant.isUpperPlain) {
+            for (let i = 0; i < created.length; i++) wallUpperPlainAllProtoIndices.push(created[i])
+          }
+          if (variant.isUpperPlainFree) {
+            for (let i = 0; i < created.length; i++) wallUpperPlainFreeProtoIndices.push(created[i])
+          }
+          if (variant.isGroundPlain) {
+            for (let i = 0; i < created.length; i++) wallGroundPlainAllProtoIndices.push(created[i])
+          }
+          if (variant.isGroundPlainFree) {
+            for (let i = 0; i < created.length; i++) wallGroundPlainFreeProtoIndices.push(created[i])
           }
         } else {
           // Emit prototypes for every reachable world TransformId h for bytes in this canonical orbit.
@@ -1138,7 +1407,8 @@ export function compileConfigSet(
                 cosmeticTransform: 0,
                 isWorldOriented: true,
                 worldTransform: worldT,
-                levelMode: variant.levelMode
+                levelMode: variant.levelMode,
+                plainRunStep: variant.plainRunStep ?? 0
               }
             )
             protoByWorldT.set(worldT, p)
@@ -1152,6 +1422,18 @@ export function compileConfigSet(
             }
             if (variant.isMechanical) {
               wallMechanicalProtoIndices.push(p)
+            }
+            if (variant.isUpperPlain) {
+              wallUpperPlainAllProtoIndices.push(p)
+            }
+            if (variant.isUpperPlainFree) {
+              wallUpperPlainFreeProtoIndices.push(p)
+            }
+            if (variant.isGroundPlain) {
+              wallGroundPlainAllProtoIndices.push(p)
+            }
+            if (variant.isGroundPlainFree) {
+              wallGroundPlainFreeProtoIndices.push(p)
             }
             return p
           }
@@ -1301,6 +1583,27 @@ export function compileConfigSet(
     wallMechanicalProtoMask[p >>> 5] |= 1 << (p & 31)
   }
 
+  const wallUpperPlainAllProtoMask = new Uint32Array(wordCount)
+  for (let i = 0; i < wallUpperPlainAllProtoIndices.length; i++) {
+    const p = wallUpperPlainAllProtoIndices[i]
+    wallUpperPlainAllProtoMask[p >>> 5] |= 1 << (p & 31)
+  }
+  const wallUpperPlainFreeProtoMask = new Uint32Array(wordCount)
+  for (let i = 0; i < wallUpperPlainFreeProtoIndices.length; i++) {
+    const p = wallUpperPlainFreeProtoIndices[i]
+    wallUpperPlainFreeProtoMask[p >>> 5] |= 1 << (p & 31)
+  }
+  const wallGroundPlainAllProtoMask = new Uint32Array(wordCount)
+  for (let i = 0; i < wallGroundPlainAllProtoIndices.length; i++) {
+    const p = wallGroundPlainAllProtoIndices[i]
+    wallGroundPlainAllProtoMask[p >>> 5] |= 1 << (p & 31)
+  }
+  const wallGroundPlainFreeProtoMask = new Uint32Array(wordCount)
+  for (let i = 0; i < wallGroundPlainFreeProtoIndices.length; i++) {
+    const p = wallGroundPlainFreeProtoIndices[i]
+    wallGroundPlainFreeProtoMask[p >>> 5] |= 1 << (p & 31)
+  }
+
   const solver = new WaveFunctionCollapseSolver(wfcTileset, {
     boundary: {},
     enforceGroundTag: false,
@@ -1325,7 +1628,12 @@ export function compileConfigSet(
     wallWindowProtoMasksBySub,
     wallAllUpperWindowProtoMask,
     wallMechanicalProtoMask,
-    coherenceCompiled: coherence.enabled
+    wallUpperPlainAllProtoMask,
+    wallUpperPlainFreeProtoMask,
+    wallGroundPlainAllProtoMask,
+    wallGroundPlainFreeProtoMask,
+    coherenceCompiled: coherence.enabled,
+    maxPlainRunCompiled: coherence.maxPlainRun
   }
   if (useCoherenceCache) {
     compiledCoherentCache.set(rawManifest, compiled)
@@ -1458,6 +1766,16 @@ function buildGlobalYMask(
   return mask
 }
 
+/** Return world `[dx, dz]` step pointing toward the local `nx` (preceding) face of a straight wall byte. */
+function wallLocalNxStep(byte: number): readonly [number, number] {
+  const { k, mirror } = CONFIG_TABLE[byte]
+  const probe = transformDetailSockets({ px: 'P', nx: 'N', pz: 'O', nz: 'O', py: 'O', ny: 'O' }, k, mirror)
+  if (probe.nx === 'N') return [-1, 0]
+  if (probe.px === 'N') return [1, 0]
+  if (probe.nz === 'N') return [0, -1]
+  return [0, 1]
+}
+
 /** Find the prototype index matching an existing solved spot `(byte, subtypeIdx, transformId, globalY)` for pinning neighbors. */
 function findPrototypeForSolvedSpot(
   compiled: CompiledConfigSet,
@@ -1465,7 +1783,8 @@ function findPrototypeForSolvedSpot(
   subtypeIdx: number,
   transformId: TransformId,
   globalY: number,
-  isReserved: boolean
+  isReserved: boolean,
+  preferredRunStep = 0
 ): number {
   if (isReserved) return compiled.neutralProtoIndex
   if (byte === EMPTY_CONFIG_BYTE) return compiled.airProtoIndex
@@ -1476,6 +1795,7 @@ function findPrototypeForSolvedSpot(
   const levelMatches = (mode: PrototypeLevelMode): boolean =>
     mode === 'any' || (mode === 'ground-only' ? globalY === 0 : globalY > 0)
 
+  let fallbackExactNoStep = -1
   let fallbackTransformMatch = -1
   let fallbackSubtypeMatch = -1
 
@@ -1493,11 +1813,15 @@ function findPrototypeForSolvedSpot(
         ? meta.worldTransform
         : composeTransform(entry.transformId, meta.cosmeticTransform)
       const lvlOk = levelMatches(meta.levelMode)
-      if (resolvedT === transformId && lvlOk) return p
+      if (resolvedT === transformId && lvlOk) {
+        if (preferredRunStep === 0 || meta.plainRunStep === preferredRunStep) return p
+        if (fallbackExactNoStep < 0) fallbackExactNoStep = p
+      }
       if (resolvedT === transformId && fallbackTransformMatch < 0) fallbackTransformMatch = p
       if (lvlOk && fallbackSubtypeMatch < 0) fallbackSubtypeMatch = p
     }
   }
+  if (fallbackExactNoStep >= 0) return fallbackExactNoStep
   if (fallbackTransformMatch >= 0) return fallbackTransformMatch
   if (fallbackSubtypeMatch >= 0) return fallbackSubtypeMatch
   return compiled.neutralProtoIndex
@@ -1690,13 +2014,48 @@ function solveDetailRegion(
 
         if (isHalo) {
           if (solvedMask[gIdx] !== 0) {
+            let runStep = 0
+            if (
+              compiled.maxPlainRunCompiled > 0 &&
+              !isRes &&
+              CONFIG_TABLE[byte].canonical === WALL_CONFIG_BYTE &&
+              subtypeIndices[gIdx] >= 0
+            ) {
+              const role = classifyWallSubtypeRole(compiled.subtypes[subtypeIndices[gIdx]])
+              const isPlainHere = gy >= 1 ? role === 'plain' : role === 'ground_plinth' || role === 'plain'
+              if (isPlainHere) {
+                const [ndx, ndz] = wallLocalNxStep(byte)
+                let step = 1
+                let px = gx + ndx
+                let pz = gz + ndz
+                while (step < compiled.maxPlainRunCompiled && px >= 0 && px < sx && pz >= 0 && pz < sz) {
+                  const pIdx = px + sx * (pz + sz * gy)
+                  if (
+                    solvedMask[pIdx] === 0 ||
+                    reservedSpots[pIdx] !== 0 ||
+                    spotBytes[pIdx] !== byte ||
+                    subtypeIndices[pIdx] < 0
+                  ) {
+                    break
+                  }
+                  const pRole = classifyWallSubtypeRole(compiled.subtypes[subtypeIndices[pIdx]])
+                  const prevPlain = gy >= 1 ? pRole === 'plain' : pRole === 'ground_plinth' || pRole === 'plain'
+                  if (!prevPlain) break
+                  step++
+                  px += ndx
+                  pz += ndz
+                }
+                runStep = step
+              }
+            }
             const p = findPrototypeForSolvedSpot(
               compiled,
               byte,
               subtypeIndices[gIdx],
               transformIds[gIdx] as TransformId,
               gy,
-              isRes
+              isRes,
+              runStep
             )
             cellSingleProto[lIdx] = p
             cellMasks[off + (p >>> 5)] = 1 << (p & 31)
@@ -1791,15 +2150,32 @@ function solveDetailRegion(
         // Apply architectural facade coherence domain restrictions on straight walls (`00110011` orbit):
         // 1) Unify upper-floor window subtype (and sill height) across every floor of each facade run.
         // 2) Keep louvered mechanical vents / service ladders off primary street facades (+Z / +X) unless requested.
-        if (coherence.enabled && gy >= 1 && any !== 0 && CONFIG_TABLE[byte].canonical === WALL_CONFIG_BYTE) {
-          if (coherence.unifyFloorWindows && compiled.wallUpperWindowSubtypes.length > 1) {
-            const chosenWinSub = chooseFacadeFloorWindowSubtype(compiled, globalSeed, byte, gx, gy, gz)
-            const keepWinMask = compiled.wallWindowProtoMasksBySub.get(chosenWinSub)
-            if (keepWinMask) {
-              const allWin = compiled.wallAllUpperWindowProtoMask
+        // 3) Strip unconstrained plain-wall fallback whenever a window/feature variant is placeable at this spot.
+        if (coherence.enabled && any !== 0 && CONFIG_TABLE[byte].canonical === WALL_CONFIG_BYTE) {
+          if (gy >= 1) {
+            if (coherence.unifyFloorWindows && compiled.wallUpperWindowSubtypes.length > 1) {
+              const chosenWinSub = chooseFacadeFloorWindowSubtype(compiled, globalSeed, byte, gx, gy, gz)
+              const keepWinMask = compiled.wallWindowProtoMasksBySub.get(chosenWinSub)
+              if (keepWinMask) {
+                const allWin = compiled.wallAllUpperWindowProtoMask
+                let nextAny = 0
+                for (let w = 0; w < W; w++) {
+                  const m = cellMasks[off + w] & (~allWin[w] | keepWinMask[w])
+                  scratch[w] = m
+                  nextAny |= m
+                }
+                if (nextAny !== 0) {
+                  for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+                  any = nextAny
+                }
+              }
+            }
+
+            if (coherence.suppressMixedLouvers && (byte === 0x33 || byte === 0x55)) {
+              const mechMask = compiled.wallMechanicalProtoMask
               let nextAny = 0
               for (let w = 0; w < W; w++) {
-                const m = cellMasks[off + w] & (~allWin[w] | keepWinMask[w])
+                const m = cellMasks[off + w] & ~mechMask[w]
                 scratch[w] = m
                 nextAny |= m
               }
@@ -1808,19 +2184,41 @@ function solveDetailRegion(
                 any = nextAny
               }
             }
-          }
 
-          if (coherence.suppressMixedLouvers && (byte === 0x33 || byte === 0x55)) {
-            const mechMask = compiled.wallMechanicalProtoMask
-            let nextAny = 0
-            for (let w = 0; w < W; w++) {
-              const m = cellMasks[off + w] & ~mechMask[w]
-              scratch[w] = m
-              nextAny |= m
+            if (coherence.maxPlainRun > 0) {
+              let hasNonPlain = 0
+              for (let w = 0; w < W; w++) {
+                hasNonPlain |= cellMasks[off + w] & ~compiled.wallUpperPlainAllProtoMask[w]
+              }
+              if (hasNonPlain !== 0) {
+                let nextAny = 0
+                for (let w = 0; w < W; w++) {
+                  const m = cellMasks[off + w] & ~compiled.wallUpperPlainFreeProtoMask[w]
+                  scratch[w] = m
+                  nextAny |= m
+                }
+                if (nextAny !== 0) {
+                  for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+                  any = nextAny
+                }
+              }
             }
-            if (nextAny !== 0) {
-              for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
-              any = nextAny
+          } else if (coherence.maxPlainRun > 0) {
+            let hasNonPlain = 0
+            for (let w = 0; w < W; w++) {
+              hasNonPlain |= cellMasks[off + w] & ~compiled.wallGroundPlainAllProtoMask[w]
+            }
+            if (hasNonPlain !== 0) {
+              let nextAny = 0
+              for (let w = 0; w < W; w++) {
+                const m = cellMasks[off + w] & ~compiled.wallGroundPlainFreeProtoMask[w]
+                scratch[w] = m
+                nextAny |= m
+              }
+              if (nextAny !== 0) {
+                for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+                any = nextAny
+              }
             }
           }
         }
@@ -2226,7 +2624,11 @@ export class VolumeDetailSession {
   setOptions(partial: Partial<DetailSolveOptions>): this {
     this.currentOptions = { ...this.currentOptions, ...partial }
     const nextCoherence = resolveFacadeCoherence(this.currentOptions.facadeCoherence)
-    if (nextCoherence.enabled !== this.compiled.coherenceCompiled && partial.facadeCoherence !== undefined) {
+    if (
+      partial.facadeCoherence !== undefined &&
+      (nextCoherence.enabled !== this.compiled.coherenceCompiled ||
+        nextCoherence.maxPlainRun !== this.compiled.maxPlainRunCompiled)
+    ) {
       this.compiled = compileConfigSet(this.compiled.manifest, { facadeCoherence: this.currentOptions.facadeCoherence })
     }
     this.resolvedCoherence = nextCoherence
@@ -2286,6 +2688,26 @@ export class VolumeDetailSession {
     }
   }
 
+  /** Apply architectural landmark spacing to rooftop water towers / corner caps when weight rebalancing is active. */
+  private getEffectiveMultiBlocks(): readonly NonNullable<ConfigSetManifest['multiBlocks']>[number][] {
+    const mbDefs = this.compiled.manifest.multiBlocks ?? []
+    if (!this.resolvedCoherence.rebalanceWeights || mbDefs.length === 0) return mbDefs
+    return mbDefs.map((def) => {
+      const tags = def.tags ?? []
+      const isRoofLandmark =
+        tags.includes('water_tower') ||
+        tags.includes('tower_cap') ||
+        (tags.includes('roof') && tags.includes('landmark'))
+      if (isRoofLandmark) {
+        return { ...def, minSpacing: Math.max(def.minSpacing ?? 0, 11) }
+      }
+      if (tags.includes('entrance') && tags.includes('civic')) {
+        return { ...def, minSpacing: Math.max(def.minSpacing ?? 0, 7) }
+      }
+      return def
+    })
+  }
+
   /** Run a full solve across all 16×8×16 chunks of the volume. */
   solveFull(): DetailSolution {
     const t0 = nowMs()
@@ -2302,7 +2724,7 @@ export class VolumeDetailSession {
 
     const seed = this.currentOptions.seed ?? 1
     const enableMb = this.currentOptions.enableMultiBlocks ?? true
-    const mbDefs = this.compiled.manifest.multiBlocks ?? []
+    const mbDefs = this.getEffectiveMultiBlocks()
     if (enableMb && mbDefs.length > 0 && total > 0) {
       const mbRes = stampMultiBlocks(this.grid, mbDefs, {
         seed,
@@ -2466,7 +2888,7 @@ export class VolumeDetailSession {
     const [sx, sy, sz] = spotDims
     const seed = this.currentOptions.seed ?? 1
     const enableMb = this.currentOptions.enableMultiBlocks ?? true
-    const mbDefs = this.compiled.manifest.multiBlocks ?? []
+    const mbDefs = this.getEffectiveMultiBlocks()
 
     // Unreserve any existing multi-blocks whose footprint intersects dirtyBounds.
     if (enableMb && mbDefs.length > 0) {
