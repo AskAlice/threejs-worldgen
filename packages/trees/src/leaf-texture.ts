@@ -551,55 +551,58 @@ function buildLayout(shape: LeafShape): { blades: Blade[]; strokes: Stroke[] } {
       blades.push(makeBlade('apple', ox + Math.sin(a) * 0.017, oy + Math.cos(a) * 0.017, a, len, len * 0.64, sh + (rand() - 0.5) * 0.09, rand() * 2 - 1, k * 31 + 5))
     }
   } else if (shape === 'cypress') {
-    // Lush, soft, feathery Cupressus sempervirens scale-foliage spray: dense overlapping tufted core transitioning
-    // smoothly into dozens of fine, rounded-tip ascending feathery scale-leaf frondlets around the edges.
-    strokes.push(makeStroke(0.5, 0.04, 0.5, 0.74, 0.006, 0.0022, 0.48, true))
+    // Asymmetric, flame-tapered Cupressus sempervirens ascending foliage tuft: irregularly staggered vertical
+    // scale-leaf shoots (avoiding a symmetric scalloped fan arc) with darker shaded base and fresh sunlit tips.
+    strokes.push(makeStroke(0.5, 0.03, 0.49, 0.72, 0.0055, 0.002, 0.44, true))
     const plumes: readonly [number, number, number, number, number, number][] = [
-      // [x0, y0, x1, y1, pairs, scale]
-      [0.5, 0.08, 0.5, 0.88, 9, 1.0],
-      [0.48, 0.12, 0.24, 0.68, 7, 0.9],
-      [0.52, 0.14, 0.76, 0.7, 7, 0.9],
-      [0.48, 0.28, 0.31, 0.84, 6, 0.84],
-      [0.52, 0.3, 0.69, 0.85, 6, 0.84],
-      [0.46, 0.18, 0.17, 0.52, 5, 0.76],
-      [0.54, 0.2, 0.83, 0.54, 5, 0.76]
+      // [x0, y0, x1, y1, pairs, scale] — deliberately staggered heights & slight lean to break scallop symmetry
+      [0.5, 0.06, 0.47, 0.91, 9, 0.96],
+      [0.49, 0.16, 0.62, 0.84, 7, 0.86],
+      [0.48, 0.14, 0.32, 0.76, 7, 0.84],
+      [0.52, 0.24, 0.74, 0.67, 6, 0.78],
+      [0.46, 0.2, 0.22, 0.58, 5, 0.72],
+      [0.53, 0.36, 0.66, 0.9, 5, 0.74],
+      [0.47, 0.32, 0.37, 0.83, 5, 0.76],
+      [0.51, 0.1, 0.78, 0.48, 4, 0.66]
     ]
     let seedIdx = 0
     for (const [x0, y0, x1, y1, pairs, sc] of plumes) {
       const baseAng = Math.atan2(x1 - x0, y1 - y0)
       for (let k = 0; k < pairs; k++) {
-        const t = (k + 0.1) / pairs
+        const t = (k + 0.08) / pairs
         const ox = x0 + (x1 - x0) * t
         const oy = y0 + (y1 - y0) * t
-        const env = (0.5 + 0.5 * Math.sin(Math.PI * Math.min(1, 0.1 + t * 0.84))) * sc
+        const env = (0.46 + 0.54 * Math.sin(Math.PI * Math.min(1, 0.1 + t * 0.82))) * sc
         for (const side of [-1, 1]) {
-          const ang = baseAng + side * (0.24 + (1 - t) * 0.32) + (rand() - 0.5) * 0.14
-          const len = (0.145 * env + 0.045) * (0.88 + rand() * 0.24)
+          const ang = baseAng + side * (0.2 + (1 - t) * 0.28) + (rand() - 0.5) * 0.16
+          const len = (0.135 * env + 0.042) * (0.84 + rand() * 0.28)
           const ex = ox + Math.sin(ang) * len
           const ey = oy + Math.cos(ang) * len
-          const sh = 0.8 + oy * 0.26 + (rand() - 0.5) * 0.12
-          blades.push(makeBlade('cypressScale', ox, oy, ang, len, 0.04 + 0.016 * env, sh, rand() * 2 - 1, ++seedIdx * 17))
-          const subAng = ang + side * (0.22 + rand() * 0.15)
-          const sx = ox + (ex - ox) * 0.42
-          const sy = oy + (ey - oy) * 0.42
+          // Deeper shaded base transitioning smoothly to fresher brighter upper shoot tips.
+          const sh = 0.7 + oy * 0.36 + (rand() - 0.5) * 0.12
+          const warmBias = (oy - 0.45) * 0.5 + (rand() * 2 - 1) * 0.45
+          blades.push(makeBlade('cypressScale', ox, oy, ang, len, 0.036 + 0.015 * env, sh, warmBias, ++seedIdx * 17))
+          const subAng = ang + side * (0.2 + rand() * 0.16)
+          const sx = ox + (ex - ox) * 0.44
+          const sy = oy + (ey - oy) * 0.44
           blades.push(
-            makeBlade('cypressScale', sx, sy, subAng, len * 0.64, 0.032 + 0.01 * env, sh + 0.06, rand() * 2 - 1, ++seedIdx * 23)
+            makeBlade('cypressScale', sx, sy, subAng, len * 0.62, 0.028 + 0.01 * env, sh + 0.06, warmBias + 0.15, ++seedIdx * 23)
           )
         }
       }
-      // Soft feathery ascending shoot tip on each plume.
+      // Slender ascending feathery tip shoot.
       blades.push(
-        makeBlade('cypressScale', x1, y1 - 0.025, baseAng + (rand() - 0.5) * 0.1, 0.135 * sc, 0.038 * sc, 1.04 + (rand() - 0.5) * 0.08, 0.22, ++seedIdx * 31)
+        makeBlade('cypressScale', x1, y1 - 0.02, baseAng + (rand() - 0.5) * 0.12, 0.125 * sc, 0.033 * sc, 1.06 + (rand() - 0.5) * 0.08, 0.42, ++seedIdx * 31)
       )
     }
-    // Lower basal cushions so overlapping rows never leave horizontal gaps between tufts.
+    // Irregular shaded basal foliage tufts so overlapping flames never expose horizontal seams.
     for (const [bx, by, ang, len, wid] of [
-      [0.5, 0.06, -0.58, 0.17, 0.048],
-      [0.5, 0.06, 0.58, 0.17, 0.048],
-      [0.5, 0.08, -0.22, 0.18, 0.052],
-      [0.5, 0.08, 0.22, 0.18, 0.052]
+      [0.49, 0.05, -0.5, 0.16, 0.044],
+      [0.52, 0.07, 0.56, 0.15, 0.042],
+      [0.48, 0.08, -0.18, 0.17, 0.046],
+      [0.51, 0.09, 0.24, 0.16, 0.045]
     ] as const) {
-      blades.push(makeBlade('cypressScale', bx, by, ang, len, wid, 0.82, -0.05, ++seedIdx * 37))
+      blades.push(makeBlade('cypressScale', bx, by, ang, len, wid, 0.74, -0.15, ++seedIdx * 37))
     }
   } else if (shape === 'broad') {
     strokes.push(makeStroke(0.5, 0.0, 0.5, 0.76, 0.011, 0.005, 0.5, true))

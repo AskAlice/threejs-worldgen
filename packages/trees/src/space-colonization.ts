@@ -98,12 +98,14 @@ function perturbedCrownRadius(params: TreeParams, field: CrownField, theta: numb
   const baseR = field.R * crownProfile(params.crownShape, Math.max(0, Math.min(1, t)))
   if (field.irreg <= 1e-4) return baseR
   if (params.crownShape === 'flame') {
-    // Soft vertical fluting along the cypress column rather than horizontal rings or stacked blobs.
+    // Soft vertical fluting along the cypress column; tuck interior cypress branch skeleton well inside the
+    // foliage core so woody branch elbows never poke out through deep vertical shadow recesses.
+    const innerScale = params.leafShape === 'cypress' ? 0.42 : 1
     const flute =
       0.55 * Math.sin(2 * theta + field.ph1) * Math.sin(Math.PI * (0.2 + 0.7 * t)) +
       0.3 * Math.sin(3 * theta + field.ph3 + 0.6 * t) +
       0.15 * Math.cos(4 * theta - field.ph2)
-    return Math.max(0, baseR * (1 + field.irreg * 0.24 * flute))
+    return Math.max(0, baseR * innerScale * (1 + field.irreg * 0.24 * flute))
   }
   const wave =
     0.5 * Math.sin(2 * theta + field.ph1) * Math.sin(Math.PI * (0.15 + 0.85 * t) + field.ph2 * 0.35) +

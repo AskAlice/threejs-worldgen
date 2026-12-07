@@ -11,7 +11,7 @@ const ASPECT: Record<LeafShape, number> = {
   beech: 0.96,
   birch: 0.92,
   apple: 0.96,
-  cypress: 0.92,
+  cypress: 0.8,
   needle: 0.62,
   palm: 1,
   fern: 1,
@@ -155,35 +155,36 @@ export function addLeafCards(
         ])
         normal = normalize(sub(r, scale(axis, dot(r, axis))))
       } else {
-        // Broadleaf twig bouquet: orient the card's broad face (`normal`) FIRST toward the phototropic outward crown
-        // dome (skyward + outward + soft bouquet variation), then orthogonalize the shoot `axis` into the dome tangent.
-        // Putting `normal` outward+upward (instead of forcing `axis` outward) guarantees cards present full faces to
-        // BOTH exterior eye-level views and interior upward close-ups with zero radial edge-on slivers.
+        // Broadleaf twig bouquet: orient the card's broad face (`normal`) FIRST toward the phototropic skyward dome
+        // with wide bouquet azimuthal variation, then orthogonalize the shoot `axis` into the dome tangent.
+        // Keeping lower/mid outer cards in a skyward-oblique `0.64 <= n.y <= 0.86` band (instead of tilting steeply
+        // outward into the ~35° from-below grazing cone) prevents aligned edge-on slivers from both below and side views.
         const fanX = Math.cos(fanAngle)
         const fanZ = Math.sin(fanAngle)
         const fanPerpX = Math.cos(fanAngle + 1.15)
         const fanPerpZ = Math.sin(fanAngle + 1.15)
-        const domeOut = 0.58 + 0.34 * depth
-        const domeUp = 0.64 + Math.max(0, outward[1]) * 0.25
+        const upperWeight = Math.max(0, outward[1])
+        const domeOut = 0.38 + 0.3 * depth + 0.16 * upperWeight
+        const domeUp = 0.84 + upperWeight * 0.16
         let n = normalize([
-          outward[0] * domeOut + fanPerpX * 0.3 + r3[0] * 0.16,
-          domeUp + r3[1] * 0.14,
-          outward[2] * domeOut + fanPerpZ * 0.3 + r3[2] * 0.16
+          outward[0] * domeOut + fanPerpX * 0.42 + r3[0] * 0.16,
+          domeUp + r3[1] * 0.12,
+          outward[2] * domeOut + fanPerpZ * 0.42 + r3[2] * 0.16
         ])
-        // Enforce oblique dome band: never vertical knife-blade (n.y < 0.46) and never flat horizontal pancake at outer edge.
-        if (n[1] < 0.46) {
-          n = normalize([n[0] * 0.72, 0.54, n[2] * 0.72])
-        } else if (depth > 0.55 && n[1] > 0.8) {
-          n = normalize([outward[0] * 0.74 + fanPerpX * 0.22, 0.62, outward[2] * 0.74 + fanPerpZ * 0.22])
+        // Enforce safe skyward-oblique band: never steep vertical blade (n.y < 0.62) and never flat wafer at outer rim (n.y > 0.80).
+        if (n[1] < 0.62) {
+          n = normalize([n[0] * 0.65, 0.72, n[2] * 0.65])
+        } else if (depth > 0.52 && n[1] > 0.8) {
+          n = normalize([outward[0] * 0.54 + fanPerpX * 0.42, 0.72, outward[2] * 0.54 + fanPerpZ * 0.42])
         }
         normal = n
 
-        const spread = 0.65 - 0.16 * clump
-        const yBias = lowEdge ? 0.2 : -0.04
+        const spread = 0.58 - 0.18 * clump
+        const yBias = lowEdge ? 0.2 : -0.02
         const rawAxis: Vec3 = [
-          along[0] * 0.55 + fanX * spread + r3[0] * 0.26,
-          along[1] * 0.45 + r3[1] * 0.32 + yBias,
-          along[2] * 0.55 + fanZ * spread + r3[2] * 0.26
+          along[0] * 0.52 + fanX * spread + r3[0] * 0.24,
+          Math.max(-0.22, along[1] * 0.4 + r3[1] * 0.22 + yBias),
+          along[2] * 0.52 + fanZ * spread + r3[2] * 0.24
         ]
         const proj = sub(rawAxis, scale(normal, dot(rawAxis, normal)))
         axis = Math.hypot(proj[0], proj[1], proj[2]) > 1e-4 ? normalize(proj) : normalize(cross(normal, [0, 1, 0]))
@@ -201,27 +202,26 @@ export function addLeafCards(
         p[2] + axis[2] * startAlong + Math.sin(fanAngle) * jitterRad
       ]
 
-      // 3D double-curved (cupped across width + arched/drooped along shoot) vertex offsets so no viewing angle
-      // collapses a leaf card into a razor-thin edge-on needle sliver while avoiding sharp fold creases.
-      const cupScale = (needle ? 0.14 : 0.19) * (0.85 + 0.3 * rand())
-      const archScale = (needle ? 0.12 : 0.16) * (0.85 + 0.3 * rand())
-      const droopScale = (needle ? 0.1 : 0.18) * (0.85 + 0.3 * rand())
-      const twist = (rand() * 2 - 1) * 0.055 * w
+      // 3D gently cupped+arched saucer dome: enough out-of-plane depth (~14-18 deg facet slope) so cards have
+      // genuine 3D volume without bending any tip triangle into a grazing edge-on streak at the outer crown edge.
+      const cupScale = (needle ? 0.14 : 0.145) * (0.88 + 0.24 * rand())
+      const archScale = (needle ? 0.12 : 0.04) * (0.88 + 0.24 * rand())
+      const tipLift = needle ? -0.1 * h * (0.85 + 0.3 * rand()) : 0.055 * h * (0.85 + 0.3 * rand())
+      const twist = (rand() * 2 - 1) * 0.025 * w
       const cup = cupScale * w
       const arch = archScale * h
-      const droop = droopScale * h
 
       // 7-vertex cupped+arched dome covering [0,1]x[0,1]: base (0,0),(1,0); mid (0,.5),(0.5,.5),(1,.5); tip (0,1),(1,1).
       // Base corners sit at z=0 so the woody stem (u=0.5, v=0) stays anchored directly on the twig.
       const cardVerts: readonly [number, number, number, number, number][] = [
         // [u, v, zOff, tiltSide, tiltAxis]
-        [0, 0, 0, -0.32, -0.24],
-        [1, 0, 0, 0.32, -0.24],
-        [0, 0.5, arch * 0.62 - twist * 0.4, -0.44, 0.05],
-        [0.5, 0.5, arch + cup, 0, 0.08],
-        [1, 0.5, arch * 0.62 + twist * 0.4, 0.44, 0.05],
-        [0, 1, -droop + twist, -0.34, 0.38],
-        [1, 1, -droop - twist, 0.34, 0.38]
+        [0, 0, 0, -0.22, -0.14],
+        [1, 0, 0, 0.22, -0.14],
+        [0, 0.5, arch * 0.3 - twist * 0.4, -0.28, 0.03],
+        [0.5, 0.5, arch + cup, 0, 0.05],
+        [1, 0.5, arch * 0.3 + twist * 0.4, 0.28, 0.03],
+        [0, 1, tipLift + twist, -0.18, 0.12],
+        [1, 1, tipLift - twist, 0.18, 0.12]
       ]
 
       // Lift any low-crown card cleanly above the pedestrian clear-trunk line.
@@ -314,10 +314,10 @@ const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s]
 
 /**
- * Generates a soft, continuous, velvety columnar Italian-cypress foliage mass with fine feathery frond edge breakup:
- * a shaded inner core shell cloaks the central leader completely (zero bare trunk or sky holes), surrounded by a
- * dense golden-angle phyllotactic mantle of gently cupped, upward-sweeping scale-leaf plumes hugging the smooth
- * flame silhouette with subtle tall vertical fluting.
+ * Generates an organic Mediterranean Italian-cypress foliage column built from irregular, overlapping vertical
+ * flame-like foliage masses (ascending fastigiate sub-boughs) with deep dark shadowed recesses between them,
+ * seeded variation in mass size/depth/warmth, a few delicate protruding sprays breaking the silhouette, and
+ * slightly lighter yellow-green sunlit tips baked into GLB-native vertex colours.
  */
 function addCypressFoliage(
   out: MeshArrays,
@@ -338,32 +338,30 @@ function addCypressFoliage(
   const baseSize = params.leafSize / Math.min(1.6, Math.sqrt(keep))
   const minCardY = params.trunkHeight * 0.96
 
-  // Tall, low-frequency vertical fluting phases (characteristic of real mature Cupressus sempervirens).
+  // Low-frequency asymmetric warp phases so the overall column bends and swells organically without regular ripples.
   const ph1 = rand() * Math.PI * 2
   const ph2 = rand() * Math.PI * 2
   const ph3 = rand() * Math.PI * 2
-  const irreg = Math.max(0, Math.min(0.35, params.crownIrregularity ?? 0.12))
+  const irreg = Math.max(0, Math.min(0.4, params.crownIrregularity ?? 0.14))
 
-  // Sample the smooth flame radius + organic tall vertical billowing/fluting (breaks up regular shingle grids
-  // while keeping the silhouette continuous and soft, with zero horizontal steps or stacked blobs).
-  const flameR = (t: number, theta: number) => {
-    const prof = crownProfile(params.crownShape, Math.max(0, Math.min(1, t)))
-    const flute =
-      0.48 * Math.sin(3 * theta + ph1 + 0.5 * t) +
-      0.32 * Math.sin(5 * theta + ph2 - 0.8 * t) +
-      0.2 * Math.cos(2 * theta + ph3 + 1.4 * t)
-    const billow = 0.5 * Math.sin(4 * theta + ph2 + 2.4 * t) * Math.sin(Math.PI * t)
-    const groove = 1 + (0.11 + irreg * 0.32) * (flute * 0.72 + billow * 0.28) * Math.sin(Math.PI * Math.min(1, Math.max(0, t)))
-    return { r: R * prof * groove, flute: flute * 0.72 + billow * 0.28 }
+  const baseFlameR = (t: number, theta: number) => {
+    const tc = Math.max(0, Math.min(1, t))
+    const tProf = tc < 0.1 ? 0.045 + tc * 0.55 : tc
+    const prof = crownProfile(params.crownShape, tProf)
+    const warp =
+      0.52 * Math.sin(2 * theta + ph1 + 0.4 * tc) +
+      0.3 * Math.sin(3 * theta + ph2 - 0.7 * tc) +
+      0.18 * Math.cos(theta + ph3 + 1.1 * tc)
+    return R * prof * (1 + (0.09 + irreg * 0.28) * warp * Math.sin(Math.PI * tc))
   }
 
-  // Gentle linear interpolation from trunk base toward crownCenter so foliage stays centered on the trunk.
   const axisAt = (y: number): [number, number] => {
     const frac = Math.max(0, Math.min(1, (y - yBot) / H))
     return [cx * (0.4 + 0.6 * frac), cz * (0.4 + 0.6 * frac)]
   }
 
-  // Helper emitting one gently cupped+arched 7-vertex feathery cypress foliage plume.
+  // Helper emitting one gently cupped 7-vertex feathery cypress plume with per-vertex recess-to-tip colour &
+  // local flame-mass normal sculpting (100% GLB-retainable geometry, normals, UVs, and COLOR_0).
   const emitPlume = (
     px: number,
     py: number,
@@ -374,47 +372,55 @@ function addCypressFoliage(
     wrapAngle: number,
     w: number,
     h: number,
-    ao: number,
+    aoBase: number,
+    aoTip: number,
+    tipSunGlow: number,
+    coolRecess: number,
+    massWarmth: number,
     cupMul: number,
-    edgeTilt: number
+    edgeTilt: number,
+    tangLean: number,
+    massCx: number,
+    massCy: number,
+    massCz: number,
+    massNormWeight: number
   ) => {
     const tangX = -radZ
     const tangZ = radX
     const r3: Vec3 = [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]
     const axis = normalize([
-      radX * (slopeRad + edgeTilt) + tangX * (r3[0] * 0.22),
+      radX * (slopeRad + edgeTilt) + tangX * (tangLean + r3[0] * 0.16),
       0.95 + r3[1] * 0.06,
-      radZ * (slopeRad + edgeTilt) + tangZ * (r3[2] * 0.22)
+      radZ * (slopeRad + edgeTilt) + tangZ * (tangLean + r3[2] * 0.16)
     ])
     const cw = Math.cos(wrapAngle)
     const sw = Math.sin(wrapAngle)
     const rad: Vec3 = [
-      radX * cw + tangX * sw + r3[0] * 0.1,
+      radX * cw + tangX * sw + r3[0] * 0.12,
       0.16 + r3[1] * 0.1,
-      radZ * cw + tangZ * sw + r3[2] * 0.1
+      radZ * cw + tangZ * sw + r3[2] * 0.12
     ]
     const normal = normalize(sub(rad, scale(axis, dot(rad, axis))))
     const side = normalize(cross(axis, normal))
 
-    // Center the card gently around (px, py, pz) so overlapping plumes shingle continuously up the column.
-    const startAlong = -0.36 * h
+    const startAlong = -0.34 * h
     const ox = px + axis[0] * startAlong
     const oy = py + axis[1] * startAlong
     const oz = pz + axis[2] * startAlong
 
-    const cup = (0.16 * cupMul) * w * (0.85 + 0.3 * rand())
-    const arch = 0.1 * h * (0.85 + 0.3 * rand())
-    const droop = 0.06 * h * (0.85 + 0.3 * rand())
-    const twist = (rand() * 2 - 1) * 0.03 * w
+    const cup = 0.13 * cupMul * w * (0.82 + 0.36 * rand())
+    const arch = 0.075 * h * (0.82 + 0.36 * rand())
+    const droop = 0.03 * h * (0.82 + 0.36 * rand())
+    const twist = (rand() * 2 - 1) * 0.028 * w
 
     const cardVerts: readonly [number, number, number, number, number][] = [
-      [0, 0, -cup * 0.3, -0.28, -0.18],
-      [1, 0, -cup * 0.3, 0.28, -0.18],
-      [0, 0.5, arch * 0.35 - cup * 0.25 - twist * 0.4, -0.36, 0.04],
-      [0.5, 0.5, arch + cup * 0.65, 0, 0.08],
-      [1, 0.5, arch * 0.35 - cup * 0.25 + twist * 0.4, 0.36, 0.04],
-      [0, 1, -droop - cup * 0.2 + twist, -0.26, 0.28],
-      [1, 1, -droop - cup * 0.2 - twist, 0.26, 0.28]
+      [0, 0, -cup * 0.22, -0.24, -0.14],
+      [1, 0, -cup * 0.22, 0.24, -0.14],
+      [0, 0.5, arch * 0.3 - cup * 0.18 - twist * 0.4, -0.32, 0.03],
+      [0.5, 0.5, arch + cup * 0.62, 0, 0.06],
+      [1, 0.5, arch * 0.3 - cup * 0.18 + twist * 0.4, 0.32, 0.03],
+      [0, 1, -droop - cup * 0.15 + twist, -0.22, 0.2],
+      [1, 1, -droop - cup * 0.15 - twist, 0.22, 0.2]
     ]
 
     let liftY = 0
@@ -426,41 +432,73 @@ function addCypressFoliage(
     }
     if (lowest < minCardY) liftY = minCardY - lowest
 
-    const vary = 1 + (rand() * 2 - 1) * params.leafColorVariation
-    const warm = (rand() * 2 - 1) * params.leafColorVariation * 0.5
-    const color: Vec3 = [base[0] * vary * ao * (1 + warm), base[1] * vary * ao, base[2] * vary * ao * (1 - warm)]
+    const vary = 1 + (rand() * 2 - 1) * params.leafColorVariation * 0.9
+    const warm = massWarmth + (rand() * 2 - 1) * params.leafColorVariation * 0.45
+    const flipU = rand() < 0.5
     const card = rand()
 
     const v0 = out.positions.length / 3
     for (let k = 0; k < cardVerts.length; k++) {
-      const [u, v, zOff, tiltS, tiltA] = cardVerts[k]
-      const x = (u - 0.5) * w
+      const [uRaw, v, zOff, tiltS, tiltA] = cardVerts[k]
+      const x = (uRaw - 0.5) * w
       const y = v * h
       const vx = ox + side[0] * x + axis[0] * y + normal[0] * zOff
       const vy = oy + liftY + side[1] * x + axis[1] * y + normal[1] * zOff
       const vz = oz + side[2] * x + axis[2] * y + normal[2] * zOff
+      const u = flipU ? 1 - uRaw : uRaw
 
-      // Blend gentle local plume curvature with smooth macro columnar normal so the mass shades like velvet foliage.
+      // Local plume normal + per-flame-mass 3D lobe normal + macro column normal.
       const cnx = normal[0] + side[0] * tiltS + axis[0] * tiltA
       const cny = normal[1] + side[1] * tiltS + axis[1] * tiltA
       const cnz = normal[2] + side[2] * tiltS + axis[2] * tiltA
       const cnl = Math.hypot(cnx, cny, cnz) || 1
 
+      let mx = vx - massCx
+      let my = (vy - massCy) * 0.42
+      let mz = vz - massCz
+      const ml = Math.hypot(mx, my, mz) || 1
+      mx /= ml
+      my /= ml
+      mz /= ml
+
       let sx = (vx - cx) / R
-      let sy = ((vy - cy) / (H * 0.5)) * 0.35
+      let sy = ((vy - cy) / (H * 0.5)) * 0.3
       let sz = (vz - cz) / R
       const sl = Math.hypot(sx, sy, sz) || 1
       sx /= sl
       sy /= sl
       sz /= sl
 
-      const wCard = 0.34
-      const wMacro = 1 - wCard
-      const nx = (cnx / cnl) * wCard + sx * wMacro
-      const ny = (cny / cnl) * wCard + sy * wMacro + 0.14
-      const nz = (cnz / cnl) * wCard + sz * wMacro
+      const wCard = 0.3
+      const wMass = massNormWeight
+      const wMacro = Math.max(0.1, 1 - wCard - wMass)
+      const nx = (cnx / cnl) * wCard + mx * wMass + sx * wMacro
+      const ny = (cny / cnl) * wCard + my * wMass + sy * wMacro + 0.14
+      const nz = (cnz / cnl) * wCard + mz * wMass + sz * wMacro
       const nl = Math.hypot(nx, ny, nz) || 1
-      pushVertex(out, vx, vy, vz, nx / nl, ny / nl, nz / nl, u, v, color[0], color[1], color[2], card)
+
+      // Per-vertex colour: deeper cool dark-green in tucked bases/recesses, warming to slightly lighter
+      // sunlit yellow-green on outer exposed flame crests & spray tips (v -> 1).
+      const aoV = aoBase + (aoTip - aoBase) * Math.pow(v, 0.8)
+      const glow = tipSunGlow * Math.pow(v, 1.05)
+      const rTint = (1 + warm + 0.34 * glow - 0.18 * coolRecess) * vary * aoV
+      const gTint = (1 + 0.05 * warm + 0.22 * glow - 0.05 * coolRecess) * vary * aoV
+      const bTint = (1 - warm * 0.9 - 0.32 * glow + 0.1 * coolRecess) * vary * aoV
+      pushVertex(
+        out,
+        vx,
+        vy,
+        vz,
+        nx / nl,
+        ny / nl,
+        nz / nl,
+        u,
+        v,
+        Math.max(0, base[0] * rTint),
+        Math.max(0, base[1] * gTint),
+        Math.max(0, base[2] * bTint),
+        card
+      )
     }
     out.indices.push3(v0, v0 + 1, v0 + 3)
     out.indices.push3(v0, v0 + 3, v0 + 2)
@@ -470,23 +508,18 @@ function addCypressFoliage(
     out.indices.push3(v0 + 3, v0 + 6, v0 + 5)
   }
 
-  // Scale total plume count smoothly by crown surface area, leafDensity and detail level.
   const densityScale = (params.leafDensity / 4.2) * keep
-  const totalOuter = Math.round(1750 * densityScale)
-  const totalCore = Math.round(700 * densityScale)
-  const golden = 2.399963229728653
 
-  // Build cumulative surface-area CDF along t in [0, 1] so outer plumes pack with uniform continuous density everywhere.
+  // Build cumulative surface-area CDF along t in [0, 1] for uniform vertical sampling of core & recess backdrop.
   const steps = 128
   const cdf = new Float64Array(steps + 1)
   for (let i = 1; i <= steps; i++) {
     const tMid = (i - 0.5) / steps
-    const rFactor = Math.max(0.14, crownProfile(params.crownShape, tMid))
-    cdf[i] = cdf[i - 1] + rFactor
+    cdf[i] = cdf[i - 1] + Math.max(0.14, crownProfile(params.crownShape, tMid))
   }
   const totalArea = cdf[steps] || 1
   const sampleT = (u: number) => {
-    const target = u * totalArea
+    const target = Math.max(0, Math.min(1, u)) * totalArea
     let lo = 0
     let hi = steps
     while (lo + 1 < hi) {
@@ -498,67 +531,332 @@ function addCypressFoliage(
     return (lo + (target - cdf[lo]) / span) / steps
   }
 
-  // 1) Dense shadowed inner core shell cloaking the central trunk completely (zero sky holes or exposed bare pole).
-  const coreBaseAz = rand() * Math.PI * 2
+  // 1) Deep-shadowed inner core cloak (hides the central leader completely, zero sky holes, creates dark backdrop
+  //    visible inside the vertical shadow clefts between outer flame masses).
+  const totalCore = Math.round(520 * densityScale)
   for (let i = 0; i < totalCore; i++) {
-    const t = Math.min(0.95, Math.max(0.02, sampleT((i + 0.5) / totalCore) + (rand() - 0.5) * 0.012))
-    const theta = coreBaseAz + i * golden + (rand() - 0.5) * 0.3
+    const t = Math.min(0.95, Math.max(0.015, sampleT((i + rand()) / totalCore)))
+    const theta = rand() * Math.PI * 2
     const y = yBot + t * H
     const [ax, az] = axisAt(y)
-    const { r: outerR } = flameR(t, theta)
-    const rad = outerR * (0.28 + 0.42 * rand())
+    const outerR = baseFlameR(t, theta)
+    const rad = outerR * (0.24 + 0.36 * rand())
     const radX = Math.cos(theta)
     const radZ = Math.sin(theta)
-    const sizeTap = 0.62 + 0.46 * (1 - 0.52 * t)
-    const h = baseSize * sizeTap * (1.05 + 0.35 * rand())
-    const w = h * aspect * 1.08
-    const ao = 0.36 + 0.16 * t + 0.08 * rand()
-    emitPlume(ax + radX * rad, y, az + radZ * rad, radX, radZ, -0.05, (rand() - 0.5) * 0.65, w, h, ao, 0.85, 0)
+    const sizeTap = 0.62 + 0.44 * (1 - 0.5 * t)
+    const h = baseSize * sizeTap * (1.0 + 0.4 * rand())
+    const w = h * aspect * (1.05 + 0.2 * rand())
+    const ao = 0.2 + 0.1 * t + 0.06 * rand()
+    emitPlume(
+      ax + radX * rad,
+      y,
+      az + radZ * rad,
+      radX,
+      radZ,
+      -0.05,
+      (rand() - 0.5) * 0.7,
+      w,
+      h,
+      ao * 0.85,
+      ao * 1.15,
+      0,
+      0.85,
+      -0.06,
+      0.8,
+      0,
+      (rand() - 0.5) * 0.14,
+      ax,
+      y,
+      az,
+      0.15
+    )
   }
 
-  // 2) Continuous outer columnar mantle + fine feathery edge plumes following the smooth flame slope.
-  const outerBaseAz = rand() * Math.PI * 2
-  for (let i = 0; i < totalOuter; i++) {
-    const t = Math.min(0.985, Math.max(0.008, sampleT((i + 0.5) / totalOuter) + (rand() - 0.5) * 0.022))
-    const theta = outerBaseAz + i * golden + (rand() - 0.5) * 0.55
+  // 2) Recessed shadowed valley floor between flame masses: keeps the column body 100% opaque (zero sky gaps
+  //    behind protruding lobes) while carving deep dark cool-green recesses between vertical flame masses.
+  const totalRecess = Math.round(520 * densityScale)
+  for (let i = 0; i < totalRecess; i++) {
+    const t = Math.min(0.955, Math.max(0.012, sampleT((i + rand()) / totalRecess)))
+    const theta = rand() * Math.PI * 2
     const y = yBot + t * H
     const [ax, az] = axisAt(y)
-    const { r: outerR, flute } = flameR(t, theta)
+    const outerR = baseFlameR(t, theta)
+    const rad = outerR * (0.64 + 0.2 * rand())
+    const radX = Math.cos(theta)
+    const radZ = Math.sin(theta)
+    const sizeTap = 0.56 + 0.44 * (1 - 0.48 * t)
+    const h = baseSize * sizeTap * (0.94 + 0.42 * rand())
+    const w = h * aspect * (1.02 + 0.24 * rand())
+    const ao = 0.24 + 0.12 * t + 0.06 * rand()
+    emitPlume(
+      ax + radX * rad,
+      y,
+      az + radZ * rad,
+      radX,
+      radZ,
+      -0.04,
+      (rand() - 0.5) * 0.65,
+      w,
+      h,
+      ao * 0.78,
+      ao * 1.12,
+      0.02,
+      0.78,
+      -0.05,
+      0.8,
+      0.01,
+      (rand() - 0.5) * 0.14,
+      ax,
+      y,
+      az,
+      0.22
+    )
+  }
+
+  // 3) Irregular vertical flame-like foliage masses (ascending fastigiate sub-boughs of widely varying heights,
+  //    widths, radial depths, and colour warmth — breaking up any regular scalloped grid into sculpted vertical flames).
+  interface FlameMass {
+    t0: number
+    span: number
+    theta: number
+    angHalf: number
+    depthMul: number
+    leanAz: number
+    warmth: number
+    sizeScale: number
+    weight: number
+    isProud: boolean
+  }
+  const masses: FlameMass[] = []
+  const tierZones = 8
+  const massesPerZone = [6, 6, 6, 6, 5, 5, 4, 4]
+  for (let z = 0; z < tierZones; z++) {
+    const zBaseT = (z / tierZones) * 0.85
+    const nInZone = massesPerZone[z]
+    const zoneAzOffset = rand() * Math.PI * 2
+    // Distribute azimuths irregularly (clustered flame ridges + wider shadowed clefts between them).
+    const azSteps: number[] = []
+    let sumW = 0
+    for (let m = 0; m < nInZone; m++) {
+      const gapW = 0.42 + Math.pow(rand(), 1.45) * 1.5
+      azSteps.push(gapW)
+      sumW += gapW
+    }
+    let accAz = zoneAzOffset
+    for (let m = 0; m < nInZone; m++) {
+      const theta = accAz + (rand() - 0.5) * 0.22
+      accAz += (azSteps[m] / sumW) * Math.PI * 2
+      const t0 = z === 0 ? 0.005 * rand() : Math.max(0.0, Math.min(0.84, zBaseT + (rand() - 0.35) * 0.12))
+      // Wide vertical scale contrast: tall dramatic 2.5-4.5 m vertical flames mixed with shorter tucked ribs.
+      const isTall = rand() < 0.45
+      const rawSpan = isTall ? 0.2 + 0.16 * rand() : 0.11 + 0.11 * rand()
+      const span = Math.min(0.975 - t0, rawSpan * (1.06 - 0.32 * t0))
+      if (span < 0.07) continue
+      const angHalf = (0.24 + 0.3 * rand()) * (1.04 - 0.22 * t0)
+      // Mix deeply tucked masses (0.76..0.90) with proud bulging vertical flame tongues (0.99..1.14).
+      const isProud = rand() < 0.56
+      const depthMul = isProud ? 0.99 + 0.15 * rand() : 0.76 + 0.14 * rand()
+      const leanAz = (rand() * 2 - 1) * 0.2
+      const warmth = (rand() * 2 - 1) * 0.1 + (isProud ? 0.06 : -0.05)
+      const sizeScale = 0.74 + 0.56 * rand()
+      const tMid = t0 + span * 0.5
+      const localProf = Math.max(0.18, crownProfile(params.crownShape, tMid))
+      masses.push({
+        t0,
+        span,
+        theta,
+        angHalf,
+        depthMul,
+        leanAz,
+        warmth,
+        sizeScale,
+        weight: span * angHalf * localProf * (0.78 + 0.44 * depthMul),
+        isProud
+      })
+    }
+  }
+
+  let massWeightSum = 0
+  for (let i = 0; i < masses.length; i++) massWeightSum += masses[i].weight
+  const totalMassPlumes = Math.round(1840 * densityScale)
+
+  for (let mi = 0; mi < masses.length; mi++) {
+    const mass = masses[mi]
+    const nPlumes = Math.max(10, Math.round((mass.weight / Math.max(massWeightSum, 1e-4)) * totalMassPlumes))
+    const tMid = Math.min(0.96, mass.t0 + mass.span * 0.44)
+    const yMid = yBot + tMid * H
+    const [mAx, mAz] = axisAt(yMid)
+    const mOuterR = baseFlameR(tMid, mass.theta)
+    const spineRad = mOuterR * (mass.depthMul * 0.66)
+    const massCx = mAx + Math.cos(mass.theta) * spineRad
+    const massCz = mAz + Math.sin(mass.theta) * spineRad
+
+    for (let k = 0; k < nPlumes; k++) {
+      const u = Math.max(0.01, Math.min(0.99, (k + rand()) / nPlumes))
+      const flameEnv = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.6)
+      const t = Math.min(0.985, Math.max(0.008, mass.t0 + u * mass.span))
+      const y = yBot + t * H
+      const [ax, az] = axisAt(y)
+
+      const latSigned = (rand() + rand() - 1) * 1.12
+      const latAbs = Math.min(1, Math.abs(latSigned))
+      const theta = mass.theta + mass.leanAz * u + latSigned * mass.angHalf * (0.28 + 0.72 * flameEnv)
+      const outerR = baseFlameR(t, theta)
+
+      const ridgeCrest = Math.cos(latAbs * Math.PI * 0.5)
+      const skirtFull = t < 0.14 ? Math.max(flameEnv, 0.86) : flameEnv
+      const surfaceDepth = 0.72 + (mass.depthMul - 0.72) * skirtFull * (0.36 + 0.64 * ridgeCrest)
+      // Fill the radial thickness from the column body out to the sculpted flame surface so proud flame masses
+      // are solid 3D cushions with zero hollow sky gaps behind them when viewed in profile.
+      const rawFill = 0.25 + 0.75 * Math.pow(rand(), 0.42)
+      const radialFill = t < 0.12 ? 0.55 + 0.45 * rawFill : rawFill
+      const depthHere = 0.7 + (surfaceDepth - 0.7) * radialFill
+      const rad = outerR * (depthHere + (rand() - 0.5) * 0.055)
+      const radX = Math.cos(theta)
+      const radZ = Math.sin(theta)
+
+      const rPrev = crownProfile(params.crownShape, Math.max(0, t - 0.025))
+      const rNext = crownProfile(params.crownShape, Math.min(1, t + 0.025))
+      const slopeRad = Math.max(-0.34, Math.min(0.32, ((rNext - rPrev) / 0.05) * (R / H)))
+
+      const sizeTap = 0.52 + 0.48 * (1 - 0.5 * t)
+      const tipTaper = 1.08 - 0.34 * Math.pow(u, 1.25)
+      const h = baseSize * sizeTap * mass.sizeScale * tipTaper * (0.68 + 0.58 * rand())
+      const w = h * aspect * (0.82 + 0.38 * rand())
+
+      const proudness = Math.max(0, Math.min(1, (depthHere - 0.74) / 0.38))
+      const crestExposure = proudness * (0.45 + 0.55 * ridgeCrest) * (0.35 + 0.65 * u)
+      const aoBase = Math.max(0.24, 0.32 + 0.28 * proudness + 0.1 * t - 0.14 * latAbs)
+      const aoTip = Math.min(1.24, 0.54 + 0.46 * proudness + 0.2 * u + 0.12 * t - 0.14 * latAbs)
+      const tipSunGlow = Math.max(0, Math.min(1, crestExposure * (0.6 + 0.4 * t)))
+      const coolRecess = Math.max(0, (1 - proudness) * 0.55 + latAbs * 0.3)
+
+      // Keep outer silhouettes soft and full: moderate tangential wrap so no card turns razor edge-on.
+      const wrap = latSigned * 0.42 + (rand() - 0.5) * 0.36
+      const edgeTilt = 0.02 + 0.09 * proudness * (0.35 + 0.65 * u) + (rand() - 0.5) * 0.04
+      const tangLean = -latSigned * 0.12 * (1 - u * 0.5) + mass.leanAz * 0.28
+
+      emitPlume(
+        ax + radX * rad,
+        y,
+        az + radZ * rad,
+        radX,
+        radZ,
+        slopeRad,
+        wrap,
+        w,
+        h,
+        aoBase,
+        aoTip,
+        tipSunGlow,
+        coolRecess,
+        mass.warmth,
+        0.72 + 0.3 * proudness,
+        edgeTilt,
+        tangLean,
+        massCx,
+        yMid,
+        massCz,
+        0.48
+      )
+    }
+  }
+
+  // 4) Attached protruding fastigiate sprays: paired soft upward-reaching terminal shoots rooted directly inside
+  //    the actual belly surface of proud vertical flame masses (so bases never detach with sky gaps behind them).
+  const proudMasses = masses.filter((m) => m.isProud && m.t0 + m.span * 0.65 < 0.92)
+  const sprayCount = Math.min(proudMasses.length, Math.max(12, Math.round(20 * keep)))
+  for (let i = 0; i < sprayCount; i++) {
+    const mass = proudMasses[Math.floor((i / Math.max(1, sprayCount)) * proudMasses.length)]
+    const u = 0.36 + 0.34 * rand()
+    const flameEnv = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.72)), 0.6)
+    const t = Math.min(0.92, Math.max(0.08, mass.t0 + u * mass.span))
+    const y = yBot + t * H
+    const [ax, az] = axisAt(y)
+    const theta = mass.theta + mass.leanAz * u + (rand() - 0.5) * mass.angHalf * 0.3
+    const outerR = baseFlameR(t, theta)
+    // Root the spray base inside the actual tapered surface of the parent flame mass at height `u` so only the
+    // soft feathered upper tip emerges smoothly beyond the silhouette with zero detached sky gap.
+    const parentDepth = 0.72 + (mass.depthMul - 0.72) * flameEnv
+    const rad = outerR * (parentDepth * (0.8 + 0.1 * rand()))
+    const radX = Math.cos(theta)
+    const radZ = Math.sin(theta)
     const rPrev = crownProfile(params.crownShape, Math.max(0, t - 0.025))
     const rNext = crownProfile(params.crownShape, Math.min(1, t + 0.025))
-    const slopeRad = Math.max(-0.34, Math.min(0.32, ((rNext - rPrev) / 0.05) * (R / H)))
-
-    // Mix tightly shingled inner-surface plumes (70%) with organic feathery edge tufts (30%) to break up any grid.
-    const isEdgeTip = i % 3 === 0
-    const radFrac = isEdgeTip ? 0.9 + 0.16 * rand() : 0.72 + 0.24 * rand()
-    const rad = outerR * radFrac
-    const radX = Math.cos(theta)
-    const radZ = Math.sin(theta)
-    const sizeTap = 0.54 + 0.48 * (1 - 0.52 * t)
-    const h = baseSize * sizeTap * (isEdgeTip ? 0.68 + 0.44 * rand() : 0.76 + 0.5 * rand())
-    const w = h * aspect
-    // Subtle natural tonal depth between vertical cypress ridges/grooves and inner/outer tufts.
-    const fluteShade = 0.9 + 0.12 * flute
-    const ao = Math.min(1.08, (0.54 + 0.34 * radFrac + 0.14 * t) * fluteShade)
-    const wrap = (i % 2 === 0 ? 1 : -1) * (isEdgeTip ? 0.14 + 0.42 * rand() : 0.22 + 0.52 * rand())
-    const edgeTilt = isEdgeTip ? 0.1 + 0.09 * rand() : 0.02 + 0.04 * rand()
-    emitPlume(ax + radX * rad, y, az + radZ * rad, radX, radZ, slopeRad, wrap, w, h, ao, isEdgeTip ? 1.05 : 0.8, edgeTilt)
+    const slopeRad = Math.max(-0.32, Math.min(0.3, ((rNext - rPrev) / 0.05) * (R / H)))
+    const sizeTap = 0.5 + 0.44 * (1 - 0.5 * t)
+    const h = baseSize * sizeTap * (0.56 + 0.32 * rand())
+    const w = h * aspect * (0.76 + 0.22 * rand())
+    const aoBase = 0.54 + 0.16 * t
+    const aoTip = Math.min(1.26, 1.06 + 0.16 * t + 0.06 * rand())
+    const edgeTilt = 0.16 + 0.14 * rand()
+    const baseWrap = (rand() - 0.5) * 0.22
+    // Emit a tight 3D pair (~36 deg apart around the shoot) so the protruding spray stays full and connected from all angles.
+    for (const pairSign of [-1, 1]) {
+      emitPlume(
+        ax + radX * rad,
+        y,
+        az + radZ * rad,
+        radX,
+        radZ,
+        slopeRad,
+        baseWrap + pairSign * 0.32,
+        w,
+        h * (pairSign > 0 ? 1 : 0.88),
+        aoBase,
+        aoTip,
+        0.9 + 0.1 * rand(),
+        0,
+        0.08 + 0.06 * rand(),
+        0.7,
+        edgeTilt,
+        pairSign * 0.07,
+        ax + radX * outerR * 0.65,
+        y - h * 0.25,
+        az + radZ * outerR * 0.65,
+        0.38
+      )
+    }
   }
 
-  // 3) Soft delicate spire apex cluster capping the very top smoothly without a blunt stub.
-  const apexCount = Math.max(8, Math.round(14 * keep))
+  // 5) Organic irregular spire apex: one slender dominant tip + 2-3 slightly shorter staggered side-spires.
+  const apexCount = Math.max(12, Math.round(22 * keep))
   const [topX, topZ] = axisAt(yTop)
   for (let i = 0; i < apexCount; i++) {
-    const theta = (i / apexCount) * Math.PI * 2 + rand() * 0.4
-    const t = 0.93 + 0.062 * (i / apexCount)
+    const isSubSpire = i < 4
+    const theta = isSubSpire ? (i / 4) * Math.PI * 2 + rand() * 0.7 : rand() * Math.PI * 2
+    const t = isSubSpire ? 0.89 + 0.06 * rand() : 0.92 + 0.072 * (i / apexCount)
     const y = yBot + t * H
-    const rad = R * Math.max(0.03, crownProfile(params.crownShape, t)) * (0.4 + 0.5 * rand())
+    const rad = R * Math.max(0.025, crownProfile(params.crownShape, t)) * (isSubSpire ? 0.78 + 0.35 * rand() : 0.3 + 0.5 * rand())
     const radX = Math.cos(theta)
     const radZ = Math.sin(theta)
-    const h = baseSize * (0.52 - 0.14 * ((t - 0.93) / 0.07)) * (0.85 + 0.3 * rand())
-    const w = h * aspect * 0.85
-    const ao = Math.min(1.06, 0.88 + 0.14 * rand())
-    emitPlume(topX + radX * rad, y, topZ + radZ * rad, radX, radZ, -0.12, (rand() - 0.5) * 0.5, w, h, ao, 0.8, 0.02)
+    const h = baseSize * (0.48 - 0.12 * Math.max(0, (t - 0.92) / 0.08)) * (0.78 + 0.38 * rand())
+    const w = h * aspect * (isSubSpire ? 0.66 : 0.76)
+    const aoBase = 0.72 + 0.12 * rand()
+    const aoTip = Math.min(1.22, 1.04 + 0.16 * rand())
+    emitPlume(
+      topX + radX * rad,
+      y,
+      topZ + radZ * rad,
+      radX,
+      radZ,
+      -0.1,
+      (rand() - 0.5) * 0.55,
+      w,
+      h,
+      aoBase,
+      aoTip,
+      0.75 + 0.25 * rand(),
+      0,
+      0.06,
+      0.72,
+      isSubSpire ? 0.12 + 0.08 * rand() : 0.03,
+      (rand() - 0.5) * 0.16,
+      topX,
+      y - h * 0.3,
+      topZ,
+      0.3
+    )
   }
 }
 

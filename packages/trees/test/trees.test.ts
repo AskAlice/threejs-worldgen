@@ -694,3 +694,86 @@ test('trees 03: cupped 3D leaf cards, continuous cypress column, and oak sprays 
   }
   assert.ok(attached >= sampled * 0.95, `oak sprays attach tightly to visible twigs (${attached}/${sampled})`)
 })
+
+test('trees 04: irregular cypress vertical flame masses with recesses/tips and oak without edge-on slivers', () => {
+  // 1) Cypress exhibits seeded irregular vertical flame masses (varied radial depth, deep dark recesses and
+  //    warmer lighter yellow-green outer tips via vertex colour), with interior branches tucked inside foliage.
+  const cyp = generateTree(streetTrees.cypress, 3, { detail: 0.85, height: streetTrees.cypress.height })
+  const cypB = generateTree(streetTrees.cypress, 17, { detail: 0.85, height: streetTrees.cypress.height })
+  const cp = positions(cyp.leaves!)
+  const cc = cyp.leaves!.getAttribute('color').array as Float32Array
+  const cpB = positions(cypB.leaves!)
+  assert.notDeepEqual(cp, cpB, 'cypress flame masses vary across seeds')
+
+  // Measure azimuthal reach irregularity in the mid column (y in 6..12 m) and vertex-colour recess-to-tip contrast.
+  const bins = 16
+  const maxR = new Float64Array(bins)
+  let darkRecessVerts = 0
+  let warmTipVerts = 0
+  let totalMid = 0
+  for (let i = 0; i < cp.length; i += 3) {
+    const y = cp[i + 1]
+    if (y < 6 || y > 12) continue
+    const r = Math.hypot(cp[i], cp[i + 2])
+    const bin = Math.floor(((Math.atan2(cp[i + 2], cp[i]) + Math.PI) / (Math.PI * 2)) * bins) % bins
+    if (r > maxR[bin]) maxR[bin] = r
+    const cr = cc[i],
+      cg = cc[i + 1],
+      cb = cc[i + 2]
+    const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb
+    totalMid++
+    if (lum < 0.045) darkRecessVerts++
+    if (lum > 0.105 && cr > cb * 1.65) warmTipVerts++
+  }
+  const minBinR = Math.min(...maxR)
+  const maxBinR = Math.max(...maxR)
+  assert.ok(
+    minBinR / maxBinR < 0.9,
+    `cypress mid-column has irregular radial depth variation (min/max ${(minBinR / maxBinR).toFixed(2)})`
+  )
+  assert.ok(darkRecessVerts > totalMid * 0.08, `cypress has deep dark recesses (${darkRecessVerts}/${totalMid})`)
+  assert.ok(warmTipVerts > totalMid * 0.015, `cypress has lighter warm yellow-green tips (${warmTipVerts}/${totalMid})`)
+
+  // Interior cypress branches stay tucked inside the foliage column so bare woody elbows never poke out of recesses.
+  const cypTrunkR = reach(cyp.trunk, streetTrees.cypress.trunkHeight + 1.0, streetTrees.cypress.height - 1.0)
+  assert.ok(
+    cypTrunkR < maxBinR * 0.65,
+    `cypress interior branches stay tucked inside foliage (${cypTrunkR.toFixed(2)} m vs ${maxBinR.toFixed(2)} m)`
+  )
+
+  // 2) Oak leaf cards avoid steep tip-droop curtains and steep near-vertical knife-blade orientations.
+  const oak = generateTree(streetTrees.oak, 4, { detail: 0.85, height: streetTrees.oak.height })
+  const lp = positions(oak.leaves!)
+  const cards = lp.length / 21
+  let steepTipCurtains = 0
+  let verticalBlades = 0
+  for (let c = 0; c < cards; c++) {
+    const o = c * 21
+    const e1x = lp[o + 3] - lp[o],
+      e1y = lp[o + 4] - lp[o + 1],
+      e1z = lp[o + 5] - lp[o + 2]
+    const e2x = lp[o + 15] - lp[o],
+      e2y = lp[o + 16] - lp[o + 1],
+      e2z = lp[o + 17] - lp[o + 2]
+    const nx = e1y * e2z - e1z * e2y,
+      ny = e1z * e2x - e1x * e2z,
+      nz = e1x * e2y - e1y * e2x
+    const nl = Math.hypot(nx, ny, nz) || 1
+    if (Math.abs(ny) / nl < 0.52) verticalBlades++
+    // Check tip triangle (v3, v6, v5) inclination relative to the card chord plane (must not fold into a 50-deg curtain).
+    const t1x = lp[o + 18] - lp[o + 9],
+      t1y = lp[o + 19] - lp[o + 10],
+      t1z = lp[o + 20] - lp[o + 11]
+    const t2x = lp[o + 15] - lp[o + 9],
+      t2y = lp[o + 16] - lp[o + 10],
+      t2z = lp[o + 17] - lp[o + 11]
+    const tnx = t1y * t2z - t1z * t2y,
+      tny = t1z * t2x - t1x * t2z,
+      tnz = t1x * t2y - t1y * t2x
+    const tnl = Math.hypot(tnx, tny, tnz) || 1
+    const tipCos = Math.abs((nx * tnx + ny * tny + nz * tnz) / (nl * tnl))
+    if (tipCos < 0.85) steepTipCurtains++
+  }
+  assert.equal(steepTipCurtains, 0, `no oak leaf cards fold into steep tip curtains (${steepTipCurtains}/${cards})`)
+  assert.equal(verticalBlades, 0, `no oak leaf cards stand as steep vertical blades (${verticalBlades}/${cards})`)
+})
