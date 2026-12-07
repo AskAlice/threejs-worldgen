@@ -83,13 +83,15 @@ class ChromeWorker {
       '--ignore-gpu-blocklist',
       '--disable-gpu-sandbox',
       '--enable-features=Vulkan',
+      ...(this.useWebGpu ? ['--disable-vulkan-surface', '--enable-unsafe-webgpu'] : []),
       '--use-gl=angle',
       '--use-angle=vulkan',
       '--enable-gpu',
-      ...(this.useWebGpu ? ['--enable-unsafe-webgpu'] : []),
       'about:blank'
     ]
-    this.chrome = spawn(this.bin, flags, { stdio: 'ignore' })
+    const spawnEnv = { ...process.env }
+    if (this.useWebGpu) delete spawnEnv.DISPLAY
+    this.chrome = spawn(this.bin, flags, { stdio: 'ignore', env: spawnEnv })
     const portFile = join(this.profile, 'DevToolsActivePort')
     for (let i = 0; i < 120 && !existsSync(portFile); i++) await sleep(100)
     if (!existsSync(portFile)) throw new Error('Chrome failed to start DevToolsActivePort')
@@ -159,7 +161,7 @@ class ChromeWorker {
     })
   }
 
-  async evalJs(expr, awaitPromise = false, timeoutMs = 30_000) {
+  async evalJs(expr, awaitPromise = false, timeoutMs = 60_000) {
     const r = await this.send(
       'Runtime.evaluate',
       {
@@ -175,7 +177,7 @@ class ChromeWorker {
     return r?.result?.value
   }
 
-  async captureShot(shot, { baseUrl, clean, format, quality, maxWaitMs = 45_000 }) {
+  async captureShot(shot, { baseUrl, clean, format, quality, maxWaitMs = 60_000 }) {
     this.consoleErrors = []
     this.pageErrors = []
     this.network504 = false
@@ -307,23 +309,28 @@ async function runPool(shots, { concurrency, useWebGpu, viewport, baseUrl, clean
   const results = []
 
   const workerFn = async () => {
-    const worker = new ChromeWorker(chromeBin, useWebGpu, viewport)
+    let worker = new ChromeWorker(chromeBin, useWebGpu, viewport)
     await worker.start()
+    let shotsOnWorker = 0
     try {
       while (queue.length > 0) {
-        if (worker.crashed) {
+        if (worker.crashed || (useWebGpu && shotsOnWorker > 0)) {
           await worker.stop()
+          worker = new ChromeWorker(chromeBin, useWebGpu, viewport)
           await worker.start()
+          shotsOnWorker = 0
         }
         const shot = queue.shift()
         if (!shot) break
+        shotsOnWorker++
         const t0 = Date.now()
         let res = null
         try {
           res = await worker.captureShot(shot, { baseUrl, clean, format, quality })
           if (!res.ok) {
-            // Restart worker if page seems stuck/blank, then retry once
+            // Restart worker with a fresh profile if page seems stuck/blank, then retry once
             await worker.stop()
+            worker = new ChromeWorker(chromeBin, useWebGpu, viewport)
             await worker.start()
             await sleep(500)
             res = await worker.captureShot(shot, { baseUrl, clean, format, quality })
@@ -332,6 +339,7 @@ async function runPool(shots, { concurrency, useWebGpu, viewport, baseUrl, clean
           // Recover cleanly from crashed/detached tab and retry once
           try {
             await worker.stop()
+            worker = new ChromeWorker(chromeBin, useWebGpu, viewport)
             await worker.start()
             res = await worker.captureShot(shot, { baseUrl, clean, format, quality })
           } catch (retryErr) {
@@ -366,6 +374,7 @@ export async function captureShots({
   concurrency = 4,
   forceWebGpu = false,
   clean = true,
+  merge = false,
   width = 1280,
   height = 720,
   format = 'png',
@@ -438,14 +447,23 @@ export async function captureShots({
 
   const runManifestPath = join(storeRoot, 'runs', roundId, 'capture-manifest.json')
   mkdirSync(dirname(runManifestPath), { recursive: true })
+  let finalResults = allResults
+  if (merge && existsSync(runManifestPath)) {
+    try {
+      const prev = JSON.parse(readFileSync(runManifestPath, 'utf8'))
+      const byId = new Map((prev.shots ?? []).map((s) => [s.shotId, s]))
+      for (const r of allResults) byId.set(r.shotId, r)
+      finalResults = [...byId.values()]
+    } catch {}
+  }
   const manifest = {
     roundId,
     capturedAt: new Date().toISOString(),
     baseUrl,
-    total: allResults.length,
-    succeeded: allResults.filter((r) => r.ok).length,
-    failed: allResults.filter((r) => !r.ok).length,
-    shots: allResults
+    total: finalResults.length,
+    succeeded: finalResults.filter((r) => r.ok).length,
+    failed: finalResults.filter((r) => !r.ok).length,
+    shots: finalResults
   }
   writeFileSync(runManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
   return { manifest, manifestPath: runManifestPath }
@@ -531,6 +549,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     baseUrl: flag('base-url', DEFAULT_BASE_URL),
     concurrency: Number(flag('concurrency', '4')),
     forceWebGpu: has('webgpu-all'),
+    merge: Boolean(filter) || has('merge'),
     clean: !has('with-hud'),
     width: Number(flag('width', '1280')),
     height: Number(flag('height', '720')),

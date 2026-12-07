@@ -69,6 +69,24 @@ addEventListener('resize', () => {
 })
 const spec = panels['threejs-fauna']
 
+const BLENDER_LIVESTOCK_IDS = [
+  'livestock-cow-holstein',
+  'livestock-cow-brown',
+  'livestock-sheep',
+  'livestock-pig',
+  'livestock-chicken-white',
+  'livestock-chicken-brown'
+] as const
+
+const LIVESTOCK_OFFSETS: readonly [number, number, number][] = [
+  [0, 0, 0.3],
+  [3.4, 1.4, -1.1],
+  [-3.0, 2.2, 1.9],
+  [2.2, -2.8, -2.4],
+  [-1.6, -1.8, 0.8],
+  [-2.6, -2.4, -0.7]
+]
+
 if (isWorld) await worldMode()
 else await gallery()
 
@@ -358,24 +376,6 @@ async function gallery() {
   })
   addEventListener('beforeunload', () => underwaterEnv.dispose())
 }
-
-const BLENDER_LIVESTOCK_IDS = [
-  'livestock-cow-holstein',
-  'livestock-cow-brown',
-  'livestock-sheep',
-  'livestock-pig',
-  'livestock-chicken-white',
-  'livestock-chicken-brown'
-] as const
-
-const LIVESTOCK_OFFSETS: readonly [number, number, number][] = [
-  [0, 0, 0.3],
-  [3.4, 1.4, -1.1],
-  [-3.0, 2.2, 1.9],
-  [2.2, -2.8, -2.4],
-  [-1.6, -1.8, 0.8],
-  [-2.6, -2.4, -0.7]
-]
 
 function mountLivestockHerd(
   group: THREE.Group,
