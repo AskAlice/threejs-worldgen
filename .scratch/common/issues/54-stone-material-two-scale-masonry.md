@@ -1,6 +1,6 @@
 # 54: Ashlar stone material shows masonry at two scales
 
-**Status:** ready
+**Status:** in-progress
 **Blocked by:** none
 **Found:** 2026-12-06, coordinator review of ticket 52 (`renders/52/glb/dark-frame-window-test.png` in the coordinator scratchpad)
 

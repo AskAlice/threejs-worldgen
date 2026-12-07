@@ -1,6 +1,6 @@
 # 57: toon_kit smooth painted/brushed metal and rubber archetypes; glass-box opt-out
 
-**Status:** ready
+**Status:** in-progress
 **Blocked by:** none (run together with 54, same files)
 **Found:** 2026-12-06, ticket 55 agent report, confirmed in coordinator review
 **Files:** `scripts/blender/toon_kit.py`, `scripts/blender/bake.py`
