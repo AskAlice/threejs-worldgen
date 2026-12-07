@@ -1,8 +1,35 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { useThree } from '@react-three/fiber'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
 import * as THREE from 'three/webgpu'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import {
+  abs,
+  bumpMap,
+  cameraPosition,
+  distance,
+  dot,
+  float,
+  floor,
+  fract,
+  mix,
+  mrt,
+  mx_noise_float,
+  nodeObject,
+  normalView,
+  normalize,
+  pass,
+  positionLocal,
+  positionWorld,
+  sin,
+  smoothstep,
+  uniform,
+  vec2,
+  vec3,
+  vec4
+} from 'three/tsl'
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
+import { ao } from 'three/addons/tsl/display/GTAONode.js'
+import { denoise } from 'three/addons/tsl/display/DenoiseNode.js'
 import { createGdAssetCache, GD_FOOTPRINTS, GD_ROOF_STYLES, type GdFootprint, type GdRoofStyle } from 'threejs-city'
 import { GdBuilding, type GdBuildingImpl } from '../../../packages/city/src/gd-building-react.tsx'
 import { mount, useHud, View } from '../../shared/r3f-shared'
@@ -33,26 +60,254 @@ const BUILDING_TYPES = [
 ] as const
 
 const params = new URLSearchParams(location.search)
-const initialType =
-  params.get('type') && (BUILDING_TYPES as readonly string[]).includes(params.get('type')!)
-    ? params.get('type')!
-    : 'brownstone'
+const hideUi = params.get('hideui') === '1'
+if (hideUi) document.body.classList.add('hide-ui')
 
-function StudioEnvironment() {
-  const { gl, scene } = useThree()
+const requestedType = params.get('type')
+const initialType =
+  requestedType && (BUILDING_TYPES as readonly string[]).includes(requestedType) ? requestedType : 'brownstone'
+
+const SUN_ELEVATION_DEG = 38
+const SUN_AZIMUTH_DEG = 42
+const SUN_DIR = new THREE.Vector3().setFromSphericalCoords(
+  1,
+  THREE.MathUtils.degToRad(90 - SUN_ELEVATION_DEG),
+  THREE.MathUtils.degToRad(SUN_AZIMUTH_DEG)
+)
+
+function fitSunShadow(sun: THREE.DirectionalLight, box: THREE.Box3): void {
+  if (box.isEmpty()) return
+  const center = new THREE.Vector3()
+  const size = new THREE.Vector3()
+  box.getCenter(center)
+  box.getSize(size)
+  const radius = Math.max(size.length() * 0.5, 4)
+
+  const sunDist = Math.max(radius * 3.5, 36)
+  sun.target.position.set(center.x, 0, center.z)
+  sun.position.copy(sun.target.position).addScaledVector(SUN_DIR, sunDist)
+  sun.target.updateMatrixWorld()
+  sun.updateMatrixWorld()
+
+  const shadowCam = sun.shadow.camera
+  shadowCam.position.copy(sun.position)
+  shadowCam.up.set(0, 1, 0)
+  shadowCam.lookAt(sun.target.position)
+  shadowCam.updateMatrixWorld(true)
+  const invView = shadowCam.matrixWorldInverse
+
+  const pts: THREE.Vector3[] = []
+  const xs = [box.min.x, box.max.x]
+  const ys = [box.min.y, box.max.y]
+  const zs = [box.min.z, box.max.z]
+  for (const x of xs) {
+    for (const y of ys) {
+      for (const z of zs) {
+        pts.push(new THREE.Vector3(x, y, z))
+      }
+    }
+  }
+  const projScale = Math.max(box.max.y, 0) / Math.max(SUN_DIR.y, 0.15)
+  for (const x of xs) {
+    for (const z of zs) {
+      pts.push(new THREE.Vector3(x - SUN_DIR.x * projScale, 0, z - SUN_DIR.z * projScale))
+    }
+  }
+
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  let minZ = Infinity
+  let maxZ = -Infinity
+  for (const pt of pts) {
+    pt.applyMatrix4(invView)
+    if (pt.x < minX) minX = pt.x
+    if (pt.x > maxX) maxX = pt.x
+    if (pt.y < minY) minY = pt.y
+    if (pt.y > maxY) maxY = pt.y
+    if (pt.z < minZ) minZ = pt.z
+    if (pt.z > maxZ) maxZ = pt.z
+  }
+
+  const pad = Math.max(radius * 0.12, 1.8)
+  shadowCam.left = minX - pad
+  shadowCam.right = maxX + pad
+  shadowCam.bottom = minY - pad
+  shadowCam.top = maxY + pad
+  shadowCam.near = Math.max(0.5, -maxZ - pad * 2)
+  shadowCam.far = -minZ + pad * 2
+  shadowCam.updateProjectionMatrix()
+}
+
+function createTexturedGroundMaterial(uGroundMode: THREE.UniformNode<'float', number>): THREE.MeshStandardNodeMaterial {
+  const p = positionWorld.xz
+  const camDist = distance(positionWorld, cameraPosition)
+  const detailFade = float(1).sub(smoothstep(16, 85, camDist))
+  const jointFade = float(1).sub(smoothstep(16, 62, camDist))
+
+  const tileScale = float(3.6)
+  const gridPos = p.div(tileScale)
+  const cell = floor(gridPos)
+  const local = fract(gridPos)
+  const edgeDist = abs(local.sub(0.5)).mul(2)
+  const jointX = smoothstep(0.986, 0.996, edgeDist.x)
+  const jointZ = smoothstep(0.986, 0.996, edgeDist.y)
+  const jointMask = jointX.add(jointZ).clamp(0, 1).mul(jointFade)
+
+  const cellHash = fract(sin(dot(cell, vec2(127.1, 311.7))).mul(43758.5453))
+  const macroPatch = mx_noise_float(p.mul(0.06)).mul(0.5).add(0.5)
+  const midWear = mx_noise_float(p.mul(0.24)).mul(0.5).add(0.5)
+  const fineGrain = mx_noise_float(p.mul(3.4)).mul(0.5).add(0.5)
+  const microGrain = mx_noise_float(p.mul(11.0)).mul(0.5).add(0.5)
+
+  const slabBase = mix(
+    vec3(0.222, 0.217, 0.208),
+    mix(vec3(0.214, 0.209, 0.2), vec3(0.232, 0.226, 0.216), cellHash),
+    jointFade
+  )
+  const weathered = slabBase.mul(mix(float(0.86), float(1.12), macroPatch.mul(0.6).add(midWear.mul(0.4))))
+  const grained = weathered.mul(
+    mix(float(1), mix(float(0.91), float(1.08), fineGrain.mul(0.6).add(microGrain.mul(0.4))), detailFade)
+  )
+  const paveColor = mix(grained, vec3(0.14, 0.136, 0.13), jointMask.mul(0.32))
+  const paveRough = mix(float(0.84), float(0.95), midWear.mul(0.55).add(fineGrain.mul(0.45)))
+    .add(jointMask.mul(0.05))
+    .clamp(0, 1)
+  const paveBump = fineGrain.mul(0.45).add(microGrain.mul(0.35)).mul(detailFade).sub(jointMask.mul(0.45))
+
+  const grassMacro = mx_noise_float(p.mul(0.065)).mul(0.5).add(0.5)
+  const grassClump = mx_noise_float(p.mul(0.36)).mul(0.5).add(0.5)
+  const grassBlade = mx_noise_float(p.mul(4.5)).mul(0.5).add(0.5)
+  const grassMicro = mx_noise_float(p.mul(14.0)).mul(0.5).add(0.5)
+
+  const turfDark = vec3(0.068, 0.118, 0.04)
+  const turfLight = vec3(0.125, 0.178, 0.064)
+  const turfDry = vec3(0.148, 0.138, 0.072)
+  const grassBase = mix(turfDark, turfLight, grassMacro.mul(0.6).add(grassClump.mul(0.4)))
+  const grassTinted = mix(grassBase, turfDry, smoothstep(0.62, 0.88, grassClump).mul(0.3))
+  const grassColor = grassTinted.mul(
+    mix(float(1), mix(float(0.85), float(1.14), grassBlade.mul(0.6).add(grassMicro.mul(0.4))), detailFade)
+  )
+  const grassRough = mix(float(0.89), float(0.97), grassClump.mul(0.5).add(grassBlade.mul(0.5)))
+  const grassBump = grassBlade.mul(0.55).add(grassMicro.mul(0.45)).mul(detailFade)
+
+  const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0.0 })
+  mat.colorNode = mix(paveColor, grassColor, uGroundMode)
+  mat.roughnessNode = mix(paveRough, grassRough, uGroundMode)
+  mat.normalNode = bumpMap(mix(paveBump, grassBump, uGroundMode), mix(float(0.16), float(0.26), uGroundMode))
+  return mat
+}
+
+function createDaylightSkyDome(): THREE.Mesh {
+  const mat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false, fog: false })
+  const dir = normalize(positionLocal)
+  const h = dir.y.clamp(-0.2, 1)
+  const zenith = vec3(0.22, 0.42, 0.72)
+  const midSky = vec3(0.46, 0.64, 0.84)
+  const horizon = vec3(0.66, 0.75, 0.84)
+  const lower = vec3(0.44, 0.46, 0.47)
+  const upperGrad = mix(horizon, midSky, smoothstep(0.0, 0.24, h))
+  const skyGrad = mix(upperGrad, zenith, smoothstep(0.18, 0.75, h))
+  const sunGlow = dot(dir, vec3(SUN_DIR.x, SUN_DIR.y, SUN_DIR.z))
+    .clamp(0, 1)
+    .pow(10)
+    .mul(0.18)
+  const finalSky = mix(lower, skyGrad.add(vec3(1.0, 0.94, 0.82).mul(sunGlow)), smoothstep(-0.04, 0.03, h))
+  mat.colorNode = finalSky
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(900, 32, 20), mat)
+  dome.frustumCulled = false
+  return dome
+}
+
+/** Physical SkyMesh PMREM IBL, calibrated sky dome, VSM soft shadows, ACES tone mapping, and GTAO + denoise RenderPipeline. */
+function PhotorealEnvironment() {
+  const { gl, scene, camera } = useThree()
+
   useEffect(() => {
-    const pmrem = new THREE.PMREMGenerator(gl as unknown as THREE.WebGPURenderer)
-    const env = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-    scene.background = new THREE.Color('#c3d6e8')
-    scene.fog = new THREE.Fog('#c3d6e8', 110, 320)
-    scene.environment = env
-    scene.environmentIntensity = 0.5
+    const renderer = gl as unknown as THREE.WebGPURenderer
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 0.84
+    renderer.shadowMap.enabled = true
+    renderer.shadowMap.type = THREE.VSMShadowMap
+
+    const horizonColor = new THREE.Color('#c2d3e2')
+    scene.background = horizonColor
+    scene.fog = new THREE.Fog(horizonColor, 75, 250)
+
+    const pmremSky = new SkyMesh()
+    pmremSky.scale.setScalar(900)
+    pmremSky.turbidity.value = 3.0
+    pmremSky.rayleigh.value = 1.45
+    pmremSky.mieCoefficient.value = 0.003
+    pmremSky.mieDirectionalG.value = 0.78
+    pmremSky.cloudCoverage.value = 0.25
+    pmremSky.cloudDensity.value = 0.4
+    pmremSky.sunPosition.value.copy(SUN_DIR)
+    pmremSky.showSunDisc.value = false
+
+    const pmrem = new THREE.PMREMGenerator(renderer)
+    const envScene = new THREE.Scene()
+    const envGround = new THREE.Mesh(
+      new THREE.CircleGeometry(1500, 32).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: '#4c4740' })
+    )
+    envGround.position.y = -4
+    envScene.add(pmremSky, envGround)
+    const envTarget = pmrem.fromScene(envScene, 0.02, 0.1, 2000)
+    scene.environment = envTarget.texture
+    scene.environmentIntensity = 0.32
+    pmremSky.geometry.dispose()
+    pmremSky.material.dispose()
+    envGround.geometry.dispose()
+    envGround.material.dispose()
+    pmrem.dispose()
+
+    const skyDome = createDaylightSkyDome()
+    scene.add(skyDome)
+
     return () => {
+      scene.remove(skyDome)
       scene.environment = null
-      env.dispose()
-      pmrem.dispose()
+      scene.fog = null
+      skyDome.geometry.dispose()
+      ;(skyDome.material as THREE.Material).dispose()
+      envTarget.dispose()
     }
   }, [gl, scene])
+
+  const pipeline = useMemo(() => {
+    const renderer = gl as unknown as THREE.WebGPURenderer
+    const p = new THREE.RenderPipeline(renderer)
+    const prePass = pass(scene, camera, { samples: 0 })
+    prePass.setMRT(mrt({ output: normalView }))
+    const prePassNormal = prePass.getTextureNode()
+    const prePassDepth = prePass.getTextureNode('depth')
+
+    const scenePass = pass(scene, camera)
+    const scenePassColor = scenePass.getTextureNode('output')
+
+    const aoPass = ao(prePassDepth, prePassNormal, camera)
+    aoPass.resolutionScale = 0.5
+    aoPass.radius.value = 0.9
+    aoPass.thickness.value = 1.4
+    aoPass.scale.value = 1.5
+    aoPass.samples.value = 12
+    aoPass.useTemporalFiltering = false
+
+    const aoDenoised = denoise(aoPass.getTextureNode(), prePassDepth, prePassNormal, camera)
+    aoDenoised.radius.value = 4
+    aoDenoised.lumaPhi.value = 5
+    aoDenoised.depthPhi.value = 5
+    aoDenoised.normalPhi.value = 5
+
+    const aoFactor = mix(float(1), nodeObject(aoDenoised as unknown as THREE.Node<'vec4'>).r, float(0.78))
+    p.outputNode = vec4(scenePassColor.rgb.mul(aoFactor), scenePassColor.a)
+    return p
+  }, [gl, scene, camera])
+
+  useEffect(() => () => pipeline.dispose(), [pipeline])
+  useFrame(() => pipeline.render(), 1)
   return null
 }
 
@@ -61,6 +316,12 @@ function Scene() {
   const [impl, setImpl] = useState<GdBuildingImpl | null>(null)
   const [camPos, setCamPos] = useState<[number, number, number]>([-16, 13, 18])
   const [camTarget, setCamTarget] = useState<[number, number, number]>([0, 5, -4])
+  const sunRef = useRef<THREE.DirectionalLight>(null)
+  const [sunTarget] = useState(() => new THREE.Object3D())
+  const uGroundMode = useMemo(() => uniform(0), [])
+  const groundMaterial = useMemo(() => createTexturedGroundMaterial(uGroundMode), [uGroundMode])
+
+  useEffect(() => () => groundMaterial.dispose(), [groundMaterial])
 
   const controls = useControls('GD Building', {
     type: { value: initialType, options: [...BUILDING_TYPES] },
@@ -73,20 +334,40 @@ function Scene() {
     clutterDensity: { value: 0.3, min: 0, max: 1, step: 0.05 }
   })
 
-  const handleBuild = useCallback((b: GdBuildingImpl) => {
-    setImpl(b)
-    const box = b.stats.bounds
-    if (!box.isEmpty()) {
-      const c = new THREE.Vector3()
-      const s = new THREE.Vector3()
-      box.getCenter(c)
-      box.getSize(s)
-      const r = Math.max(s.length() * 0.5, 4)
-      const dist = r * 2.5
-      setCamTarget([c.x, c.y * 0.92, c.z])
-      setCamPos([c.x - dist * 0.56, c.y * 0.92 + dist * 0.36, c.z + dist * 0.74])
+  const handleBuild = useCallback(
+    (b: GdBuildingImpl) => {
+      setImpl(b)
+      const spec = b.assets.typeSpec
+      uGroundMode.value = spec.group === 'city' || controls.type === 'supermarket' ? 0 : 1
+      const box = b.stats.bounds
+      if (!box.isEmpty()) {
+        const c = new THREE.Vector3()
+        const s = new THREE.Vector3()
+        box.getCenter(c)
+        box.getSize(s)
+        const r = Math.max(s.length() * 0.5, 4)
+        const dist = (r / Math.sin(THREE.MathUtils.degToRad(42) * 0.5)) * 0.88
+        const az = THREE.MathUtils.degToRad(-36)
+        const el = THREE.MathUtils.degToRad(21)
+        setCamTarget([c.x, c.y * 0.92, c.z])
+        setCamPos([
+          c.x + Math.sin(az) * Math.cos(el) * dist,
+          c.y * 0.92 + Math.sin(el) * dist,
+          c.z + Math.cos(az) * Math.cos(el) * dist
+        ])
+        if (sunRef.current) {
+          fitSunShadow(sunRef.current, box)
+        }
+      }
+    },
+    [controls.type, uGroundMode]
+  )
+
+  useEffect(() => {
+    if (impl && sunRef.current) {
+      fitSunShadow(sunRef.current, impl.stats.bounds)
     }
-  }, [])
+  }, [impl])
 
   useHud(() => {
     if (!impl) return 'loading…'
@@ -112,26 +393,24 @@ function Scene() {
 
   return (
     <>
-      <StudioEnvironment />
-      <hemisphereLight args={['#d7e6f7', '#6c685f', 0.85]} />
+      <PhotorealEnvironment />
+      <hemisphereLight args={['#c6d7eb', '#564d42', 0.38]} />
+      <primitive object={sunTarget} />
       <directionalLight
+        ref={sunRef}
+        target={sunTarget}
         position={[24, 34, 20]}
-        intensity={3.1}
-        color="#fff2dd"
+        intensity={4.6}
+        color="#ffeed4"
         castShadow
         shadow-mapSize={[2048, 2048]}
+        shadow-radius={4.0}
+        shadow-blurSamples={20}
         shadow-bias={-0.0004}
-        shadow-normalBias={0.03}
-        shadow-camera-left={-30}
-        shadow-camera-right={30}
-        shadow-camera-top={30}
-        shadow-camera-bottom={-30}
-        shadow-camera-near={1}
-        shadow-camera-far={120}
+        shadow-normalBias={0.015}
       />
-      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.003, 0]} receiveShadow>
-        <planeGeometry args={[320, 320]} />
-        <meshStandardMaterial color="#9ea19c" roughness={0.94} metalness={0} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.004, 0]} receiveShadow material={groundMaterial}>
+        <circleGeometry args={[420, 64]} />
       </mesh>
       <GdBuilding type={controls.type} seed={controls.seed} cache={cache} onBuild={handleBuild} {...extraProps} />
       <View position={camPos} target={camTarget} />
@@ -139,4 +418,8 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 42, near: 0.15, far: 600 })
+mount(
+  <Scene />,
+  { fov: 42, near: 0.2, far: 1200 },
+  { toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.84 }
+)
