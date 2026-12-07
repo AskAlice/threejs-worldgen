@@ -309,22 +309,279 @@ const PROPS: [string, PropKind, string, number, number?][] = [
   ['Garden Bed', 'garden-bed', 'stone', 2, 2.4]
 ]
 const GLOWS = ['', 'glow_street', 'glow_red', 'glow_amber', 'glow_green']
+const LENS_KEYS = new Set(['glow_red', 'glow_amber', 'glow_green', 'lens_off'])
+const CAST_PAINT_KINDS = new Set<PropKind>(['hydrant', 'bench', 'bin', 'storm-drain', 'manhole'])
+const SIGN_KINDS = new Set<PropKind>(['sign', 'speed-limit-sign', 'street-name-sign'])
+
+const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
+const lerp3 = (
+  a: [number, number, number],
+  b: [number, number, number],
+  t: number
+): [number, number, number] => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+
+/** Smooth deterministic low-frequency 3D field in [-1, 1] for organic height/wear modulation (zero high-freq camo). */
+function field3(x: number, y: number, z: number): number {
+  const a = Math.sin(x * 3.1 + y * 2.3 + z * 1.9) * Math.cos(y * 2.7 - z * 2.1 + 0.7)
+  const b = Math.sin(x * 6.7 - z * 5.3 + 1.3) * Math.cos(x * 4.9 + y * 6.1 - 0.4)
+  return a * 0.65 + b * 0.35
+}
+
+/** Computes GLB-surviving per-vertex linear weathering color (ground grime, crevice AO, subtle edge wear). */
+function weatherPropVertex(
+  baseLin: [number, number, number],
+  kind: PropKind,
+  key: string,
+  bx: number,
+  by: number,
+  bz: number,
+  nx: number,
+  ny: number,
+  nz: number
+): [number, number, number] {
+  if (LENS_KEYS.has(key) || key === 'glass' || key === 'glow_street' || key === 'lamp' || key === 'sign_paint') {
+    return baseLin
+  }
+  let c: [number, number, number] = [baseLin[0], baseLin[1], baseLin[2]]
+  const f = field3(bx, by, bz)
+
+  // Subtle underside AO and top sky-exposure weathering (smooth, calm, physically motivated).
+  const aoMul = nz < -0.25 ? 0.91 + 0.09 * clamp01((nz + 1) / 0.75) : 1.0
+  const sunLift = nz > 0.55 && (key === 'cast_paint' || key === 'prop_paint' || key === 'wood') ? 1.035 : 1.0
+  const tonal = aoMul * sunLift * (1 + f * 0.032)
+  c = [c[0] * tonal, c[1] * tonal, c[2] * tonal]
+
+  // Ground-contact splash & road-grime gradient (z = 0..0.34 m, organically modulated by f).
+  const grimeTop = kind === 'hydrant' ? 0.26 : kind === 'fence' || kind === 'mailbox-us' ? 0.34 : 0.3
+  const hNorm = clamp01((grimeTop + 0.055 * f - bz) / (grimeTop + 0.04))
+  if (hNorm > 0) {
+    const grimeStrength =
+      kind === 'hydrant'
+        ? 0.48
+        : kind === 'fence' || kind === 'mailbox-us'
+          ? 0.46
+          : kind === 'street-light' || kind === 'traffic-light'
+            ? 0.4
+            : 0.34
+    const dirtCol: [number, number, number] =
+      key === 'wood' ? [0.036, 0.03, 0.024] : [0.052, 0.046, 0.038]
+    c = lerp3(c, dirtCol, hNorm * hNorm * grimeStrength)
+  }
+
+  // Hydrant: crevice grime tucked under bonnet & mid flanges + subtle realistic edge wear/chipped paint on rims & ribs.
+  if (kind === 'hydrant' && key === 'cast_paint') {
+    const underBonnet = clamp01(1 - Math.abs(bz - 0.515) / 0.045) * (nz < 0.35 ? 1 : 0.3)
+    const midBead = clamp01(1 - Math.abs(bz - 0.245) / 0.04)
+    const seamGrime = Math.max(underBonnet * 0.36, midBead * 0.22)
+    if (seamGrime > 0) c = lerp3(c, [0.036, 0.024, 0.019], seamGrime)
+    // Physically anchored subtle chipped-paint / bare-iron wear along protruding flange rims, nozzle rims & cast ribs.
+    const rHoriz = Math.hypot(bx, by)
+    const onBonnetRim = clamp01(1 - Math.abs(bz - 0.55) / 0.03) * clamp01((rHoriz - 0.125) / 0.025)
+    const onBaseRim = clamp01(1 - Math.abs(bz - 0.035) / 0.035) * clamp01((rHoriz - 0.155) / 0.03)
+    const onNozzleEdge = clamp01((rHoriz - 0.165) / 0.05) * clamp01(1 - Math.abs(bz - 0.4) / 0.1)
+    const edgeFactor = Math.max(onBonnetRim, onBaseRim, onNozzleEdge)
+    const wearMask = edgeFactor * clamp01((f + 0.35) * 0.9)
+    if (wearMask > 0.15) {
+      // Subtle weathered rust-iron / dark-primer wear along exposed rims (never harsh black blotches).
+      c = lerp3(c, [0.095, 0.058, 0.042], clamp01((wearMask - 0.15) * 0.55))
+    }
+  }
+
+  // Street lamp & traffic light: subtle base oxidation/rust patina around anchor bolts & broad galvanized banding.
+  if ((kind === 'street-light' || kind === 'traffic-light') && key === 'steel') {
+    const boltBand = clamp01(1 - Math.abs(bz - 0.14) / 0.15)
+    if (boltBand > 0) c = lerp3(c, [0.095, 0.068, 0.048], boltBand * (0.24 + 0.12 * clamp01(f + 0.5)))
+    const shaftWave = 1 + 0.055 * Math.sin(bz * 1.45 + bx * 2.2)
+    c = [c[0] * shaftWave, c[1] * shaftWave, c[2] * shaftWave]
+  }
+
+  // Mailbox: subtle top sun-fade on crown, darkened underside seam & faint hinge/lip edge wear.
+  if (kind === 'mailbox-us' && key === 'prop_paint') {
+    const lowerLip = clamp01(1 - Math.abs(bz - 1.04) / 0.07)
+    if (lowerLip > 0) c = lerp3(c, [0.042, 0.036, 0.03], lowerLip * 0.28)
+    const frontEdge = clamp01(((-by) - 0.29) / 0.06) * clamp01(f + 0.4)
+    if (frontEdge > 0) c = lerp3(c, [0.085, 0.068, 0.055], frontEdge * 0.22)
+  }
+
+  return [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])]
+}
+
+/** Subdivides a triangle in Blender space so per-vertex height/grime gradients interpolate smoothly on tall parts. */
+function emitPropTri(
+  acc: Acc,
+  matIdx: number,
+  kind: PropKind,
+  key: string,
+  baseLin: [number, number, number],
+  v0: [number, number, number],
+  v1: [number, number, number],
+  v2: [number, number, number],
+  n0: [number, number, number],
+  n1: [number, number, number],
+  n2: [number, number, number],
+  uv0: [number, number],
+  uv1: [number, number],
+  uv2: [number, number],
+  useNativeUv: boolean,
+  uvScale: number,
+  horizWood: boolean,
+  depth: number
+) {
+  const d01 = Math.hypot(v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
+  const d12 = Math.hypot(v2[0] - v1[0], v2[1] - v1[1], v2[2] - v1[2])
+  const d20 = Math.hypot(v0[0] - v2[0], v0[1] - v2[1], v0[2] - v2[2])
+  const maxEdge = Math.max(d01, d12, d20)
+  const minZ = Math.min(v0[2], v1[2], v2[2])
+  const maxZ = Math.max(v0[2], v1[2], v2[2])
+  const spansGround = minZ < 0.42 && maxZ > minZ + 0.08
+  const limit = spansGround ? 0.14 : 0.72
+  if (!useNativeUv && depth < 3 && maxEdge > limit) {
+    const mid = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
+      (a[0] + b[0]) * 0.5,
+      (a[1] + b[1]) * 0.5,
+      (a[2] + b[2]) * 0.5
+    ]
+    const midN = (a: [number, number, number], b: [number, number, number]): [number, number, number] => {
+      const mx = a[0] + b[0],
+        my = a[1] + b[1],
+        mz = a[2] + b[2]
+      const l = Math.hypot(mx, my, mz) || 1
+      return [mx / l, my / l, mz / l]
+    }
+    const midU = (a: [number, number], b: [number, number]): [number, number] => [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5]
+    if (d01 >= d12 && d01 >= d20) {
+      const vm = mid(v0, v1),
+        nm = midN(n0, n1),
+        um = midU(uv0, uv1)
+      emitPropTri(acc, matIdx, kind, key, baseLin, v0, vm, v2, n0, nm, n2, uv0, um, uv2, useNativeUv, uvScale, horizWood, depth + 1)
+      emitPropTri(acc, matIdx, kind, key, baseLin, vm, v1, v2, nm, n1, n2, um, uv1, uv2, useNativeUv, uvScale, horizWood, depth + 1)
+      return
+    }
+    if (d12 >= d01 && d12 >= d20) {
+      const vm = mid(v1, v2),
+        nm = midN(n1, n2),
+        um = midU(uv1, uv2)
+      emitPropTri(acc, matIdx, kind, key, baseLin, v0, v1, vm, n0, n1, nm, uv0, uv1, um, useNativeUv, uvScale, horizWood, depth + 1)
+      emitPropTri(acc, matIdx, kind, key, baseLin, v0, vm, v2, n0, nm, n2, uv0, um, uv2, useNativeUv, uvScale, horizWood, depth + 1)
+      return
+    }
+    const vm = mid(v2, v0),
+      nm = midN(n2, n0),
+      um = midU(uv2, uv0)
+    emitPropTri(acc, matIdx, kind, key, baseLin, v0, v1, vm, n0, n1, nm, uv0, uv1, um, useNativeUv, uvScale, horizWood, depth + 1)
+    emitPropTri(acc, matIdx, kind, key, baseLin, vm, v1, v2, nm, n1, n2, um, uv1, uv2, useNativeUv, uvScale, horizWood, depth + 1)
+    return
+  }
+
+  // Per-triangle consistent metric box-projected UV (keeps grain & texture density uniform in metres).
+  const fnx = Math.abs(n0[0] + n1[0] + n2[0])
+  const fny = Math.abs(n0[1] + n1[1] + n2[1])
+  const fnz = Math.abs(n0[2] + n1[2] + n2[2])
+  const projectUv = (v: [number, number, number]): [number, number] => {
+    if (horizWood) {
+      // Align v along X so wood grain runs lengthwise on horizontal bench slats & fence rails.
+      if (fnz >= fnx && fnz >= fny) return [v[1] * uvScale, v[0] * uvScale]
+      if (fny >= fnx) return [v[2] * uvScale, v[0] * uvScale]
+      return [v[1] * uvScale, v[2] * uvScale]
+    }
+    if (fnz >= fnx && fnz >= fny) return [v[0] * uvScale, v[1] * uvScale]
+    if (fnx >= fny) return [v[1] * uvScale, v[2] * uvScale]
+    return [v[0] * uvScale, v[2] * uvScale]
+  }
+
+  const base = acc.pos.length / 3
+  const verts: [
+    [number, number, number],
+    [number, number, number],
+    [number, number]
+  ][] = [
+    [v0, n0, uv0],
+    [v1, n1, uv1],
+    [v2, n2, uv2]
+  ]
+  for (const [v, n, u] of verts) {
+    acc.pos.push(v[0], v[1], v[2])
+    acc.nor.push(n[0], n[1], n[2])
+    const wc = weatherPropVertex(baseLin, kind, key, v[0], v[1], v[2], n[0], n[1], n[2])
+    acc.col.push(wc[0], wc[1], wc[2])
+    const uv = useNativeUv ? u : projectUv(v)
+    acc.uv.push(uv[0], uv[1])
+  }
+  acc.idx.push(base, base + 1, base + 2)
+  acc.tri.push(matIdx)
+}
 
 function props() {
   return PROPS.map(([name, kind, variant, seed, length]) => {
     const model = buildProp({ kind, seed, variant: variant || undefined, length })
     const acc = new Acc(propAxes)
+    const tv = new Vector3()
+    const tn = new Vector3()
     for (const part of model.parts) {
       const shape = shapeData(part.shape)
       const m = new Matrix4().compose(new Vector3(...part.p), new Quaternion(...part.q), new Vector3(...part.s))
-      const c: [number, number, number] = [lin(part.color[0]), lin(part.color[1]), lin(part.color[2])]
-      const key =
-        part.glow && part.glow[0]
-          ? GLOWS[part.glow[0]]
-          : part.material === 'paint'
-            ? 'prop_paint'
-            : part.material
-      acc.add(shape.position, shape.index, m, () => c, () => key, shape.uv, shape.normal)
+      const nm = new Matrix3().getNormalMatrix(m)
+      const baseLin: [number, number, number] = [lin(part.color[0]), lin(part.color[1]), lin(part.color[2])]
+      const isBusGraphic =
+        kind === 'bus-stop' && (part.p[0] > 1.7 || (Math.abs(part.p[0] - 1.52) < 0.12 && part.s[0] < 0.15 && part.p[1] > 0.3))
+      let key: string
+      if (part.glow && part.glow[0]) {
+        key = GLOWS[part.glow[0]]
+      } else if (kind === 'traffic-light' && part.shape === 'dome' && part.material === 'glass') {
+        key = 'lens_off'
+      } else if (part.material === 'paint') {
+        if (CAST_PAINT_KINDS.has(kind)) key = 'cast_paint'
+        else if (SIGN_KINDS.has(kind) || isBusGraphic) key = 'sign_paint'
+        else key = 'prop_paint'
+      } else {
+        key = part.material
+      }
+
+      const matIdx = acc.mat(key)
+      const useNativeUv = LENS_KEYS.has(key)
+      const uvScale = key === 'wood' || key === 'concrete' || key === 'stone' ? 1.25 : 1.65
+      const horizWood = key === 'wood' && part.s[0] > part.s[1] * 1.4
+
+      const nVerts = shape.position.length / 3
+      const bPos: [number, number, number][] = new Array(nVerts)
+      const bNor: [number, number, number][] = new Array(nVerts)
+      const bUv: [number, number][] = new Array(nVerts)
+      for (let i = 0; i < nVerts; i++) {
+        tv.set(shape.position[i * 3], shape.position[i * 3 + 1], shape.position[i * 3 + 2]).applyMatrix4(m)
+        bPos[i] = propAxes(tv)
+        tn.set(shape.normal[i * 3], shape.normal[i * 3 + 1], shape.normal[i * 3 + 2]).applyMatrix3(nm)
+        if (tn.lengthSq() > 1e-12) tn.normalize()
+        else tn.set(0, 1, 0)
+        bNor[i] = propAxes(tn)
+        bUv[i] = [shape.uv[i * 2], shape.uv[i * 2 + 1]]
+      }
+
+      const ix = shape.index
+      for (let t = 0; t < ix.length; t += 3) {
+        const i0 = ix[t],
+          i1 = ix[t + 1],
+          i2 = ix[t + 2]
+        emitPropTri(
+          acc,
+          matIdx,
+          kind,
+          key,
+          baseLin,
+          bPos[i0],
+          bPos[i1],
+          bPos[i2],
+          bNor[i0],
+          bNor[i1],
+          bNor[i2],
+          bUv[i0],
+          bUv[i1],
+          bUv[i2],
+          useNativeUv,
+          uvScale,
+          horizWood,
+          0
+        )
+      }
     }
     return acc.done(name)
   })

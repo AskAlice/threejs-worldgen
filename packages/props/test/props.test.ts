@@ -340,8 +340,9 @@ test('ticket 01 photoreal street props: signal state, visors, stop border/text, 
   for (const seed of [1, 2, 3, 7, 15]) {
     const post = buildProp({ kind: 'traffic-light', variant: 'post', seed })
     const postLit = post.parts.filter((p) => p.glow && p.glow[0] > 0)
-    const postUnlit = post.parts.filter((p) => p.shape === 'sphere' && p.material === 'glass' && !p.glow)
+    const postUnlit = post.parts.filter((p) => p.shape === 'dome' && p.material === 'glass' && !p.glow)
     assert.equal(postLit.length, 1, `post seed ${seed}: expected 1 lit lens, got ${postLit.length}`)
+    assert.equal(postLit[0].shape, 'dome', `post seed ${seed}: lit lens should be domed lens geometry`)
     assert.equal(postUnlit.length, 2, `post seed ${seed}: expected 2 unlit dark glass lenses`)
     assert.equal(post.parts.filter((p) => p.shape === 'visor').length, 3, 'post missing 3 visors')
     assert.ok(post.parts.some((p) => p.shape === 'cylinder6'), 'post missing anchor bolts')

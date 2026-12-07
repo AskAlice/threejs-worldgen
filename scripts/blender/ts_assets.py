@@ -22,28 +22,31 @@ LOOKS = {
     "leaf": dict(rough=0.55, metal=0.0, coat=0.0),
     "fruit": dict(rough=0.38, metal=0.0, coat=0.35, coat_rough=0.25, ior=1.45),
     "paint": dict(rough=0.22, metal=0.45, coat=1.0, coat_rough=0.04),
-    "prop_paint": dict(rough=0.42, metal=0.10, coat=0.25, coat_rough=0.18),
+    "prop_paint": dict(rough=0.54, metal=0.08, coat=0.08, coat_rough=0.28, pbr="prop_paint"),
+    "cast_paint": dict(rough=0.58, metal=0.08, coat=0.06, coat_rough=0.34, pbr="cast_paint"),
+    "sign_paint": dict(rough=0.38, metal=0.05, coat=0.16, coat_rough=0.18),
     "plain": dict(rough=0.72, metal=0.0, coat=0.0),
-    "glass": dict(rough=0.04, metal=0.0, coat=0.8, coat_rough=0.04, transmission=0.78, ior=1.52, blended=True),
+    "glass": dict(rough=0.05, metal=0.0, coat=0.55, coat_rough=0.04, transmission=0.78, ior=1.52, alpha=0.28, blended=True),
     "chrome": dict(rough=0.12, metal=1.0, coat=0.0),
     "brushed": dict(rough=0.36, metal=1.0, coat=0.0),
     "rubber": dict(rough=0.88, metal=0.0, coat=0.0),
-    "steel": dict(rough=0.38, metal=0.75, coat=0.0),
-    "wood": dict(rough=0.84, metal=0.0, coat=0.0),
-    "concrete": dict(rough=0.90, metal=0.0, coat=0.0),
-    "stone": dict(rough=0.90, metal=0.0, coat=0.0),
+    "steel": dict(rough=0.42, metal=0.78, coat=0.0, pbr="steel"),
+    "wood": dict(rough=0.84, metal=0.0, coat=0.0, pbr="wood"),
+    "concrete": dict(rough=0.90, metal=0.0, coat=0.0, pbr="concrete"),
+    "stone": dict(rough=0.90, metal=0.0, coat=0.0, pbr="concrete"),
     "adobe": dict(rough=0.95, metal=0.0, coat=0.0),
     "hay": dict(rough=0.95, metal=0.0, coat=0.0),
-    "plastic": dict(rough=0.48, metal=0.0, coat=0.15, coat_rough=0.25),
+    "plastic": dict(rough=0.50, metal=0.0, coat=0.10, coat_rough=0.28, pbr="plastic"),
     "cable": dict(rough=0.60, metal=0.25, coat=0.0),
     "foliage": dict(rough=0.72, metal=0.0, coat=0.0),
     "soil": dict(rough=0.95, metal=0.0, coat=0.0),
     "lamp": dict(rough=0.25, metal=0.0, coat=0.2),
     "glow": dict(rough=0.30, metal=0.0, coat=0.0, emit=3.0, emit_color=(1.0, 0.96, 0.88)),
     "glow_street": dict(rough=0.25, metal=0.0, coat=0.2, emit=0.0),
-    "glow_red": dict(rough=0.25, metal=0.0, coat=0.3, emit=10.0, emit_color=(0.95, 0.06, 0.03)),
-    "glow_amber": dict(rough=0.25, metal=0.0, coat=0.3, emit=10.0, emit_color=(0.98, 0.48, 0.02)),
-    "glow_green": dict(rough=0.25, metal=0.0, coat=0.3, emit=10.0, emit_color=(0.04, 0.85, 0.28)),
+    "glow_red": dict(rough=0.09, metal=0.02, coat=0.85, coat_rough=0.05, ior=1.52, emit=3.6, emit_color=(0.96, 0.012, 0.004), lens="red"),
+    "glow_amber": dict(rough=0.09, metal=0.02, coat=0.85, coat_rough=0.05, ior=1.52, emit=3.6, emit_color=(0.98, 0.36, 0.008), lens="amber"),
+    "glow_green": dict(rough=0.09, metal=0.02, coat=0.85, coat_rough=0.05, ior=1.52, emit=3.4, emit_color=(0.015, 0.84, 0.18), lens="green"),
+    "lens_off": dict(rough=0.09, metal=0.04, coat=0.75, coat_rough=0.05, ior=1.52, emit=0.0, lens="off"),
 }
 _data = None
 _mats = {}
@@ -75,6 +78,253 @@ def _packed_image(name, size, b64_rgba, colorspace):
     img.update()
     img.pack()
     return img
+
+
+def _packed_rgba_array(name, rgba_f32, colorspace):
+    """Packs an (H, W, 4) float32 RGBA image (0..1) into Blender so it survives GLB export."""
+    img = bpy.data.images.get(name)
+    if img is not None:
+        return img
+    h, w, _ = rgba_f32.shape
+    img = bpy.data.images.new(name, w, h, alpha=True)
+    img.colorspace_settings.name = colorspace
+    img.pixels.foreach_set(np.clip(rgba_f32, 0.0, 1.0).astype(np.float32).ravel())
+    img.update()
+    img.pack()
+    return img
+
+
+def _tile_noise(size, freq_x, freq_y, seed):
+    """Seamless periodic 2D smooth value noise in [0, 1] of shape (size, size)."""
+    rng = np.random.default_rng(seed)
+    grid = rng.random((freq_y, freq_x), dtype=np.float32)
+    ys = (np.arange(size, dtype=np.float32) / size) * freq_y
+    xs = (np.arange(size, dtype=np.float32) / size) * freq_x
+    y0 = np.floor(ys).astype(np.int32)
+    x0 = np.floor(xs).astype(np.int32)
+    ty = ys - y0
+    tx = xs - x0
+    ty = ty * ty * (3.0 - 2.0 * ty)
+    tx = tx * tx * (3.0 - 2.0 * tx)
+    y0 %= freq_y
+    x0 %= freq_x
+    y1 = (y0 + 1) % freq_y
+    x1 = (x0 + 1) % freq_x
+    c00 = grid[np.ix_(y0, x0)]
+    c10 = grid[np.ix_(y0, x1)]
+    c01 = grid[np.ix_(y1, x0)]
+    c11 = grid[np.ix_(y1, x1)]
+    return (c00 * (1.0 - tx) + c10 * tx) * (1.0 - ty[:, None]) + (c01 * (1.0 - tx) + c11 * tx) * ty[:, None]
+
+
+def _fbm_tile(size, octaves, seed):
+    """Seamless periodic multi-octave fBm in [0, 1]. `octaves` is [(fx, fy, weight), ...]."""
+    acc = np.zeros((size, size), dtype=np.float32)
+    wsum = 0.0
+    for i, (fx, fy, w) in enumerate(octaves):
+        acc += _tile_noise(size, fx, fy, seed + i * 97) * w
+        wsum += w
+    return acc / max(wsum, 1e-6)
+
+
+def _height_to_normal(height, strength=1.0):
+    """Converts a seamless periodic heightfield (H, W) into an OpenGL tangent-space RGB normal map (H, W, 4)."""
+    dx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5 * strength
+    dy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * 0.5 * strength
+    nx = -dx
+    ny = -dy
+    nz = np.ones_like(height)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz)
+    out = np.empty(height.shape + (4,), dtype=np.float32)
+    out[..., 0] = nx * inv * 0.5 + 0.5
+    out[..., 1] = ny * inv * 0.5 + 0.5
+    out[..., 2] = nz * inv * 0.5 + 0.5
+    out[..., 3] = 1.0
+    return out
+
+
+def _prop_pbr_maps(kind):
+    """Generates and caches packed seamless GLB-surviving PBR texture sets (albedo, ORM, normal, normal_scale)."""
+    tag = f"TS Prop {kind}"
+    alb_name, orm_name, nrm_name = f"{tag} Alb", f"{tag} ORM", f"{tag} Nrm"
+    if alb_name in bpy.data.images and orm_name in bpy.data.images and nrm_name in bpy.data.images:
+        scales = {"cast_paint": 0.34, "prop_paint": 0.18, "steel": 0.22, "wood": 0.44, "concrete": 0.34, "plastic": 0.18}
+        return bpy.data.images[alb_name], bpy.data.images[orm_name], bpy.data.images[nrm_name], scales[kind]
+
+    sz = 512
+    alb = np.ones((sz, sz, 4), dtype=np.float32)
+    orm = np.ones((sz, sz, 4), dtype=np.float32)
+
+    if kind == "cast_paint":
+        # Sand-cast iron micro-pebble + weathered satin-matte enamel + fine millimetre-scale paint-wear flecks (no cow-spots).
+        pebble = _fbm_tile(sz, [(28, 28, 0.35), (72, 72, 0.45), (144, 144, 0.20)], 101)
+        broad = _fbm_tile(sz, [(3, 3, 0.60), (8, 8, 0.40)], 131)
+        streak = _fbm_tile(sz, [(14, 2, 0.65), (32, 5, 0.35)], 151)
+        # Fine micro-chips only (high-freq, tiny flecks, gentle tonal contrast so it reads as aged paint wear, not camo).
+        chip_field = _fbm_tile(sz, [(32, 32, 0.45), (72, 72, 0.35), (144, 144, 0.20)], 179)
+        chips = np.clip((chip_field - 0.725) / 0.045, 0.0, 1.0)
+        base_v = 0.95 + (broad - 0.5) * 0.08 + (streak - 0.5) * 0.06 + (pebble - 0.5) * 0.035
+        alb[..., 0] = base_v * (1.0 - 0.28 * chips)
+        alb[..., 1] = base_v * (1.0 - 0.34 * chips)
+        alb[..., 2] = base_v * (1.0 - 0.38 * chips)
+        # ORM: R=AO, G=Roughness (calm satin-matte cast enamel, rougher in chalked/worn patches), B=Metallic.
+        orm[..., 0] = 0.98 - 0.10 * chips - 0.03 * (1.0 - pebble)
+        orm[..., 1] = np.clip(0.55 + (broad - 0.5) * 0.16 + (streak - 0.5) * 0.10 + 0.18 * chips, 0.44, 0.84)
+        orm[..., 2] = 0.07 * (1.0 - chips) + 0.48 * chips
+        height = pebble * 0.38 + broad * 0.10 - chips * 0.40
+        nrm_arr = _height_to_normal(height, strength=3.4)
+        nscale = 0.32
+
+    elif kind == "prop_paint":
+        # Calm outdoor baked-enamel metal / painted wood: gentle rain-wash & sun-chalk variation, zero blotchy spots.
+        fine = _fbm_tile(sz, [(32, 32, 0.50), (96, 96, 0.50)], 211)
+        broad = _fbm_tile(sz, [(3, 3, 0.60), (9, 9, 0.40)], 227)
+        streak = _fbm_tile(sz, [(16, 2, 0.65), (36, 5, 0.35)], 241)
+        base_v = 0.965 + (broad - 0.5) * 0.065 + (streak - 0.5) * 0.055 + (fine - 0.5) * 0.025
+        alb[..., 0] = base_v
+        alb[..., 1] = base_v * 0.996
+        alb[..., 2] = base_v * 0.990
+        orm[..., 0] = 0.985 - 0.03 * (1.0 - streak)
+        orm[..., 1] = np.clip(0.50 + (broad - 0.5) * 0.14 + (streak - 0.5) * 0.10, 0.38, 0.72)
+        orm[..., 2] = 0.08
+        height = fine * 0.25 + streak * 0.18
+        nrm_arr = _height_to_normal(height, strength=2.0)
+        nscale = 0.16
+
+    elif kind == "steel":
+        # Galvanized / weathered bare street steel: calm zinc spangle + fine vertical brushing + gentle patina (no repeating dots).
+        spangle = _fbm_tile(sz, [(8, 8, 0.45), (20, 20, 0.35), (48, 48, 0.20)], 307)
+        brush = _fbm_tile(sz, [(48, 4, 0.55), (128, 12, 0.45)], 331)
+        patina = _fbm_tile(sz, [(4, 4, 0.60), (12, 6, 0.40)], 353)
+        warm_ox = np.clip((patina - 0.58) / 0.28, 0.0, 1.0) * 0.22
+        v = 0.95 + (spangle - 0.5) * 0.12 + (brush - 0.5) * 0.05
+        alb[..., 0] = v * (1.0 - warm_ox) + 0.80 * warm_ox
+        alb[..., 1] = v * (1.0 - warm_ox) + 0.68 * warm_ox
+        alb[..., 2] = v * (1.0 - warm_ox) + 0.58 * warm_ox
+        orm[..., 0] = 0.98 - 0.06 * warm_ox
+        orm[..., 1] = np.clip(0.38 + (spangle - 0.5) * 0.15 + (brush - 0.5) * 0.06 + 0.28 * warm_ox, 0.26, 0.72)
+        orm[..., 2] = 0.82 * (1.0 - warm_ox) + 0.45 * warm_ox
+        height = brush * 0.30 + spangle * 0.22 + warm_ox * 0.30
+        nrm_arr = _height_to_normal(height, strength=2.4)
+        nscale = 0.20
+
+    elif kind == "wood":
+        # Natural weathered timber grain: longitudinal fibers along V + gentle growth rings + fine dry checks.
+        fibers = _fbm_tile(sz, [(36, 4, 0.45), (84, 8, 0.35), (160, 16, 0.20)], 409)
+        rings = _fbm_tile(sz, [(10, 2, 0.6), (20, 4, 0.4)], 433)
+        ring_wave = 0.5 + 0.5 * np.sin((rings * 5.0 + fibers * 0.75) * np.pi * 2.0)
+        checks = np.clip((_fbm_tile(sz, [(64, 4, 0.7), (128, 8, 0.3)], 461) - 0.74) / 0.06, 0.0, 1.0)
+        v = 0.90 + (fibers - 0.5) * 0.18 + (ring_wave - 0.5) * 0.12 - checks * 0.24
+        alb[..., 0] = v * 1.01
+        alb[..., 1] = v * 0.99
+        alb[..., 2] = v * 0.96
+        orm[..., 0] = 0.96 - 0.18 * checks - 0.06 * (1.0 - fibers)
+        orm[..., 1] = np.clip(0.84 + (fibers - 0.5) * 0.10 + 0.08 * checks, 0.74, 0.96)
+        orm[..., 2] = 0.0
+        height = fibers * 0.45 + ring_wave * 0.25 - checks * 0.55
+        nrm_arr = _height_to_normal(height, strength=3.8)
+        nscale = 0.44
+
+    elif kind == "concrete":
+        # Brushed sidewalk concrete with fine aggregate and calm tonal mottling.
+        agg = _fbm_tile(sz, [(32, 32, 0.35), (84, 84, 0.40), (160, 160, 0.25)], 503)
+        mottle = _fbm_tile(sz, [(4, 4, 0.55), (12, 12, 0.45)], 521)
+        v = 0.95 + (mottle - 0.5) * 0.11 + (agg - 0.5) * 0.08
+        alb[..., 0] = v
+        alb[..., 1] = v * 0.995
+        alb[..., 2] = v * 0.985
+        orm[..., 0] = 0.95 - 0.08 * (1.0 - agg)
+        orm[..., 1] = np.clip(0.90 + (mottle - 0.5) * 0.08 + (agg - 0.5) * 0.05, 0.82, 0.98)
+        orm[..., 2] = 0.0
+        height = agg * 0.65 + mottle * 0.35
+        nrm_arr = _height_to_normal(height, strength=3.4)
+        nscale = 0.34
+
+    else:  # plastic
+        grain = _fbm_tile(sz, [(48, 48, 0.5), (128, 128, 0.5)], 601)
+        scuff = _fbm_tile(sz, [(8, 8, 0.6), (24, 24, 0.4)], 617)
+        v = 0.97 + (scuff - 0.5) * 0.07 + (grain - 0.5) * 0.03
+        alb[..., 0] = v
+        alb[..., 1] = v
+        alb[..., 2] = v
+        orm[..., 0] = 0.97
+        orm[..., 1] = np.clip(0.49 + (scuff - 0.5) * 0.12 + (grain - 0.5) * 0.05, 0.40, 0.66)
+        orm[..., 2] = 0.0
+        height = grain * 0.4 + scuff * 0.2
+        nrm_arr = _height_to_normal(height, strength=2.0)
+        nscale = 0.18
+
+    img_alb = _packed_rgba_array(alb_name, alb, "sRGB")
+    img_orm = _packed_rgba_array(orm_name, orm, "Non-Color")
+    img_nrm = _packed_rgba_array(nrm_name, nrm_arr, "Non-Color")
+    return img_alb, img_orm, img_nrm, nscale
+
+
+def _lens_maps(variant):
+    """Generates packed 256x256 concentric Fresnel optical lens maps (albedo, normal, optional emissive)."""
+    tag = f"TS Lens {variant}"
+    alb_name, nrm_name, emi_name = f"{tag} Alb", "TS Lens Fresnel Nrm", f"{tag} Emi"
+    sz = 256
+    coords = (np.arange(sz, dtype=np.float32) + 0.5) / sz - 0.5
+    uu, vv = np.meshgrid(coords, coords)
+    rr = np.sqrt(uu * uu + vv * vv)  # 0 at apex, 0.5 at rim
+    rn = np.clip(rr / 0.5, 0.0, 1.0)
+
+    # Concentric Fresnel optical prism rings + subtle LED/honeycomb optical matrix inside r < 0.88.
+    rings = np.sin(rn * 11.0 * np.pi * 2.0)
+    dots = np.cos(uu * 22.0 * np.pi * 2.0) * np.cos(vv * 22.0 * np.pi * 2.0)
+    inside = np.clip((0.92 - rn) / 0.10, 0.0, 1.0)
+    gasket = np.clip((rn - 0.91) / 0.05, 0.0, 1.0)
+
+    if nrm_name in bpy.data.images:
+        img_nrm = bpy.data.images[nrm_name]
+    else:
+        h = (rings * 0.55 + dots * 0.18) * inside - gasket * 0.35
+        img_nrm = _packed_rgba_array(nrm_name, _height_to_normal(h, strength=4.2), "Non-Color")
+
+    if alb_name in bpy.data.images:
+        img_alb = bpy.data.images[alb_name]
+    else:
+        alb = np.ones((sz, sz, 4), dtype=np.float32)
+        if variant == "off":
+            # Dark smoked optical glass: subtle Fresnel ring sheen, darker outer gasket rim.
+            shade = (0.85 + 0.14 * rings * inside) * (1.0 - 0.65 * gasket)
+            alb[..., 0] = shade
+            alb[..., 1] = shade
+            alb[..., 2] = shade
+        else:
+            pal = {
+                "red": (0.82, 0.05, 0.02),
+                "amber": (0.90, 0.42, 0.03),
+                "green": (0.04, 0.72, 0.22),
+            }[variant]
+            radial = (0.35 + 0.65 * np.exp(-2.2 * rn * rn)) * (0.90 + 0.10 * rings) * (1.0 - 0.82 * gasket)
+            alb[..., 0] = pal[0] * radial
+            alb[..., 1] = pal[1] * radial
+            alb[..., 2] = pal[2] * radial
+        img_alb = _packed_rgba_array(alb_name, alb, "sRGB")
+
+    img_emi = None
+    if variant != "off":
+        if emi_name in bpy.data.images:
+            img_emi = bpy.data.images[emi_name]
+        else:
+            ec = {
+                "red": (0.95, 0.015, 0.005),
+                "amber": (0.98, 0.36, 0.008),
+                "green": (0.015, 0.82, 0.18),
+            }[variant]
+            # Radial optical glow: glowing core with subtle Fresnel ring & LED-grid modulation, darker rim.
+            core = 0.24 + 0.76 * np.exp(-2.1 * rn * rn)
+            mod = 0.88 + 0.09 * rings + 0.06 * dots
+            falloff = core * mod * (1.0 - 0.90 * gasket)
+            emi = np.ones((sz, sz, 4), dtype=np.float32)
+            emi[..., 0] = ec[0] * falloff
+            emi[..., 1] = ec[1] * falloff
+            emi[..., 2] = ec[2] * falloff
+            img_emi = _packed_rgba_array(emi_name, emi, "sRGB")
+
+    return img_alb, img_nrm, img_emi
 
 
 def _gltf_output_group():
@@ -181,6 +431,53 @@ def material(key, leaf_shape=None, bark_key=None):
         m.use_backface_culling = True
         nt.links.new(base, bsdf.inputs["Base Color"])
 
+    elif "lens" in look:
+        img_alb, img_nrm, img_emi = _lens_maps(look["lens"])
+        tex_alb = nt.nodes.new("ShaderNodeTexImage")
+        tex_alb.image = img_alb
+        tex_alb.extension = "CLIP"
+        if look["lens"] == "off":
+            base = _mul_vertex_albedo(nt, base, tex_alb.outputs["Color"])
+        else:
+            base = tex_alb.outputs["Color"]
+        nt.links.new(base, bsdf.inputs["Base Color"])
+
+        tex_nrm = nt.nodes.new("ShaderNodeTexImage")
+        tex_nrm.image = img_nrm
+        tex_nrm.extension = "CLIP"
+        nmap = nt.nodes.new("ShaderNodeNormalMap")
+        nmap.inputs["Strength"].default_value = 0.55
+        nt.links.new(tex_nrm.outputs["Color"], nmap.inputs["Color"])
+        nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+        bsdf.inputs["Roughness"].default_value = look["rough"]
+        bsdf.inputs["Metallic"].default_value = look["metal"]
+        bsdf.inputs["Coat Weight"].default_value = look["coat"]
+        if "coat_rough" in look and "Coat Roughness" in bsdf.inputs:
+            bsdf.inputs["Coat Roughness"].default_value = look["coat_rough"]
+        if "ior" in look:
+            bsdf.inputs["IOR"].default_value = look["ior"]
+        if img_emi is not None and look.get("emit", 0.0):
+            tex_emi = nt.nodes.new("ShaderNodeTexImage")
+            tex_emi.image = img_emi
+            tex_emi.extension = "CLIP"
+            nt.links.new(tex_emi.outputs["Color"], bsdf.inputs["Emission Color"])
+            bsdf.inputs["Emission Strength"].default_value = look["emit"]
+        else:
+            bsdf.inputs["Emission Strength"].default_value = 0.0
+
+    elif "pbr" in look:
+        img_alb, img_orm, img_nrm, nscale = _prop_pbr_maps(look["pbr"])
+        tex_alb = nt.nodes.new("ShaderNodeTexImage")
+        tex_alb.image = img_alb
+        base = _mul_vertex_albedo(nt, base, tex_alb.outputs["Color"])
+        nt.links.new(base, bsdf.inputs["Base Color"])
+        _wire_orm_and_normal(nt, bsdf, img_orm, img_nrm, nscale)
+        bsdf.inputs["Coat Weight"].default_value = look["coat"]
+        if "coat_rough" in look and "Coat Roughness" in bsdf.inputs:
+            bsdf.inputs["Coat Roughness"].default_value = look["coat_rough"]
+        bsdf.inputs["Emission Strength"].default_value = 0.0
+
     else:
         nt.links.new(base, bsdf.inputs["Base Color"])
         bsdf.inputs["Roughness"].default_value = look["rough"]
@@ -190,10 +487,12 @@ def material(key, leaf_shape=None, bark_key=None):
             bsdf.inputs["Coat Roughness"].default_value = look["coat_rough"]
         if "ior" in look:
             bsdf.inputs["IOR"].default_value = look["ior"]
+        if "alpha" in look:
+            bsdf.inputs["Alpha"].default_value = look["alpha"]
         if "transmission" in look:
             bsdf.inputs["Transmission Weight"].default_value = look["transmission"]
             if hasattr(m, "use_raytrace_refraction"):
-                m.use_raytrace_refraction = True
+                m.use_raytrace_refraction = False
         if look.get("blended"):
             m.surface_render_method = "BLENDED"
         emit = look.get("emit", 0.0)

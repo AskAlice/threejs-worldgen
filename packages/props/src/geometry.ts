@@ -248,7 +248,7 @@ function cylinder(segments: number, caps = true, inner = 0): MeshData {
 }
 
 /** Tapered smooth cylinder: radius `r0` at y = 0 tapering to `r1` at y = 1, with caps. */
-function taper(segments = 24, r0 = 0.5, r1 = 0.34): MeshData {
+function taper(segments = 36, r0 = 0.5, r1 = 0.34): MeshData {
   const b = new Builder()
   const dr = r0 - r1
   const nl = Math.hypot(1, dr)
@@ -288,7 +288,7 @@ function taper(segments = 24, r0 = 0.5, r1 = 0.34): MeshData {
   return b.build()
 }
 
-function sphere(w = 24, h = 16): MeshData {
+function sphere(w = 36, h = 20): MeshData {
   const b = new Builder()
   for (let j = 0; j <= h; j++) {
     const v = j / h,
@@ -313,7 +313,7 @@ function sphere(w = 24, h = 16): MeshData {
 }
 
 /** Smooth dome (half ellipsoid): radius 0.5 at y = 0 rising smoothly to apex y = 1, flat closed bottom. */
-function dome(w = 24, h = 10): MeshData {
+function dome(w = 36, h = 16): MeshData {
   const b = new Builder()
   for (let j = 0; j <= h; j++) {
     const v = j / h,
@@ -331,7 +331,8 @@ function dome(w = 24, h = 10): MeshData {
         gy = y,
         gz = 4 * z
       const gl = Math.hypot(gx, gy, gz) || 1
-      b.vertex(x, y, z, gx / gl, gy / gl, gz / gl, u, v)
+      // Centered planar UV so optical Fresnel lenses map concentrically around (0.5, 0.5) with no apex pinch.
+      b.vertex(x, y, z, gx / gl, gy / gl, gz / gl, x + 0.5, z + 0.5)
     }
   }
   for (let j = 0; j < h; j++)
@@ -355,7 +356,7 @@ function dome(w = 24, h = 10): MeshData {
 }
 
 /** Half cylinder along z: a semi-ellipse in x (−0.5…0.5) and y (0…1), z −0.5…0.5, with end caps (mailbox tops). */
-function arch(segments = 20): MeshData {
+function arch(segments = 32): MeshData {
   const b = new Builder()
   const pt = (s: number) => {
     const a = (s / segments) * Math.PI
@@ -403,66 +404,65 @@ function arch(segments = 20): MeshData {
 }
 
 /**
- * Hollow cutaway tunnel visor along +z (traffic-light sun hood): open semicircular shell in x (−0.5…0.5)
- * and y (0…1), projecting furthest at the top (z = 0.5) and angling back at the lower cheeks (z = 0.05).
+ * Hollow 250° MUTCD cutaway tunnel visor along +z (traffic-light sun hood): open circular hood centered
+ * at (0, 0.5, z) wrapping from −35° to 215°, projecting furthest at the top (z = 0.5) and angling smoothly
+ * back toward the lower cheeks (z = −0.10), open at the bottom for drainage.
  */
-function visor(segments = 18): MeshData {
+function visor(segments = 28): MeshData {
   const b = new Builder()
-  const outer = (s: number): [number, number, number, number] => {
-    const a = (s / segments) * Math.PI
-    const x = Math.cos(a) * 0.5,
-      y = Math.sin(a)
-    const nx = Math.cos(a),
-      ny = Math.sin(a) * 0.5
-    const l = Math.hypot(nx, ny)
-    return [x, y, nx / l, ny / l]
+  const aStart = (-35 * Math.PI) / 180
+  const aEnd = (215 * Math.PI) / 180
+  const sinMin = Math.sin(aStart)
+  const rOut = 0.5
+  const rIn = 0.435
+
+  const ringPt = (s: number, r: number, sign: number): [number, number, number, number] => {
+    const a = aStart + (s / segments) * (aEnd - aStart)
+    const ca = Math.cos(a),
+      sa = Math.sin(a)
+    return [ca * r, 0.5 + sa * r, ca * sign, sa * sign]
   }
-  const inner = (s: number): [number, number, number, number] => {
-    const a = (s / segments) * Math.PI
-    const x = Math.cos(a) * 0.42,
-      y = Math.sin(a) * 0.84
-    const nx = -Math.cos(a),
-      ny = -Math.sin(a) * 0.5
-    const l = Math.hypot(nx, ny)
-    return [x, y, nx / l, ny / l]
+  const zFront = (s: number) => {
+    const a = aStart + (s / segments) * (aEnd - aStart)
+    const hFrac = Math.max(0, Math.min(1, (Math.sin(a) - sinMin) / (1 - sinMin)))
+    return -0.1 + 0.6 * Math.pow(hFrac, 0.72)
   }
-  const zFront = (s: number) => 0.05 + 0.45 * Math.sin((s / segments) * Math.PI)
   const zBack = -0.5
 
   for (let s = 0; s < segments; s++) {
-    const [ox0, oy0, onx0, ony0] = outer(s)
-    const [ox1, oy1, onx1, ony1] = outer(s + 1)
-    const [ix0, iy0, inx0, iny0] = inner(s)
-    const [ix1, iy1, inx1, iny1] = inner(s + 1)
+    const [ox0, oy0, onx0, ony0] = ringPt(s, rOut, 1)
+    const [ox1, oy1, onx1, ony1] = ringPt(s + 1, rOut, 1)
+    const [ix0, iy0, inx0, iny0] = ringPt(s, rIn, -1)
+    const [ix1, iy1, inx1, iny1] = ringPt(s + 1, rIn, -1)
     const zf0 = zFront(s),
       zf1 = zFront(s + 1)
 
-    // Outer smooth curved wall.
+    // Outer smooth curved wall (outward normal).
     let k = b.p.length / 3
-    b.vertex(ox0, oy0, zf0, onx0, ony0, 0, s / segments, 1)
-    b.vertex(ox1, oy1, zf1, onx1, ony1, 0, (s + 1) / segments, 1)
-    b.vertex(ox1, oy1, zBack, onx1, ony1, 0, (s + 1) / segments, 0)
     b.vertex(ox0, oy0, zBack, onx0, ony0, 0, s / segments, 0)
-    b.tri(k, k + 2, k + 1)
-    b.tri(k, k + 3, k + 2)
-
-    // Inner smooth curved wall.
-    k = b.p.length / 3
-    b.vertex(ix0, iy0, zf0, inx0, iny0, 0, s / segments, 1)
-    b.vertex(ix1, iy1, zf1, inx1, iny1, 0, (s + 1) / segments, 1)
-    b.vertex(ix1, iy1, zBack, inx1, iny1, 0, (s + 1) / segments, 0)
-    b.vertex(ix0, iy0, zBack, inx0, iny0, 0, s / segments, 0)
+    b.vertex(ox1, oy1, zBack, onx1, ony1, 0, (s + 1) / segments, 0)
+    b.vertex(ox1, oy1, zf1, onx1, ony1, 0, (s + 1) / segments, 1)
+    b.vertex(ox0, oy0, zf0, onx0, ony0, 0, s / segments, 1)
     b.tri(k, k + 1, k + 2)
     b.tri(k, k + 2, k + 3)
 
-    // Front angled rim lip (flat-shaded quad).
+    // Inner smooth curved wall (inward normal toward lens axis).
+    k = b.p.length / 3
+    b.vertex(ix0, iy0, zBack, inx0, iny0, 0, s / segments, 0)
+    b.vertex(ix1, iy1, zBack, inx1, iny1, 0, (s + 1) / segments, 0)
+    b.vertex(ix1, iy1, zf1, inx1, iny1, 0, (s + 1) / segments, 1)
+    b.vertex(ix0, iy0, zf0, inx0, iny0, 0, s / segments, 1)
+    b.tri(k, k + 2, k + 1)
+    b.tri(k, k + 3, k + 2)
+
+    // Front angled rim lip (+z outward).
     b.flatPoly([
       [ox0, oy0, zf0],
       [ox1, oy1, zf1],
       [ix1, iy1, zf1],
       [ix0, iy0, zf0]
     ])
-    // Back flat rim lip at z = -0.5.
+    // Back flat rim lip at z = -0.5 (-z outward).
     b.flatPoly([
       [ox1, oy1, zBack],
       [ox0, oy0, zBack],
@@ -470,19 +470,24 @@ function visor(segments = 18): MeshData {
       [ix1, iy1, zBack]
     ])
   }
-  // Bottom lip plates at the left (s = segments) and right (s = 0) ends.
-  const zfEnd = zFront(0)
+  // End-cap plates at s = 0 (lower right) and s = segments (lower left).
+  const [ox0, oy0] = ringPt(0, rOut, 1)
+  const [ix0, iy0] = ringPt(0, rIn, -1)
+  const zf0 = zFront(0)
   b.flatPoly([
-    [0.42, 0, zBack],
-    [0.5, 0, zBack],
-    [0.5, 0, zfEnd],
-    [0.42, 0, zfEnd]
+    [ox0, oy0, zBack],
+    [ox0, oy0, zf0],
+    [ix0, iy0, zf0],
+    [ix0, iy0, zBack]
   ])
+  const [oxN, oyN] = ringPt(segments, rOut, 1)
+  const [ixN, iyN] = ringPt(segments, rIn, -1)
+  const zfN = zFront(segments)
   b.flatPoly([
-    [-0.5, 0, zBack],
-    [-0.42, 0, zBack],
-    [-0.42, 0, zfEnd],
-    [-0.5, 0, zfEnd]
+    [oxN, oyN, zBack],
+    [ixN, iyN, zBack],
+    [ixN, iyN, zfN],
+    [oxN, oyN, zfN]
   ])
   return b.build()
 }
@@ -835,7 +840,7 @@ export function shapeData(id: ShapeId): MeshData {
         m = box()
         break
       case 'cylinder':
-        m = cylinder(24)
+        m = cylinder(36)
         break
       case 'cylinder3':
         m = cylinder(3)
@@ -856,7 +861,7 @@ export function shapeData(id: ShapeId): MeshData {
         m = arch()
         break
       case 'ring':
-        m = cylinder(24, true, 0.4)
+        m = cylinder(36, true, 0.4)
         break
       case 'ring8':
         m = cylinder(8, true, 0.455)
