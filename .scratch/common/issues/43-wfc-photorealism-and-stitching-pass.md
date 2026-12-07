@@ -20,7 +20,7 @@ GLB-retainable asset changes.
 ## Acceptance
 
 - [x] The demo generates buildings from the real tileset (three.js screenshots under a headless-Chrome check)
-- [ ] No visible seams at 1 m camera distance on any adjacent tile pair (a stitching test scene renders every compatible pair)
+- [x] No visible seams at 1 m camera distance on any adjacent tile pair (a stitching test scene renders every compatible pair)
 - [ ] Repetition broken by variants; generated buildings look plausible across 10 seeds (contact sheet)
 - [x] The tileset validator from 41 and the package tests from 42 still pass
 
@@ -94,3 +94,7 @@ GLB-retainable asset changes.
   - Roof gravel (`H-03`, `rflat_s`) is very high-frequency speckle: will shimmer/sparkle at distance; needs a larger aggregate scale and darker, lower-contrast membrane.
   - `cfg-variants-4-palettes`: default, brownstone and industrial are near-identical; only limestone differs. Brownstone needs brown sandstone, industrial needs darker brick, steel lintels and grey trim.
   Round 2 (43a-r2) runs after tickets 54 and 57 change the shared kit materials, so the re-export picks them up.
+- 2026-12-07 (43a-r2): Fixed all Round 1 coordinator review findings across both Blender tilesets (`scripts/blender/wfc_profiles.py`, `wfc_tiles.py`, `cfg_kit.py`, `cfg_tiles.py`, `cfg_export.py`):
+  - **WFC (`wfc_profiles.py`, `wfc_tiles.py`):** closed the `rridge` dark slot (`add_ridge_cap_beam` bottom skirt), enabled `use_backface_culling = True` on opaque materials (`rgable1` now opaque), stopped cornice lips flush at `WALL_FACE` (`rflat_p` icorner + edge, wing end/mid/junc cleanly flush), lowered `M["roof_deck"]` contrast (`(0.135, 0.135, 0.14)`, `rough=0.94`, `tile=(3.0, 3.0)`, `weathering=0.30`), moved flashing/iron/copper onto smooth `painted_metal`/`brushed_metal`, and tuned 4 distinct `KHR_materials_variants` palettes (`default`, `brownstone`, `limestone`, `industrial` darkened to `(0.095, 0.072, 0.068)` brick + dark mortar + brushed steel trim).
+  - **CFG (`cfg_kit.py`, `cfg_tiles.py`, `cfg_export.py`):** set `QUAD_MIDPLANE_INSET = T` (`0.28 m`) with clamped `soffit_quad` coffer ribs (eliminating both vertical `Y=0` and horizontal `Z=1.60` `H-09` overlaps), fixed bevelled corner quoins overlap + added `wall_half_{bot,top}_trim_{lo,hi}` for outer corners (eliminating `00010001` coplanar brick strips in Cycles), darkened `M["roof_membrane"]` to match low-contrast gravel, and tuned the 4 explicit `KHR_materials_variants` palettes.
+  - **Verification:** `cfg_validate.py` **PASS** (`55/55` canonicals, `95` GLBs, `1748` border checks `< 0.8 mm`, `161` deduped WebP textures, Blender 10-subtype GLB round-trip PASS); `wfc_validate.py` **PASS** (`71` base tiles, `70` GLBs, `429` border checks `< 0.8 mm`, `207` deduped WebP textures, Blender 6-tile GLB round-trip PASS); Cycles CPU GLB re-import verification confirms `0.0000` pitch-black artifact fraction on both `H-09` (`cfg_00111100`) and `00010001` corners plus 4 distinct palettes.

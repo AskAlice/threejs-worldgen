@@ -251,27 +251,68 @@ CFG_MATERIAL_VARIANT_NAMES = ["default", "brownstone", "limestone", "industrial"
 
 
 def build_cfg_material_variants(M):
-    """Pre-bake 4 architectural KHR_materials_variants palettes using `toon_kit.material_variants()`.
+    """Pre-bake 4 unmistakably distinct architectural KHR_materials_variants palettes.
 
     Returns `variant_table: dict[base_mat_name -> list[bpy.types.Material]]` aligned with
     `CFG_MATERIAL_VARIANT_NAMES`. All variant textures are externalized and SHA-256 deduplicated
-    into `textures/`, adding minimal disk overhead.
+    into `textures/`.
     """
-    specs = {
-        "brick": ("default", "brick_brownstone", "brick_buff", "weathered"),
-        "limestone": ("default", "warm", "default", "cool"),
-        "trim_stone": ("default", "aged", "sun_faded", "weathered"),
-        "plinth_granite": ("default", "aged", "cool", "weathered"),
-        "shutter_green": ("default", "aged", "paint_slate", "paint_slate"),
-    }
+    def _vm(name, rgb, **kwargs):
+        m = K.mat(name, rgb, **kwargs)
+        m.use_backface_culling = True
+        return m
+
     table = {}
-    for key, presets in specs.items():
-        base_m = M.get(key)
-        if base_m is None:
-            continue
-        uniq_presets = list(dict.fromkeys(presets))
-        vdict = K.material_variants(base_m, variants=uniq_presets)
-        table[base_m.name] = [vdict[p] for p in presets]
+    if M.get("brick"):
+        table[M["brick"].name] = [
+            M["brick"],
+            _vm("CFG Brick [brownstone]", (0.20, 0.125, 0.088), rough=0.80,
+                brick=((0.14, 0.095, 0.072), 6.0), tile=(1.5, 1.6), weathering=0.36),
+            _vm("CFG Brick [limestone]", (0.68, 0.635, 0.53), rough=0.74,
+                ashlar=((0.53, 0.49, 0.41), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.26),
+            _vm("CFG Brick [industrial]", (0.095, 0.072, 0.068), rough=0.88,
+                brick=((0.15, 0.155, 0.16), 6.0), tile=(1.5, 1.6), weathering=0.44),
+        ]
+    if M.get("limestone"):
+        table[M["limestone"].name] = [
+            M["limestone"],
+            _vm("CFG Limestone [brownstone]", (0.28, 0.195, 0.14), rough=0.78,
+                ashlar=((0.20, 0.14, 0.10), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.34),
+            _vm("CFG Limestone [limestone]", (0.71, 0.67, 0.57), rough=0.72,
+                ashlar=((0.56, 0.52, 0.44), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.24),
+            _vm("CFG Limestone [industrial]", (0.26, 0.265, 0.27), rough=0.84,
+                ashlar=((0.19, 0.195, 0.20), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.40),
+        ]
+    if M.get("trim_stone"):
+        table[M["trim_stone"].name] = [
+            M["trim_stone"],
+            _vm("CFG Trim [brownstone]", (0.30, 0.215, 0.155), rough=0.76,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.28),
+            _vm("CFG Trim [limestone]", (0.78, 0.74, 0.65), rough=0.68,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.18),
+            _vm("CFG Trim [industrial]", (0.22, 0.235, 0.255), rough=0.46, metal=0.68,
+                archetype="painted_metal", tile=(1.5, 1.6), weathering=0.34),
+        ]
+    if M.get("plinth_granite"):
+        table[M["plinth_granite"].name] = [
+            M["plinth_granite"],
+            _vm("CFG Plinth [brownstone]", (0.22, 0.155, 0.115), rough=0.80,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.34),
+            _vm("CFG Plinth [limestone]", (0.58, 0.55, 0.49), rough=0.76,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.24),
+            _vm("CFG Plinth [industrial]", (0.16, 0.165, 0.175), rough=0.84,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.42),
+        ]
+    if M.get("shutter_green"):
+        table[M["shutter_green"].name] = [
+            M["shutter_green"],
+            _vm("CFG Shutter [brownstone]", (0.085, 0.068, 0.055), rough=0.56,
+                archetype="wood", tile=(1.2, 1.2), weathering=0.28, tex_size=256),
+            _vm("CFG Shutter [limestone]", (0.15, 0.21, 0.28), rough=0.54,
+                archetype="wood", tile=(1.2, 1.2), weathering=0.20, tex_size=256),
+            _vm("CFG Shutter [industrial]", (0.075, 0.080, 0.088), rough=0.44, metal=0.60,
+                archetype="painted_metal", tile=(1.2, 1.2), weathering=0.32, tex_size=256),
+        ]
     return table
 
 

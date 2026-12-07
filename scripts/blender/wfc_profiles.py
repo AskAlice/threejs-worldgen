@@ -89,16 +89,16 @@ def make_wfc_materials():
         paving=((0.11, 0.12, 0.14), 1.5), archetype="shingles", tile=(1.5, 1.5), weathering=0.35,
     )
     M["roof_deck"] = K.mat(
-        "WFC Roof Gravel Deck", (0.24, 0.23, 0.22), rough=0.92,
-        archetype="gravel", tile=(1.5, 1.5), weathering=0.40,
+        "WFC Roof Gravel Deck", (0.135, 0.135, 0.14), rough=0.94,
+        archetype="gravel", tile=(3.0, 3.0), weathering=0.30,
     )
     M["roof_flash"] = K.mat(
-        "WFC Zinc Flashing", (0.28, 0.30, 0.33), rough=0.42, metal=0.78,
-        archetype="metal", tile=(1.5, 1.5), weathering=0.35,
+        "WFC Zinc Flashing", (0.28, 0.30, 0.33), rough=0.40, metal=0.78,
+        archetype="painted_metal", tile=(1.5, 1.5), weathering=0.35,
     )
     M["iron"] = K.mat(
-        "WFC Wrought Iron", (0.06, 0.065, 0.072), rough=0.48, metal=0.75,
-        archetype="metal", tile=(1.5, 1.5), weathering=0.32,
+        "WFC Wrought Iron", (0.06, 0.065, 0.072), rough=0.44, metal=0.75,
+        archetype="painted_metal", tile=(1.5, 1.5), weathering=0.32,
     )
     M["shutter_green"] = K.mat(
         "WFC Shutter Forest", (0.10, 0.22, 0.15), rough=0.58,
@@ -129,9 +129,16 @@ def make_wfc_materials():
         archetype="concrete", tile=(1.5, 1.6), weathering=0.10, tex_size=256,
     )
     M["copper"] = K.mat(
-        "WFC Copper Patina", (0.22, 0.38, 0.31), rough=0.46, metal=0.68,
-        archetype="metal", tile=(1.5, 1.5), weathering=0.35,
+        "WFC Copper Patina", (0.22, 0.38, 0.31), rough=0.44, metal=0.72,
+        archetype="brushed_metal", tile=(1.5, 1.5), weathering=0.35,
     )
+    for _k in (
+        "base_masonry", "brick", "limestone", "clapboard", "trim_stone", "trim_white",
+        "shingles", "roof_deck", "roof_flash", "iron", "shutter_green",
+        "door_wood", "door_green", "terracotta", "interior_core", "copper",
+    ):
+        if M.get(_k) is not None:
+            M[_k].use_backface_culling = True
     return M
 
 
@@ -226,7 +233,9 @@ def add_extruded_profile_y(p, prof_xz, y0, y1, m, bevel=False):
     p.prism(prof_xz, y0, y1, m, bevel=bevel, plane="XZ")
 
 
-def add_heightfield_solid(p, grid_xy, height_fn, m_top, m_side, m_bot=None, z_base=0.0, z_bot_fn=None):
+def add_heightfield_solid(
+    p, grid_xy, height_fn, m_top, m_side, m_bot=None, z_base=0.0, z_bot_fn=None, skip_sides=()
+):
     """Build a watertight solid over a triangulated XY domain where top Z = height_fn(x, y)
     and bottom Z = z_bot_fn(x, y) if provided else z_base.
 
@@ -312,31 +321,35 @@ def add_heightfield_solid(p, grid_xy, height_fn, m_top, m_side, m_bot=None, z_ba
             add_tri(b11, bm, b01, mi_bot)
             add_tri(b01, bm, b00, mi_bot)
 
-    # Perimeter vertical walls along all 4 outer edges
-    # South edge (y = ys[0]), facing -Y
-    y = ys[0]
-    for i in range(nx):
-        x0, x1 = xs[i], xs[i + 1]
-        add_quad(get_v(x0, y, bot_fn(x0, y)), get_v(x1, y, bot_fn(x1, y)),
-                 get_v(x1, y, height_fn(x1, y)), get_v(x0, y, height_fn(x0, y)), mi_side)
-    # North edge (y = ys[-1]), facing +Y
-    y = ys[-1]
-    for i in range(nx):
-        x0, x1 = xs[i], xs[i + 1]
-        add_quad(get_v(x1, y, bot_fn(x1, y)), get_v(x0, y, bot_fn(x0, y)),
-                 get_v(x0, y, height_fn(x0, y)), get_v(x1, y, height_fn(x1, y)), mi_side)
-    # West edge (x = xs[0]), facing -X
-    x = xs[0]
-    for j in range(ny):
-        y0, y1 = ys[j], ys[j + 1]
-        add_quad(get_v(x, y1, bot_fn(x, y1)), get_v(x, y0, bot_fn(x, y0)),
-                 get_v(x, y0, height_fn(x, y0)), get_v(x, y1, height_fn(x, y1)), mi_side)
-    # East edge (x = xs[-1]), facing +X
-    x = xs[-1]
-    for j in range(ny):
-        y0, y1 = ys[j], ys[j + 1]
-        add_quad(get_v(x, y0, bot_fn(x, y0)), get_v(x, y1, bot_fn(x, y1)),
-                 get_v(x, y1, height_fn(x, y1)), get_v(x, y0, height_fn(x, y0)), mi_side)
+    # Perimeter vertical walls along all 4 outer edges (skipping buried internal faces when requested)
+    if "south" not in skip_sides:
+        # South edge (y = ys[0]), facing -Y
+        y = ys[0]
+        for i in range(nx):
+            x0, x1 = xs[i], xs[i + 1]
+            add_quad(get_v(x0, y, bot_fn(x0, y)), get_v(x1, y, bot_fn(x1, y)),
+                     get_v(x1, y, height_fn(x1, y)), get_v(x0, y, height_fn(x0, y)), mi_side)
+    if "north" not in skip_sides:
+        # North edge (y = ys[-1]), facing +Y
+        y = ys[-1]
+        for i in range(nx):
+            x0, x1 = xs[i], xs[i + 1]
+            add_quad(get_v(x1, y, bot_fn(x1, y)), get_v(x0, y, bot_fn(x0, y)),
+                     get_v(x0, y, height_fn(x0, y)), get_v(x1, y, height_fn(x1, y)), mi_side)
+    if "west" not in skip_sides:
+        # West edge (x = xs[0]), facing -X
+        x = xs[0]
+        for j in range(ny):
+            y0, y1 = ys[j], ys[j + 1]
+            add_quad(get_v(x, y1, bot_fn(x, y1)), get_v(x, y0, bot_fn(x, y0)),
+                     get_v(x, y0, height_fn(x, y0)), get_v(x, y1, height_fn(x, y1)), mi_side)
+    if "east" not in skip_sides:
+        # East edge (x = xs[-1]), facing +X
+        x = xs[-1]
+        for j in range(ny):
+            y0, y1 = ys[j], ys[j + 1]
+            add_quad(get_v(x, y0, bot_fn(x, y0)), get_v(x, y1, bot_fn(x, y1)),
+                     get_v(x, y1, height_fn(x, y1)), get_v(x, y0, height_fn(x, y0)), mi_side)
 
     bmesh.ops.recalc_face_normals(p.bm, faces=created_faces)
     for f in created_faces:
@@ -739,8 +752,8 @@ def add_flat_roof_parapet_run_pz(p, M, x0=-HALF_W, x1=HALF_W):
 
     Cornice lip covers Z in [BAND_Z_EPS, ROOF_DECK_H] so gravel roof_deck never peeks out on exterior faces!
     """
-    # Cornice lip below parapet (covers full slab height up to ROOF_DECK_H)
-    p.box((x0, WALL_FACE - 0.15, BAND_Z_EPS), (x1, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+    # Cornice lip below parapet (covers full slab height up to ROOF_DECK_H; flush at WALL_FACE)
+    p.box((x0, WALL_FACE - 0.15, BAND_Z_EPS), (x1, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
     # Brick parapet wall (Y in [-1.25, -0.95], Z in [0.0, 0.84] — hides slab edge on outer face!)
     p.box((x0, WALL_FACE, 0.0), (x1, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
     # Stone coping cap (Y in [-1.33, -0.91], Z in [0.84, 0.92])
@@ -782,10 +795,11 @@ def add_ridge_cap_beam(p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H):
     else:
         side.normalize()
     up = Vector((0.0, 0.0, 1.0))
-    # 5-point pitched cap cross-section (flush at bottom, slight peak on top)
+    # 5-point pitched cap cross-section: extend skirt past roof slope drop so no dark gap opens under ridge/hip caps
+    skirt = 0.02 if h < 0.04 else (half_w * ROOF_PITCH + 0.035)
     offsets = [
-        -side * half_w - up * 0.02,
-        side * half_w - up * 0.02,
+        -side * half_w - up * skirt,
+        side * half_w - up * skirt,
         side * (half_w * 0.85) + up * (h * 0.55),
         up * h,
         -side * (half_w * 0.85) + up * (h * 0.55),

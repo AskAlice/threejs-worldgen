@@ -1076,9 +1076,9 @@ def define_tiles(P, M, src, clutter_objs):
 
     def _roof_flat_corner(p):
         p.box((WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Mitered cornice lip covering full slab edge up to ROOF_DECK_H
-        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
-        p.box((WALL_FACE - 0.15, WALL_FACE + 0.02, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Mitered cornice lip covering full slab edge up to ROOF_DECK_H (flush at WALL_FACE)
+        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((WALL_FACE - 0.15, WALL_FACE, BAND_Z_EPS), (WALL_FACE, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
         # Mitered brick parapet from Z=0.0 up to PARAPET_TOP_Z (no exposed gravel on outer wall face!)
         p.box((WALL_FACE, WALL_FACE, 0.0), (HALF_W, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE, WALL_FACE + PARAPET_THICK, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
@@ -1097,9 +1097,9 @@ def define_tiles(P, M, src, clutter_objs):
         # Deck strictly inboard of brick parapet so gravel is NEVER exposed on outer notch wall faces!
         p.box((WALL_FACE + PARAPET_THICK, -HALF_W, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
         p.box((-HALF_W, WALL_FACE + PARAPET_THICK, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Concave cornice lip up to ROOF_DECK_H
-        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
-        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Concave cornice lip up to ROOF_DECK_H (flush at WALL_FACE)
+        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
         # Concave brick parapet from Z=0.0 up to PARAPET_TOP_Z
         p.box((WALL_FACE, -HALF_W, 0.0), (WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-HALF_W, WALL_FACE, 0.0), (WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
@@ -1181,18 +1181,18 @@ def define_tiles(P, M, src, clutter_objs):
 
     def _roof_flat_wing_end(p):
         p.box((WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, 0.0), (-WALL_FACE - PARAPET_THICK, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Front parapet + cornice + coping
-        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Front parapet + cornice + coping (flush at WALL_FACE)
+        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
         p.box((WALL_FACE, WALL_FACE, 0.0), (-WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE - 0.08, WALL_FACE - 0.08, PARAPET_TOP_Z), (-WALL_FACE + 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         # Left & right side parapets up to Y = +HALF_W
         for sx in (-1, 1):
             if sx < 0:
-                p.box((WALL_FACE - 0.15, WALL_FACE + 0.02, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+                p.box((WALL_FACE - 0.15, WALL_FACE, BAND_Z_EPS), (WALL_FACE, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
                 p.box((WALL_FACE, WALL_FACE + PARAPET_THICK, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
                 p.box((WALL_FACE - 0.08, WALL_FACE + PARAPET_THICK + 0.04, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
             else:
-                p.box((-WALL_FACE - 0.02, WALL_FACE + 0.02, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+                p.box((-WALL_FACE, WALL_FACE, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
                 p.box((-WALL_FACE - PARAPET_THICK, WALL_FACE + PARAPET_THICK, 0.0), (-WALL_FACE, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
                 p.box((-WALL_FACE - PARAPET_THICK - 0.04, WALL_FACE + PARAPET_THICK + 0.04, PARAPET_TOP_Z), (-WALL_FACE + 0.08, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
 
@@ -1205,11 +1205,11 @@ def define_tiles(P, M, src, clutter_objs):
 
     def _roof_flat_wing_mid(p):
         p.box((WALL_FACE + PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE - PARAPET_THICK, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Left & right side parapets from Z=0.0 up to PARAPET_TOP_Z
-        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Left & right side parapets from Z=0.0 up to PARAPET_TOP_Z (cornice lip flush at WALL_FACE)
+        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
         p.box((WALL_FACE, -HALF_W, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE - 0.08, -HALF_W, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
-        p.box((-WALL_FACE - 0.02, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-WALL_FACE, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
         p.box((-WALL_FACE - PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-WALL_FACE - PARAPET_THICK - 0.04, -HALF_W, PARAPET_TOP_Z), (-WALL_FACE + 0.08, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
 
@@ -1224,16 +1224,16 @@ def define_tiles(P, M, src, clutter_objs):
         # Deck strictly inboard of brick parapet
         p.box((-HALF_W, WALL_FACE + PARAPET_THICK, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
         p.box((WALL_FACE + PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE - PARAPET_THICK, WALL_FACE + PARAPET_THICK, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Left concave parapet corner
-        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
-        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Left concave parapet corner (cornice lip flush at WALL_FACE)
+        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
         p.box((WALL_FACE, -HALF_W, 0.0), (WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-HALF_W, WALL_FACE, 0.0), (WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE - 0.08, -HALF_W, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         p.box((-HALF_W, WALL_FACE - 0.08, PARAPET_TOP_Z), (WALL_FACE - 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         # Right concave parapet corner (mirror across X=0)
-        p.box((-WALL_FACE - 0.02, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
-        p.box((-WALL_FACE + 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-WALL_FACE, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-WALL_FACE + 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE, ROOF_DECK_H), M["trim_stone"], bevel=False)
         p.box((-WALL_FACE - PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-WALL_FACE, WALL_FACE, 0.0), (HALF_W, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-WALL_FACE - PARAPET_THICK - 0.04, -HALF_W, PARAPET_TOP_Z), (-WALL_FACE + 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
@@ -1356,23 +1356,73 @@ WFC_MATERIAL_VARIANT_NAMES = ["default", "brownstone", "limestone", "industrial"
 
 
 def _build_wfc_material_variants(M):
-    """Build 4 architectural KHR_materials_variants palettes for WFC socket tiles."""
-    specs = {
-        "brick": ("default", "brick_brownstone", "brick_buff", "weathered"),
-        "base_masonry": ("default", "warm", "default", "cool"),
-        "limestone": ("default", "warm", "default", "cool"),
-        "clapboard": ("default", "aged", "paint_cream", "paint_slate"),
-        "trim_stone": ("default", "aged", "sun_faded", "weathered"),
-        "shutter_green": ("default", "aged", "paint_slate", "paint_slate"),
-    }
+    """Build 4 unmistakably distinct architectural KHR_materials_variants palettes for WFC socket tiles."""
+    def _vm(name, rgb, **kwargs):
+        m = K.mat(name, rgb, **kwargs)
+        m.use_backface_culling = True
+        return m
+
     table = {}
-    for key, presets in specs.items():
-        base_m = M.get(key)
-        if base_m is None:
-            continue
-        uniq = list(dict.fromkeys(presets))
-        vdict = K.material_variants(base_m, variants=uniq)
-        table[base_m.name] = [vdict[p] for p in presets]
+    if M.get("brick"):
+        table[M["brick"].name] = [
+            M["brick"],
+            _vm("WFC Brick [brownstone]", (0.20, 0.125, 0.088), rough=0.80,
+                brick=((0.14, 0.095, 0.072), 6.0), tile=(1.5, 1.6), weathering=0.36),
+            _vm("WFC Brick [limestone]", (0.68, 0.635, 0.53), rough=0.74,
+                ashlar=((0.53, 0.49, 0.41), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.26),
+            _vm("WFC Brick [industrial]", (0.095, 0.072, 0.068), rough=0.88,
+                brick=((0.15, 0.155, 0.16), 6.0), tile=(1.5, 1.6), weathering=0.44),
+        ]
+    if M.get("base_masonry"):
+        table[M["base_masonry"].name] = [
+            M["base_masonry"],
+            _vm("WFC Base [brownstone]", (0.28, 0.195, 0.14), rough=0.78,
+                ashlar=((0.20, 0.14, 0.10), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.34),
+            _vm("WFC Base [limestone]", (0.71, 0.67, 0.57), rough=0.72,
+                ashlar=((0.56, 0.52, 0.44), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.24),
+            _vm("WFC Base [industrial]", (0.26, 0.265, 0.27), rough=0.84,
+                ashlar=((0.19, 0.195, 0.20), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.40),
+        ]
+    if M.get("limestone"):
+        table[M["limestone"].name] = [
+            M["limestone"],
+            _vm("WFC Limestone [brownstone]", (0.29, 0.205, 0.148), rough=0.76,
+                ashlar=((0.21, 0.15, 0.11), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.32),
+            _vm("WFC Limestone [limestone]", (0.72, 0.68, 0.58), rough=0.70,
+                ashlar=((0.57, 0.53, 0.45), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.22),
+            _vm("WFC Limestone [industrial]", (0.28, 0.285, 0.295), rough=0.82,
+                ashlar=((0.20, 0.205, 0.215), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.38),
+        ]
+    if M.get("clapboard"):
+        table[M["clapboard"].name] = [
+            M["clapboard"],
+            _vm("WFC Clapboard [brownstone]", (0.36, 0.27, 0.20), rough=0.66,
+                siding=((0.27, 0.20, 0.145), 1.0), tile=(1.5, 1.6), weathering=0.30),
+            _vm("WFC Clapboard [limestone]", (0.76, 0.74, 0.68), rough=0.58,
+                siding=((0.60, 0.58, 0.53), 1.0), tile=(1.5, 1.6), weathering=0.20),
+            _vm("WFC Clapboard [industrial]", (0.27, 0.295, 0.325), rough=0.68,
+                siding=((0.19, 0.21, 0.235), 1.0), tile=(1.5, 1.6), weathering=0.34),
+        ]
+    if M.get("trim_stone"):
+        table[M["trim_stone"].name] = [
+            M["trim_stone"],
+            _vm("WFC Trim [brownstone]", (0.30, 0.215, 0.155), rough=0.76,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.28),
+            _vm("WFC Trim [limestone]", (0.78, 0.74, 0.65), rough=0.68,
+                archetype="concrete", tile=(1.5, 1.6), weathering=0.18),
+            _vm("WFC Trim [industrial]", (0.22, 0.235, 0.255), rough=0.46, metal=0.68,
+                archetype="painted_metal", tile=(1.5, 1.6), weathering=0.34),
+        ]
+    if M.get("shutter_green"):
+        table[M["shutter_green"].name] = [
+            M["shutter_green"],
+            _vm("WFC Shutter [brownstone]", (0.085, 0.068, 0.055), rough=0.56,
+                archetype="wood", tile=(1.2, 1.2), weathering=0.28),
+            _vm("WFC Shutter [limestone]", (0.15, 0.21, 0.28), rough=0.54,
+                archetype="wood", tile=(1.2, 1.2), weathering=0.20),
+            _vm("WFC Shutter [industrial]", (0.075, 0.080, 0.088), rough=0.44, metal=0.60,
+                archetype="painted_metal", tile=(1.2, 1.2), weathering=0.32),
+        ]
     return table
 
 
