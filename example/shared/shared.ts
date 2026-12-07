@@ -49,6 +49,7 @@ import {
   type GlobeFlatPadOptions
 } from './globe'
 
+export { applyCleanChromeFromSearch, installDemoShot, setDemoChrome, type DemoShotTarget } from './demo-shot'
 export {
   DEMO_PACKAGES,
   createDemoWorld,

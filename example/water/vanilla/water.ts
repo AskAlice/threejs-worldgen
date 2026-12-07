@@ -28,6 +28,7 @@ import {
 } from 'threejs-water'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 import { panels } from './water.panel'
 
 type PresetName = 'calm' | 'breeze' | 'storm'
@@ -35,6 +36,7 @@ type PresetName = 'calm' | 'breeze' | 'storm'
 // Sandbox for threejs-water: spherical earthLike globe (default, zoomed on a coastal river mouth with
 // WeatherAtmosphere + WeatherClouds + baked planet bathymetry) or `?surface=plane` (flat coastal mouth).
 const params = new URLSearchParams(location.search)
+applyCleanChromeFromSearch()
 const planet = params.get('surface') !== 'plane'
 const urlView = params.get('view')
 const urlPreset = params.get('preset')
@@ -656,6 +658,13 @@ Object.assign(window, {
   atmosphere,
   setPreset: applyPreset,
   runHydrology: planet ? undefined : runHydrology
+})
+installDemoShot({
+  camera,
+  controls: surfaceControls ?? orbitControls,
+  scene,
+  renderer,
+  extras: { setPreset: applyPreset, runHydrology: planet ? undefined : runHydrology }
 })
 
 addEventListener('resize', () => {

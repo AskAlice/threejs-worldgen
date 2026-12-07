@@ -15,6 +15,7 @@ export const ORDER = [
   'trees',
   'grass',
   'city',
+  'wave-function-collapse',
   'props',
   'vehicles',
   'fauna',
@@ -210,6 +211,21 @@ export const DEMOS = {
     'wave-function-collapse',
     'threejs-wave-function-collapse React Three Fiber demo · <WFCBuilding /> in R3F',
     'The threejs-wave-function-collapse <WFCBuilding /> component in React Three Fiber: seeded 3D Wave Function Collapse synthesis with live controls.'
+  ],
+  'wave-function-collapse/vanilla/volume-editor.html': [
+    'wave-function-collapse',
+    'threejs-wave-function-collapse volume editor · Dual-grid 3D WFC building sculptor',
+    'Interactive dual-grid VolumeGrid -> ConfigurationLayer -> detail WFC editor with incremental < 2 ms solves, multi-blocks, KHR_materials_variants and greedy colliders.'
+  ],
+  'wave-function-collapse/react/volume-editor-r3f.html': [
+    'wave-function-collapse',
+    'threejs-wave-function-collapse React Three Fiber volume editor · <Volume /> & <WFCBuilding />',
+    'Declarative CSG <Volume>, <Fill>, <Carve>, <ConfigSet>, <WFCBuilding> and <BuildingColliders> in React Three Fiber with worker WFC solves and pointer picking.'
+  ],
+  'wave-function-collapse/vanilla/grammar.html': [
+    'wave-function-collapse',
+    'threejs-wave-function-collapse graph grammar · Grid-free Merrell procedural buildings',
+    'Example-based grid-free Merrell graph grammar synthesis in three.js: half-edge rule extraction, null-space constraint solver, angled walls and 3D building extrusion.'
   ]
 }
 

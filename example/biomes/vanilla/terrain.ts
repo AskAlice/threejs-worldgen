@@ -21,11 +21,13 @@ import { Lakes, Ocean, Rivers, WaterPrepass, computeHydrology } from 'threejs-wa
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel } from '../../shared/panel'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 // threejs-biomes sandbox: every World and terrain option live, flat world or planet, ant to orbit.
 // `?embed`: chrome-less live hero mode for the landing page (no UI, slow deterministic orbit, play/pause via postMessage).
 // `?surface=plane|sphere`, `?distance=<m>`, `?lat=<deg>`, `?lon=<deg>`, `?sun=<deg>` set initial framing.
 const params = new URLSearchParams(location.search)
+applyCleanChromeFromSearch()
 const embed = params.has('embed')
 const planet = params.get('surface') !== 'plane'
 const urlDistance = params.has('distance') ? Number(params.get('distance')) : NaN
@@ -394,6 +396,7 @@ Object.assign(window, {
   atmosphere,
   weather
 })
+installDemoShot({ camera, controls, scene, renderer })
 
 // UI.
 const hud = document.getElementById('hud')!

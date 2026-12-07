@@ -21,3 +21,8 @@ scripts/blender/assets/
 # Python bytecode from the Blender scripts
 __pycache__/
 *.pyc
+
+# Photorealism capture binaries, temp runs & worktree patches (keep JSON history/reports)
+.scratch/photorealism/runs/
+.scratch/photorealism/patches/
+.scratch/photorealism/packages/*/rounds/

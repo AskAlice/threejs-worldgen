@@ -41,12 +41,14 @@ import {
 import { classOf, createPanel } from '../../shared/panel'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 // threejs-weathering sandbox: seeded weather, clouds, atmosphere, wet/snowy/burnt states, rain, lightning,
 // wildfire, and forests — defaults to a spherical globe (`?surface=plane` selects flat plane).
 // ?webgl forces WebGL 2 (no GPU particles there); ?notrees skips the forest, ?noimpostors skips baking
 // far-tree impostors, ?nowater skips the rivers and sea.
 const params = new URLSearchParams(location.search)
+applyCleanChromeFromSearch()
 const planet = params.get('surface') !== 'plane'
 const urlDistance = params.has('distance') ? Number(params.get('distance')) : NaN
 const hud = document.getElementById('hud')!
@@ -317,6 +319,7 @@ Object.assign(window, {
   terrain,
   scatter
 }) // for the console
+installDemoShot({ camera, controls: sphereControls ?? orbitControls, scene, renderer })
 
 // Shift-click: ignite where the cursor ray meets the ground (marched against the world's height).
 const ray = new THREE.Raycaster(),

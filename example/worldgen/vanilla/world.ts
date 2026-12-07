@@ -42,6 +42,7 @@ import {
   updateGlobeClipPlanes
 } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 type ViewPreset = 'coastal' | 'forest' | 'river' | 'orbit'
 type WeatherPreset = 'breezy' | 'clear' | 'rain' | 'storm' | 'snow'
@@ -101,6 +102,7 @@ interface OrbitRuntime {
 }
 
 const VIEW_PRESETS: readonly ViewPreset[] = ['coastal', 'forest', 'river', 'orbit']
+applyCleanChromeFromSearch()
 const WEATHER_PRESETS: readonly WeatherPreset[] = ['breezy', 'clear', 'rain', 'storm', 'snow']
 const GREEN_BIOMES = new Set(['deciduousForest', 'temperateRainforest', 'grassland', 'mediterranean', 'taiga'])
 const FOREST_BIOMES = new Set(['deciduousForest', 'temperateRainforest', 'taiga'])
@@ -1151,6 +1153,17 @@ Object.assign(window, {
     surface,
     orbit
   })
+})
+installDemoShot(() => {
+  const rt = activeView === 'orbit' ? orbit : surface
+  if (!rt) return null
+  return {
+    camera: rt.camera,
+    controls: rt.controls,
+    scene: rt.scene,
+    renderer,
+    extras: { setView, setWeather: setWeatherPreset }
+  }
 })
 
 const backendLabel = isWebGPU ? 'WebGPU' : 'WebGL2'

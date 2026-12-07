@@ -24,6 +24,7 @@ import {
 import { levaSchema, nest, specSchema, type SchemaOptions } from './leva-options'
 import type { PanelClassSpec } from './panel'
 import { worldGround } from './world-ground'
+import { applyCleanChromeFromSearch, installDemoShot, type DemoShotControlsLike } from './demo-shot'
 
 declare module '@react-three/fiber' {
   interface ThreeElements extends ThreeToJSXElements<typeof THREE> {}
@@ -44,6 +45,22 @@ export type V3 = [number, number, number]
  * `?strict` wraps it in React StrictMode, to check that a component survives its effects running twice.
  * `renderer` settings (e.g. the three.js sandbox's tone mapping and depth buffer strategy) are applied once it is created.
  */
+function ShotBridge() {
+  const camera = useThree((s) => s.camera)
+  const scene = useThree((s) => s.scene)
+  const gl = useThree((s) => s.gl)
+  const controls = useThree((s) => s.controls) as unknown as DemoShotControlsLike | null
+  useEffect(() => {
+    installDemoShot({
+      camera,
+      scene,
+      renderer: gl as unknown as THREE.WebGPURenderer,
+      controls
+    })
+  }, [camera, scene, gl, controls])
+  return null
+}
+
 export function mount(
   scene: ReactNode,
   camera: CameraProps,
@@ -51,6 +68,7 @@ export function mount(
     depthBuffer?: 'reversed' | 'logarithmic'
   } = {}
 ) {
+  applyCleanChromeFromSearch()
   Object.assign(window, { levaStore }) // for the console: levaStore.setValueAtPath('City.facade.facade/night', 1, true)
   const canvas = (
     <Canvas
@@ -78,6 +96,7 @@ export function mount(
       }}
     >
       {scene}
+      <ShotBridge />
     </Canvas>
   )
   createRoot(document.getElementById('root')!).render(

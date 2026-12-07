@@ -39,7 +39,8 @@ const RELATED = {
   scatter: ['trees', 'biomes', 'grass', 'props'],
   trees: ['scatter', 'biomes', 'weathering', 'grass'],
   grass: ['biomes', 'scatter', 'trees', 'weathering'],
-  city: ['biomes', 'props', 'vehicles', 'weathering'],
+  city: ['biomes', 'wave-function-collapse', 'props', 'vehicles', 'weathering'],
+  'wave-function-collapse': ['city', 'props', 'biomes', 'weathering'],
   props: ['city', 'vehicles', 'weathering'],
   vehicles: ['city', 'props', 'water'],
   fauna: ['biomes', 'water', 'trees', 'sky'],
@@ -460,8 +461,8 @@ const FLOW = [
   ],
   [
     'People',
-    ['city'],
-    'Population density decides where settlements grow and how big; they lay roads, lots and buildings and flatten the terrain under them.'
+    ['city', 'wave-function-collapse'],
+    'Population density decides where settlements grow and how big; they lay roads, lots and modular WFC buildings and flatten the terrain under them.'
   ],
   [
     'Life and things',

@@ -1,0 +1,542 @@
+// Fast parallel headless Chromium CDP screenshot capture tool for threejs-worldgen examples & thumbnails.
+//
+// Usage:
+//   node scripts/photorealism/capture.mjs --list
+//   node scripts/photorealism/capture.mjs --all --round round-001 --concurrency 4
+//   node scripts/photorealism/capture.mjs --target city --round round-001
+//   node scripts/photorealism/capture.mjs --target "http://localhost:8460/demo/water/vanilla/water.html?preset=storm"
+//   node scripts/photorealism/capture.mjs --thumbnails
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { SHOT_CATALOG, resolveTarget } from './catalog.mjs'
+import { shotFileSlug, DEFAULT_STORE_ROOT } from './store.mjs'
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url))
+const DEFAULT_BASE_URL = 'http://localhost:8460/demo/'
+
+const CHROME_CANDIDATES = () => {
+  const home = process.env.HOME || '/home/alice'
+  const list = [process.env.CHROME]
+  // Playwright Chromium builds
+  const pwRoot = join(home, '.cache/ms-playwright')
+  if (existsSync(pwRoot)) {
+    for (const d of readdirSync(pwRoot).sort().reverse()) {
+      list.push(join(pwRoot, d, 'chrome-linux64/chrome'))
+      list.push(join(pwRoot, d, 'chrome-linux/chrome'))
+    }
+  }
+  // Puppeteer Chromium builds
+  const pupRoot = join(home, '.cache/puppeteer/chrome')
+  if (existsSync(pupRoot)) {
+    for (const d of readdirSync(pupRoot).sort().reverse()) {
+      list.push(join(pupRoot, d, 'chrome-linux64/chrome'))
+    }
+  }
+  list.push('/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium')
+  return list.filter(Boolean)
+}
+
+export function findWorkingChrome() {
+  for (const bin of CHROME_CANDIDATES()) {
+    if (!existsSync(bin)) continue
+    const check = spawnSync(bin, ['--version'], { stdio: 'pipe', timeout: 4000 })
+    if (check.status === 0) return bin
+  }
+  throw new Error(
+    'No runnable Chrome/Chromium binary found (note: system /usr/bin/chromium may fail shared lib checks). Set CHROME=/path/to/chrome.'
+  )
+}
+
+class ChromeWorker {
+  constructor(bin, useWebGpu, viewport) {
+    this.bin = bin
+    this.useWebGpu = useWebGpu
+    this.viewport = viewport
+    this.tmp = mkdtempSync(join(tmpdir(), 'wg-shot-'))
+    this.profile = join(this.tmp, 'profile')
+    this.chrome = null
+    this.ws = null
+    this.nextId = 0
+    this.pending = new Map()
+    this.consoleErrors = []
+    this.pageErrors = []
+    this.network504 = false
+    this.crashed = false
+  }
+
+  async start() {
+    const flags = [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-dev-shm-usage',
+      `--user-data-dir=${this.profile}`,
+      '--remote-debugging-port=0',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--hide-scrollbars',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--ignore-gpu-blocklist',
+      '--disable-gpu-sandbox',
+      '--enable-features=Vulkan',
+      '--use-gl=angle',
+      '--use-angle=vulkan',
+      '--enable-gpu',
+      ...(this.useWebGpu ? ['--enable-unsafe-webgpu'] : []),
+      'about:blank'
+    ]
+    this.chrome = spawn(this.bin, flags, { stdio: 'ignore' })
+    const portFile = join(this.profile, 'DevToolsActivePort')
+    for (let i = 0; i < 120 && !existsSync(portFile); i++) await sleep(100)
+    if (!existsSync(portFile)) throw new Error('Chrome failed to start DevToolsActivePort')
+    const port = readFileSync(portFile, 'utf8').split('\n')[0].trim()
+    const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+    const pageTarget = targets.find((t) => t.type === 'page')
+    if (!pageTarget) throw new Error('No page target in Chrome DevTools')
+    this.ws = new WebSocket(pageTarget.webSocketDebuggerUrl)
+    await new Promise((res, rej) => {
+      this.ws.onopen = res
+      this.ws.onerror = rej
+    })
+    this.ws.onmessage = ({ data }) => {
+      const msg = JSON.parse(data)
+      if (msg.id) {
+        const p = this.pending.get(msg.id)
+        if (!p) return
+        this.pending.delete(msg.id)
+        msg.error ? p.rej(new Error(msg.error.message)) : p.res(msg.result)
+        return
+      }
+      if (msg.method === 'Runtime.exceptionThrown') {
+        const text =
+          msg.params?.exceptionDetails?.exception?.description || msg.params?.exceptionDetails?.text || 'exception'
+        this.pageErrors.push(text.slice(0, 260))
+      } else if (msg.method === 'Log.entryAdded') {
+        const e = msg.params?.entry
+        if (e?.level === 'error' && !String(e.url ?? '').endsWith('/favicon.ico')) {
+          if (String(e.text).includes('504')) this.network504 = true
+          this.consoleErrors.push(String(e.text).slice(0, 260))
+        }
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        const text = (msg.params.args ?? []).map((a) => a.value ?? a.description ?? '').join(' ')
+        this.consoleErrors.push(text.slice(0, 260))
+      } else if (msg.method === 'Inspector.targetCrashed') {
+        this.crashed = true
+      }
+    }
+    await this.send('Page.enable')
+    await this.send('Runtime.enable')
+    await this.send('Log.enable')
+    await this.send('Emulation.setDeviceMetricsOverride', {
+      width: this.viewport.width,
+      height: this.viewport.height,
+      deviceScaleFactor: 1,
+      mobile: false
+    })
+  }
+
+  send(method, params = {}, timeoutMs = 45_000) {
+    const id = ++this.nextId
+    return new Promise((res, rej) => {
+      const timer = setTimeout(() => {
+        if (this.pending.delete(id)) rej(new Error(`CDP timeout: ${method}`))
+      }, timeoutMs)
+      this.pending.set(id, {
+        res: (v) => {
+          clearTimeout(timer)
+          res(v)
+        },
+        rej: (e) => {
+          clearTimeout(timer)
+          rej(e)
+        }
+      })
+      this.ws.send(JSON.stringify({ id, method, params }))
+    })
+  }
+
+  async evalJs(expr, awaitPromise = false, timeoutMs = 30_000) {
+    const r = await this.send(
+      'Runtime.evaluate',
+      {
+        expression: expr,
+        awaitPromise,
+        returnByValue: true
+      },
+      timeoutMs
+    )
+    if (r?.exceptionDetails) {
+      throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text || 'JS eval error')
+    }
+    return r?.result?.value
+  }
+
+  async captureShot(shot, { baseUrl, clean, format, quality, maxWaitMs = 45_000 }) {
+    this.consoleErrors = []
+    this.pageErrors = []
+    this.network504 = false
+
+    const fullUrl = buildShotUrl(shot, baseUrl, clean)
+    await this.send('Page.navigate', { url: fullUrl })
+
+    // Wait for canvas > 0 and HUD not ending in '...'
+    const start = Date.now()
+    let readyInfo = null
+    while (Date.now() - start < maxWaitMs) {
+      await sleep(250)
+      readyInfo = await this.evalJs(`(() => {
+        const c = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+        const hud = document.querySelector('#hud, #status, .hud')?.textContent?.trim() ?? '';
+        const errEl = document.body?.textContent?.includes('Failed to initialize') || false;
+        return {
+          hasCanvas: !!(c && c.width > 0 && c.height > 0),
+          w: c?.width ?? 0,
+          h: c?.height ?? 0,
+          hud: hud.slice(0, 180),
+          hudLoading: hud.endsWith('…') || hud.endsWith('...') || hud === 'generating trees…',
+          hasErrorText: errEl
+        };
+      })()`).catch(() => null)
+      if (this.network504) break
+      if (readyInfo?.hasCanvas && !readyInfo.hudLoading) break
+    }
+
+    if (this.network504) {
+      await this.send('Page.reload', { ignoreCache: true })
+      await sleep(1200)
+    }
+
+    // Settle initial frames
+    const settleFrames = shot.setup?.settleFrames ?? 12
+    await this.evalJs(
+      `new Promise(res => { let i = 0; const f = () => (++i >= ${settleFrames} ? res(true) : requestAnimationFrame(f)); requestAnimationFrame(f); })`,
+      true
+    ).catch(() => null)
+
+    if (shot.setup?.waitMs) {
+      await sleep(Math.min(shot.setup.waitMs, 12_000))
+    }
+
+    // Apply optional custom JS & camera override
+    if (shot.setup?.evalJs) {
+      await this.evalJs(`(async () => { ${shot.setup.evalJs} })()`, true).catch((err) => {
+        this.pageErrors.push(`setup.evalJs: ${err.message}`)
+      })
+      await sleep(450)
+    }
+    if (shot.setup?.camera) {
+      const cam = JSON.stringify(shot.setup.camera)
+      const tgt = shot.setup.target ? JSON.stringify(shot.setup.target) : 'undefined'
+      await this.evalJs(`window.__DEMO_SHOT__?.setCamera(${cam}, ${tgt})`).catch(() => null)
+    }
+    if (clean) {
+      await this.evalJs(`
+        window.__DEMO_SHOT__?.setChrome(false);
+        if (!document.getElementById('shot-clean-inject')) {
+          const st = document.createElement('style');
+          st.id = 'shot-clean-inject';
+          st.textContent = '#hud, #help, #map, #toolbar, #controls-bar, #panel, #ui, #controls, .lil-gui, #leva__root { display: none !important; }';
+          document.head.appendChild(st);
+        }
+      `).catch(() => null)
+    }
+
+    // Wait 6 more rendered frames so updated camera/scene renders cleanly
+    await this.evalJs(
+      `new Promise(res => { let i = 0; const f = () => (++i >= 6 ? res(true) : requestAnimationFrame(f)); requestAnimationFrame(f); })`,
+      true
+    ).catch(() => null)
+
+    // Capture screenshot
+    const shotData = await this.send('Page.captureScreenshot', {
+      format,
+      ...(format === 'jpeg' ? { quality } : {}),
+      clip: { x: 0, y: 0, width: this.viewport.width, height: this.viewport.height, scale: 1 }
+    })
+    const buf = Buffer.from(shotData.data, 'base64')
+
+    // Non-blank sanity check via canvas sampling if possible + minimum byte size
+    const pixelStats = await this.evalJs(`(() => {
+      const c = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+      if (!c) return { ok: false, reason: 'no canvas' };
+      return { ok: true, w: c.width, h: c.height };
+    })()`).catch(() => ({ ok: true }))
+
+    const nonBlank = buf.length > 6500 && Boolean(pixelStats?.ok)
+    return {
+      ok: nonBlank,
+      bytes: buf.length,
+      buffer: buf,
+      url: fullUrl,
+      canvas: readyInfo ? `${readyInfo.w}x${readyInfo.h}` : 'unknown',
+      consoleErrors: [...this.consoleErrors],
+      pageErrors: [...this.pageErrors]
+    }
+  }
+
+  async stop() {
+    try {
+      this.ws?.close()
+    } catch {}
+    try {
+      this.chrome?.kill('SIGKILL')
+    } catch {}
+    rmSync(this.tmp, { recursive: true, force: true })
+  }
+}
+
+function buildShotUrl(shot, baseUrl, clean) {
+  const [pathAndQuery, hashPart] = shot.url.split('#')
+  const [page, query = ''] = pathAndQuery.split('?')
+  const params = new URLSearchParams(query)
+  if (shot.renderer === 'webgl' && !params.has('webgl')) params.set('webgl', '')
+  if (clean && !params.has('clean')) params.set('clean', '')
+  const qs = params.toString().replace(/=(?=&|$)/g, '') // keeps bare boolean flags like `?webgl&clean`
+  return `${baseUrl.replace(/\/?$/, '/')}${page}${qs ? `?${qs}` : ''}${hashPart ? `#${hashPart}` : ''}`
+}
+
+async function runPool(shots, { concurrency, useWebGpu, viewport, baseUrl, clean, format, quality, onCaptured }) {
+  if (shots.length === 0) return []
+  const chromeBin = findWorkingChrome()
+  const count = Math.min(concurrency, shots.length)
+  const queue = [...shots]
+  const results = []
+
+  const workerFn = async () => {
+    const worker = new ChromeWorker(chromeBin, useWebGpu, viewport)
+    await worker.start()
+    try {
+      while (queue.length > 0) {
+        if (worker.crashed) {
+          await worker.stop()
+          await worker.start()
+        }
+        const shot = queue.shift()
+        if (!shot) break
+        const t0 = Date.now()
+        let res = null
+        try {
+          res = await worker.captureShot(shot, { baseUrl, clean, format, quality })
+          if (!res.ok) {
+            // Restart worker if page seems stuck/blank, then retry once
+            await worker.stop()
+            await worker.start()
+            await sleep(500)
+            res = await worker.captureShot(shot, { baseUrl, clean, format, quality })
+          }
+        } catch (err) {
+          // Recover cleanly from crashed/detached tab and retry once
+          try {
+            await worker.stop()
+            await worker.start()
+            res = await worker.captureShot(shot, { baseUrl, clean, format, quality })
+          } catch (retryErr) {
+            res = {
+              ok: false,
+              bytes: 0,
+              buffer: null,
+              url: buildShotUrl(shot, baseUrl, clean),
+              consoleErrors: [...worker.consoleErrors],
+              pageErrors: [...worker.pageErrors, retryErr.message || err.message]
+            }
+          }
+        }
+        const elapsedMs = Date.now() - t0
+        const record = await onCaptured(shot, res, elapsedMs)
+        results.push(record)
+      }
+    } finally {
+      await worker.stop()
+    }
+  }
+
+  await Promise.all(Array.from({ length: count }, () => workerFn()))
+  return results
+}
+
+export async function captureShots({
+  shots,
+  roundId = 'round-001',
+  baseUrl = DEFAULT_BASE_URL,
+  storeRoot = DEFAULT_STORE_ROOT,
+  concurrency = 4,
+  forceWebGpu = false,
+  clean = true,
+  width = 1280,
+  height = 720,
+  format = 'png',
+  quality = 86
+}) {
+  const effectiveShots = forceWebGpu ? shots.map((s) => ({ ...s, renderer: 'webgpu' })) : shots
+  const webglShots = effectiveShots.filter((s) => s.renderer !== 'webgpu')
+  const webgpuShots = effectiveShots.filter((s) => s.renderer === 'webgpu')
+  const ext = format === 'jpeg' ? 'jpg' : 'png'
+
+  const saveResult = async (shot, res, elapsedMs) => {
+    const slug = shotFileSlug(shot.shotId, shot.pkg)
+    const outPath = shot.outPath ?? join(storeRoot, 'packages', shot.pkg, 'rounds', roundId, 'shots', `${slug}.${ext}`)
+    mkdirSync(dirname(outPath), { recursive: true })
+    if (res.buffer) writeFileSync(outPath, res.buffer)
+    const status = res.ok ? 'OK' : 'FAIL'
+    console.log(
+      `[${status}] ${shot.shotId} (${shot.renderer}) ${(res.bytes / 1024).toFixed(0)} KB in ${(elapsedMs / 1000).toFixed(1)}s` +
+        (res.pageErrors.length || res.consoleErrors.length
+          ? ` errors=${res.pageErrors.length + res.consoleErrors.length}`
+          : '')
+    )
+    return {
+      shotId: shot.shotId,
+      pkg: shot.pkg,
+      scene: shot.scene,
+      url: shot.url,
+      fullUrl: res.url,
+      kind: shot.kind,
+      subject: shot.subject,
+      sourceFiles: shot.sourceFiles,
+      renderer: shot.renderer,
+      imagePath: res.buffer ? outPath : null,
+      ok: res.ok,
+      bytes: res.bytes,
+      elapsedMs,
+      canvas: res.canvas,
+      consoleErrors: res.consoleErrors,
+      pageErrors: res.pageErrors
+    }
+  }
+
+  const allResults = []
+  if (webglShots.length > 0) {
+    const r = await runPool(webglShots, {
+      concurrency,
+      useWebGpu: false,
+      viewport: { width, height },
+      baseUrl,
+      clean,
+      format,
+      quality,
+      onCaptured: saveResult
+    })
+    allResults.push(...r)
+  }
+  if (webgpuShots.length > 0) {
+    const r = await runPool(webgpuShots, {
+      concurrency: Math.min(2, concurrency),
+      useWebGpu: true,
+      viewport: { width, height },
+      baseUrl,
+      clean,
+      format,
+      quality,
+      onCaptured: saveResult
+    })
+    allResults.push(...r)
+  }
+
+  const runManifestPath = join(storeRoot, 'runs', roundId, 'capture-manifest.json')
+  mkdirSync(dirname(runManifestPath), { recursive: true })
+  const manifest = {
+    roundId,
+    capturedAt: new Date().toISOString(),
+    baseUrl,
+    total: allResults.length,
+    succeeded: allResults.filter((r) => r.ok).length,
+    failed: allResults.filter((r) => !r.ok).length,
+    shots: allResults
+  }
+  writeFileSync(runManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  return { manifest, manifestPath: runManifestPath }
+}
+
+function wfcThumbnailJobs() {
+  const dir = join(ROOT, 'landing/media/wave-function-collapse')
+  const byId = new Map(SHOT_CATALOG.map((s) => [s.shotId, s]))
+  const pick = (id, file, overrides = {}) => ({
+    ...byId.get(id),
+    shotId: `wfc-thumb/${file}`,
+    outPath: join(dir, file),
+    ...overrides
+  })
+  return [
+    pick('wave-function-collapse/fg-socket-lshape', 'hero.jpg'),
+    pick('wave-function-collapse/fg-socket-lshape', 'thumb.jpg'),
+    pick('wave-function-collapse/fg-socket-courtyard', 'courtyard.jpg'),
+    {
+      shotId: 'wfc-thumb/r3f.jpg',
+      pkg: 'wave-function-collapse',
+      scene: 'wave-function-collapse/react/wfc-r3f.html',
+      url: 'wave-function-collapse/react/wfc-r3f.html',
+      kind: 'foreground',
+      subject: 'WFC R3F demo',
+      renderer: 'webgl',
+      sourceFiles: [],
+      setup: { waitMs: 2000, settleFrames: 14 },
+      outPath: join(dir, 'r3f.jpg')
+    },
+    pick('wave-function-collapse/fg-volume-courtyard', 'volume-hero.jpg'),
+    pick('wave-function-collapse/fg-volume-courtyard', 'volume-thumb.jpg'),
+    pick('wave-function-collapse/fg-volume-stepped', 'stepped.jpg'),
+    pick('wave-function-collapse/fg-volume-r3f', 'volume-r3f.jpg'),
+    pick('wave-function-collapse/fg-grammar-building', 'grammar-thumb.jpg')
+  ]
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const args = process.argv.slice(2)
+  const flag = (name, def = null) => {
+    const idx = args.indexOf(`--${name}`)
+    return idx !== -1 ? args[idx + 1] : def
+  }
+  const has = (name) => args.includes(`--${name}`)
+
+  if (has('list')) {
+    console.log(
+      JSON.stringify(
+        {
+          total: SHOT_CATALOG.length,
+          shots: SHOT_CATALOG.map((s) => ({ shotId: s.shotId, kind: s.kind, renderer: s.renderer, url: s.url }))
+        },
+        null,
+        2
+      )
+    )
+    process.exit(0)
+  }
+
+  let shots
+  let format = flag('format', 'png')
+  let quality = Number(flag('quality', '86'))
+  const roundId = flag('round', 'round-001')
+
+  if (has('thumbnails')) {
+    shots = wfcThumbnailJobs()
+    format = 'jpeg'
+    quality = 82
+  } else {
+    const target = has('all') ? 'all' : flag('target', 'all')
+    shots = resolveTarget(target).shots
+  }
+  const filter = flag('filter')
+  if (filter) {
+    const rx = new RegExp(filter, 'i')
+    shots = shots.filter((s) => rx.test(s.shotId) || rx.test(s.url) || rx.test(s.pkg))
+  }
+
+  const res = await captureShots({
+    shots,
+    roundId,
+    baseUrl: flag('base-url', DEFAULT_BASE_URL),
+    concurrency: Number(flag('concurrency', '4')),
+    forceWebGpu: has('webgpu-all'),
+    clean: !has('with-hud'),
+    width: Number(flag('width', '1280')),
+    height: Number(flag('height', '720')),
+    format,
+    quality
+  })
+  console.log(`capture complete: ${res.manifest.succeeded}/${res.manifest.total} succeeded -> ${res.manifestPath}`)
+  process.exit(res.manifest.failed > 0 ? 1 : 0)
+}

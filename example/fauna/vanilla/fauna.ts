@@ -36,12 +36,14 @@ import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/fauna.panel'
 import { createGlobeWorld } from '../../shared/globe'
 import { createDemoWorld } from '../../shared/shared'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 // Sandbox for threejs-fauna. Default: every fish species swimming in place underwater with PMREM IBL,
 // vertical Beer-Lambert depth fog, animated caustics and marine snow. `?world`: coastal river-mouth
 // ecosystem with threejs-sky, WorldTerrain PBR riverbed/banks, refractive threejs-water, fish shadows,
 // underwater caustics and terrain-clamped underwater camera bounds.
 const params = new URLSearchParams(location.search)
+applyCleanChromeFromSearch()
 const isWorld = params.has('world')
 const hud = document.getElementById('hud')
 
@@ -320,6 +322,7 @@ async function gallery() {
   })
   camera.position.set(0, 0.7, 3.4)
   controls.target.set(0, 0.7, 0)
+  installDemoShot({ camera, controls, scene, renderer, extras: { fishes, ids } })
   const all = {
     set: (input: object) => {
       for (const f of fishes) f.set(input)
@@ -542,7 +545,8 @@ async function worldMode() {
   void loadBlenderAssets(BLENDER_LIVESTOCK_IDS, { fallback: false }).then((templates) => {
     mountLivestockHerd(livestockGroup, templates, frame, world.options.seaLevel)
   })
-  Object.assign(globalThis, { fauna, THREE, world, terrain, sky, ocean, rivers, camera, controls })
+  Object.assign(globalThis, { fauna, THREE, world, terrain, sky, ocean, rivers, camera, controls, livestockGroup })
+  installDemoShot({ camera, controls, scene, renderer, extras: { fauna, livestockGroup } })
 
   // A layer per kind; its settings minus the predators (the camera: not JSON, and skipped in the panel).
   const kind = (name: 'fish' | 'birds') => ({ set: (input: object) => fauna.set({ [name]: input }) })

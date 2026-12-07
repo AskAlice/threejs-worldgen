@@ -241,7 +241,7 @@ const sandbox = gui.addFolder('sandbox')
 sandbox.add(sunParams, 'elevation', 2, 85).onChange(() => env.setSun(sunParams.elevation, sunParams.azimuth))
 sandbox.add(sunParams, 'azimuth', 0, 360).onChange(() => env.setSun(sunParams.elevation, sunParams.azimuth))
 
-Object.assign(window, { demo: { scene, camera, controls, scatter, renderer } })
+Object.assign(window, { demo: { scene, camera, controls, scatter, renderer, setTreeEnvironment, env } })
 let last = performance.now()
 let fps = 60
 renderer.setAnimationLoop(() => {

@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 import {
   ARCHITECTURAL_EXAMPLE_PRESETS,
   GraphGrammarModel,
@@ -21,6 +22,7 @@ import {
  */
 
 const params = new URLSearchParams(location.search)
+applyCleanChromeFromSearch()
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   forceWebGL: params.has('webgl')
@@ -268,6 +270,8 @@ addEventListener('beforeunload', () => {
   ringGeo.dispose()
   ringMat.dispose()
 })
+
+installDemoShot(() => ({ camera, controls, scene, renderer, extras: { model } }))
 
 renderer.setAnimationLoop(() => {
   controls.update()

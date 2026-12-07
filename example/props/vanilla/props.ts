@@ -1244,6 +1244,22 @@ const go = (name: string) => {
 document.querySelectorAll<HTMLElement>('[data-go]').forEach((a) => {
   a.onclick = () => go(a.dataset.go!)
 })
+Object.assign(window, {
+  world,
+  props,
+  roads,
+  scene,
+  camera,
+  sky,
+  grass,
+  scatter,
+  go,
+  weather,
+  applyWeather,
+  spots,
+  G,
+  C
+})
 applyWeather()
 go('street')
 

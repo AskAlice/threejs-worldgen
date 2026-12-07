@@ -1,0 +1,135 @@
+import * as THREE from 'three/webgpu'
+
+/** Minimal OrbitControls / SurfaceControls shape supported by {@link installDemoShot}. */
+export type DemoShotControlsLike = object
+
+interface OrbitTargetControls {
+  target?: THREE.Vector3
+  update?: () => void
+  lookAt?: (target: readonly [number, number, number], distance?: number) => void
+}
+
+/** Configuration passed to {@link installDemoShot}. */
+export interface DemoShotTarget {
+  camera: THREE.Camera
+  scene: THREE.Scene
+  renderer?: THREE.WebGPURenderer
+  controls?: DemoShotControlsLike | null
+  follow?: (target?: THREE.Vector3, dt?: number) => void
+  setSun?: (elevationDeg: number, azimuthDeg: number) => void
+  setNight?: (night: number) => void
+  setWeather?: (states: Record<string, number>) => void
+  extras?: Record<string, unknown>
+}
+
+const CLEAN_STYLE_ID = 'demo-shot-clean'
+const CLEAN_CSS =
+  '#hud, #help, #map, #toolbar, #controls-bar, #panel, #ui, #controls, .lil-gui, #leva__root { display: none !important; }\n' +
+  'canvas[style*="position: fixed"][style*="left: 12px"] { display: none !important; }\n'
+
+/** Shows or hides demo UI overlays (`#hud`, `#help`, `#map`, `.lil-gui`, `#leva__root`, etc.). */
+export function setDemoChrome(visible: boolean): void {
+  if (typeof document === 'undefined') return
+  const existing = document.getElementById(CLEAN_STYLE_ID)
+  if (visible) {
+    existing?.remove()
+    return
+  }
+  if (!existing) {
+    const style = document.createElement('style')
+    style.id = CLEAN_STYLE_ID
+    style.textContent = CLEAN_CSS
+    document.head.appendChild(style)
+  }
+}
+
+/** Hides UI chrome immediately when `?clean` or `?nohud` is present in `search`. */
+export function applyCleanChromeFromSearch(search = typeof location !== 'undefined' ? location.search : ''): boolean {
+  if (!search) return false
+  const params = new URLSearchParams(search)
+  const clean = params.has('clean') || params.has('nohud')
+  if (clean) setDemoChrome(false)
+  return clean
+}
+
+/**
+ * Installs `window.__DEMO_SHOT__` for deterministic screenshot framing and clean-chrome toggling
+ * across both vanilla and React Three Fiber demo pages.
+ */
+export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShotTarget | null)): void {
+  if (typeof window === 'undefined') return
+  const resolve = (): DemoShotTarget | null =>
+    typeof targetOrGetter === 'function' ? targetOrGetter() : targetOrGetter
+
+  const api = {
+    get camera() {
+      return resolve()?.camera ?? null
+    },
+    get controls() {
+      return resolve()?.controls ?? null
+    },
+    get scene() {
+      return resolve()?.scene ?? null
+    },
+    get renderer() {
+      return resolve()?.renderer ?? null
+    },
+    setCamera(pos: readonly [number, number, number], target?: readonly [number, number, number]) {
+      const state = resolve()
+      if (!state) return
+      const { camera, controls, follow } = state
+      const ctrl = controls as OrbitTargetControls | null | undefined
+      camera.position.set(pos[0], pos[1], pos[2])
+      if (target) {
+        if (ctrl?.target instanceof THREE.Vector3) {
+          ctrl.target.set(target[0], target[1], target[2])
+          ctrl.update?.()
+          camera.position.set(pos[0], pos[1], pos[2])
+          camera.lookAt(ctrl.target)
+        } else if (typeof ctrl?.lookAt === 'function') {
+          const dist = Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]) || 10
+          ctrl.lookAt(target, dist)
+          ctrl.update?.()
+        } else {
+          camera.lookAt(target[0], target[1], target[2])
+        }
+      } else {
+        ctrl?.update?.()
+      }
+      camera.updateMatrixWorld()
+      const followVec =
+        ctrl?.target instanceof THREE.Vector3
+          ? ctrl.target
+          : target
+            ? new THREE.Vector3(target[0], target[1], target[2])
+            : undefined
+      follow?.(followVec, 0)
+    },
+    getCamera() {
+      const state = resolve()
+      if (!state) return null
+      const p = state.camera.position
+      const ctrl = state.controls as OrbitTargetControls | null | undefined
+      const t = ctrl?.target instanceof THREE.Vector3 ? ctrl.target : null
+      return {
+        position: [p.x, p.y, p.z] as [number, number, number],
+        target: t ? ([t.x, t.y, t.z] as [number, number, number]) : null
+      }
+    },
+    setChrome: setDemoChrome,
+    setSun(elevationDeg: number, azimuthDeg: number) {
+      resolve()?.setSun?.(elevationDeg, azimuthDeg)
+    },
+    setNight(night: number) {
+      resolve()?.setNight?.(night)
+    },
+    setWeather(states: Record<string, number>) {
+      resolve()?.setWeather?.(states)
+    },
+    get extras() {
+      return resolve()?.extras ?? {}
+    }
+  }
+
+  Object.assign(window, { __DEMO_SHOT__: api })
+}

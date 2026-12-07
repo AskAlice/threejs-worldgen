@@ -62,6 +62,7 @@ import {
   type GlobeFlatPadOptions
 } from './globe'
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
+import { applyCleanChromeFromSearch, installDemoShot } from './demo-shot'
 
 export {
   DEMO_PACKAGES,
@@ -308,6 +309,7 @@ const TALL_TREE_REGEX = /^(fern|shrub|reed|rock|boulder)$/
  */
 export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<DemoWorld> {
   const search = options.search ?? (typeof location !== 'undefined' ? location.search : '')
+  applyCleanChromeFromSearch(search)
   const enabled = resolveDemoPackages({
     omit: options.omit,
     search,
@@ -976,6 +978,17 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     if (ownedControls) controls?.dispose()
     if (ownedRenderer) activeRenderer.domElement.remove()
   }
+
+  installDemoShot({
+    camera,
+    controls,
+    scene,
+    renderer: activeRenderer,
+    follow,
+    setSun,
+    setNight,
+    setWeather
+  })
 
   return {
     enabled,

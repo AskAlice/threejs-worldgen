@@ -65,6 +65,7 @@ import {
   smokeMesh,
   threeQuarter
 } from '../shared/vehicles-rows'
+import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 // threejs-vehicles sandbox. Default: a studio tarmac gallery of every vehicle type organized into
 // real-scale and comparative scale zones, plus real-scale rows of the car lookalikes, pickups, trucks
@@ -73,6 +74,7 @@ import {
 // windowed buildings, collision-avoiding Traffic on a road graph, a train, harbour boats, a carrier
 // with parked jets, planes overhead, a rocket launch, and GPU VehicleExhaust, with weather & night toggles.
 const params = new URLSearchParams(location.search)
+applyCleanChromeFromSearch()
 const hud = document.getElementById('hud')!
 
 const webgpu = !params.has('webgl')
@@ -514,6 +516,7 @@ async function gallery() {
     focus,
     all
   })
+  installDemoShot({ camera, controls, scene, renderer, extras: { focus, blenderRvs } })
   let last = performance.now()
   renderer.setAnimationLoop(() => {
     const now = performance.now(),
@@ -1074,6 +1077,7 @@ async function liveScene() {
     setStates,
     setNight
   }) // for the console
+  installDemoShot({ camera, controls, scene, renderer, extras: { goTo, setStates, setNight } })
 
   let last = performance.now()
   renderer.setAnimationLoop(() => {
