@@ -8,7 +8,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -34,3 +34,4 @@
     - Barn: before `/tmp/gdshots/assets/rural-barn.png` -> after `/tmp/gdshots/t30/rural-barn.png` (and `/tmp/gdshots/t30/rural-barn-modules.png`).
     - Diner (R3 signs/bulbs/windows): before `/tmp/gdshots/assets/city-diner.png` -> after `/tmp/gdshots/t30/city-diner.png`.
   - Verified `blender -b --factory-startup --python scripts/blender/world.py -- --seed 3 --no-rural --check` passes (`check: ok`).
+- 2026-12-07: Coordinator: every box was already ticked and the work shipped (it is used by the common 39 GLB export), so I set the status to done.
