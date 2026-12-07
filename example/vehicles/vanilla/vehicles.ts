@@ -20,7 +20,7 @@ import {
   vec2,
   vec3
 } from 'three/tsl'
-import { RoadGraph } from 'threejs-city'
+import { RoadGraph, cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { ROAD_PART, RoadSurface } from 'threejs-props'
 import { DEMO_GLOBE_RADIUS, createGlobeWorld } from '../../shared/globe'
@@ -487,6 +487,19 @@ async function gallery() {
     )
     .onChange(jump)
   sandbox.add(goto, 'exhibit', 0, 7, 1).onChange(jump)
+  const blenderRvs = new THREE.Group()
+  blenderRvs.name = 'BlenderRVs'
+  scene.add(blenderRvs)
+  const blenderRvIds = ['rv-motorhome-sand', 'rv-motorhome-white', 'rv-travel-trailer', 'rv-aluminium-caravan'] as const
+  void loadBlenderAssets(blenderRvIds, { fallback: false }).then((templates) => {
+    blenderRvIds.forEach((id, i) => {
+      const tpl = templates.get(id)
+      if (!tpl) return
+      const inst = cloneBlenderTemplate(tpl)
+      inst.position.set(-24 + i * 16, 0, -46)
+      blenderRvs.add(inst)
+    })
+  })
   Object.assign(window, {
     vehicles,
     rows,

@@ -4,6 +4,7 @@ import { propAssets } from 'threejs-props'
 import { vehicleAssets } from 'threejs-vehicles'
 import {
   AssetRegistry,
+  blenderAssets,
   defaults,
   placeAsset,
   planSpawns,
@@ -119,7 +120,7 @@ interface PlacedEntry {
   asset: AssetDef
 }
 
-const registry = new AssetRegistry().register(...propAssets(), ...vehicleAssets())
+const registry = new AssetRegistry().register(...propAssets(), ...vehicleAssets(), ...blenderAssets())
 const filter: AssetFilter = {}
 const placed: SpawnPlan[] = []
 const entries: PlacedEntry[] = []
@@ -213,7 +214,7 @@ function addEntry(plan: SpawnPlan, object: THREE.Object3D, asset: AssetDef): Pla
 }
 
 function render(): void {
-  const found = registry.search(search.value.trim(), 80, filter)
+  const found = registry.search(search.value.trim(), 120, filter)
   results.replaceChildren(
     ...found.map(({ asset }) => {
       const button = document.createElement('button')
@@ -271,7 +272,7 @@ async function place(x: number, z: number): Promise<void> {
 
 async function spawn(): Promise<void> {
   const query = search.value.trim()
-  const matches = registry.search(query, 80, filter)
+  const matches = registry.search(query, 120, filter)
   const allowRoads =
     filter.category === 'road' ||
     /\broad\b/i.test(query) ||

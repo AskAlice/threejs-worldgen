@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
-import { RoadGraph } from 'threejs-city'
+import { RoadGraph, cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import {
   DEFAULT_EXHAUST,
   DEFAULT_FLEET,
@@ -85,6 +85,33 @@ function SkyEnvironment() {
   const { gl, scene } = useThree()
   useEffect(() => skyEnvironment(gl as unknown as THREE.WebGPURenderer, scene), [gl, scene])
   return null
+}
+
+const BLENDER_RV_IDS = ['rv-motorhome-sand', 'rv-motorhome-white', 'rv-travel-trailer', 'rv-aluminium-caravan'] as const
+
+/** Back-row showcase of the 4 Blender RV/camper GLBs on the studio apron. */
+function BlenderRvRow() {
+  const ref = useRef<THREE.Group>(null)
+  useEffect(() => {
+    let cancelled = false
+    void loadBlenderAssets(BLENDER_RV_IDS, { fallback: false }).then((templates) => {
+      const group = ref.current
+      if (cancelled || !group) return
+      group.clear()
+      BLENDER_RV_IDS.forEach((id, i) => {
+        const tpl = templates.get(id)
+        if (!tpl) return
+        const inst = cloneBlenderTemplate(tpl)
+        inst.position.set(-24 + i * 16, 0, -36)
+        group.add(inst)
+      })
+    })
+    return () => {
+      cancelled = true
+      ref.current?.clear()
+    }
+  }, [])
+  return <group ref={ref} name="BlenderRVs" />
 }
 
 function Gallery({ night }: { night: number }) {
@@ -260,6 +287,7 @@ function Gallery({ night }: { night: number }) {
           />
         )
       })}
+      <BlenderRvRow />
       <View position={view.position} target={view.target} />
     </>
   )

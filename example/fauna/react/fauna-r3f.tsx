@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import type * as THREE from 'three/webgpu'
+import { useEffect, useRef, useState } from 'react'
 import { useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
-import { createSample } from 'threejs-biomes'
+import { createSample, type LocalFrame } from 'threejs-biomes'
+import { cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { FISH_SPECIES, Fauna, Fish, FishImpl, type FaunaImpl } from 'threejs-fauna/react'
 import { panels } from '../shared/fauna.panel'
 import { createGlobeWorld } from '../../shared/globe'
@@ -66,6 +68,88 @@ const CENTER: [number, number] = [0, 0]
 const ORIGIN = world.frame.origin
 const s = createSample(8)
 
+const BLENDER_LIVESTOCK_IDS = [
+  'livestock-cow-holstein',
+  'livestock-cow-brown',
+  'livestock-sheep',
+  'livestock-pig',
+  'livestock-chicken-white',
+  'livestock-chicken-brown'
+] as const
+
+const LIVESTOCK_OFFSETS: readonly [number, number, number][] = [
+  [0, 0, 0.3],
+  [3.4, 1.4, -1.1],
+  [-3.0, 2.2, 1.9],
+  [2.2, -2.8, -2.4],
+  [-1.6, -1.8, 0.8],
+  [-2.6, -2.4, -0.7]
+]
+
+/** Dry-bank pasture herd featuring all 6 Blender livestock GLBs. */
+function BlenderLivestock({ frame, seaLevel }: { frame: LocalFrame; seaLevel: number }) {
+  const ref = useRef<THREE.Group>(null)
+  useEffect(() => {
+    let cancelled = false
+    void loadBlenderAssets(BLENDER_LIVESTOCK_IDS, { fallback: false }).then((templates) => {
+      const group = ref.current
+      if (cancelled || !group) return
+      const probe = createSample(8)
+      let px = 0
+      let pz = 0
+      let found = false
+      for (let r = 18; r <= 200 && !found; r += 6) {
+        for (let k = 0; k < 24; k++) {
+          const ang = (k / 24) * Math.PI * 2
+          const x = Math.cos(ang) * r
+          const z = Math.sin(ang) * r
+          frame.sample(x, z, probe, 1)
+          if (!Number.isNaN(probe.waterLevel) || probe.elevation <= seaLevel + 0.8) continue
+          let dryClear = true
+          for (const [ox, oz] of [
+            [4, 0],
+            [-4, 0],
+            [0, 4],
+            [0, -4]
+          ]) {
+            frame.sample(x + ox, z + oz, probe, 1)
+            if (!Number.isNaN(probe.waterLevel) || probe.elevation <= seaLevel + 0.4) {
+              dryClear = false
+              break
+            }
+          }
+          if (dryClear) {
+            px = x
+            pz = z
+            found = true
+            break
+          }
+        }
+      }
+      if (!found) return
+      group.clear()
+      BLENDER_LIVESTOCK_IDS.forEach((id, i) => {
+        const tpl = templates.get(id)
+        if (!tpl) return
+        const [dx, dz, yaw] = LIVESTOCK_OFFSETS[i]
+        frame.sample(px + dx, pz + dz, probe, 1)
+        const dry = Number.isNaN(probe.waterLevel)
+        const ax = dry ? px + dx : px
+        const az = dry ? pz + dz : pz
+        const inst = cloneBlenderTemplate(tpl)
+        inst.position.set(ax, frame.height(ax, az), az)
+        inst.rotation.y = yaw
+        group.add(inst)
+      })
+    })
+    return () => {
+      cancelled = true
+      ref.current?.clear()
+    }
+  }, [frame, seaLevel])
+  return <group ref={ref} name="BlenderLivestock" />
+}
+
 function RiverMouth() {
   const { camera, controls } = useThree() as unknown as {
     camera: import('three/webgpu').Camera
@@ -103,6 +187,7 @@ function RiverMouth() {
         fish={fishOn && fish}
         birds={birdsOn && birds}
       />
+      <BlenderLivestock frame={world.frame} seaLevel={world.options.seaLevel} />
       <View position={[-40, 25, 60]} target={[0, -1, 0]} />
     </>
   )

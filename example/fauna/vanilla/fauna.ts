@@ -29,7 +29,8 @@ import {
   vec4
 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createSample, mulberry32 } from 'threejs-biomes'
+import { createSample, mulberry32, type LocalFrame } from 'threejs-biomes'
+import { cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { FISH_SPECIES, Fauna, Fish } from 'threejs-fauna'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/fauna.panel'
@@ -355,6 +356,79 @@ async function gallery() {
   addEventListener('beforeunload', () => underwaterEnv.dispose())
 }
 
+const BLENDER_LIVESTOCK_IDS = [
+  'livestock-cow-holstein',
+  'livestock-cow-brown',
+  'livestock-sheep',
+  'livestock-pig',
+  'livestock-chicken-white',
+  'livestock-chicken-brown'
+] as const
+
+const LIVESTOCK_OFFSETS: readonly [number, number, number][] = [
+  [0, 0, 0.3],
+  [3.4, 1.4, -1.1],
+  [-3.0, 2.2, 1.9],
+  [2.2, -2.8, -2.4],
+  [-1.6, -1.8, 0.8],
+  [-2.6, -2.4, -0.7]
+]
+
+function mountLivestockHerd(
+  group: THREE.Group,
+  templates: ReadonlyMap<string, THREE.Object3D>,
+  frame: LocalFrame,
+  seaLevel: number
+) {
+  const probe = createSample(8)
+  let px = 0
+  let pz = 0
+  let found = false
+  for (let r = 18; r <= 200 && !found; r += 6) {
+    for (let k = 0; k < 24; k++) {
+      const ang = (k / 24) * Math.PI * 2
+      const x = Math.cos(ang) * r
+      const z = Math.sin(ang) * r
+      frame.sample(x, z, probe, 1)
+      if (!Number.isNaN(probe.waterLevel) || probe.elevation <= seaLevel + 0.8) continue
+      let dryClear = true
+      for (const [ox, oz] of [
+        [4, 0],
+        [-4, 0],
+        [0, 4],
+        [0, -4]
+      ]) {
+        frame.sample(x + ox, z + oz, probe, 1)
+        if (!Number.isNaN(probe.waterLevel) || probe.elevation <= seaLevel + 0.4) {
+          dryClear = false
+          break
+        }
+      }
+      if (dryClear) {
+        px = x
+        pz = z
+        found = true
+        break
+      }
+    }
+  }
+  if (!found) return
+  group.clear()
+  BLENDER_LIVESTOCK_IDS.forEach((id, i) => {
+    const tpl = templates.get(id)
+    if (!tpl) return
+    const [dx, dz, yaw] = LIVESTOCK_OFFSETS[i]
+    frame.sample(px + dx, pz + dz, probe, 1)
+    const dry = Number.isNaN(probe.waterLevel)
+    const ax = dry ? px + dx : px
+    const az = dry ? pz + dz : pz
+    const inst = cloneBlenderTemplate(tpl)
+    inst.position.set(ax, frame.height(ax, az), az)
+    inst.rotation.y = yaw
+    group.add(inst)
+  })
+}
+
 async function worldMode() {
   const center: [number, number] = [0, 0]
   const underwaterEnv = createUnderwaterEnvironment(renderer)
@@ -461,6 +535,12 @@ async function worldMode() {
     predators: [{ object: camera, radius: 3 }],
     fish: { castShadow: true, receiveShadow: true },
     birds: { castShadow: true, receiveShadow: true }
+  })
+  const livestockGroup = new THREE.Group()
+  livestockGroup.name = 'BlenderLivestock'
+  scene.add(livestockGroup)
+  void loadBlenderAssets(BLENDER_LIVESTOCK_IDS, { fallback: false }).then((templates) => {
+    mountLivestockHerd(livestockGroup, templates, frame, world.options.seaLevel)
   })
   Object.assign(globalThis, { fauna, THREE, world, terrain, sky, ocean, rivers, camera, controls })
 

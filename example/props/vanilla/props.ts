@@ -16,6 +16,7 @@ import {
   vec3
 } from 'three/tsl'
 import { createSample } from 'threejs-biomes'
+import { cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { Grass, GrassMap } from 'threejs-grass'
 import { Scatter, disposeLayers } from 'threejs-scatter'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
@@ -55,7 +56,7 @@ const params = new URLSearchParams(location.search)
 const world = createGlobeWorld({ seed: 7 })
 const C: [number, number] = [-3000, 2000]
 const G: [number, number] = [C[0] - 130, C[1] - 260]
-const inGallery = (x: number, z: number) => x >= G[0] - 6 && x <= G[0] + 110 && z >= G[1] - 6 && z <= G[1] + 106
+const inGallery = (x: number, z: number) => x >= G[0] - 6 && x <= G[0] + 110 && z >= G[1] - 20 && z <= G[1] + 106
 const smooth01 = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
   return t * t * (3 - 2 * t)
@@ -139,7 +140,7 @@ const rural = smoothCurve(
 const hillOffset = (x: number, z: number) => {
   const dCity = smooth01(65, 195, Math.hypot(x - C[0], z - C[1]))
   const gx = Math.max(0, G[0] - 6 - x, x - (G[0] + 110))
-  const gz = Math.max(0, G[1] - 6 - z, z - (G[1] + 106))
+  const gz = Math.max(0, G[1] - 20 - z, z - (G[1] + 106))
   const dGal = smooth01(12, 75, Math.hypot(gx, gz))
   const dRural = smooth01(46, 135, Math.hypot(x - (C[0] + 325), z - (C[1] + 15)))
   const dFar = smooth01(180, 900, Math.hypot(x - (C[0] + 100), z - (C[1] + 80)))
@@ -340,6 +341,35 @@ for (let k = 0; k < 2; k++) {
     z = G[1] + k * 90
   gallery.push({ kind: 'pylon', seed: k, x, y: H(x, z), z, yaw: 0, line: 902 })
 }
+
+const BLENDER_PROP_IDS = [
+  'prop-picnic-table',
+  'prop-cart-corral',
+  'clutter-ac',
+  'clutter-vent',
+  'clutter-skylight',
+  'clutter-dish',
+  'farm-concrete-silo',
+  'farm-harvestore-silo',
+  'farm-water-trough',
+  'farm-round-bale',
+  'crop-corn-stalk',
+  'crop-wheat-tuft'
+] as const
+const blenderPropsGroup = new THREE.Group()
+blenderPropsGroup.name = 'BlenderPropsShowcase'
+scene.add(blenderPropsGroup)
+void loadBlenderAssets(BLENDER_PROP_IDS, { fallback: false }).then((templates) => {
+  BLENDER_PROP_IDS.forEach((id, i) => {
+    const tpl = templates.get(id)
+    if (!tpl) return
+    const x = G[0] + i * 7.5
+    const z = G[1] - 12
+    const inst = cloneBlenderTemplate(tpl)
+    inst.position.set(x, H(x, z), z)
+    blenderPropsGroup.add(inst)
+  })
+})
 
 // 2. A town junction: primary avenue (x) × minor street (z), curving out into the countryside hills + gravel road leaving east.
 const nodes: { x: number; y?: number; z: number }[] = [{ x: C[0], y: urbanH(C[0], C[1]) + 0.06, z: C[1] }]

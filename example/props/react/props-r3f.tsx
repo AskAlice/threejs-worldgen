@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import type * as THREE from 'three/webgpu'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { button, useControls } from 'leva'
 import { World } from 'threejs-biomes'
+import { cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { applyDamage } from 'threejs-weathering'
 import { createGlobeWorld } from '../../shared/globe'
 import {
@@ -200,6 +202,48 @@ const spots: Record<string, [V3, V3]> = {
   ]
 }
 
+const BLENDER_PROP_IDS = [
+  'prop-picnic-table',
+  'prop-cart-corral',
+  'clutter-ac',
+  'clutter-vent',
+  'clutter-skylight',
+  'clutter-dish',
+  'farm-concrete-silo',
+  'farm-harvestore-silo',
+  'farm-water-trough',
+  'farm-round-bale',
+  'crop-corn-stalk',
+  'crop-wheat-tuft'
+] as const
+
+/** Front gallery showcase row of the 12 Blender props, clutter, farm structures, and crops. */
+function BlenderPropsRow() {
+  const ref = useRef<THREE.Group>(null)
+  useEffect(() => {
+    let cancelled = false
+    void loadBlenderAssets(BLENDER_PROP_IDS, { fallback: false }).then((templates) => {
+      const group = ref.current
+      if (cancelled || !group) return
+      group.clear()
+      BLENDER_PROP_IDS.forEach((id, i) => {
+        const tpl = templates.get(id)
+        if (!tpl) return
+        const x = G[0] + i * 7.5
+        const z = G[1] - 12
+        const inst = cloneBlenderTemplate(tpl)
+        inst.position.set(x, H(x, z), z)
+        group.add(inst)
+      })
+    })
+    return () => {
+      cancelled = true
+      ref.current?.clear()
+    }
+  }, [])
+  return <group ref={ref} name="BlenderPropsShowcase" />
+}
+
 function Scene() {
   const [props, setProps] = useState<PropsImpl | null>(null)
   const { view, night, ...states } = useControls('Weather & view', {
@@ -261,6 +305,7 @@ function Scene() {
         extent={160}
       />
       <Props ref={setProps} placements={placements} {...settings} states={states} night={night} />
+      <BlenderPropsRow />
       {town.map((road, i) => (
         <RoadPath key={i} height={H} {...road} surface={{ ...road.surface, ...avenueLook, states }} />
       ))}
