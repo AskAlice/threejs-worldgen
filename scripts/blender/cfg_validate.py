@@ -690,18 +690,21 @@ def verify_glb_roundtrip_blender(manifest_path, sample_count=10, seed=45, out_pn
     # Deterministically sample `sample_count` distinct subtypes across base + detailed variants
     chosen = rng.sample(meshed, min(sample_count, len(meshed)))
 
-    # Read reference tri/material counts directly from the GLB binary before Blender import
+    # Read reference tri/material/variant counts directly from the GLB binary before Blender import
     expected = {}
     for sub in chosen:
         glb_path = os.path.join(base_dir, sub["mesh"])
         gd = load_glb(glb_path)
+        kv = gd["gltf"].get("extensions", {}).get("KHR_materials_variants", {}).get("variants", [])
         expected[sub["id"]] = {
             "glb_path": glb_path,
             "tris": len(gd["tris"]),
             "materials": len(gd["gltf"].get("materials", [])),
+            "variants": [v.get("name") for v in kv],
         }
 
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.preferences.addons["io_scene_gltf2"].preferences.KHR_materials_variants_ui = True
     K._mats.clear()
     cam, stage = CR.setup_render_scene()
 
@@ -722,13 +725,19 @@ def verify_glb_roundtrip_blender(manifest_path, sample_count=10, seed=45, out_pn
         mat_names = set()
         textured_mats = 0
         normal_mats = 0
+        imported_variant_mappings = 0
         for ob in meshes:
             me = ob.data
             me.calc_loop_triangles()
             tri_count += len(me.loop_triangles)
             if len(me.uv_layers) == 0:
                 has_uv = False
-            for m in me.materials:
+            all_mats = list(me.materials)
+            for vd in getattr(me, "gltf2_variant_mesh_data", []):
+                imported_variant_mappings += 1
+                if vd.material is not None:
+                    all_mats.append(vd.material)
+            for m in all_mats:
                 if m is None or m.name in mat_names:
                     continue
                 mat_names.add(m.name)
@@ -745,6 +754,13 @@ def verify_glb_roundtrip_blender(manifest_path, sample_count=10, seed=45, out_pn
             raise RuntimeError(f"Round-trip {sid}: tri mismatch (GLB={exp['tris']} vs imported={tri_count})")
         if len(mat_names) != exp["materials"]:
             raise RuntimeError(f"Round-trip {sid}: material count mismatch (GLB={exp['materials']} vs imported={len(mat_names)})")
+        if exp["variants"]:
+            sc_vnames = [v.name for v in bpy.context.scene.gltf2_KHR_materials_variants_variants]
+            for vn in exp["variants"]:
+                if vn not in sc_vnames:
+                    raise RuntimeError(f"Round-trip {sid}: KHR_materials_variants lost variant {vn!r} (got {sc_vnames})")
+            if imported_variant_mappings == 0:
+                raise RuntimeError(f"Round-trip {sid}: KHR_materials_variants lost primitive mappings on re-import")
         if not has_uv:
             raise RuntimeError(f"Round-trip {sid}: lost UV layer on re-import")
         if textured_mats == 0:
@@ -765,6 +781,7 @@ def verify_glb_roundtrip_blender(manifest_path, sample_count=10, seed=45, out_pn
             "materials": len(mat_names),
             "textured_materials": textured_mats,
             "normal_mapped": normal_mats,
+            "variants": exp["variants"],
         })
 
     if out_png and imported_meshes:

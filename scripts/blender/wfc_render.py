@@ -629,8 +629,9 @@ def render_test_buildings(manifest, tile_objs, out_dir):
 # ---- Blender GLB round-trip verifier --------------------------------------------------------------------------------
 
 def verify_glb_roundtrip(tiles_dir, sample_ids, out_png=None):
-    """Re-import exported GLBs into a clean empty Blender scene and verify geometry, UVs, and PBR materials survive."""
+    """Re-import exported GLBs into a clean empty Blender scene and verify geometry, UVs, PBR materials & KHR_materials_variants survive."""
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.preferences.addons["io_scene_gltf2"].preferences.KHR_materials_variants_ui = True
     K._mats.clear()
     cam, stage = _setup_render_scene()
     results = []
@@ -650,16 +651,24 @@ def verify_glb_roundtrip(tiles_dir, sample_ids, out_png=None):
         total_verts = 0
         has_uv = True
         mat_reports = []
+        seen_mats = set()
+        variant_mappings = 0
         for ob in meshes:
             me = ob.data
             total_verts += len(me.vertices)
             if len(me.uv_layers) == 0:
                 has_uv = False
-            for m in me.materials:
-                if m is None or not m.use_nodes:
+            all_mats = list(me.materials)
+            for vd in getattr(me, "gltf2_variant_mesh_data", []):
+                variant_mappings += 1
+                if vd.material is not None:
+                    all_mats.append(vd.material)
+            for m in all_mats:
+                if m is None or not m.use_nodes or m.name in seen_mats:
                     continue
+                seen_mats.add(m.name)
                 nodes = m.node_tree.nodes
-                imgs = [n for n in nodes if n.type == "TEX_IMAGE" and n.image is not None]
+                imgs = [n for n in nodes if n.type == "TEX_IMAGE" and n.image is not None and n.image.size[0] > 0]
                 bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
                 bc_linked = bool(bsdf and bsdf.inputs["Base Color"].is_linked)
                 nrm_linked = bool(bsdf and bsdf.inputs["Normal"].is_linked)
@@ -676,12 +685,15 @@ def verify_glb_roundtrip(tiles_dir, sample_ids, out_png=None):
             raise RuntimeError(f"Round-trip {tid}: lost UVs after GLB import")
         if not mat_reports or not any(bc for _, _, bc, _, _ in mat_reports):
             raise RuntimeError(f"Round-trip {tid}: lost Principled BSDF image textures: {mat_reports}")
+        sc_variants = [v.name for v in bpy.context.scene.gltf2_KHR_materials_variants_variants]
         results.append({
             "id": tid,
             "verts": total_verts,
             "materials": len(mat_reports),
             "textured_materials": sum(1 for _, ni, bc, _, _ in mat_reports if ni > 0 and bc),
             "normal_mapped": sum(1 for _, _, _, _, nm in mat_reports if nm),
+            "variants": sc_variants,
+            "variant_mappings": variant_mappings,
         })
 
     if out_png and imported_objs:

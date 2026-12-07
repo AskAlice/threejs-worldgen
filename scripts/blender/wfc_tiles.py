@@ -141,6 +141,8 @@ def _build_facade_tile(
     clip_z_max=CELL_H - 0.03,
     drop_bottom_band_z=0.05,
     drop_top_band_z=None,
+    drop_edge_pilasters=False,
+    drop_clapboard_laps=False,
     skip_bottom_range=None,
     extra_remap=None,
     has_center_cutout=True,
@@ -168,6 +170,8 @@ def _build_facade_tile(
             drop_aprons=True,
             drop_bottom_band_z=drop_bottom_band_z,
             drop_top_band_z=drop_top_band_z,
+            drop_edge_pilasters=drop_edge_pilasters,
+            drop_clapboard_laps=drop_clapboard_laps,
         )
     WP.add_wall_courses(p, M, profile_key, skip_bottom_range=skip_bottom_range)
 
@@ -222,13 +226,14 @@ def _add_side_window_relief(p, M, face, cx_along, z0, w, h, *, frame_m=None, sil
 # ---- Pitched roof helpers (exact Chebyshev straight-skeleton surfaces, 0.000 mm border alignment!) -----------------
 
 def _add_eave_trim_pz(p, M, x0=-HALF_W, x1=HALF_W):
-    """Dark zinc gutter accent tucked cleanly inside the canonical reave_p profile on pz."""
-    p.box((x0, -HALF_W, 0.025), (x1, -HALF_W + 0.045, 0.095), M["roof_flash"], bevel=False)
+    """Subtle non-coplanar dark zinc drip-edge flashing tucked at the top of the eave fascia on pz."""
+    # Recessed 1 mm inside Y=-HALF_W and raised cleanly along the upper fascia rim (no coplanar Z-fighting!)
+    p.box((x0, -HALF_W + 0.002, ROOF_EAVE_Z - 0.018), (x1, -HALF_W + 0.032, ROOF_EAVE_Z + 0.002), M["roof_flash"], bevel=False)
 
 
 def _add_eave_trim_nx(p, M, y0=-HALF_W, y1=HALF_W):
-    """Dark zinc gutter accent tucked cleanly inside the canonical reave_pf profile on nx."""
-    p.box((-HALF_W, y0, 0.025), (-HALF_W + 0.045, y1, 0.095), M["roof_flash"], bevel=False)
+    """Subtle non-coplanar dark zinc drip-edge flashing tucked at the top of the eave fascia on nx."""
+    p.box((-HALF_W + 0.002, y0, ROOF_EAVE_Z - 0.018), (-HALF_W + 0.032, y1, ROOF_EAVE_Z + 0.002), M["roof_flash"], bevel=False)
 
 
 def _build_roof_eave_base(p, M, wall_mat):
@@ -510,16 +515,25 @@ def define_tiles(P, M, src, clutter_objs):
     gnd_wall_socks = {"px": "w_base", "nx": "w_basef", "pz": "-1", "nz": "fill_s", "py": "vwall_0", "ny": "-1"}
 
     def _gnd_plain(p):
+        # Clean dressed limestone ashlar wall (zero protruding double-scale slabs stopping short of borders!)
         WP.add_wall_backing(p, M, M["base_masonry"], has_center_cutout=False)
-        # Rusticated limestone ashlar courses adapted from library/town_hall ground
-        for i in range(4):
-            zb = 0.48 + i * 0.62
-            p.box((-1.38, WALL_FACE - 0.025, zb), (1.38, WALL_FACE + 0.02, zb + 0.56), M["base_masonry"], bevel=True)
+        # Subtle recessed architectural blind-panel tablet strictly centered inside [-0.72, +0.72]
+        p.box((-0.72, WALL_FACE - 0.02, 0.72), (0.72, WALL_FACE + 0.02, 2.52), M["trim_stone"], bevel=True)
+        p.box((-0.60, WALL_FACE - 0.025, 0.84), (0.60, WALL_FACE + 0.01, 2.40), M["base_masonry"], bevel=False)
         WP.add_wall_courses(p, M, "w_base")
 
     tiles.append(spec(
         "ground_plain", gnd_wall_socks, weight=0.9, tags=["ground", "wall", "plain"], levels={"min": 0, "max": 0},
         build=_gnd_plain,
+    ))
+
+    tiles.append(spec(
+        "ground_window_paired", gnd_wall_socks, weight=1.1, tags=["ground", "wall", "window"], levels={"min": 0, "max": 0},
+        build=lambda p: _build_facade_tile(
+            p, M, wall_mat=M["base_masonry"], profile_key="w_base",
+            src_fn=src["school"]["ground"], src_label="School Ground",
+            family_remap="base_masonry", drop_bottom_band_z=0.14,
+        ),
     ))
 
     tiles.append(spec(
@@ -713,6 +727,24 @@ def define_tiles(P, M, src, clutter_objs):
     ))
 
     tiles.append(spec(
+        "upper_brick_window_arch", brick_socks, weight=1.1, tags=["upper", "wall", "brick", "window"], levels={"min": 1},
+        build=lambda p: _build_facade_tile(
+            p, M, wall_mat=M["brick"], profile_key="w_brick",
+            src_fn=src["fire_station"]["wall"], src_label="Fire Station Wall",
+            family_remap="brick", sy_front=1.12,
+        ),
+    ))
+
+    tiles.append(spec(
+        "upper_brick_fire_escape", brick_socks, weight=0.7, tags=["upper", "wall", "brick", "fire_escape"], levels={"min": 1},
+        build=lambda p: _build_facade_tile(
+            p, M, wall_mat=M["brick"], profile_key="w_brick",
+            src_fn=src["apartments"]["feature"], src_label="Apartments Fire Escape",
+            family_remap="brick", sy_front=0.90,
+        ),
+    ))
+
+    tiles.append(spec(
         "upper_brick_balcony_juliet", brick_socks, weight=0.9, tags=["upper", "wall", "brick", "balcony"], levels={"min": 1},
         build=lambda p: _build_facade_tile(
             p, M, wall_mat=M["brick"], profile_key="w_brick",
@@ -823,8 +855,8 @@ def define_tiles(P, M, src, clutter_objs):
         build=lambda p: _build_facade_tile(
             p, M, wall_mat=M["limestone"], profile_key="w_stone",
             src_fn=src["library"]["wall"], src_label="Library Wall",
-            family_remap="limestone", sx=2.76, sy_front=1.15,
-            clip_z_min=0.14, clip_z_max=3.04,
+            family_remap="limestone", sx=2.84, sy_front=1.15,
+            clip_z_min=0.14, clip_z_max=3.04, drop_edge_pilasters=True,
         ),
     ))
 
@@ -833,9 +865,20 @@ def define_tiles(P, M, src, clutter_objs):
         build=lambda p: _build_facade_tile(
             p, M, wall_mat=M["limestone"], profile_key="w_stone",
             src_fn=src["library"]["feature"], src_label="Library Feature",
-            family_remap="limestone", sx=2.76, sy_front=1.15,
-            clip_z_min=0.14, clip_z_max=3.04,
+            family_remap="limestone", sx=2.84, sy_front=1.15,
+            clip_z_min=0.14, clip_z_max=3.04, drop_edge_pilasters=True,
         ),
+    ))
+
+    def _upper_stone_plain(p):
+        WP.add_wall_backing(p, M, M["limestone"], has_center_cutout=False)
+        WP.add_wall_courses(p, M, "w_stone")
+        p.box((-0.66, WALL_FACE - 0.02, 0.62), (0.66, WALL_FACE + 0.02, 2.54), M["trim_stone"], bevel=True)
+        p.box((-0.54, WALL_FACE - 0.025, 0.74), (0.54, WALL_FACE + 0.01, 2.42), M["limestone"], bevel=False)
+
+    tiles.append(spec(
+        "upper_stone_plain", stone_socks, weight=0.7, tags=["upper", "wall", "stone", "plain"], levels={"min": 1},
+        build=_upper_stone_plain,
     ))
 
     def _upper_stone_corner_outer(p):
@@ -880,6 +923,16 @@ def define_tiles(P, M, src, clutter_objs):
             p, M, wall_mat=M["clapboard"], profile_key="w_siding",
             src_fn=src["farmhouse"]["wall_alt"], src_label="Farmhouse Wall Alt",
             family_remap="clapboard", sy_front=1.15,
+            clip_z_min=0.10, clip_z_max=3.06, drop_clapboard_laps=True,
+        ),
+    ))
+
+    tiles.append(spec(
+        "upper_siding_bay", siding_socks, weight=0.8, tags=["upper", "wall", "siding", "window"], levels={"min": 1},
+        build=lambda p: _build_facade_tile(
+            p, M, wall_mat=M["clapboard"], profile_key="w_siding",
+            src_fn=src["colonial"]["feature"], src_label="Colonial Feature Window",
+            family_remap="clapboard", sy_front=1.12,
             clip_z_min=0.10, clip_z_max=3.06,
         ),
     ))
@@ -1008,10 +1061,10 @@ def define_tiles(P, M, src, clutter_objs):
     ))
 
     # =========================================================================
-    # F1. FLAT ROOF PIECES WITH PARAPET (9 tiles)
+    # F1. FLAT ROOF PIECES WITH PARAPET (10 tiles)
     # =========================================================================
     def _roof_flat_edge(p):
-        p.box((-HALF_W, WALL_FACE, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        p.box((-HALF_W, WALL_FACE + PARAPET_THICK, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
         WP.add_flat_roof_parapet_run_pz(p, M)
 
     tiles.append(spec(
@@ -1022,13 +1075,13 @@ def define_tiles(P, M, src, clutter_objs):
     ))
 
     def _roof_flat_corner(p):
-        p.box((WALL_FACE, WALL_FACE, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Mitered cornice lip
-        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((WALL_FACE - 0.15, WALL_FACE + 0.02, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, 0.18), M["trim_stone"], bevel=False)
-        # Mitered brick parapet
-        p.box((WALL_FACE, WALL_FACE, ROOF_DECK_H), (HALF_W, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
-        p.box((WALL_FACE, WALL_FACE + PARAPET_THICK, ROOF_DECK_H), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        # Mitered cornice lip covering full slab edge up to ROOF_DECK_H
+        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((WALL_FACE - 0.15, WALL_FACE + 0.02, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Mitered brick parapet from Z=0.0 up to PARAPET_TOP_Z (no exposed gravel on outer wall face!)
+        p.box((WALL_FACE, WALL_FACE, 0.0), (HALF_W, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((WALL_FACE, WALL_FACE + PARAPET_THICK, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
         # Mitered stone coping
         p.box((WALL_FACE - 0.08, WALL_FACE - 0.08, PARAPET_TOP_Z), (HALF_W, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         p.box((WALL_FACE - 0.08, WALL_FACE + PARAPET_THICK + 0.04, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
@@ -1041,15 +1094,15 @@ def define_tiles(P, M, src, clutter_objs):
     ))
 
     def _roof_flat_icorner(p):
-        # Deck matching vicorner_0
-        p.box((WALL_FACE, -HALF_W, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        p.box((-HALF_W, WALL_FACE, 0.0), (WALL_FACE, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Concave cornice lip
-        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        # Concave brick parapet
-        p.box((WALL_FACE, -HALF_W, ROOF_DECK_H), (WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
-        p.box((-HALF_W, WALL_FACE, ROOF_DECK_H), (WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        # Deck strictly inboard of brick parapet so gravel is NEVER exposed on outer notch wall faces!
+        p.box((WALL_FACE + PARAPET_THICK, -HALF_W, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        p.box((-HALF_W, WALL_FACE + PARAPET_THICK, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        # Concave cornice lip up to ROOF_DECK_H
+        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        # Concave brick parapet from Z=0.0 up to PARAPET_TOP_Z
+        p.box((WALL_FACE, -HALF_W, 0.0), (WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((-HALF_W, WALL_FACE, 0.0), (WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         # Concave stone coping
         p.box((WALL_FACE - 0.08, -HALF_W, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         p.box((-HALF_W, WALL_FACE - 0.08, PARAPET_TOP_Z), (WALL_FACE - 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
@@ -1103,21 +1156,44 @@ def define_tiles(P, M, src, clutter_objs):
         build=_roof_flat_skylight,
     ))
 
+    def _roof_flat_solar(p):
+        p.box((-HALF_W, -HALF_W, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        # Two angled photovoltaic arrays on galvanized ballast rails
+        import cfg_kit as CK
+        solar_m = K.mat(
+            "WFC Solar Photovoltaic", (0.045, 0.068, 0.125), rough=0.08, metal=0.25, coat=0.75,
+            archetype="metal", tile=(0.6, 0.6), weathering=0.08, tex_size=256,
+        )
+        tilt = math.radians(24)
+        for ry in (-0.60, 0.56):
+            for bx in (-0.86, 0.0, 0.86):
+                p.box((bx - 0.12, ry - 0.32, ROOF_DECK_H), (bx + 0.12, ry + 0.32, ROOF_DECK_H + 0.08), M["trim_stone"], bevel=False)
+            for px in (-0.58, 0.58):
+                CK.add_angled_box(p, (px, ry, ROOF_DECK_H + 0.32), (1.10, 0.82, 0.036), (tilt, 0.0, 0.0), M["roof_flash"])
+                CK.add_angled_box(p, (px, ry - 0.008, ROOF_DECK_H + 0.336), (1.02, 0.74, 0.014), (tilt, 0.0, 0.0), solar_m)
+
+    tiles.append(spec(
+        "roof_flat_center_solar",
+        {"px": "rflat_s", "nx": "rflat_s", "pz": "rflat_s", "nz": "rflat_s", "py": "-1", "ny": "vfill_i"},
+        weight=0.5, rotations=R4, tags=["roof", "flat_roof", "solar"], levels={"min": 1},
+        build=_roof_flat_solar,
+    ))
+
     def _roof_flat_wing_end(p):
-        p.box((WALL_FACE, WALL_FACE, 0.0), (-WALL_FACE, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        p.box((WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, 0.0), (-WALL_FACE - PARAPET_THICK, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
         # Front parapet + cornice + coping
-        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((WALL_FACE, WALL_FACE, ROOF_DECK_H), (-WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((WALL_FACE - 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((WALL_FACE, WALL_FACE, 0.0), (-WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE - 0.08, WALL_FACE - 0.08, PARAPET_TOP_Z), (-WALL_FACE + 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         # Left & right side parapets up to Y = +HALF_W
         for sx in (-1, 1):
             if sx < 0:
-                p.box((WALL_FACE - 0.15, WALL_FACE + 0.02, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, 0.18), M["trim_stone"], bevel=False)
-                p.box((WALL_FACE, WALL_FACE + PARAPET_THICK, ROOF_DECK_H), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
+                p.box((WALL_FACE - 0.15, WALL_FACE + 0.02, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+                p.box((WALL_FACE, WALL_FACE + PARAPET_THICK, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
                 p.box((WALL_FACE - 0.08, WALL_FACE + PARAPET_THICK + 0.04, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
             else:
-                p.box((-WALL_FACE - 0.02, WALL_FACE + 0.02, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, 0.18), M["trim_stone"], bevel=False)
-                p.box((-WALL_FACE - PARAPET_THICK, WALL_FACE + PARAPET_THICK, ROOF_DECK_H), (-WALL_FACE, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
+                p.box((-WALL_FACE - 0.02, WALL_FACE + 0.02, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+                p.box((-WALL_FACE - PARAPET_THICK, WALL_FACE + PARAPET_THICK, 0.0), (-WALL_FACE, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
                 p.box((-WALL_FACE - PARAPET_THICK - 0.04, WALL_FACE + PARAPET_THICK + 0.04, PARAPET_TOP_Z), (-WALL_FACE + 0.08, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
 
     tiles.append(spec(
@@ -1128,13 +1204,13 @@ def define_tiles(P, M, src, clutter_objs):
     ))
 
     def _roof_flat_wing_mid(p):
-        p.box((WALL_FACE, -HALF_W, 0.0), (-WALL_FACE, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        # Left & right side parapets
-        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, 0.18), M["trim_stone"], bevel=False)
-        p.box((WALL_FACE, -HALF_W, ROOF_DECK_H), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((WALL_FACE + PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE - PARAPET_THICK, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        # Left & right side parapets from Z=0.0 up to PARAPET_TOP_Z
+        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((WALL_FACE, -HALF_W, 0.0), (WALL_FACE + PARAPET_THICK, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE - 0.08, -HALF_W, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
-        p.box((-WALL_FACE - 0.02, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, 0.18), M["trim_stone"], bevel=False)
-        p.box((-WALL_FACE - PARAPET_THICK, -HALF_W, ROOF_DECK_H), (-WALL_FACE, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((-WALL_FACE - 0.02, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, HALF_W, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-WALL_FACE - PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE, HALF_W, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-WALL_FACE - PARAPET_THICK - 0.04, -HALF_W, PARAPET_TOP_Z), (-WALL_FACE + 0.08, HALF_W, COPING_TOP_Z), M["trim_stone"], bevel=False)
 
     tiles.append(spec(
@@ -1145,21 +1221,21 @@ def define_tiles(P, M, src, clutter_objs):
     ))
 
     def _roof_flat_wing_junc(p):
-        # Deck matching vwjunc_0
-        p.box((-HALF_W, WALL_FACE, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
-        p.box((WALL_FACE, -HALF_W, 0.0), (-WALL_FACE, WALL_FACE, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        # Deck strictly inboard of brick parapet
+        p.box((-HALF_W, WALL_FACE + PARAPET_THICK, 0.0), (HALF_W, HALF_W, ROOF_DECK_H), M["roof_deck"], bevel=False)
+        p.box((WALL_FACE + PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE - PARAPET_THICK, WALL_FACE + PARAPET_THICK, ROOF_DECK_H), M["roof_deck"], bevel=False)
         # Left concave parapet corner
-        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((WALL_FACE, -HALF_W, ROOF_DECK_H), (WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
-        p.box((-HALF_W, WALL_FACE, ROOF_DECK_H), (WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((WALL_FACE - 0.15, -HALF_W, BAND_Z_EPS), (WALL_FACE + 0.02, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-HALF_W, WALL_FACE - 0.15, BAND_Z_EPS), (WALL_FACE - 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((WALL_FACE, -HALF_W, 0.0), (WALL_FACE + PARAPET_THICK, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((-HALF_W, WALL_FACE, 0.0), (WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((WALL_FACE - 0.08, -HALF_W, PARAPET_TOP_Z), (WALL_FACE + PARAPET_THICK + 0.04, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         p.box((-HALF_W, WALL_FACE - 0.08, PARAPET_TOP_Z), (WALL_FACE - 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         # Right concave parapet corner (mirror across X=0)
-        p.box((-WALL_FACE - 0.02, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((-WALL_FACE + 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-        p.box((-WALL_FACE - PARAPET_THICK, -HALF_W, ROOF_DECK_H), (-WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
-        p.box((-WALL_FACE, WALL_FACE, ROOF_DECK_H), (HALF_W, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((-WALL_FACE - 0.02, -HALF_W, BAND_Z_EPS), (-WALL_FACE + 0.15, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-WALL_FACE + 0.15, WALL_FACE - 0.15, BAND_Z_EPS), (HALF_W, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+        p.box((-WALL_FACE - PARAPET_THICK, -HALF_W, 0.0), (-WALL_FACE, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+        p.box((-WALL_FACE, WALL_FACE, 0.0), (HALF_W, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
         p.box((-WALL_FACE - PARAPET_THICK - 0.04, -HALF_W, PARAPET_TOP_Z), (-WALL_FACE + 0.08, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
         p.box((-WALL_FACE + 0.08, WALL_FACE - 0.08, PARAPET_TOP_Z), (HALF_W, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
 
@@ -1274,10 +1350,91 @@ def define_tiles(P, M, src, clutter_objs):
     return tiles
 
 
-# ---- Build, export GLBs, write manifest, validate, render -----------------------------------------------------------
+# ---- Build, export GLBs (with KHR_materials_variants + deduplicated WebP textures), validate, render ---------------
 
-def export_tile_glb(ob, glb_path):
-    """Export one tile Blender object as a Y-up metric GLB with applied modifiers, normals, UVs, and PBR textures."""
+WFC_MATERIAL_VARIANT_NAMES = ["default", "brownstone", "limestone", "industrial"]
+
+
+def _build_wfc_material_variants(M):
+    """Build 4 architectural KHR_materials_variants palettes for WFC socket tiles."""
+    specs = {
+        "brick": ("default", "brick_brownstone", "brick_buff", "weathered"),
+        "base_masonry": ("default", "warm", "default", "cool"),
+        "limestone": ("default", "warm", "default", "cool"),
+        "clapboard": ("default", "aged", "paint_cream", "paint_slate"),
+        "trim_stone": ("default", "aged", "sun_faded", "weathered"),
+        "shutter_green": ("default", "aged", "paint_slate", "paint_slate"),
+    }
+    table = {}
+    for key, presets in specs.items():
+        base_m = M.get(key)
+        if base_m is None:
+            continue
+        uniq = list(dict.fromkeys(presets))
+        vdict = K.material_variants(base_m, variants=uniq)
+        table[base_m.name] = [vdict[p] for p in presets]
+    return table
+
+
+def _finalize_wfc_tile_object(p, name, tile_coll, slope_roof_mats):
+    """Finalize `Part` `p` into a Blender mesh object WITHOUT clobbering sloped-roof UVs or border normals.
+
+    Unlike `toon_kit.Part.obj()`, this preserves `WP.apply_world_metric_uvs()` (critical for hip/valley/ridge
+    shingle continuity!) and enforces flat border normals with `harden_normals=False` so eave corners and
+    adjacent walls have zero shading discontinuities.
+    """
+    p._build_slabs()
+    p._build_interiors(name)
+    p.bm.normal_update()
+    WP.clear_boundary_bevel(p)
+
+    # Enforce exact flat normals on planar architectural faces & any face touching a cell boundary
+    eps = 0.008
+    has_weighted_bevel = False
+    for e in p.bm.edges:
+        if e[p.bw] > 0.01:
+            has_weighted_bevel = True
+            break
+    for f in p.bm.faces:
+        f.normal_update()
+        n = f.normal
+        if max(abs(n.x), abs(n.y), abs(n.z)) > 0.995:
+            f.smooth = False
+        for v in f.verts:
+            if (abs(abs(v.co.x) - HALF_W) < eps or abs(abs(v.co.y) - HALF_W) < eps
+                    or abs(v.co.z) < eps or abs(v.co.z - CELL_H) < eps):
+                f.smooth = False
+                break
+
+    WP.apply_world_metric_uvs(p, slope_roof_mats=slope_roof_mats)
+    p.bm.faces.sort(key=lambda f: f.material_index)
+
+    me = bpy.data.meshes.new(name)
+    p.bm.to_mesh(me)
+    p.bm.free()
+    for m in p.mats:
+        me.materials.append(m)
+
+    ob = bpy.data.objects.new(name, me)
+    tile_coll.objects.link(ob)
+
+    if has_weighted_bevel:
+        bv = ob.modifiers.new("Bevel", "BEVEL")
+        bv.limit_method = "WEIGHT"
+        bv.width = 0.008
+        bv.segments = 2
+        bv.harden_normals = False
+        bv.use_clamp_overlap = True
+        bpy.ops.object.select_all(action="DESELECT")
+        ob.select_set(True)
+        bpy.context.view_layer.objects.active = ob
+        bpy.ops.object.modifier_apply(modifier="Bevel")
+    return ob
+
+
+def export_tile_glb(ob, glb_path, textures_dir, tex_registry):
+    """Export one tile Blender object as a Y-up metric GLB with deduplicated externalized WebP textures."""
+    import cfg_export as CE  # noqa: E402
     bpy.ops.object.select_all(action="DESELECT")
     ob.select_set(True)
     bpy.context.view_layer.objects.active = ob
@@ -1293,16 +1450,20 @@ def export_tile_glb(ob, glb_path):
         export_materials="EXPORT",
         export_image_format="AUTO",
     )
+    CE._externalize_glb_textures(glb_path, textures_dir, "../textures", tex_registry)
 
 
 def generate_tileset(out_dir, renders_dir=None, seed=42, do_validate=True, do_roundtrip=True):
     """Build all WFC tiles, export GLBs + `tileset.json`, run validator, render sheets/buildings, and round-trip."""
+    import cfg_export as CE  # noqa: E402
     bpy.ops.wm.read_factory_settings(use_empty=True)
     K._mats.clear()
     K.set_daylight(True)
 
     P = K.palette()
     M = WP.make_wfc_materials()
+    variant_table = _build_wfc_material_variants(M)
+    CE.setup_scene_gltf_variants(WFC_MATERIAL_VARIANT_NAMES)
     src = _source_builders(P)
 
     # Build rooftop clutter library (hidden) so we can copy the real HVAC unit mesh read-only
@@ -1317,8 +1478,14 @@ def generate_tileset(out_dir, renders_dir=None, seed=42, do_validate=True, do_ro
 
     specs = define_tiles(P, M, src, clutter_objs)
     tiles_dir = os.path.join(out_dir, "tiles")
+    textures_dir = os.path.join(out_dir, "textures")
     os.makedirs(tiles_dir, exist_ok=True)
+    os.makedirs(textures_dir, exist_ok=True)
+    for old in os.listdir(textures_dir):
+        if old.endswith((".webp", ".png", ".jpg")):
+            os.remove(os.path.join(textures_dir, old))
 
+    tex_registry = {}
     tile_objs = {}
     manifest_tiles = []
 
@@ -1330,36 +1497,37 @@ def generate_tileset(out_dir, renders_dir=None, seed=42, do_validate=True, do_ro
             continue
         p = K.Part(uv_scale=(1.0, 1.0, 1.0))
         build_fn(p)
-        p._build_slabs()
-        p._build_interiors(tid)
-        p.bm.normal_update()
-        WP.clear_boundary_bevel(p)
-        WP.apply_world_metric_uvs(p, slope_roof_mats=(M["shingles"],))
-        # Finalize mesh object (tiny bevel only on interior architectural trims, 0 on cell boundaries!)
-        ob = p.obj(f"WFC_{tid}", tile_coll, bevel=0.008, segments=2, uv_scale=(1.0, 1.0, 1.0))
-        # Bake bevel modifier once so exported GLB & Blender renders are 100% identical
-        bpy.ops.object.select_all(action="DESELECT")
-        ob.select_set(True)
-        bpy.context.view_layer.objects.active = ob
-        bpy.ops.object.modifier_apply(modifier="Bevel")
+        ob = _finalize_wfc_tile_object(p, f"WFC_{tid}", tile_coll, slope_roof_mats=(M["shingles"],))
+        CE.attach_mesh_gltf_variants(ob, WFC_MATERIAL_VARIANT_NAMES, variant_table)
         tile_objs[tid] = ob
 
         glb_path = os.path.join(tiles_dir, f"{tid}.glb")
-        export_tile_glb(ob, glb_path)
+        export_tile_glb(ob, glb_path, textures_dir, tex_registry)
 
     # Hide raw source collection before rendering stage
     tile_coll.hide_viewport = tile_coll.hide_render = True
 
+    total_tex_bytes = sum(os.path.getsize(os.path.join(textures_dir, fn)) for fn, _m in tex_registry.values())
     manifest = {
         "name": "photoreal-buildings",
         "version": 1,
         "cellSize": [CELL_W, CELL_H, CELL_W],
+        "materialVariants": list(WFC_MATERIAL_VARIANT_NAMES),
+        "textureBudget": {
+            "format": "image/webp",
+            "externalizedDir": "textures",
+            "uniqueTextures": len(tex_registry),
+            "totalTextureBytes": total_tex_bytes,
+        },
         "tiles": manifest_tiles,
     }
     manifest_path = os.path.join(out_dir, "tileset.json")
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
-    print(f"Wrote {manifest_path} ({len(manifest_tiles)} base tiles, {len(tile_objs)} GLBs)")
+    print(
+        f"Wrote {manifest_path} ({len(manifest_tiles)} base tiles, {len(tile_objs)} GLBs, "
+        f"{len(tex_registry)} deduped WebP textures, {total_tex_bytes / (1024 * 1024):.2f} MB)"
+    )
 
     val_ok = True
     val_report = None
@@ -1372,26 +1540,30 @@ def generate_tileset(out_dir, renders_dir=None, seed=42, do_validate=True, do_ro
         groups = [
             ("sheet-01-ground-and-fill", [
                 "fill_ground", "fill_upper",
-                "ground_plain", "ground_window_arch", "ground_storefront_shop", "ground_storefront_cafe",
+                "ground_plain", "ground_window_arch", "ground_window_paired",
+                "ground_storefront_shop", "ground_storefront_cafe",
                 "ground_entrance_stoop", "ground_entrance_civic", "ground_garage_sectional", "ground_garage_carriage",
                 "ground_corner_outer", "ground_corner_inner",
                 "ground_wall_end", "ground_wall_narrow", "ground_wing_junction",
             ]),
             ("sheet-02-upper-brick", [
                 "upper_brick_plain", "upper_brick_window_a", "upper_brick_window_shutter", "upper_brick_window_paired",
-                "upper_brick_balcony_juliet", "upper_brick_balcony_terrace", "upper_brick_bay",
+                "upper_brick_window_arch", "upper_brick_balcony_juliet", "upper_brick_balcony_terrace",
+                "upper_brick_bay", "upper_brick_fire_escape",
                 "upper_brick_corner_outer", "upper_brick_corner_inner",
                 "upper_brick_wall_end", "upper_brick_wall_narrow", "upper_brick_wing_junction",
             ]),
             ("sheet-03-stone-siding-transitions", [
-                "upper_stone_arch", "upper_stone_palladian", "upper_stone_corner_outer", "upper_stone_corner_inner",
-                "upper_siding_window", "upper_siding_ganged", "upper_siding_corner_outer", "upper_siding_corner_inner",
+                "upper_stone_plain", "upper_stone_arch", "upper_stone_palladian",
+                "upper_stone_corner_outer", "upper_stone_corner_inner",
+                "upper_siding_window", "upper_siding_ganged", "upper_siding_bay",
+                "upper_siding_corner_outer", "upper_siding_corner_inner",
                 "trans_cornice_wall", "trans_cornice_corner", "trans_cornice_icorner",
                 "trans_setback_wall", "trans_setback_corner", "trans_setback_icorner",
             ]),
             ("sheet-04-roofs", [
                 "roof_flat_edge", "roof_flat_corner", "roof_flat_icorner",
-                "roof_flat_center", "roof_flat_center_hvac", "roof_flat_center_skylight",
+                "roof_flat_center", "roof_flat_center_hvac", "roof_flat_center_skylight", "roof_flat_center_solar",
                 "roof_flat_wing_end", "roof_flat_wing_mid", "roof_flat_wing_junc",
                 "roof_eave_slope", "roof_eave_dormer", "roof_hip_corner", "roof_valley_corner",
                 "roof_gable_corner_a", "roof_gable_corner_b", "roof_gable_peak",

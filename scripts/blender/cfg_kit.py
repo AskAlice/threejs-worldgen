@@ -34,9 +34,11 @@ T = CM.SHELL_T              # 0.28 m
 BAND_Z_EPS = CM.BAND_Z_EPS  # 0.015 m
 
 # Architectural trim constants (strictly face-local on spot boundaries!)
-STRING_Z0 = 0.03
-STRING_Z1 = 0.13
-STRING_PROJ = 0.055
+# Note: STRING_Z0 = 0.002 m sits strictly above SLICE_INSET = 0.0005 m so ny border profile
+# stays invariant while eliminating the 3 cm brick sliver visible below the belt course!
+STRING_Z0 = 0.002
+STRING_Z1 = 0.12
+STRING_PROJ = 0.048
 
 CORNICE_Z0 = 1.38
 CORNICE_Z1 = HALF_H         # 1.60
@@ -72,22 +74,24 @@ def make_cfg_materials():
     IP = K.interior_palette()
     M = {}
 
-    # Primary structural masonry & architectural surfaces (tile=(1.5, 1.6) => exact 2x2 per spot!)
+    # Primary structural masonry & architectural surfaces (tile periods divide 3.0 m x 3.2 m cleanly!)
+    # Dressed limestone/granite use `concrete_panel` / `concrete` (brushed mineral grain, zero small-brick
+    # double-scale masonry from castle_brick_02_white!).
     M["brick"] = K.mat(
         "CFG Historic Brick", (0.29, 0.12, 0.078), rough=0.82,
         brick=((0.55, 0.51, 0.45), 6.0), tile=(1.5, 1.6), weathering=0.34,
     )
     M["limestone"] = K.mat(
-        "CFG Civic Limestone", (0.63, 0.58, 0.48), rough=0.75,
-        ashlar=((0.49, 0.45, 0.38), 5.0), tile=(1.5, 1.6), weathering=0.28,
+        "CFG Civic Limestone", (0.63, 0.58, 0.48), rough=0.76,
+        ashlar=((0.49, 0.45, 0.38), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.28,
     )
     M["trim_stone"] = K.mat(
-        "CFG Carved Limestone", (0.67, 0.63, 0.54), rough=0.72,
-        archetype="ashlar", tile=(1.5, 1.6), weathering=0.24,
+        "CFG Carved Limestone", (0.67, 0.63, 0.54), rough=0.74,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.22,
     )
     M["plinth_granite"] = K.mat(
-        "CFG Granite Plinth", (0.38, 0.37, 0.35), rough=0.78,
-        ashlar=((0.28, 0.27, 0.25), 4.0), tile=(1.5, 1.6), weathering=0.32,
+        "CFG Granite Plinth", (0.37, 0.36, 0.34), rough=0.78,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.30,
     )
     M["soffit_concrete"] = K.mat(
         "CFG Architectural Concrete", (0.56, 0.54, 0.50), rough=0.82,
@@ -154,12 +158,24 @@ def make_cfg_materials():
         archetype="wood", tile=(1.2, 1.2), weathering=0.22, tex_size=256,
     )
     M["awning_red"] = K.mat(
-        "CFG Awning Burgundy", (0.34, 0.088, 0.088), rough=0.82, sheen=0.25,
-        archetype="stucco", tile=(1.5, 1.5), weathering=0.22, tex_size=256,
+        "CFG Awning Burgundy", (0.31, 0.082, 0.082), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.42, tex_size=256,
     )
     M["awning_cream"] = K.mat(
-        "CFG Awning Canvas", (0.68, 0.64, 0.56), rough=0.84, sheen=0.25,
-        archetype="stucco", tile=(1.5, 1.5), weathering=0.20, tex_size=256,
+        "CFG Awning Canvas", (0.66, 0.61, 0.52), rough=0.88, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.38, tex_size=256,
+    )
+    M["awning_green"] = K.mat(
+        "CFG Awning Forest", (0.085, 0.20, 0.135), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.42, tex_size=256,
+    )
+    M["awning_navy"] = K.mat(
+        "CFG Awning Navy", (0.09, 0.135, 0.215), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.42, tex_size=256,
+    )
+    M["awning_trim"] = K.mat(
+        "CFG Awning Hem Dark", (0.14, 0.11, 0.095), rough=0.90, sheen=0.28,
+        archetype="stucco", tile=(1.0, 1.0), weathering=0.45, tex_size=256,
     )
     M["safety_yellow"] = K.mat(
         "CFG Safety Yellow", (0.64, 0.46, 0.07), rough=0.42, coat=0.18,
@@ -346,14 +362,14 @@ def build_kit_meshes(M):
     p.box((0.55, -0.55, HALF_H), (OCT_HALF, 0.55, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
     kit["soffit_quad"] = _part_to_mesh(p, "Kit_SoffitQuad")
 
-    # 5. Parapet & classical cornice run (X in [-0.75, +0.75], exterior facing -Y)
-    #    Placed whenever bottom solid meets bottom empty AND both top corners above are empty.
+    # 5. Parapet & clean moulded belt-course cornice run (X in [-0.75, +0.75], exterior facing -Y)
+    #    Base parapet uses a clean stepped stone belt-course cornice WITHOUT corbels (for low courtyard
+    #    decks and intermediate setback terraces); classical sculpted corbels live in `cornice_corbels`
+    #    and are attached ONLY under the top crown cornice subtypes!
     def _build_parapet_run_mesh(mesh_name, flash_x0=-OCT_HALF, flash_x1=OCT_HALF):
         pp = K.Part(uv_scale=(1.0, 1.0, 1.0))
         pp.box((-OCT_HALF, -0.075, CORNICE_Z0), (OCT_HALF, 0.01, 1.47), M["trim_stone"], bevel=False)
         pp.box((-OCT_HALF, -CORNICE_PROJ, 1.47), (OCT_HALF, 0.01, CORNICE_Z1), M["trim_stone"], bevel=False)
-        for bx in (-0.375, 0.375):
-            pp.box((bx - 0.055, -0.14, 1.24), (bx + 0.055, 0.01, 1.47), M["trim_stone"], bevel=True)
         pp.box((-OCT_HALF, 0.0, HALF_H), (OCT_HALF, T, PARAPET_TOP_Z), M["brick"], bevel=False)
         pp.box((-OCT_HALF, -COPING_OUT, PARAPET_TOP_Z), (OCT_HALF, T + COPING_IN, COPING_TOP_Z), M["trim_stone"], bevel=False)
         pp.box((flash_x0, T, HALF_H), (flash_x1, T + FLASH_W, HALF_H + FLASH_H), M["zinc_flash"], bevel=False)
@@ -362,6 +378,19 @@ def build_kit_meshes(M):
     kit["parapet_run"] = _build_parapet_run_mesh("Kit_ParapetRun", -OCT_HALF, OCT_HALF)
     kit["parapet_run_trim_hi"] = _build_parapet_run_mesh("Kit_ParapetRunTrimHi", -OCT_HALF, OCT_HALF - 0.03)
     kit["parapet_run_trim_lo"] = _build_parapet_run_mesh("Kit_ParapetRunTrimLo", -OCT_HALF + 0.03, OCT_HALF)
+
+    # 5b. Sculpted classical crown-cornice modillion corbels (strictly interior to X in [-0.75, +0.75],
+    #     attached ONLY to top-tier crown parapet subtypes — zero impact on border profiles!).
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    for bx in (-0.375, 0.375):
+        # Stepped classical modillion bracket (upper scroll head + tapered lower console)
+        p.box((bx - 0.052, -0.145, 1.31), (bx + 0.052, 0.01, 1.47), M["trim_stone"], bevel=True)
+        p.box((bx - 0.044, -0.105, 1.22), (bx + 0.044, 0.01, 1.32), M["trim_stone"], bevel=True)
+        p.box((bx - 0.036, -0.065, 1.16), (bx + 0.036, 0.01, 1.23), M["trim_stone"], bevel=True)
+    # Subtle continuous dentil block band tucked right under cornice soffit (strictly inside X in [-0.70, +0.70])
+    for dx in (-0.62, -0.18, 0.18, 0.62):
+        p.box((dx - 0.035, -0.095, 1.40), (dx + 0.035, -0.05, 1.47), M["trim_stone"], bevel=False)
+    kit["cornice_corbels"] = _part_to_mesh(p, "Kit_CorniceCorbels")
 
     # 6. Parapet outer corner miter (canonical quadrant X<0, Y>0 -> corner protrudes into X>0, Y<0)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
@@ -453,12 +482,14 @@ def build_kit_meshes(M):
     kit["outer_corner_top"] = _part_to_mesh(p, "Kit_OuterCornerTop")
 
     # 15. Inner corner column - bottom half (canonical solid quadrant X<0, Y>0; empty notch at X>0, Y<0)
-    #     Solid T x T masonry corner post (flush Z=0..1.60 so py/ny vertical seams are 100% solid!)
-    #     plus zinc rainwater downspout tucked neatly in the concave notch!
+    #     Solid T x T masonry corner post + continuous zinc downspout with cast-iron pipe collars
+    #     running 0.002 .. HALF_H so there is ZERO visible vertical gap at Z=1.60 or Z=3.20!
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     p.box((-T, 0.0, 0.0), (0.0, T, HALF_H), M["brick"], bevel=False)
-    # Zinc downspout pipe + mounting brackets (stays strictly inside Z in [0.02, 1.58])
-    add_tube(p, (0.075, -0.075, 0.02), (0.075, -0.075, HALF_H - 0.02), 0.042, M["zinc_flash"], seg=10)
+    add_tube(p, (0.075, -0.075, 0.002), (0.075, -0.075, HALF_H), 0.042, M["zinc_flash"], seg=10)
+    # Cast-iron pipe coupling collars near floor seam & mid-height (eliminates seam gap visually)
+    add_tube(p, (0.075, -0.075, 0.002), (0.075, -0.075, 0.052), 0.050, M["iron"], seg=10)
+    add_tube(p, (0.075, -0.075, HALF_H - 0.035), (0.075, -0.075, HALF_H), 0.050, M["iron"], seg=10)
     for bz in (0.35, 1.15):
         p.box((-0.01, -0.095, bz - 0.018), (0.095, -0.055, bz + 0.018), M["iron"], bevel=False)
         p.box((0.055, -0.095, bz - 0.018), (0.095, 0.01, bz + 0.018), M["iron"], bevel=False)
@@ -467,7 +498,9 @@ def build_kit_meshes(M):
     # 16. Inner corner column - top half (canonical solid quadrant X<0, Y>0, Z in [1.60, 3.20])
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     p.box((-T, 0.0, HALF_H), (0.0, T, CELL_H), M["brick"], bevel=False)
-    add_tube(p, (0.075, -0.075, HALF_H + 0.02), (0.075, -0.075, CELL_H - 0.02), 0.042, M["zinc_flash"], seg=10)
+    add_tube(p, (0.075, -0.075, HALF_H), (0.075, -0.075, CELL_H - 0.002), 0.042, M["zinc_flash"], seg=10)
+    add_tube(p, (0.075, -0.075, HALF_H), (0.075, -0.075, HALF_H + 0.035), 0.050, M["iron"], seg=10)
+    add_tube(p, (0.075, -0.075, CELL_H - 0.052), (0.075, -0.075, CELL_H - 0.002), 0.050, M["iron"], seg=10)
     for bz in (2.05, 2.85):
         p.box((-0.01, -0.095, bz - 0.018), (0.095, -0.055, bz + 0.018), M["iron"], bevel=False)
         p.box((0.055, -0.095, bz - 0.018), (0.095, 0.01, bz + 0.018), M["iron"], bevel=False)
@@ -675,31 +708,140 @@ def add_framed_window(
     add_recessed_room_box(p, M, x0 + 0.02, x1 - 0.02, z0 + 0.02, z1 - 0.02, y_front=y_gl + 0.02, style=room_style, seed=seed)
 
 
-def add_striped_awning(p, M, x0, x1, z_top, drop=0.44, out=0.72, stripes=8):
-    """Sloped striped fabric storefront awning with scalloped valance & iron side arms."""
+def add_striped_awning(p, M, x0, x1, z_top, drop=0.44, out=0.72, stripes=8, primary_mat=None, secondary_mat=None):
+    """Sculpted fabric storefront awning with catenary rib sag, scalloped draped valance,
+    enclosed side gussets, stitched hem piping, wall headbox flashing, and wrought-iron arms.
+    """
+    m_pri = primary_mat or M["awning_red"]
+    m_sec = secondary_mat or M["awning_cream"]
+    m_hem = M["awning_trim"]
+    width = x1 - x0
+
+    # Wall mounting headbox & zinc drip flashing along the top edge (hides wall-canvas joint)
+    p.box((x0 - 0.02, -0.045, z_top - 0.01), (x1 + 0.02, 0.02, z_top + 0.055), M["iron"], bevel=True)
+
+    # Subtle curved canvas roof sheet subdivided along slope (nv=6) and width (nu=2 per stripe)
+    # with realistic catenary sag between 4 structural iron rafter ribs!
+    n_ribs = 3  # 3 bays across width
+    nv = 6
+    thick = 0.014
+
+    def slope_pt(x, t):
+        # Normalized bay coordinate for catenary sag strictly BETWEEN rafters (zero at rafters!)
+        u_total = (x - x0) / max(width, 1e-4)
+        bay_u = (u_total * n_ribs) % 1.0
+        rib_sag = -0.022 * math.sin(math.pi * bay_u) * math.sin(math.pi * t)
+        # Gentle overall fabric sag along slope (rafters sit tucked 4 cm underneath canvas!)
+        long_sag = -0.016 * math.sin(math.pi * t)
+        # Subtle micro-wrinkle wave across fabric
+        wrinkle = 0.003 * math.sin(u_total * math.pi * 10.0) * math.sin(math.pi * t)
+        y = 0.01 - (out + 0.01) * t
+        z = z_top - drop * t + rib_sag + long_sag + wrinkle
+        return y, z
+
+    def valance_pt(x, v):
+        # Hanging scalloped valance skirt from z_top - drop down by valance_h(x)
+        u_total = (x - x0) / max(width, 1e-4)
+        # Scallop arc per stripe (0.13 m at valleys, 0.19 m at lobe centers)
+        stripe_u = (u_total * stripes) % 1.0
+        scallop = 0.13 + 0.058 * math.sin(math.pi * stripe_u)
+        # Gentle fabric ripple / wind sway in Y along lower hem
+        sway = -0.014 * math.sin(u_total * math.pi * stripes * 2.0) * (v ** 1.4)
+        y = -out + sway
+        z = (z_top - drop) - scallop * v
+        return y, z
+
     for i in range(stripes):
-        a = x0 + (x1 - x0) * i / stripes
-        b = x0 + (x1 - x0) * (i + 1) / stripes
-        m = M["awning_red"] if i % 2 == 0 else M["awning_cream"]
-        prof = [
-            (0.01, z_top),
-            (-out, z_top - drop),
-            (-out, z_top - drop - 0.16),
-            (-out + 0.03, z_top - drop - 0.16),
-            (0.01, z_top - 0.05),
-        ]
-        front = [p.bm.verts.new((a, y, zz)) for y, zz in prof]
-        back = [p.bm.verts.new((b, y, zz)) for y, zz in prof]
-        faces = [p.bm.faces.new(front), p.bm.faces.new(back[::-1])]
-        n = len(prof)
-        for k in range(n):
-            j = (k + 1) % n
-            faces.append(p.bm.faces.new((front[k], back[k], back[j], front[j])))
-        bmesh.ops.recalc_face_normals(p.bm, faces=faces)
-        p._finish(front + back, m, False)
-    # Iron support brackets
-    for sx in (x0 + 0.06, x1 - 0.06):
-        add_tube(p, (sx, 0.0, z_top - drop - 0.20), (sx, -out + 0.04, z_top - drop - 0.04), 0.018, M["iron"], seg=8)
+        xa = x0 + width * i / stripes
+        xb = x0 + width * (i + 1) / stripes
+        xm = 0.5 * (xa + xb)
+        m = m_pri if i % 2 == 0 else m_sec
+        xs_s = (xa, xm, xb)
+
+        # Build thick top-and-bottom canvas slope strip (2 x nv quads, smooth shaded across slope!)
+        top_grid = []
+        bot_grid = []
+        for ix, xx in enumerate(xs_s):
+            t_col, b_col = [], []
+            for j in range(nv + 1):
+                tt = j / nv
+                yy, zz = slope_pt(xx, tt)
+                t_col.append(p.bm.verts.new((xx, yy, zz)))
+                b_col.append(p.bm.verts.new((xx, yy + thick * 0.4, zz - thick)))
+            top_grid.append(t_col)
+            bot_grid.append(b_col)
+
+        s_faces = []
+        for ix in range(2):
+            for j in range(nv):
+                s_faces.append(p.bm.faces.new((top_grid[ix][j], top_grid[ix + 1][j], top_grid[ix + 1][j + 1], top_grid[ix][j + 1])))
+                s_faces.append(p.bm.faces.new((bot_grid[ix][j], bot_grid[ix][j + 1], bot_grid[ix + 1][j + 1], bot_grid[ix + 1][j])))
+        # Cap top and front seam of slope
+        for ix in range(2):
+            s_faces.append(p.bm.faces.new((top_grid[ix][0], bot_grid[ix][0], bot_grid[ix + 1][0], top_grid[ix + 1][0])))
+            s_faces.append(p.bm.faces.new((top_grid[ix][nv], top_grid[ix + 1][nv], bot_grid[ix + 1][nv], bot_grid[ix][nv])))
+        bmesh.ops.recalc_face_normals(p.bm, faces=s_faces)
+        mi = p._mi(m)
+        for f in s_faces:
+            f.material_index = mi
+            f.smooth = True
+        p._project_uvs(s_faces)
+
+        # Build draped scalloped valance skirt (4 sub-segments across each stripe so scallops curve cleanly!)
+        n_sc = 4
+        xs_v = [xa + (xb - xa) * k / n_sc for k in range(n_sc + 1)]
+        v_top_f, v_bot_f = [], []
+        v_top_b, v_bot_b = [], []
+        for xx in xs_v:
+            y0, z0 = valance_pt(xx, 0.0)
+            y1, z1 = valance_pt(xx, 1.0)
+            v_top_f.append(p.bm.verts.new((xx, y0, z0)))
+            v_bot_f.append(p.bm.verts.new((xx, y1, z1)))
+            v_top_b.append(p.bm.verts.new((xx, y0 + thick, z0)))
+            v_bot_b.append(p.bm.verts.new((xx, y1 + thick, z1)))
+        v_faces = []
+        for k in range(n_sc):
+            v_faces.append(p.bm.faces.new((v_top_f[k], v_top_f[k + 1], v_bot_f[k + 1], v_bot_f[k])))
+            v_faces.append(p.bm.faces.new((v_top_b[k], v_bot_b[k], v_bot_b[k + 1], v_top_b[k + 1])))
+            v_faces.append(p.bm.faces.new((v_bot_f[k], v_bot_f[k + 1], v_bot_b[k + 1], v_bot_b[k])))
+        bmesh.ops.recalc_face_normals(p.bm, faces=v_faces)
+        for f in v_faces:
+            f.material_index = mi
+            f.smooth = True
+        p._project_uvs(v_faces)
+
+        # Dark stitched hem braid / weathered piping along bottom edge of each scallop
+        for k in range(n_sc):
+            y1a, z1a = valance_pt(xs_v[k], 1.0)
+            y1b, z1b = valance_pt(xs_v[k + 1], 1.0)
+            add_tube(p, (xs_v[k], y1a + thick * 0.5, z1a), (xs_v[k + 1], y1b + thick * 0.5, z1b), 0.009, m_hem, seg=6)
+
+    # Triangular canvas end gussets (left & right closed awning sides)
+    for side_idx, sx in enumerate((x0, x1)):
+        m_side = m_pri if side_idx == 0 else m_sec
+        x_in = sx + (0.016 if side_idx == 0 else -0.016)
+        xa_g, xb_g = (sx, x_in) if side_idx == 0 else (x_in, sx)
+        # Side triangle from wall top -> outer eave lip -> wall eave height
+        pts_yz = [(0.01, z_top), (-out, z_top - drop), (0.01, z_top - drop)]
+        f_v = [p.bm.verts.new((xa_g, y, z)) for y, z in pts_yz]
+        b_v = [p.bm.verts.new((xb_g, y, z)) for y, z in pts_yz]
+        g_faces = [p.bm.faces.new(f_v), p.bm.faces.new(b_v[::-1])]
+        for k in range(3):
+            j = (k + 1) % 3
+            g_faces.append(p.bm.faces.new((f_v[k], b_v[k], b_v[j], f_v[j])))
+        bmesh.ops.recalc_face_normals(p.bm, faces=g_faces)
+        p._finish(f_v + b_v, m_side, False)
+
+    # Structural wrought-iron front roller bar, interior rafter ribs (tucked cleanly UNDER canvas) & wall arms
+    add_tube(p, (x0 + 0.02, -out + 0.035, z_top - drop - 0.028), (x1 - 0.02, -out + 0.035, z_top - drop - 0.028), 0.014, M["iron"], seg=8)
+    for r_i in range(n_ribs + 1):
+        rx = x0 + width * r_i / n_ribs
+        if 0 < r_i < n_ribs:
+            add_tube(p, (rx, 0.0, z_top - 0.048), (rx, -out + 0.035, z_top - drop - 0.035), 0.011, M["iron"], seg=6)
+    for sx in (x0 + 0.04, x1 - 0.04):
+        add_tube(p, (sx, 0.0, z_top - drop - 0.24), (sx, -out + 0.04, z_top - drop - 0.03), 0.017, M["iron"], seg=8)
+        # Wall mounting escutcheon plate
+        p.box((sx - 0.035, -0.025, z_top - drop - 0.29), (sx + 0.035, 0.01, z_top - drop - 0.19), M["iron"], bevel=False)
 
 
 def add_rooftop_hvac_unit(p, M, cx=0.0, cy=0.0, z0=HALF_H):
