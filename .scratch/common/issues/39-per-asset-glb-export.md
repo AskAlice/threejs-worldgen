@@ -72,3 +72,4 @@
   - No GLB is over 4 MB.
   - `/assets/glb` is now mounted in `example/vite.config.ts`.
   - The ticket stays in-progress until livestock (36), props 02 and trees 01 are exported. Props 02 is running now and re-runs the export.
+- 2026-12-06: Street clutter from props 02 is now exported: 10 more GLBs, all under 1 MB. `check_glb.ts` passes on all 265 GLBs. Remaining skips: livestock (36) and trees (trees 01).

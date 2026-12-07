@@ -52,9 +52,19 @@ LOOKS = {
     "adobe": dict(rough=0.95, metal=0.0, coat=0.0),
     "hay": dict(rough=0.95, metal=0.0, coat=0.0),
     "plastic": dict(rough=0.50, metal=0.0, coat=0.10, coat_rough=0.28, pbr="plastic"),
+    "bin_plastic": dict(rough=0.52, metal=0.0, coat=0.08, coat_rough=0.32, pbr="bin_plastic"),
+    "bin_rubber": dict(rough=0.88, metal=0.0, coat=0.0, pbr="bin_rubber"),
+    "cast_iron": dict(rough=0.58, metal=0.62, coat=0.0, pbr="cast_iron"),
+    "ceramic": dict(rough=0.14, metal=0.0, coat=0.72, coat_rough=0.06, ior=1.54),
     "cable": dict(rough=0.60, metal=0.25, coat=0.0),
-    "foliage": dict(rough=0.72, metal=0.0, coat=0.0),
-    "soil": dict(rough=0.95, metal=0.0, coat=0.0),
+    "foliage": dict(rough=0.72, metal=0.0, coat=0.0, pbr="foliage_core"),
+    "foliage_core": dict(rough=0.74, metal=0.0, coat=0.0, pbr="foliage_core"),
+    "foliage_card": dict(rough=0.54, metal=0.0, coat=0.0, cutout="foliage_card", alpha_cutoff=0.45),
+    "flower_card": dict(rough=0.70, metal=0.0, coat=0.0, cutout="flower_card", alpha_cutoff=0.45),
+    "soil": dict(rough=0.95, metal=0.0, coat=0.0, pbr="soil"),
+    "sign_speed_35": dict(rough=0.34, metal=0.06, coat=0.22, coat_rough=0.16, sign="speed_35"),
+    "sign_street_main": dict(rough=0.34, metal=0.06, coat=0.22, coat_rough=0.16, sign="street_main"),
+    "sign_street_elm": dict(rough=0.34, metal=0.06, coat=0.22, coat_rough=0.16, sign="street_elm"),
     "lamp": dict(rough=0.25, metal=0.0, coat=0.2),
     "glow": dict(rough=0.30, metal=0.0, coat=0.0, emit=3.0, emit_color=(1.0, 0.96, 0.88)),
     "glow_street": dict(rough=0.25, metal=0.0, coat=0.2, emit=0.0),
@@ -169,6 +179,11 @@ def _prop_pbr_maps(kind):
         "wood": 0.44,
         "concrete": 0.34,
         "plastic": 0.18,
+        "bin_plastic": 0.24,
+        "bin_rubber": 0.32,
+        "cast_iron": 0.44,
+        "soil": 0.58,
+        "foliage_core": 0.52,
         "car_paint": 0.015,
         "tractor_paint": 0.11,
         "car_plastic": 0.22,
@@ -427,6 +442,160 @@ def _prop_pbr_maps(kind):
         nrm_arr = _height_to_normal(height, strength=4.6)
         nscale = scales[kind]
 
+    elif kind == "cast_iron":
+        # Weathered municipal ductile/cast iron: sand-cast micro-pitting, tasteful ~20% warm rust oxidation tucked in
+        # pits/crevices, and strong roughness/metallic contrast between tyre-worn slate iron and matte rust.
+        pebble = _fbm_tile(sz, [(32, 32, 0.35), (80, 80, 0.40), (168, 168, 0.25)], 641)
+        cast_var = _fbm_tile(sz, [(6, 6, 0.55), (18, 18, 0.45)], 653)
+        rust_broad = _fbm_tile(sz, [(5, 5, 0.50), (14, 14, 0.35), (36, 36, 0.15)], 661)
+        rust_fine = _fbm_tile(sz, [(28, 28, 0.55), (72, 72, 0.45)], 673)
+        pit = np.clip((0.46 - pebble) / 0.26, 0.0, 1.0)
+        rust = np.clip((rust_broad - 0.56) / 0.24, 0.0, 1.0) * (0.40 + 0.60 * rust_fine)
+        rust = np.clip(rust * 0.85 + pit * 0.28 * rust_fine, 0.0, 1.0)
+        iron_v = 0.96 + (cast_var - 0.5) * 0.20 + (pebble - 0.5) * 0.10 - pit * 0.14
+        # Keep dominant dark weathered slate iron with tasteful rusty oxidation in pits & weathered streaks.
+        alb[..., 0] = np.clip(iron_v * (1.0 - 0.52 * rust) + 1.12 * (0.52 * rust), 0.0, 1.0)
+        alb[..., 1] = np.clip(iron_v * (1.0 - 0.52 * rust) + 0.68 * (0.52 * rust), 0.0, 1.0)
+        alb[..., 2] = np.clip(iron_v * (1.0 - 0.52 * rust) + 0.42 * (0.52 * rust), 0.0, 1.0)
+        orm[..., 0] = np.clip(0.96 - 0.22 * pit - 0.12 * rust, 0.54, 1.0)
+        orm[..., 1] = np.clip(0.36 + (cast_var - 0.5) * 0.24 + 0.50 * rust + 0.14 * pit, 0.26, 0.94)
+        orm[..., 2] = np.clip(0.76 * (1.0 - 0.78 * rust), 0.14, 0.82)
+        height = pebble * 0.50 + cast_var * 0.22 - pit * 0.42 + rust * 0.24
+        nrm_arr = _height_to_normal(height, strength=4.2)
+        nscale = scales[kind]
+
+    elif kind == "bin_plastic":
+        # Rotational-molded HDPE curbside cart plastic: fine tactile pebble grain + organic localized scuff wear (no banding).
+        grain = _fbm_tile(sz, [(56, 56, 0.45), (144, 144, 0.35), (224, 224, 0.20)], 607)
+        broad = _fbm_tile(sz, [(5, 5, 0.60), (14, 14, 0.40)], 619)
+        scuff_patch = _fbm_tile(sz, [(6, 8, 0.55), (18, 22, 0.45)], 631)
+        micro_scuff = _fbm_tile(sz, [(18, 48, 0.55), (48, 128, 0.45)], 637)
+        scuff = np.clip((scuff_patch - 0.54) / 0.22, 0.0, 1.0) * np.clip((micro_scuff - 0.46) / 0.28, 0.0, 1.0)
+        v = 0.96 + (broad - 0.5) * 0.075 + (grain - 0.5) * 0.038
+        alb[..., 0] = np.clip(v + 0.11 * scuff, 0.0, 1.0)
+        alb[..., 1] = np.clip(v + 0.105 * scuff, 0.0, 1.0)
+        alb[..., 2] = np.clip(v + 0.095 * scuff, 0.0, 1.0)
+        orm[..., 0] = np.clip(0.97 - 0.04 * (1.0 - grain) - 0.03 * scuff, 0.84, 1.0)
+        orm[..., 1] = np.clip(0.46 + (broad - 0.5) * 0.15 + 0.28 * scuff + (grain - 0.5) * 0.05, 0.36, 0.82)
+        orm[..., 2] = 0.0
+        height = grain * 0.45 + broad * 0.12 - scuff * 0.24
+        nrm_arr = _height_to_normal(height, strength=2.6)
+        nscale = scales[kind]
+
+    elif kind == "bin_rubber":
+        # Gritty matte vulcanized rubber for residential bin wheels with subtle dusty road film.
+        grain = _fbm_tile(sz, [(48, 48, 0.45), (128, 128, 0.35), (224, 224, 0.20)], 683)
+        dust = _fbm_tile(sz, [(6, 6, 0.55), (18, 18, 0.45)], 691)
+        dust_m = np.clip((dust - 0.52) / 0.30, 0.0, 1.0) * 0.26
+        v = 0.86 + (grain - 0.5) * 0.08 + dust_m * 0.45
+        alb[..., 0] = np.clip(v * 1.02, 0.0, 1.0)
+        alb[..., 1] = np.clip(v * 1.00, 0.0, 1.0)
+        alb[..., 2] = np.clip(v * 0.94, 0.0, 1.0)
+        orm[..., 0] = np.clip(0.92 - 0.10 * (1.0 - grain), 0.72, 1.0)
+        orm[..., 1] = np.clip(0.86 + (grain - 0.5) * 0.08 + 0.08 * dust_m, 0.78, 0.97)
+        orm[..., 2] = 0.0
+        nrm_arr = _height_to_normal(grain * 0.75 + dust * 0.25, strength=3.4)
+        nscale = scales[kind]
+
+    elif kind == "soil":
+        # Rich dark garden bark-mulch & loamy humus: layered shredded wood chips, soil crumbs, deep pore AO.
+        from PIL import Image as PILImage, ImageDraw as PILDraw
+
+        rng = np.random.default_rng(709)
+        loam = _fbm_tile(sz, [(16, 16, 0.35), (48, 48, 0.40), (128, 128, 0.25)], 713)
+        clump = _fbm_tile(sz, [(6, 6, 0.60), (18, 18, 0.40)], 727)
+        # Draw toroidal shredded dark bark-mulch chips onto color & height buffers.
+        c_im = PILImage.new("RGB", (sz, sz), (168, 154, 140))
+        h_im = PILImage.new("L", (sz, sz), 72)
+        cd = PILDraw.Draw(c_im)
+        hd = PILDraw.Draw(h_im)
+        for _ in range(420):
+            cx = float(rng.uniform(0, sz))
+            cy = float(rng.uniform(0, sz))
+            ang = float(rng.uniform(0, np.pi))
+            ln = float(rng.uniform(10.0, 32.0))
+            wd = float(rng.uniform(3.5, 9.5))
+            ca, sa = np.cos(ang), np.sin(ang)
+            pts = [
+                (cx - ca * ln * 0.5 - sa * wd * 0.5, cy - sa * ln * 0.5 + ca * wd * 0.5),
+                (cx + ca * ln * 0.5 - sa * wd * 0.4, cy + sa * ln * 0.5 + ca * wd * 0.4),
+                (cx + ca * ln * 0.5 + sa * wd * 0.5, cy + sa * ln * 0.5 - ca * wd * 0.5),
+                (cx - ca * ln * 0.5 + sa * wd * 0.4, cy - sa * ln * 0.5 - ca * wd * 0.4),
+            ]
+            tone = float(rng.uniform(0.58, 1.28))
+            warm = float(rng.uniform(0.92, 1.10))
+            col = (
+                int(np.clip(182 * tone * warm, 48, 245)),
+                int(np.clip(164 * tone, 42, 230)),
+                int(np.clip(142 * tone / warm, 34, 210)),
+            )
+            hv = int(np.clip(105 + rng.uniform(0, 135), 90, 248))
+            for ox in (-sz, 0, sz):
+                for oy in (-sz, 0, sz):
+                    spts = [(x + ox, y + oy) for x, y in pts]
+                    cd.polygon(spts, fill=col)
+                    hd.polygon(spts, fill=hv)
+        chip_rgb = np.asarray(c_im, dtype=np.float32) / 255.0
+        chip_h = np.asarray(h_im, dtype=np.float32) / 255.0
+        mod = 0.84 + (loam - 0.5) * 0.34 + (clump - 0.5) * 0.18
+        alb[..., 0] = np.clip(chip_rgb[..., 0] * mod, 0.0, 1.0)
+        alb[..., 1] = np.clip(chip_rgb[..., 1] * mod, 0.0, 1.0)
+        alb[..., 2] = np.clip(chip_rgb[..., 2] * mod, 0.0, 1.0)
+        orm[..., 0] = np.clip(0.45 + 0.52 * chip_h - 0.12 * (1.0 - loam), 0.36, 0.98)
+        orm[..., 1] = np.clip(0.88 + (1.0 - chip_h) * 0.08 + (loam - 0.5) * 0.08, 0.82, 0.99)
+        orm[..., 2] = 0.0
+        height = chip_h * 0.68 + loam * 0.24 + clump * 0.08
+        nrm_arr = _height_to_normal(height, strength=5.4)
+        nscale = scales[kind]
+
+    elif kind == "foliage_core":
+        # Dense overlapping shadowed boxwood leaf-bed texture for opaque hedge/shrub cores (rich forest-green depth).
+        from PIL import Image as PILImage, ImageDraw as PILDraw
+
+        rng = np.random.default_rng(751)
+        c_im = PILImage.new("RGB", (sz, sz), (78, 96, 62))
+        h_im = PILImage.new("L", (sz, sz), 34)
+        cd = PILDraw.Draw(c_im)
+        hd = PILDraw.Draw(h_im)
+        for layer in range(3):
+            n_leaves = 240 if layer < 2 else 200
+            for _ in range(n_leaves):
+                cx = float(rng.uniform(0, sz))
+                cy = float(rng.uniform(0, sz))
+                ang = float(rng.uniform(0, np.pi * 2.0))
+                rx = float(rng.uniform(8.0, 16.0))
+                ry = float(rng.uniform(4.5, 9.0))
+                ca, sa = np.cos(ang), np.sin(ang)
+                poly = []
+                for k in range(8):
+                    a = (k / 8.0) * np.pi * 2.0
+                    lx = np.cos(a) * rx
+                    ly = np.sin(a) * ry * (1.0 - 0.22 * abs(np.cos(a)))
+                    poly.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
+                lift = 0.62 + layer * 0.18 + float(rng.uniform(-0.08, 0.12))
+                warm = float(rng.uniform(0.92, 1.12))
+                col = (
+                    int(np.clip(222 * lift * warm, 72, 250)),
+                    int(np.clip(236 * lift, 86, 255)),
+                    int(np.clip(198 * lift / warm, 56, 232)),
+                )
+                hv = int(np.clip(65 + layer * 55 + rng.uniform(0, 50), 50, 250))
+                for ox in (-sz, 0, sz):
+                    for oy in (-sz, 0, sz):
+                        spts = [(x + ox, y + oy) for x, y in poly]
+                        cd.polygon(spts, fill=col)
+                        hd.polygon(spts, fill=hv)
+        leaf_rgb = np.asarray(c_im, dtype=np.float32) / 255.0
+        leaf_h = np.asarray(h_im, dtype=np.float32) / 255.0
+        alb[..., 0] = leaf_rgb[..., 0]
+        alb[..., 1] = leaf_rgb[..., 1]
+        alb[..., 2] = leaf_rgb[..., 2]
+        orm[..., 0] = np.clip(0.38 + 0.58 * leaf_h, 0.34, 0.98)
+        orm[..., 1] = np.clip(0.84 - 0.20 * leaf_h, 0.58, 0.90)
+        orm[..., 2] = 0.0
+        nrm_arr = _height_to_normal(leaf_h, strength=4.8)
+        nscale = scales[kind]
+
     else:  # plastic
         grain = _fbm_tile(sz, [(48, 48, 0.5), (128, 128, 0.5)], 601)
         scuff = _fbm_tile(sz, [(8, 8, 0.6), (24, 24, 0.4)], 617)
@@ -445,6 +614,266 @@ def _prop_pbr_maps(kind):
     img_orm = _packed_rgba_array(orm_name, orm, "Non-Color")
     img_nrm = _packed_rgba_array(nrm_name, nrm_arr, "Non-Color")
     return img_alb, img_orm, img_nrm, nscale
+
+
+def _dilate_alpha_rgb(rgb_arr, alpha_arr, passes=6):
+    """Bleeds opaque edge colors outward into transparent pixels so WebP/mipmaps never form edge halos."""
+    rgb = rgb_arr.copy()
+    mask = alpha_arr > 0.15
+    for _ in range(passes):
+        if mask.all():
+            break
+        acc = np.zeros_like(rgb)
+        cnt = np.zeros(mask.shape, dtype=np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            sm = np.roll(np.roll(mask, dy, axis=0), dx, axis=1)
+            sr = np.roll(np.roll(rgb, dy, axis=0), dx, axis=1)
+            acc += sr * sm[..., None]
+            cnt += sm.astype(np.float32)
+        fill = (~mask) & (cnt > 0)
+        rgb[fill] = acc[fill] / cnt[fill, None]
+        mask = mask | fill
+    return rgb
+
+
+def _foliage_card_maps(kind):
+    """Generates packed 512x512 GLB-surviving alpha-cutout botanical sprig textures (foliage_card / flower_card)."""
+    tag = f"TS Card {kind}"
+    alb_name, orm_name, nrm_name = f"{tag} Alb", f"{tag} ORM", f"{tag} Nrm"
+    if alb_name in bpy.data.images and orm_name in bpy.data.images and nrm_name in bpy.data.images:
+        return bpy.data.images[alb_name], bpy.data.images[orm_name], bpy.data.images[nrm_name], 0.62
+
+    from PIL import Image as PILImage, ImageDraw as PILDraw
+
+    ss = 1024  # 2x supersample for crisp botanical leaf & petal silhouettes
+    sz = 512
+    c_im = PILImage.new("RGBA", (ss, ss), (0, 0, 0, 0))
+    h_im = PILImage.new("L", (ss, ss), 0)
+    cd = PILDraw.Draw(c_im)
+    hd = PILDraw.Draw(h_im)
+    rng = np.random.default_rng(1237 if kind == "foliage_card" else 2347)
+
+    if kind == "foliage_card":
+        # Lush branching boxwood / privet leafy sprig: woody stem splitting into 7 sub-twigs with ~64 crisp ovate leaves.
+        # PIL y=ss is UV v=0 (stem base), y=0 is UV v=1 (sprig tip).
+        twigs = [
+            ((0.50, 0.96), (0.50, 0.12)),
+            ((0.50, 0.84), (0.18, 0.54)),
+            ((0.50, 0.82), (0.82, 0.52)),
+            ((0.50, 0.66), (0.20, 0.30)),
+            ((0.50, 0.64), (0.80, 0.32)),
+            ((0.50, 0.44), (0.28, 0.16)),
+            ((0.50, 0.42), (0.72, 0.16)),
+        ]
+        # Draw woody twigs first.
+        for (x0, y0), (x1, y1) in twigs:
+            cd.line([(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)], fill=(122, 108, 82, 255), width=10)
+            hd.line([(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)], fill=85, width=10)
+
+        def _draw_leaf(cx, cy, ang, length, width, tone, warm, hv):
+            ca, sa = np.cos(ang), np.sin(ang)
+            pts = []
+            for k in range(14):
+                t = (k / 14.0) * np.pi * 2.0
+                lx = np.cos(t) * length * 0.5
+                taper = 1.0 - 0.30 * max(0.0, np.cos(t)) - 0.16 * max(0.0, -np.cos(t))
+                ly = np.sin(t) * width * 0.5 * taper
+                pts.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
+            # Bright neutral-tinted chlorophyll multiplier so vertex color drives realistic sunlit boxwood greens.
+            r_c = int(np.clip(236 * tone * warm, 128, 255))
+            g_c = int(np.clip(248 * tone, 146, 255))
+            b_c = int(np.clip(218 * tone / warm, 108, 248))
+            cd.polygon(pts, fill=(r_c, g_c, b_c, 255))
+            hd.polygon(pts, fill=int(np.clip(hv, 100, 248)))
+            m0 = (cx - ca * length * 0.40, cy - sa * length * 0.40)
+            m1 = (cx + ca * length * 0.36, cy + sa * length * 0.36)
+            cd.line([m0, m1], fill=(min(255, r_c + 14), min(255, g_c + 12), min(255, b_c + 8), 255), width=4)
+            hd.line([m0, m1], fill=min(255, int(hv) + 26), width=5)
+
+        for ti, ((x0, y0), (x1, y1)) in enumerate(twigs):
+            dx, dy = (x1 - x0) * ss, (y1 - y0) * ss
+            base_ang = np.arctan2(dy, dx)
+            n_pairs = 6 if ti == 0 else 4
+            for p in range(n_pairs):
+                frac = 0.14 + (p / max(1, n_pairs - 1)) * 0.76
+                px = x0 * ss + dx * frac
+                py = y0 * ss + dy * frac
+                size_mul = 1.12 - 0.22 * frac
+                for side in (-1, 1):
+                    ang = base_ang + side * float(rng.uniform(0.48, 0.90)) + float(rng.uniform(-0.14, 0.14))
+                    ln = float(rng.uniform(135.0, 188.0)) * size_mul
+                    wd = ln * float(rng.uniform(0.54, 0.68))
+                    lx = px + np.cos(ang) * ln * 0.40
+                    ly = py + np.sin(ang) * ln * 0.40
+                    tip_lift = 0.78 + 0.25 * (1.0 - ly / ss) + float(rng.uniform(-0.08, 0.08))
+                    warm = float(rng.uniform(0.92, 1.12))
+                    hv = 115 + (1.0 - ly / ss) * 95 + rng.uniform(0, 35)
+                    _draw_leaf(lx, ly, ang, ln, wd, tip_lift, warm, hv)
+            t_ln = float(rng.uniform(128.0, 165.0))
+            t_wd = t_ln * 0.58
+            _draw_leaf(
+                x1 * ss + np.cos(base_ang) * t_ln * 0.24,
+                y1 * ss + np.sin(base_ang) * t_ln * 0.24,
+                base_ang + float(rng.uniform(-0.15, 0.15)),
+                t_ln,
+                t_wd,
+                1.0 + float(rng.uniform(-0.05, 0.08)),
+                float(rng.uniform(0.96, 1.12)),
+                220.0,
+            )
+
+    else:  # flower_card
+        # Delicate cluster of 13 five-petal perennial florets (neutral bright petals so vertex color tints cleanly).
+        florets = [
+            (0.50, 0.36, 118.0),
+            (0.32, 0.46, 108.0),
+            (0.68, 0.44, 110.0),
+            (0.42, 0.24, 102.0),
+            (0.60, 0.26, 98.0),
+            (0.24, 0.62, 96.0),
+            (0.76, 0.60, 96.0),
+            (0.50, 0.58, 114.0),
+            (0.36, 0.72, 92.0),
+            (0.64, 0.70, 92.0),
+            (0.50, 0.16, 86.0),
+            (0.20, 0.38, 84.0),
+            (0.80, 0.36, 84.0),
+        ]
+        # Slender shadowed calyx stems below the cluster.
+        for fx, fy, _ in florets:
+            cd.line([(0.50 * ss, 0.94 * ss), (fx * ss, fy * ss)], fill=(120, 128, 116, 255), width=7)
+            hd.line([(0.50 * ss, 0.94 * ss), (fx * ss, fy * ss)], fill=85, width=7)
+
+        for fx, fy, rad in florets:
+            cx, cy = fx * ss, fy * ss
+            rot0 = float(rng.uniform(0, np.pi * 2.0))
+            n_pet = 5
+            for p in range(n_pet):
+                a = rot0 + (p / n_pet) * np.pi * 2.0
+                ca, sa = np.cos(a), np.sin(a)
+                pts = []
+                for k in range(10):
+                    t = (k / 10.0) * np.pi * 2.0
+                    px_l = (0.55 + 0.45 * np.cos(t)) * rad
+                    py_l = np.sin(t) * rad * 0.44
+                    pts.append((cx + px_l * ca - py_l * sa, cy + px_l * sa + py_l * ca))
+                tone = float(rng.uniform(0.88, 1.02))
+                c_val = int(np.clip(246 * tone, 195, 255))
+                cd.polygon(pts, fill=(c_val, c_val, max(185, c_val - 4), 255))
+                hd.polygon(pts, fill=int(np.clip(175 + rng.uniform(-15, 50), 140, 240)))
+            # Warm sunlit center disk/stamen.
+            cr = rad * 0.24
+            cd.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=(242, 214, 132, 255))
+            hd.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=248)
+
+    c_ds = c_im.resize((sz, sz), PILImage.Resampling.LANCZOS)
+    h_ds = h_im.resize((sz, sz), PILImage.Resampling.LANCZOS)
+    # Flip vertically so PIL top -> Blender UV v=1.
+    rgba = np.asarray(c_ds, dtype=np.float32)[::-1] / 255.0
+    h_arr = np.asarray(h_ds, dtype=np.float32)[::-1] / 255.0
+
+    # Dilate leaf/petal colors into transparent margin to guarantee zero mipmap/WebP edge halos.
+    rgba[..., :3] = _dilate_alpha_rgb(rgba[..., :3], rgba[..., 3], passes=8)
+
+    orm = np.ones((sz, sz, 4), dtype=np.float32)
+    orm[..., 0] = np.clip(0.55 + 0.42 * h_arr, 0.45, 0.98)
+    if kind == "foliage_card":
+        orm[..., 1] = np.clip(0.74 - 0.18 * h_arr, 0.54, 0.80)
+    else:
+        orm[..., 1] = np.clip(0.78 - 0.14 * h_arr, 0.60, 0.84)
+    orm[..., 2] = 0.0
+    nrm_arr = _height_to_normal(h_arr, strength=4.2)
+
+    img_alb = _packed_rgba_array(alb_name, rgba, "sRGB")
+    img_orm = _packed_rgba_array(orm_name, orm, "Non-Color")
+    img_nrm = _packed_rgba_array(nrm_name, nrm_arr, "Non-Color")
+    return img_alb, img_orm, img_nrm, 0.62
+
+
+def _load_sign_font(px_size):
+    from PIL import ImageFont
+
+    candidates = (
+        "/usr/share/fonts/TTF/FiraSansCondensed-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+    )
+    for fp in candidates:
+        if os.path.exists(fp):
+            return ImageFont.truetype(fp, px_size)
+    return ImageFont.load_default()
+
+
+def _sign_maps(variant):
+    """Generates crisp 2x-supersampled anti-aliased MUTCD road sign textures (albedo, ORM, normal)."""
+    tag = f"TS Sign {variant}"
+    alb_name, orm_name, nrm_name = f"{tag} Alb", f"{tag} ORM", f"{tag} Nrm"
+    if alb_name in bpy.data.images and orm_name in bpy.data.images and nrm_name in bpy.data.images:
+        return bpy.data.images[alb_name], bpy.data.images[orm_name], bpy.data.images[nrm_name], 0.08
+
+    from PIL import Image as PILImage, ImageDraw as PILDraw
+
+    if variant == "speed_35":
+        w_out, h_out = 512, 512
+        w_hi, h_hi = 1024, 1024
+        bg = (232, 230, 223, 255)
+        fg = (24, 26, 29, 255)
+        im = PILImage.new("RGBA", (w_hi, h_hi), bg)
+        draw = PILDraw.Draw(im)
+        # Crisp MUTCD R2-1 rounded perimeter border.
+        draw.rounded_rectangle([14, 14, w_hi - 14, h_hi - 14], radius=56, outline=fg, width=24)
+
+        def _center_text(text, y_center, font_px):
+            fnt = _load_sign_font(font_px)
+            bb = draw.textbbox((0, 0), text, font=fnt)
+            tw, th = bb[2] - bb[0], bb[3] - bb[1]
+            draw.text(((w_hi - tw) * 0.5 - bb[0], y_center - th * 0.5 - bb[1]), text, font=fnt, fill=fg)
+
+        _center_text("SPEED", 224, 176)
+        _center_text("LIMIT", 402, 176)
+        _center_text("35", 712, 444)
+    else:
+        w_out, h_out = 1024, 256
+        w_hi, h_hi = 2048, 512
+        label = "MAIN ST" if variant == "street_main" else "ELM RD"
+        bg = (27, 71, 122, 255)  # Municipal street-sign blue matching catalog.ts seed 1
+        fg = (236, 234, 228, 255)
+        im = PILImage.new("RGBA", (w_hi, h_hi), bg)
+        draw = PILDraw.Draw(im)
+        draw.rounded_rectangle([24, 22, w_hi - 24, h_hi - 22], radius=44, outline=fg, width=18)
+        fnt = _load_sign_font(288)
+        bb = draw.textbbox((0, 0), label, font=fnt)
+        tw, th = bb[2] - bb[0], bb[3] - bb[1]
+        draw.text(((w_hi - tw) * 0.5 - bb[0], h_hi * 0.5 - th * 0.5 - bb[1]), label, font=fnt, fill=fg)
+
+    ds = im.resize((w_out, h_out), PILImage.Resampling.LANCZOS)
+    rgba = np.asarray(ds, dtype=np.float32)[::-1] / 255.0
+
+    # Subtle retroreflective sheeting micro-prism grain & gentle outdoor top/bottom edge patina (zero text blur).
+    yy, xx = np.meshgrid(
+        np.arange(h_out, dtype=np.float32) / h_out,
+        np.arange(w_out, dtype=np.float32) / w_out,
+        indexing="ij",
+    )
+    prism = 0.5 + 0.5 * np.cos(xx * (w_out / 5.5) * np.pi * 2.0) * np.cos(yy * (h_out / 5.5) * np.pi * 2.0)
+    top_edge = np.clip((yy - 0.86) / 0.14, 0.0, 1.0)
+    bot_edge = np.clip((0.10 - yy) / 0.10, 0.0, 1.0)
+    patina = 1.0 - 0.055 * top_edge - 0.04 * bot_edge + (prism - 0.5) * 0.015
+    rgba[..., 0] = np.clip(rgba[..., 0] * patina, 0.0, 1.0)
+    rgba[..., 1] = np.clip(rgba[..., 1] * patina, 0.0, 1.0)
+    rgba[..., 2] = np.clip(rgba[..., 2] * (patina - 0.008 * top_edge), 0.0, 1.0)
+
+    orm = np.ones((h_out, w_out, 4), dtype=np.float32)
+    orm[..., 0] = 0.99 - 0.03 * top_edge
+    orm[..., 1] = np.clip(0.32 + (prism - 0.5) * 0.06 + 0.08 * top_edge, 0.24, 0.48)
+    orm[..., 2] = 0.06
+    nrm_arr = _height_to_normal(prism * 0.35, strength=1.2)
+
+    img_alb = _packed_rgba_array(alb_name, rgba, "sRGB")
+    img_orm = _packed_rgba_array(orm_name, orm, "Non-Color")
+    img_nrm = _packed_rgba_array(nrm_name, nrm_arr, "Non-Color")
+    return img_alb, img_orm, img_nrm, 0.08
 
 
 def _lens_maps(variant):
@@ -652,6 +1081,38 @@ def material(key, leaf_shape=None, bark_key=None):
             bsdf.inputs["Emission Strength"].default_value = look["emit"]
         else:
             bsdf.inputs["Emission Strength"].default_value = 0.0
+
+    elif "cutout" in look:
+        img_alb, img_orm, img_nrm, nscale = _foliage_card_maps(look["cutout"])
+        tex_alb = nt.nodes.new("ShaderNodeTexImage")
+        tex_alb.image = img_alb
+        tex_alb.extension = "CLIP"
+        base = _mul_vertex_albedo(nt, base, tex_alb.outputs["Color"])
+        nt.links.new(base, bsdf.inputs["Base Color"])
+
+        clip = nt.nodes.new("ShaderNodeMath")
+        clip.operation = "GREATER_THAN"
+        clip.inputs[1].default_value = float(look.get("alpha_cutoff", 0.45))
+        nt.links.new(tex_alb.outputs["Alpha"], clip.inputs[0])
+        nt.links.new(clip.outputs[0], bsdf.inputs["Alpha"])
+
+        _wire_orm_and_normal(nt, bsdf, img_orm, img_nrm, nscale)
+        bsdf.inputs["Coat Weight"].default_value = look["coat"]
+        bsdf.inputs["Emission Strength"].default_value = 0.0
+        m.surface_render_method = "DITHERED"
+        m.use_backface_culling = False
+
+    elif "sign" in look:
+        img_alb, img_orm, img_nrm, nscale = _sign_maps(look["sign"])
+        tex_alb = nt.nodes.new("ShaderNodeTexImage")
+        tex_alb.image = img_alb
+        tex_alb.extension = "CLIP"
+        nt.links.new(tex_alb.outputs["Color"], bsdf.inputs["Base Color"])
+        _wire_orm_and_normal(nt, bsdf, img_orm, img_nrm, nscale)
+        bsdf.inputs["Coat Weight"].default_value = look["coat"]
+        if "coat_rough" in look and "Coat Roughness" in bsdf.inputs:
+            bsdf.inputs["Coat Roughness"].default_value = look["coat_rough"]
+        bsdf.inputs["Emission Strength"].default_value = 0.0
 
     elif "pbr" in look:
         img_alb, img_orm, img_nrm, nscale = _prop_pbr_maps(look["pbr"])

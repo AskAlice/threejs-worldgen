@@ -733,7 +733,10 @@ const PROPS: [string, PropKind, string, number, number?][] = [
 ]
 const GLOWS = ['', 'glow_street', 'glow_red', 'glow_amber', 'glow_green']
 const LENS_KEYS = new Set(['glow_red', 'glow_amber', 'glow_green', 'lens_off'])
-const CAST_PAINT_KINDS = new Set<PropKind>(['hydrant', 'bench', 'bin', 'storm-drain', 'manhole'])
+const SIGN_FACE_KEYS = new Set(['sign_speed_35', 'sign_street_main', 'sign_street_elm'])
+const FOLIAGE_CARD_KEYS = new Set(['foliage_card', 'flower_card'])
+const CAST_PAINT_KINDS = new Set<PropKind>(['hydrant', 'bench', 'bin'])
+const CAST_IRON_KINDS = new Set<PropKind>(['storm-drain', 'manhole'])
 const SIGN_KINDS = new Set<PropKind>(['sign', 'speed-limit-sign', 'street-name-sign'])
 
 const clamp01 = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x)
@@ -762,11 +765,21 @@ function weatherPropVertex(
   ny: number,
   nz: number
 ): [number, number, number] {
-  if (LENS_KEYS.has(key) || key === 'glass' || key === 'glow_street' || key === 'lamp' || key === 'sign_paint') {
+  if (
+    LENS_KEYS.has(key) ||
+    SIGN_FACE_KEYS.has(key) ||
+    FOLIAGE_CARD_KEYS.has(key) ||
+    key === 'glass' ||
+    key === 'ceramic' ||
+    key === 'glow_street' ||
+    key === 'lamp' ||
+    key === 'sign_paint'
+  ) {
     return baseLin
   }
   let c: [number, number, number] = [baseLin[0], baseLin[1], baseLin[2]]
   const f = field3(bx, by, bz)
+  const fHi = field3(bx * 3.2 + 1.1, by * 3.2 - 0.8, bz * 3.5)
 
   // Subtle underside AO and top sky-exposure weathering (smooth, calm, physically motivated).
   const aoMul = nz < -0.25 ? 0.91 + 0.09 * clamp01((nz + 1) / 0.75) : 1.0
@@ -775,20 +788,103 @@ function weatherPropVertex(
   c = [c[0] * tonal, c[1] * tonal, c[2] * tonal]
 
   // Ground-contact splash & road-grime gradient (z = 0..0.34 m, organically modulated by f).
-  const grimeTop = kind === 'hydrant' ? 0.26 : kind === 'fence' || kind === 'mailbox-us' ? 0.34 : 0.3
-  const hNorm = clamp01((grimeTop + 0.055 * f - bz) / (grimeTop + 0.04))
-  if (hNorm > 0) {
-    const grimeStrength =
+  const skipGroundGrime =
+    kind === 'manhole' || kind === 'storm-drain' || kind === 'hedge-block' || kind === 'garden-bed'
+  if (!skipGroundGrime) {
+    const grimeTop =
       kind === 'hydrant'
-        ? 0.48
+        ? 0.26
         : kind === 'fence' || kind === 'mailbox-us'
-          ? 0.46
-          : kind === 'street-light' || kind === 'traffic-light'
-            ? 0.4
-            : 0.34
-    const dirtCol: [number, number, number] =
-      key === 'wood' ? [0.036, 0.03, 0.024] : [0.052, 0.046, 0.038]
-    c = lerp3(c, dirtCol, hNorm * hNorm * grimeStrength)
+          ? 0.34
+          : kind === 'curbside-bin'
+            ? 0.24
+            : 0.3
+    const hNorm = clamp01((grimeTop + 0.055 * f - bz) / (grimeTop + 0.04))
+    if (hNorm > 0) {
+      const grimeStrength =
+        kind === 'hydrant'
+          ? 0.48
+          : kind === 'fence' || kind === 'mailbox-us'
+            ? 0.46
+            : kind === 'street-light' || kind === 'traffic-light'
+              ? 0.4
+              : kind === 'curbside-bin'
+                ? 0.32
+                : 0.34
+      const dirtCol: [number, number, number] =
+        key === 'wood' ? [0.036, 0.03, 0.024] : [0.052, 0.046, 0.038]
+      c = lerp3(c, dirtCol, hNorm * hNorm * grimeStrength)
+    }
+  }
+
+  // Cast-iron street castings (manhole covers, vault leaves, storm-drain grates):
+  // Tyre-polished metallic lift on raised top ribs/rings/bars + subtle warm iron-oxide rust & gutter silt in recesses.
+  if (CAST_IRON_KINDS.has(kind) && key === 'cast_iron') {
+    const isTopWear = nz > 0.65 && (kind === 'manhole' ? bz > 0.028 : bz > 0.032)
+    if (isTopWear) {
+      const polish = clamp01(0.45 + 0.35 * f + 0.25 * fHi) * 0.42
+      c = lerp3(c, [0.26, 0.268, 0.278], polish)
+    }
+    const recessMask =
+      kind === 'manhole'
+        ? clamp01((0.028 - bz) / 0.018) * 0.55 + (nz < 0.5 ? 0.25 : 0)
+        : clamp01((0.031 - bz) / 0.022) * 0.55 + (nz < 0.5 ? 0.25 : 0)
+    const rustPatch = clamp01(recessMask * (0.35 + 0.42 * clamp01(f * 0.7 + 0.35)) + clamp01(fHi - 0.35) * 0.24)
+    c = lerp3(c, [0.105, 0.058, 0.032], clamp01(rustPatch * 0.32))
+    const silt = clamp01((0.022 - bz) / 0.022) * 0.26
+    if (silt > 0) c = lerp3(c, [0.052, 0.048, 0.042], silt)
+  }
+
+  // Storm-drain & manhole concrete aprons: damp gutter silt darkening near iron edges & curb throat.
+  if (CAST_IRON_KINDS.has(kind) && key === 'concrete') {
+    const nearThroat = kind === 'storm-drain' ? clamp01(1 - Math.abs(by - 0.16) / 0.26) * clamp01((0.12 - bz) / 0.12) : 0
+    const edgeDamp = clamp01((0.024 - bz) / 0.024) * (0.18 + 0.14 * clamp01(f + 0.5))
+    const stain = Math.max(nearThroat * 0.38, edgeDamp)
+    if (stain > 0) c = lerp3(c, [0.085, 0.08, 0.072], stain)
+  }
+
+  // Curbside wheeled bin (HDPE plastic): horizontal truck-grabber scuff band, under-lid crease AO & slight sun-chalked crown.
+  if (kind === 'curbside-bin' && key === 'bin_plastic') {
+    const grabBand = clamp01(1 - Math.abs(bz - 0.54) / 0.13) * (Math.abs(nz) < 0.45 ? 1 : 0)
+    if (grabBand > 0) {
+      const scuff = grabBand * clamp01(0.38 + 0.45 * fHi) * 0.24
+      c = lerp3(c, [0.18, 0.23, 0.29], scuff)
+    }
+    const underLid = clamp01(1 - Math.abs(bz - 0.945) / 0.045) * (nz < 0.4 ? 1 : 0)
+    if (underLid > 0) c = lerp3(c, [0.015, 0.025, 0.038], underLid * 0.34)
+    if (bz > 0.98 && nz > 0.65) {
+      const sunFade = clamp01(0.45 + 0.4 * f) * 0.14
+      c = lerp3(c, [0.22, 0.28, 0.36], sunFade)
+    }
+  }
+
+  // Utility pole: dark creosote/tar base saturation rising smoothly into weathered pole wood + transformer lid rain streaks.
+  if (kind === 'power-pole' && key === 'wood') {
+    const creo = clamp01((1.65 + 0.18 * f - bz) / 1.65)
+    if (creo > 0) c = lerp3(c, [0.032, 0.024, 0.017], creo * creo * 0.65)
+    const band = 1 + 0.06 * Math.sin(bz * 1.15 + bx * 3.0)
+    c = [c[0] * band, c[1] * band, c[2] * band]
+  }
+  if (kind === 'power-pole' && key === 'prop_paint') {
+    const lidStreak = clamp01(1 - Math.abs(bz - 8.45) / 0.35) * (0.2 + 0.22 * clamp01(fHi + 0.4))
+    if (lidStreak > 0) c = lerp3(c, [0.055, 0.048, 0.04], lidStreak)
+  }
+
+  // Garden bed: subtle soil-contact dampness at base of stone blocks and richer dark hollows in soil.
+  if (kind === 'garden-bed' && (key === 'stone' || key === 'adobe' || key === 'wood')) {
+    const baseDamp = clamp01((0.08 + 0.02 * f - bz) / 0.08) * 0.35
+    if (baseDamp > 0) c = lerp3(c, [0.045, 0.04, 0.033], baseDamp)
+  }
+  if (kind === 'garden-bed' && key === 'soil') {
+    const moundLift = clamp01((bz - 0.22) / 0.14) * 0.14
+    const shadeMul = 0.86 + moundLift + f * 0.1
+    c = [c[0] * shadeMul, c[1] * shadeMul, c[2] * shadeMul]
+  }
+
+  // Foliage core interior shadow darkening (rich deep forest-green AO near base & core interior, never black).
+  if (key === 'foliage_core') {
+    const hShade = 0.88 + 0.42 * clamp01(bz / 1.05) + f * 0.08
+    c = [c[0] * hShade, c[1] * hShade, c[2] * hShade]
   }
 
   // Hydrant: crevice grime tucked under bonnet & mid flanges + subtle realistic edge wear/chipped paint on rims & ribs.
@@ -934,17 +1030,343 @@ function emitPropTri(
   acc.tri.push(matIdx)
 }
 
+/** Deterministic lightweight PRNG for leaf-card rosette distribution. */
+function mulberry(seed: number) {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/** Emits a crisp planar textured quad (with exact [0..1] UVs) in Blender space for anti-aliased MUTCD signs. */
+function emitSignFaceQuad(
+  acc: Acc,
+  matIdx: number,
+  m: Matrix4,
+  halfW: number,
+  halfH: number,
+  localZ: number,
+  flipBack: boolean
+) {
+  const nm = new Matrix3().getNormalMatrix(m)
+  const corners: [[number, number, number], [number, number]][] = flipBack
+    ? [
+        [[halfW, 0.5 - halfH, localZ], [0, 0]],
+        [[-halfW, 0.5 - halfH, localZ], [1, 0]],
+        [[-halfW, 0.5 + halfH, localZ], [1, 1]],
+        [[halfW, 0.5 + halfH, localZ], [0, 1]]
+      ]
+    : [
+        [[-halfW, 0.5 - halfH, localZ], [0, 0]],
+        [[halfW, 0.5 - halfH, localZ], [1, 0]],
+        [[halfW, 0.5 + halfH, localZ], [1, 1]],
+        [[-halfW, 0.5 + halfH, localZ], [0, 1]]
+      ]
+  const nLocal = new Vector3(0, 0, flipBack ? -1 : 1).applyMatrix3(nm).normalize()
+  const bn = propAxes(nLocal)
+  const tv = new Vector3()
+  const base = acc.pos.length / 3
+  for (const [[lx, ly, lz], [u, v]] of corners) {
+    tv.set(lx, ly, lz).applyMatrix4(m)
+    const bp = propAxes(tv)
+    acc.pos.push(bp[0], bp[1], bp[2])
+    acc.nor.push(bn[0], bn[1], bn[2])
+    acc.col.push(1, 1, 1)
+    acc.uv.push(u, v)
+  }
+  acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  acc.tri.push(matIdx, matIdx)
+}
+
+/**
+ * Emits a photoreal clustered 3D leaf-card (or flower-card) bouquet for a `foliage` prop part:
+ *   1. Compact darkened inner core nub (`foliage_core`) so there are zero see-through holes.
+ *   2. Dense Fibonacci-distributed cupped 4-triangle botanical sprig cards (`foliage_card` or `flower_card`)
+ *      with outward-blended smooth normals, core-to-tip ambient occlusion, and natural tonal variation.
+ */
+function emitFoliageCluster(
+  acc: Acc,
+  kind: PropKind,
+  partIndex: number,
+  m: Matrix4,
+  partScale: readonly [number, number, number],
+  baseLin: [number, number, number],
+  isFlower: boolean,
+  hedgeBounds: { halfL: number; h: number; halfD: number } | null
+) {
+  const rng = mulberry((partIndex + 1) * 2654435761 ^ (isFlower ? 0x51a7 : 0x13e9))
+  const tv = new Vector3()
+  const centerThree = new Vector3(0, 0.5, 0).applyMatrix4(m)
+  const centerB = propAxes(centerThree)
+  const rx = partScale[0] * 0.5
+  const ry = partScale[1] * 0.5
+  const rz = partScale[2] * 0.5
+  const avgR = (rx + ry + rz) / 3
+
+  // Lift foliage linear albedo into realistic sunlit chlorophyll reflectance (avoid over-darkening under AgX).
+  const leafBase: [number, number, number] = isFlower
+    ? [clamp01(baseLin[0] * 1.45), clamp01(baseLin[1] * 1.45), clamp01(baseLin[2] * 1.45)]
+    : [clamp01(baseLin[0] * 2.15), clamp01(baseLin[1] * 2.35), clamp01(baseLin[2] * 1.85)]
+
+  // 1. Compact recessed shaded interior core octahedron (leaf bushes only) so zero gaps or bare facets show through.
+  if (!isFlower) {
+    const coreMat = acc.mat('foliage_core')
+    const cr = 0.42
+    const octV: [number, number, number][] = [
+      [0, 0.5 + cr, 0],
+      [0, 0.5 - cr, 0],
+      [cr, 0.5, 0],
+      [-cr, 0.5, 0],
+      [0, 0.5, cr],
+      [0, 0.5, -cr]
+    ]
+    const octF: [number, number, number][] = [
+      [0, 4, 2],
+      [0, 2, 5],
+      [0, 5, 3],
+      [0, 3, 4],
+      [1, 2, 4],
+      [1, 5, 2],
+      [1, 3, 5],
+      [1, 4, 3]
+    ]
+    const bPts: [number, number, number][] = octV.map(([x, y, z]) => {
+      tv.set(x, y, z).applyMatrix4(m)
+      return propAxes(tv)
+    })
+    const coreDark = 0.42 + 0.18 * clamp01(centerB[2] / 0.9)
+    const coreCol: [number, number, number] = [
+      leafBase[0] * coreDark,
+      leafBase[1] * coreDark,
+      leafBase[2] * coreDark
+    ]
+    const base = acc.pos.length / 3
+    for (const bp of bPts) {
+      const dx = bp[0] - centerB[0],
+        dy = bp[1] - centerB[1],
+        dz = bp[2] - centerB[2]
+      const dl = Math.hypot(dx, dy, dz) || 1
+      acc.pos.push(bp[0], bp[1], bp[2])
+      acc.nor.push(dx / dl, dy / dl, dz / dl)
+      acc.col.push(coreCol[0], coreCol[1], coreCol[2])
+      acc.uv.push((bp[0] + bp[1]) * 2.4, (bp[2] + bp[1]) * 2.4)
+    }
+    for (const [i0, i1, i2] of octF) {
+      acc.idx.push(base + i0, base + i1, base + i2)
+      acc.tri.push(coreMat)
+    }
+  }
+
+  // 2. Dense two-shell outward-radiating cupped 4-triangle botanical leaf-sprig / blossom cards.
+  const cardKey = isFlower ? 'flower_card' : 'foliage_card'
+  const cardMat = acc.mat(cardKey)
+  const cardCount = isFlower ? 16 : kind === 'hedge-block' ? 42 : 54
+  const golden = Math.PI * (3 - Math.sqrt(5))
+
+  for (let i = 0; i < cardCount; i++) {
+    // Fibonacci distribution over two interleaved radial shells (inner dense foliage fill + outer leafy crown).
+    const t = (i + 0.5) / cardCount
+    const sy = isFlower ? 1 - t * 1.45 : 1 - t * 1.84
+    const rHoriz = Math.sqrt(Math.max(0, 1 - sy * sy))
+    const theta = i * golden + (rng() - 0.5) * 0.42
+    const dx = Math.cos(theta) * rHoriz
+    const dz = Math.sin(theta) * rHoriz
+    const dy = sy
+
+    const isInnerShell = !isFlower && i % 3 === 0
+    const shell = isFlower
+      ? 0.1 + rng() * 0.22
+      : isInnerShell
+        ? 0.24 + rng() * 0.12
+        : 0.36 + rng() * 0.14
+    tv.set(dx * shell, 0.5 + dy * shell, dz * shell).applyMatrix4(m)
+    // For trimmed hedges, softly hug the manicured hedge silhouette while allowing realistic protruding leaf tips.
+    if (hedgeBounds) {
+      const tipSlack = 0.045
+      tv.x = Math.max(-hedgeBounds.halfL - tipSlack, Math.min(hedgeBounds.halfL + tipSlack, tv.x))
+      tv.y = Math.max(0.05, Math.min(hedgeBounds.h + tipSlack * 0.7, tv.y))
+      tv.z = Math.max(-hedgeBounds.halfD - tipSlack, Math.min(hedgeBounds.halfD + tipSlack, tv.z))
+    }
+    const anchorB = propAxes(tv)
+
+    // Outward radial direction in Blender space.
+    let ox = anchorB[0] - centerB[0]
+    let oy = anchorB[1] - centerB[1]
+    let oz = anchorB[2] - centerB[2]
+    const ol = Math.hypot(ox, oy, oz)
+    if (ol > 1e-4) {
+      ox /= ol
+      oy /= ol
+      oz /= ol
+    } else {
+      ox = dx
+      oy = -dz
+      oz = Math.max(0.3, dy)
+      const l2 = Math.hypot(ox, oy, oz) || 1
+      ox /= l2
+      oy /= l2
+      oz /= l2
+    }
+
+    // Build sprig tangent frame: card length runs outward + tilted slightly up/sideways so foliage catches grazing light.
+    let gx = ox + (rng() - 0.5) * 0.6
+    let gy = oy + (rng() - 0.5) * 0.6
+    let gz = oz + (isFlower ? 0.65 : 0.24) + (rng() - 0.5) * 0.45
+    const gl = Math.hypot(gx, gy, gz) || 1
+    gx /= gl
+    gy /= gl
+    gz /= gl
+
+    // Side vector perpendicular to growth axis, rolled randomly so cards interlock organically from every angle.
+    const refX = Math.abs(gz) < 0.85 ? 0 : 1
+    const refY = 0
+    const refZ = Math.abs(gz) < 0.85 ? 1 : 0
+    let sx = gy * refZ - gz * refY
+    let sy2 = gz * refX - gx * refZ
+    let sz = gx * refY - gy * refX
+    const sl = Math.hypot(sx, sy2, sz) || 1
+    sx /= sl
+    sy2 /= sl
+    sz /= sl
+    let bx = gy * sz - gz * sy2
+    let by = gz * sx - gx * sz
+    let bz2 = gx * sy2 - gy * sx
+
+    const roll = (rng() - 0.5) * Math.PI * 1.15
+    const cr = Math.cos(roll),
+      sr = Math.sin(roll)
+    const ux = sx * cr + bx * sr,
+      uy = sy2 * cr + by * sr,
+      uz = sz * cr + bz2 * sr
+    const nx0 = bx * cr - sx * sr,
+      ny0 = by * cr - sy2 * sr,
+      nz0 = bz2 * cr - sz * sr
+
+    // Card dimensions in metres: lush boxwood branchlet (~17-26 cm) or perennial blossom sprig (~10-15 cm).
+    const cardLen = isFlower
+      ? 0.1 + rng() * 0.048
+      : Math.max(0.165, Math.min(0.26, avgR * (0.72 + rng() * 0.32)))
+    const cardW = cardLen * (isFlower ? 0.92 : 0.94 + rng() * 0.22)
+    const cup = cardW * 0.16 // gentle 3D V-cup fold along the central stem rib
+
+    // 6-vertex cupped card (bottom-left, bottom-mid, bottom-right, top-left, top-mid, top-right) -> 4 triangles.
+    const hw = cardW * 0.5
+    const back = -cardLen * 0.18 // anchor stem inside cluster so zero gaps appear between leaves
+    const tip = cardLen * 0.82
+    const pAt = (uOff: number, gOff: number, nOff: number): [number, number, number] => [
+      anchorB[0] + ux * uOff + gx * gOff + nx0 * nOff,
+      anchorB[1] + uy * uOff + gy * gOff + ny0 * nOff,
+      anchorB[2] + uz * uOff + gz * gOff + nz0 * nOff
+    ]
+    const pts: [number, number, number][] = [
+      pAt(-hw, back, cup), // 0: bottom-left
+      pAt(0, back, 0), // 1: bottom-mid (stem base)
+      pAt(hw, back, cup), // 2: bottom-right
+      pAt(-hw, tip, cup * 0.82), // 3: top-left
+      pAt(0, tip, -cup * 0.3), // 4: top-mid (slight arch)
+      pAt(hw, tip, cup * 0.82) // 5: top-right
+    ]
+    const uvs: [number, number][] = [
+      [0, 0],
+      [0.5, 0],
+      [1, 0],
+      [0, 1],
+      [0.5, 1],
+      [1, 1]
+    ]
+
+    // Outward-blended shading normal (78% spherical cluster outward + 22% card face normal) for smooth sunlit foliage without harsh plane glints.
+    const blendN = (nSign: number): [number, number, number] => {
+      const fx = ox * 0.78 + nx0 * nSign * 0.22
+      const fy = oy * 0.78 + ny0 * nSign * 0.22
+      const fz = oz * 0.78 + nz0 * nSign * 0.22 + 0.18
+      const fl = Math.hypot(fx, fy, fz) || 1
+      return [fx / fl, fy / fl, fz / fl]
+    }
+    const nCard = blendN(nx0 * ox + ny0 * oy + nz0 * oz >= 0 ? 1 : -1)
+
+    // Natural chlorophyll tonal variation + core-to-tip ambient occlusion + sun-exposed height gradient.
+    const sprigTone = (isInnerShell ? 0.68 : 0.92) + rng() * 0.34
+    const warmShift = (rng() - 0.5) * 0.18
+    const heightFac =
+      kind === 'hedge-block'
+        ? 0.72 + 0.42 * clamp01(anchorB[2] / 1.05)
+        : 0.84 + 0.32 * clamp01((anchorB[2] - 0.18) / 0.42)
+    const tipBoost = isFlower ? 1.12 : 1.24
+    const baseAO = isFlower ? 0.82 : 0.62
+    const sprigCol = (vScale: number): [number, number, number] => {
+      const m0 = sprigTone * heightFac * vScale
+      return [
+        clamp01(leafBase[0] * m0 * (1 + warmShift)),
+        clamp01(leafBase[1] * m0 * (1 + warmShift * 0.4)),
+        clamp01(leafBase[2] * m0 * (1 - warmShift * 0.6))
+      ]
+    }
+    const baseC = sprigCol(baseAO)
+    const tipC = sprigCol(tipBoost)
+
+    const base = acc.pos.length / 3
+    for (let k = 0; k < 6; k++) {
+      const bp = pts[k]
+      const vc = k < 3 ? baseC : tipC
+      acc.pos.push(bp[0], bp[1], bp[2])
+      acc.nor.push(nCard[0], nCard[1], nCard[2])
+      acc.col.push(vc[0], vc[1], vc[2])
+      acc.uv.push(uvs[k][0], uvs[k][1])
+    }
+    // 4 triangles forming the cupped sprig card.
+    acc.idx.push(
+      base + 0,
+      base + 1,
+      base + 4,
+      base + 0,
+      base + 4,
+      base + 3,
+      base + 1,
+      base + 2,
+      base + 5,
+      base + 1,
+      base + 5,
+      base + 4
+    )
+    acc.tri.push(cardMat, cardMat, cardMat, cardMat)
+  }
+}
+
 function props() {
   return PROPS.map(([name, kind, variant, seed, length]) => {
     const model = buildProp({ kind, seed, variant: variant || undefined, length })
     const acc = new Acc(propAxes)
     const tv = new Vector3()
     const tn = new Vector3()
-    for (const part of model.parts) {
-      const shape = shapeData(part.shape)
+    let streetBladeIdx = 0
+    const hedgeBounds =
+      kind === 'hedge-block' && variant !== 'natural'
+        ? { halfL: (length ?? 2.5) * 0.49, h: 1.08, halfD: 0.38 }
+        : null
+
+    for (let partIdx = 0; partIdx < model.parts.length; partIdx++) {
+      const part = model.parts[partIdx]
+      // Skip blocky 3D stroke boxes on speed-limit & street-name signs (replaced with crisp anti-aliased textured sign faces).
+      if ((kind === 'speed-limit-sign' || kind === 'street-name-sign') && part.material === 'paint' && part.shape === 'box') {
+        continue
+      }
+
       const m = new Matrix4().compose(new Vector3(...part.p), new Quaternion(...part.q), new Vector3(...part.s))
-      const nm = new Matrix3().getNormalMatrix(m)
       const baseLin: [number, number, number] = [lin(part.color[0]), lin(part.color[1]), lin(part.color[2])]
+
+      // Upgrade hedge & garden-bed foliage/blossom clusters to 3D cupped leaf-card / blossom-card bouquets + shaded core.
+      if ((kind === 'hedge-block' || kind === 'garden-bed') && part.material === 'foliage' && part.shape === 'foliage') {
+        const isFlower = !(part.color[1] >= part.color[0] * 1.06 && part.color[1] >= part.color[2] * 1.06)
+        emitFoliageCluster(acc, kind, partIdx, m, part.s, baseLin, isFlower, hedgeBounds)
+        continue
+      }
+
+      const shape = shapeData(part.shape)
+      const nm = new Matrix3().getNormalMatrix(m)
       const isBusGraphic =
         kind === 'bus-stop' && (part.p[0] > 1.7 || (Math.abs(part.p[0] - 1.52) < 0.12 && part.s[0] < 0.15 && part.p[1] > 0.3))
       let key: string
@@ -952,6 +1374,17 @@ function props() {
         key = GLOWS[part.glow[0]]
       } else if (kind === 'traffic-light' && part.shape === 'dome' && part.material === 'glass') {
         key = 'lens_off'
+      } else if (CAST_IRON_KINDS.has(kind) && part.material === 'steel') {
+        key = 'cast_iron'
+      } else if (kind === 'curbside-bin' && part.material === 'plastic') {
+        const isWheelTyre = part.shape === 'cylinder' && part.p[1] < 0.25 && Math.max(part.s[0], part.s[2]) > 0.14
+        key = isWheelTyre ? 'bin_rubber' : 'bin_plastic'
+      } else if (kind === 'power-pole' && (part.material === 'glass' || part.material === 'paint')) {
+        key = 'ceramic'
+      } else if (kind === 'power-pole' && part.material === 'steel' && part.p[2] < -0.25) {
+        key = 'prop_paint'
+      } else if ((kind === 'hedge-block' || kind === 'garden-bed') && part.material === 'foliage') {
+        key = 'foliage_core'
       } else if (part.material === 'paint') {
         if (CAST_PAINT_KINDS.has(kind)) key = 'cast_paint'
         else if (SIGN_KINDS.has(kind) || isBusGraphic) key = 'sign_paint'
@@ -962,7 +1395,16 @@ function props() {
 
       const matIdx = acc.mat(key)
       const useNativeUv = LENS_KEYS.has(key)
-      const uvScale = key === 'wood' || key === 'concrete' || key === 'stone' ? 1.25 : 1.65
+      const uvScale =
+        key === 'wood' || key === 'concrete' || key === 'stone'
+          ? 1.25
+          : key === 'cast_iron'
+            ? 2.2
+            : key === 'soil'
+              ? 1.85
+              : key === 'bin_plastic'
+                ? 2.4
+                : 1.65
       const horizWood = key === 'wood' && part.s[0] > part.s[1] * 1.4
 
       const nVerts = shape.position.length / 3
@@ -1004,6 +1446,17 @@ function props() {
           horizWood,
           0
         )
+      }
+
+      // Attach razor-sharp anti-aliased MUTCD sign face quads onto speed-limit & street-name sign plates.
+      if (kind === 'speed-limit-sign' && part.material === 'paint' && part.shape === 'bevel-box') {
+        emitSignFaceQuad(acc, acc.mat('sign_speed_35'), m, 0.448, 0.448, 0.56, false)
+      } else if (kind === 'street-name-sign' && part.material === 'paint' && part.shape === 'bevel-box') {
+        const faceKey = streetBladeIdx === 0 ? 'sign_street_main' : 'sign_street_elm'
+        streetBladeIdx++
+        const faceMat = acc.mat(faceKey)
+        emitSignFaceQuad(acc, faceMat, m, 0.445, 0.435, 0.54, false)
+        emitSignFaceQuad(acc, faceMat, m, 0.445, 0.435, -0.54, true)
       }
     }
     return acc.done(name)

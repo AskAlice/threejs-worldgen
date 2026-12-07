@@ -666,7 +666,8 @@ function addUChannelPost(k: Kit, r: () => number, height: number, boltYs: readon
 function buildSpeedLimitSign(k: Kit, r: () => number, speedLabel: string) {
   const h = jit(r, 2.15, 0.03)
   const cy = h + 0.2
-  addUChannelPost(k, r, h + 0.56, [cy + 0.24, cy - 0.24], 0.036)
+  // Mounting bolts sit cleanly in the top/bottom white margins above SPEED and below the speed numeral.
+  addUChannelPost(k, r, h + 0.56, [cy + 0.305, cy - 0.305], 0.036)
   // Brushed aluminum backplate (24" × 30" MUTCD proportions: 0.61 m × 0.76 m).
   k.centred('bevel-box', 'steel', '#adb2b8', [0, cy, 0.024], [0.61, 0.76, 0.008])
   // Retroreflective white front face.
@@ -758,9 +759,12 @@ function buildCurbsideBin(k: Kit, r: () => number, palette: readonly string[], l
   const metal = '#7c8288'
   const lidOpen = r() < 0.25 ? 0.03 + r() * 0.04 : 0.015 // occasional slightly ajar lid
 
-  // Tapered molded HDPE body: slightly narrower base flaring gently to upper rim.
-  k.add('bevel-box', 'plastic', body, [0, 0.08, 0.02], [0.54, 0.45, 0.62])
-  k.add('bevel-box', 'plastic', body, [0, 0.5, 0.02], [0.58, 0.46, 0.66])
+  // Smoothly tapered molded HDPE body (gradual flare from base to rim with integrated mid-waist reinforcement band).
+  k.add('bevel-box', 'plastic', body, [0, 0.08, 0.02], [0.54, 0.29, 0.62])
+  k.add('bevel-box', 'plastic', body, [0, 0.33, 0.02], [0.56, 0.28, 0.64])
+  k.add('bevel-box', 'plastic', body, [0, 0.57, 0.02], [0.58, 0.37, 0.66])
+  // Molded horizontal waist stiffening belt at grabber-arm height.
+  k.add('bevel-box', 'plastic', shade(body, 0.91), [0, 0.52, 0.02], [0.592, 0.042, 0.672])
   // Upper reinforcement lip collar around the top rim.
   k.add('bevel-box', 'plastic', shade(body, 0.88), [0, 0.93, 0.02], [0.62, 0.055, 0.7])
   // Vertical molded stiffening ribs along front and sides.
@@ -775,9 +779,11 @@ function buildCurbsideBin(k: Kit, r: () => number, palette: readonly string[], l
   // Lower front wear skirt & foot-tilt recess at rear.
   k.add('bevel-box', 'plastic', shade(body, 0.78), [0, 0.04, 0.06], [0.5, 0.06, 0.52])
 
-  // Hinged overhanging molded lid (sloped slightly forward for water runoff).
+  // Hinged overhanging molded lid (sloped slightly forward for water runoff, with subtle molded crown channels).
   k.add('bevel-box', 'plastic', lid, [0, 0.985, 0.01], [0.64, 0.055, 0.74], lidOpen)
   k.add('bevel-box', 'plastic', shade(lid, 0.95), [0, 1.03, 0.01], [0.54, 0.03, 0.62], lidOpen)
+  for (const lx of [-0.16, 0.16])
+    k.add('bevel-box', 'plastic', shade(lid, 0.9), [lx, 1.052, 0.01], [0.045, 0.012, 0.52], lidOpen)
   // Front overhanging grab lip on lid.
   k.centred('bevel-box', 'plastic', shade(lid, 0.86), [0, 0.995, 0.385], [0.24, 0.032, 0.045], lidOpen)
   // Rear twin hinge knuckles + tubular push-handle bar.
@@ -1741,7 +1747,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
   // ---- Ticket 02: New street-clutter prop kinds (R65) ---------------------------------------------------------------
 
   'storm-drain'(k, r, v) {
-    const iron = pick(r, ['#383b40', '#414448', '#33363a'])
+    const iron = pick(r, ['#54565a', '#5d5b58', '#4f5256'])
     const conc = pick(r, ['#918e87', '#9c9992', '#87847d'])
     if (v === 'grate') {
       const s = jit(r, 0.76, 0.04)
@@ -1788,7 +1794,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
   },
 
   manhole(k, r, v) {
-    const iron = pick(r, ['#423f3d', '#3a3d40', '#4a4541', '#383a3d'])
+    const iron = pick(r, ['#595551', '#525558', '#605a54', '#4f5256'])
     if (v === 'utility') {
       // Rectangular sidewalk telecom/electric steel access vault with twin diamond-ribbed leaves.
       const w = jit(r, 0.92, 0.05),
@@ -1821,10 +1827,14 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     k.add('ring', 'steel', shade(iron, 1.12), [0, 0.028, 0], [D * 0.82, 0.006, D * 0.82])
     k.add('ring', 'steel', shade(iron, 1.12), [0, 0.028, 0], [D * 0.54, 0.006, D * 0.54])
     k.add('cylinder', 'steel', shade(iron, 1.08), [0, 0.028, 0], [D * 0.24, 0.007, D * 0.24])
-    // 8 radial cast tread ribs.
+    // 8 radial cast tread ribs + 16 outer anti-slip cast checker lugs.
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2
-      k.centred('box', 'steel', shade(iron, 1.1), [Math.cos(a) * D * 0.34, 0.031, Math.sin(a) * D * 0.34], [D * 0.16, 0.006, 0.022], 0, -a)
+      k.centred('box', 'steel', shade(iron, 1.12), [Math.cos(a) * D * 0.34, 0.031, Math.sin(a) * D * 0.34], [D * 0.16, 0.006, 0.022], 0, -a)
+    }
+    for (let i = 0; i < 16; i++) {
+      const a = ((i + 0.5) / 16) * Math.PI * 2
+      k.centred('box', 'steel', shade(iron, 1.14), [Math.cos(a) * D * 0.345, 0.031, Math.sin(a) * D * 0.345], [0.026, 0.005, 0.026], 0, -a + Math.PI / 4)
     }
     // 2 recessed dark keyhole pick slots at opposite rim edges.
     for (const sx of [-1, 1]) k.add('box', 'paint', '#121416', [sx * D * 0.36, 0.027, 0], [0.045, 0.007, 0.022])
@@ -1857,9 +1867,9 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     const d = jit(r, natural ? 0.92 : 0.72, 0.06)
     const baseGreen = pick(r, FOLIAGE_GREENS)
 
-    // Shaded woody basal stem core + narrow interior shadow volume completely enclosed by outer leafy foliage clusters.
-    k.add('bevel-box', 'wood', '#3a3127', [0, 0, 0], [L * 0.86, 0.14, d * 0.52])
-    k.add('bevel-box', 'foliage', shade(baseGreen, 0.65), [0, 0.12, 0], [L * 0.84, h * 0.72, d * 0.54])
+    // Recessed woody basal stem core + narrow interior shadow volume completely enclosed by outer leafy foliage clusters.
+    k.add('bevel-box', 'wood', '#2d241c', [0, 0, 0], [L * 0.78, 0.11, d * 0.32])
+    k.add('bevel-box', 'foliage', shade(baseGreen, 0.58), [0, 0.08, 0], [L * 0.84, h * 0.78, d * 0.54])
 
     // Densely packed organic bumpy foliage clusters forming a continuous leafy hedge wall, ends, and crown.
     const cols = Math.max(4, Math.round(L / (natural ? 0.32 : 0.28)))
@@ -1958,9 +1968,9 @@ const BUILDERS: Record<PropKind, BuildFn> = {
             k.add(
               'bevel-box',
               mat,
-              shade(pick(r, palette), 0.92 + r() * 0.16),
-              [bx, y, sz * (D / 2 - 0.065)],
-              [bw * 0.96, courseH * 0.97, 0.13]
+              shade(pick(r, palette), 0.9 + r() * 0.2),
+              [bx, y, sz * (D / 2 - 0.065) + (r() - 0.5) * 0.008],
+              [bw * 0.96, courseH * (0.95 + r() * 0.05), 0.13 + (r() - 0.5) * 0.01]
             )
           }
         }
@@ -1972,9 +1982,9 @@ const BUILDERS: Record<PropKind, BuildFn> = {
             k.add(
               'bevel-box',
               mat,
-              shade(pick(r, palette), 0.92 + r() * 0.16),
-              [sx * (L / 2 - 0.065), y, bz],
-              [0.13, courseH * 0.97, bd * 0.96]
+              shade(pick(r, palette), 0.9 + r() * 0.2),
+              [sx * (L / 2 - 0.065) + (r() - 0.5) * 0.008, y, bz],
+              [0.13 + (r() - 0.5) * 0.01, courseH * (0.95 + r() * 0.05), bd * 0.96]
             )
           }
         }

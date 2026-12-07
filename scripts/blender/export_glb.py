@@ -12,7 +12,7 @@ ground-origin GLB under `<out>/` (default: `scripts/blender/assets/glb/`) with:
   - Instanced glTF node hierarchies for full buildings so repeated modules share mesh
     buffers and stay well under the 4 MB per-building budget.
   - Seeded, deterministic, re-runnable output with explicit tracking of skipped assets
-    (livestock pending ticket 36 licence, props ticket 02, trees ticket 01).
+    (livestock pending ticket 36 licence, trees ticket 01).
 
 Usage:
     blender -b --factory-startup --python scripts/blender/export_glb.py -- \\
@@ -72,20 +72,6 @@ CATEGORY_MAX_TEX_DIM = {
     "crop": 1024,
 }
 
-# Props from props ticket 02 (not done yet) present in ts_assets.json -> skipped this pass.
-SKIPPED_TS_PROPS = {
-    "Storm Drain",
-    "Storm Drain Grate",
-    "Manhole",
-    "Manhole Utility",
-    "Street Name Sign",
-    "Speed Limit Sign",
-    "Curbside Bin",
-    "Utility Pole",
-    "Hedge Block",
-    "Garden Bed",
-}
-
 SKIPPED_SUMMARY = [
     {
         "category": "livestock",
@@ -99,12 +85,6 @@ SKIPPED_SUMMARY = [
             "Chicken White",
             "Chicken Brown",
         ],
-    },
-    {
-        "category": "prop",
-        "ticket": ".scratch/props/no-milestone/issues/02-street-clutter-props.md",
-        "reason": "Props ticket 02 is not done yet (ready-for-agent)",
-        "assets": sorted(SKIPPED_TS_PROPS),
     },
     {
         "category": "tree",
@@ -410,15 +390,16 @@ def build_asset_scene(seed):
             extra={},
         ))
 
-    # 5. Street props via ts_assets (11 from props ticket 01; skip props ticket 02)
+    # 5. Street props via ts_assets (props tickets 01 and 02)
     ts_prop_seeds = {
         "Fence Rail": 3, "Fence Picket": 4, "Traffic Light": 1, "Traffic Light Post": 1,
         "Stop Sign": 1, "Hydrant": 1, "Street Lamp": 2, "Bench": 1, "Bin": 1,
         "Mailbox": 1, "Bus Stop": 1,
+        "Storm Drain": 1, "Storm Drain Grate": 2, "Manhole": 1, "Manhole Utility": 2,
+        "Street Name Sign": 1, "Speed Limit Sign": 1, "Curbside Bin": 1, "Utility Pole": 1,
+        "Hedge Block": 1, "Garden Bed": 2,
     }
     for pname, ob in ts_props.items():
-        if pname in SKIPPED_TS_PROPS:
-            continue
         slug = slugify(pname)
         jobs.append(dict(
             id=f"prop-{slug}",
