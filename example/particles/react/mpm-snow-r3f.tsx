@@ -25,6 +25,7 @@ import {
   spindriftLighting,
   type SceneName
 } from '../shared/mpm-snow-scene'
+import { PARTICLES_TERRAIN_SYNC } from '../shared/webgpu-ready'
 import { DemoWorld, Post, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 // threejs-particles MPM snow in React Three Fiber: the snow sandbox of mpm-snow.ts with <MPM> and <MPMSnowSurface>
@@ -79,7 +80,7 @@ function Stage() {
       sunElevation={spec.sun[0]}
       sunAzimuth={spec.sun[1]}
       clouds={{ coverage: 0.24 }}
-      terrain={{ castShadow: false }}
+      terrain={PARTICLES_TERRAIN_SYNC}
       sky={{
         shadowDistance: 80,
         shadowMapSize: 2048,
@@ -88,6 +89,7 @@ function Stage() {
         skyFog: true
       }}
       onReady={(d) => {
+        d?.terrain?.update(250)
         if (!d?.sun) return
         d.sun.shadow.bias = -0.0015
         d.sun.shadow.normalBias = 0.06
@@ -245,5 +247,5 @@ function Check() {
 mount(
   params.has('check') ? <Check /> : <Scene />,
   { fov: 50, near: 0.05, far: 350_000 },
-  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: spec.exposure }
+  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: spec.exposure, depthBuffer: 'logarithmic' }
 )

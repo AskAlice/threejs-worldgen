@@ -1,8 +1,30 @@
 // Real-scale gallery rows shared by the vanilla and React Three Fiber vehicle sandboxes: one row per
 // family (lookalike cars, pickups, trucks, tractors), lined up side by side at the same scale.
 import * as THREE from 'three/webgpu'
-import { mix, normalize, positionLocal, smoothstep, vec3 } from 'three/tsl'
+import {
+  abs,
+  clamp,
+  dFdx,
+  dFdy,
+  float,
+  fract,
+  length,
+  max,
+  mix,
+  mx_noise_float,
+  normalView,
+  normalize,
+  positionLocal,
+  positionView,
+  positionWorld,
+  select,
+  smoothstep,
+  vec2,
+  vec3
+} from 'three/tsl'
+import { applyContactAO, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { circlePoints, type Fleet, type FleetGroup, type VehicleParams, type VehicleType } from 'threejs-vehicles'
+import { applyMaterialStatesTo, type MaterialStateUniforms, type StateLook } from 'threejs-weathering'
 
 /** One exhibit in a row. */
 export interface RowItem {
@@ -412,4 +434,157 @@ export function smokeMesh(): THREE.Group {
   road.position.set(cx, 0.015, cz)
   group.add(road)
   return group
+}
+
+export interface GalleryBayLayout {
+  x: number
+  z: number
+  scale: number
+  yaw?: number
+  plinthRadius?: number
+}
+
+/** Comparative scale zones on the studio apron shared between vanilla & R3F vehicle galleries. */
+export const GALLERY_BAYS: Record<VehicleType, GalleryBayLayout> = {
+  car: { x: -36, z: -28, scale: 1 },
+  pickup: { x: -30, z: -28, scale: 1 },
+  bicycle: { x: -24, z: -28, scale: 1 },
+  tractor: { x: -18, z: -28, scale: 1 },
+  truck: { x: -22, z: -8, scale: 0.85, yaw: Math.PI / 2 },
+  'fishing-boat': { x: -8, z: -28, scale: 0.55, plinthRadius: 5.0 },
+  speedboat: { x: 3, z: -28, scale: 0.88, plinthRadius: 4.0 },
+  hovercraft: { x: 14, z: -28, scale: 0.42, plinthRadius: 4.8 },
+  'cruise-liner': { x: 27, z: -28, scale: 0.05, plinthRadius: 6.0 },
+  train: { x: -3, z: -8, scale: 0.22, yaw: Math.PI / 2, plinthRadius: 6.2 },
+  'aircraft-carrier': { x: 15, z: -8, scale: 0.042, yaw: Math.PI / 2, plinthRadius: 7.4 },
+  airplane: { x: 42, z: -28, scale: 0.24, plinthRadius: 6.4 },
+  'fighter-jet': { x: 55, z: -28, scale: 0.48, plinthRadius: 5.0 },
+  rocket: { x: 34, z: -8, scale: 0.22, plinthRadius: 5.2 }
+}
+
+/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
+export function perturbNormal(height: THREE.Node<'float'>, strength: number | THREE.Node<'float'>): THREE.Node<'vec3'> {
+  const sx = dFdx(positionView)
+  const sy = dFdy(positionView)
+  const n = normalView
+  const r1 = sy.cross(n)
+  const r2 = n.cross(sx)
+  const det = sx.dot(r1)
+  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const bumped = det.abs().mul(n).sub(grad)
+  const len = length(bumped)
+  return select(len.greaterThan(1e-5), bumped.div(len), n)
+}
+
+/** Concrete & asphalt studio tarmac apron with expansion joints, safety dividers, and weathering. */
+export function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): THREE.Mesh {
+  const geo = new THREE.PlaneGeometry(680, 620).rotateX(-Math.PI / 2).translate(10, 0, 130)
+  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.88, metalness: 0.02 })
+  const p = positionWorld
+  const relief = worldMicroReliefNode({
+    macroScale: 0.18,
+    grainScale: 5.5,
+    albedoContrast: 0.14,
+    roughnessContrast: 0.11,
+    fadeStart: 22,
+    fadeEnd: 180
+  })
+  const grain = mx_noise_float(p.mul(2.8))
+    .mul(0.035)
+    .add(mx_noise_float(p.mul(0.22)).mul(0.04))
+  const gx = abs(fract(p.x.div(10).add(0.5)).sub(0.5)).mul(10)
+  const gz = abs(fract(p.z.div(10).add(0.5)).sub(0.5)).mul(10)
+  const seam = float(1).sub(smoothstep(0.015, 0.06, gx).mul(smoothstep(0.015, 0.06, gz)))
+
+  const inFront = smoothstep(8, 2, p.z).mul(smoothstep(-44, -38, p.z))
+  const inRows = smoothstep(38, 44, p.z)
+    .mul(smoothstep(235, 225, p.z))
+    .mul(smoothstep(42, 34, abs(p.x)))
+  const padMask = max(inFront, inRows.mul(0.65))
+  const baseAsphalt = vec3(0.18, 0.195, 0.215).add(grain)
+  const concretePad = vec3(0.32, 0.335, 0.35).add(grain.mul(0.9))
+  let col = mix(baseAsphalt, concretePad, padMask)
+    .mul(float(1).sub(seam.mul(0.28)))
+    .mul(relief.albedoMod)
+
+  const stripe = float(1)
+    .sub(smoothstep(0.06, 0.14, abs(p.z.sub(6))))
+    .mul(smoothstep(74, 68, abs(p.x.sub(10))))
+  const zoneDiv1 = float(1)
+    .sub(smoothstep(0.04, 0.11, abs(p.x.add(15))))
+    .mul(smoothstep(5, 0, p.z))
+    .mul(smoothstep(-40, -35, p.z))
+  const zoneDiv2 = float(1)
+    .sub(smoothstep(0.04, 0.11, abs(p.x.sub(34))))
+    .mul(smoothstep(5, 0, p.z))
+    .mul(smoothstep(-40, -35, p.z))
+  const mark = max(stripe, max(zoneDiv1, zoneDiv2))
+  col = mix(col, vec3(0.84, 0.64, 0.16), mark.mul(0.9))
+
+  mat.colorNode = col
+  mat.roughnessNode = specularAARoughnessNode(
+    mix(float(0.86), float(0.76), padMask).add(seam.mul(0.08)).add(relief.roughnessMod).clamp(0.15, 0.98),
+    0.32
+  )
+  mat.normalNode = perturbNormal(relief.bumpHeight, mix(float(0.018), float(0.012), padMask))
+  applyMaterialStatesTo(
+    mat,
+    { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
+    { look }
+  )
+  const ground = new THREE.Mesh(geo, mat)
+  ground.receiveShadow = true
+  return ground
+}
+
+/** Shared plinth base + brass trim ring materials for scale-model exhibits. */
+export function createPlinthMaterials(): {
+  plinthMat: THREE.MeshStandardNodeMaterial
+  plinthTrimMat: THREE.MeshStandardNodeMaterial
+} {
+  const plinthRelief = worldMicroReliefNode({
+    macroScale: 0.4,
+    grainScale: 7.5,
+    albedoContrast: 0.08,
+    roughnessContrast: 0.08,
+    fadeStart: 14,
+    fadeEnd: 120
+  })
+  const plinthBase = new THREE.Color('#24272c')
+  const plinthMat = new THREE.MeshStandardNodeMaterial({ color: '#24272c', roughness: 0.68, metalness: 0.15 })
+  plinthMat.colorNode = vec3(plinthBase.r, plinthBase.g, plinthBase.b).mul(plinthRelief.albedoMod)
+  plinthMat.roughnessNode = clamp(float(0.68).add(plinthRelief.roughnessMod), 0.25, 0.95)
+  applyContactAO(plinthMat, {
+    height: 0.18,
+    strength: 0.4,
+    creviceStrength: 0.22,
+    baseY: 0,
+    space: 'world',
+    floor: 0.45
+  })
+  const plinthTrimMat = new THREE.MeshStandardNodeMaterial({ color: '#c49a2c', roughness: 0.5, metalness: 0.2 })
+  return { plinthMat, plinthTrimMat }
+}
+
+/** Excludes the studio tarmac, road-train junction loop, tilled tractor field, and smoke test pad from background foliage. */
+export function isGallerySurfaceExcluded(x: number, z: number, isTall = false): boolean {
+  const pad = isTall ? 14 : 3.5
+  if (x >= -330 - pad && x <= 350 + pad && z >= -180 - pad && z <= 440 + pad) return true
+  if (
+    x >= JUNCTION.min[0] - 12 - pad &&
+    x <= JUNCTION.min[0] + JUNCTION.size[0] + 12 + pad &&
+    z >= JUNCTION.min[1] - 12 - pad &&
+    z <= JUNCTION.min[1] + JUNCTION.size[1] + 12 + pad
+  )
+    return true
+  if (
+    x >= FIELD.center[0] - 42 - pad &&
+    x <= FIELD.center[0] + 42 + pad &&
+    z >= FIELD.center[2] - 50 - pad &&
+    z <= FIELD.center[2] + 50 + pad
+  )
+    return true
+  if (Math.hypot(x - SMOKE.center[0], z - SMOKE.center[2]) < 95 + pad) return true
+  return false
 }

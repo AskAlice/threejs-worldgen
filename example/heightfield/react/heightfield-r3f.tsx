@@ -10,6 +10,7 @@ import {
   PATCH_SIZE,
   SIZE,
   countSurveyHits,
+  createHeightfieldFlora,
   createHorizonSkirt,
   createReticle,
   createRockOutcrop,
@@ -20,9 +21,10 @@ import {
   createTerrainMaterial,
   hills,
   slopeColor,
-  surface
+  surface,
+  type HeightfieldFlora
 } from '../shared/heightfield-scene'
-import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-heightfield in React Three Fiber: the sandbox of heightfield.ts with useHeightSampler. The two sources the
 // package supports, a height function (used as-is) and meshes baked into a heightfield (a 140 m highland patch, a
@@ -142,20 +144,94 @@ function Sandbox({ assets }: { assets: SandboxAssets }) {
     mesh.computeBoundingSphere()
   }, [assets, sample, e, n, view.markers])
 
+  const demo = useDemoWorld()
+  const { camera, gl } = useThree()
+  const [flora, setFlora] = useState<HeightfieldFlora | null>(null)
+  const [terrainReady, setTerrainReady] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    let owned: HeightfieldFlora | null = null
+    void createHeightfieldFlora({
+      camera,
+      renderer: gl as unknown as THREE.WebGPURenderer,
+      sun: demo?.sun ?? null
+    }).then((created) => {
+      if (cancelled) {
+        created.dispose()
+        return
+      }
+      owned = created
+      setFlora(created)
+    })
+    return () => {
+      cancelled = true
+      owned?.dispose()
+      setFlora(null)
+    }
+  }, [camera, gl])
+
+  useEffect(() => {
+    if (!demo || !flora) return
+    let cancelled = false
+    let settled = 0
+    const deadline = performance.now() + 5000
+    const flush = () => {
+      if (cancelled) return false
+      const t = demo.terrain
+      t?.update(64)
+      if (t && t.stats.queued + t.stats.building > 0) {
+        settled = 0
+        if (performance.now() < deadline) return false
+      } else {
+        settled++
+        if (settled < 3 && performance.now() < deadline) return false
+      }
+      t?.update(64)
+      flora.scatter.update(80)
+      flora.grass.update(80)
+      demo.grass?.update(80)
+      demo.scatter?.update(80)
+      setTerrainReady(true)
+      return true
+    }
+    if (flush()) return
+    const timer = setInterval(() => {
+      if (flush()) clearInterval(timer)
+    }, 80)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [demo, flora])
+
+  const pointerMoved = useRef(false)
+  useEffect(() => {
+    const el = gl.domElement
+    const onMove = () => {
+      pointerMoved.current = true
+    }
+    el.addEventListener('pointermove', onMove)
+    return () => el.removeEventListener('pointermove', onMove)
+  }, [gl])
+
   // raycastHeight under the pointer, every frame.
   const raycaster = useMemo(() => new THREE.Raycaster(), [])
   const ray = useRef<{ hit: THREE.Vector3 | null; us: number }>({ hit: null, us: 0 })
-  useFrame(({ camera, pointer }) => {
-    raycaster.setFromCamera(pointer, camera)
+  useFrame(({ camera: activeCam, pointer }) => {
+    raycaster.setFromCamera(pointer, activeCam)
     const t = performance.now()
     const hit = raycastHeight(sample, raycaster.ray.origin, raycaster.ray.direction, maxDistance, step)
     ray.current = { hit, us: (performance.now() - t) * 1000 }
-    assets.survey.updateHit(hit)
-    assets.reticle.update(hit, sample, e)
+    const visibleHit = pointerMoved.current ? hit : null
+    assets.survey.updateHit(visibleHit)
+    assets.reticle.update(visibleHit, sample, e)
+    flora?.update(demo?.sun ?? null)
   })
   useEffect(() => void Object.assign(window, { sample }), [sample]) // for the console
 
   useHud(() => {
+    if (!terrainReady) return 'streaming valley terrain…'
     const source =
       view.source === 'mesh'
         ? `mesh baked at maxResolution ${maxResolution} in ${bake.current.ms.toFixed(1)} ms`
@@ -188,6 +264,7 @@ function Sandbox({ assets }: { assets: SandboxAssets }) {
         material={assets.surveyGhostMat}
         visible={!view.showSource && (view.contours || view.slopeHeatmap)}
       />
+      {flora && <primitive object={flora.group} visible={view.showSource} />}
       <instancedMesh
         key={n}
         ref={markersRef}
@@ -214,19 +291,35 @@ function Scene() {
     <>
       <DemoWorld
         omit={[]}
-        flatPad={{ radius: 135, falloff: 190, elevation: -4.5 }}
-        clearRadius={150}
+        flatPad={{ radius: 185, falloff: 140, elevation: -7.0 }}
+        clearRadius={145}
         target={CAMERA_TARGET}
         extent={135}
-        sunElevation={19}
-        sunAzimuth={56}
-        exposure={0.54}
+        sunElevation={26}
+        sunAzimuth={252}
+        exposure={0.72}
         clouds={{ coverage: 0.42 }}
-        terrain={{ castShadow: false }}
+        terrain={{ castShadow: false, buildBudget: 48, jobsPerWorker: 8 }}
+        grass={{
+          preset: 'plainsPrairie',
+          type: 'blades',
+          detail: 'ambient',
+          bladeWidth: 0.048,
+          maxBladeHeight: 0.34,
+          cameraClearance: 2.6,
+          maxDistance: 250,
+          lods: [
+            { distance: 24, density: 1, segments: 3 },
+            { distance: 65, density: 0.5, segments: 2 },
+            { distance: 135, density: 0.22, segments: 1 },
+            { distance: 225, density: 0.08, segments: 1 }
+          ],
+          minAltitude: -Infinity
+        }}
         sky={{
           shadowDistance: 260,
           shadowMapSize: 2048,
-          lighting: { sunIntensity: 3.8, environmentIntensity: 0.36, fogDensity: 0.00085 },
+          lighting: { sunIntensity: 3.8, environmentIntensity: 0.56, fogDensity: 0.00032 },
           skyFog: true
         }}
       />
@@ -239,5 +332,5 @@ function Scene() {
 mount(
   <Scene />,
   { fov: 50, near: 0.5, far: 350_000 },
-  { toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.54 }
+  { toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 0.72 }
 )

@@ -6,6 +6,7 @@ import {
   FIELDS,
   SUN,
   TRACTOR_RADIUS,
+  createFarmVergeScatter,
   createTractor,
   driveTractor,
   farm,
@@ -23,11 +24,9 @@ const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
 const start = view(params.get('view') ?? '20')
 const env = await createDemoWorld({
-  omit: ['grass', 'water'],
+  omit: ['grass', 'water', 'terrain', 'trees', 'scatter', 'props'],
   cameraPosition: start.position,
   target: start.target,
-  flatPad: { radius: 460, falloff: 260, elevation: -4 },
-  clearRadius: 465,
   bloom: true,
   sky: { elevation: SUN[0], azimuth: SUN[1], fogDensity: 0.0011 }
 })
@@ -49,12 +48,14 @@ const grass = await Grass.create({
   renderer,
   terrain: farm,
   grassMap: farmGrassMap(),
-  maxDistance: 120,
+  maxDistance: 165,
   preset: 'perennialRyegrass',
   bladeHeight: 0.35,
   patchiness: 0.12
 })
 terrain.material = createGroundMaterial(grass)
+const verge = await createFarmVergeScatter(camera, scene)
+addEventListener('beforeunload', () => verge.dispose())
 
 const corns = await Promise.all(
   FIELDS.map(({ field, input }, i) =>
@@ -134,7 +135,7 @@ renderer.setAnimationLoop((now: number) => {
   env.render()
   frames++
   if (++total === 30) (window as any).demo.ready = true
-  if (now - last > 500) {
+  if (total === 1 || now - last > 500) {
     const plants = corns.reduce((n, c) => n + c.stats.plants, 0)
     hud.innerHTML = `${backend} · ${Math.round((frames * 1000) / (now - last))} fps · ${plants.toLocaleString()} corn plants · ${grass.stats.instances.toLocaleString()} grass blades · <a href="../react/corn-r3f.html">R3F demo →</a>`
     frames = 0

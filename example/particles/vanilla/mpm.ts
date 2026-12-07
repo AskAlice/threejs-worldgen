@@ -4,6 +4,13 @@ import { createDemoWorld } from '../../shared/shared'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
 import { panels } from '../shared/mpm.panel'
 import {
+  PARTICLES_AMBIENT_GRASS,
+  PARTICLES_STEPPE_SPECIES,
+  PARTICLES_TERRAIN_SYNC,
+  createParticlesRenderer,
+  pointToSegmentDistXZ
+} from '../shared/webgpu-ready'
+import {
   JELLY_SURFACE,
   buildTerrain,
   check,
@@ -20,20 +27,11 @@ import {
 // the drop height, `?particles` starts in debug sphere view, `?check` runs the GPU vs CPU reference check.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const { renderer } = await createParticlesRenderer(params, {
+  depthBuffer: 'logarithmic',
+  toneMapping: THREE.AgXToneMapping,
+  exposure: 0.95
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.toneMappingExposure = 0.95
-document.body.appendChild(renderer.domElement)
-await renderer.init()
 
 if (params.has('check')) hud.textContent = await check(renderer)
 else await sandbox()
@@ -62,8 +60,13 @@ async function sandbox() {
     cameraPosition: [c0[0] + 2.1 * edge, c0[1] + 0.4 * edge, c0[2] + 2.4 * edge],
     target: [c0[0], c0[1] - view.dropHeight - edge * 0.25, c0[2]],
     clearCenter: [cx0, cz0],
-    clearRadius: Math.max(28, span * 0.9),
-    terrain: { castShadow: false },
+    clearRadius: Math.max(21, span * 0.72),
+    exclude: (x, z) =>
+      Math.max(Math.abs(x - cx0), Math.abs(z - cz0)) < span * 0.5 + 3.5 ||
+      pointToSegmentDistXZ(x, z, c0[0], c0[2], c0[0] + 2.1 * edge, c0[2] + 2.4 * edge) < 4.5,
+    trees: { species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 },
+    grass: PARTICLES_AMBIENT_GRASS,
+    terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: 40,
       azimuth: 235,
@@ -85,9 +88,10 @@ async function sandbox() {
     stage.sun.shadow.intensity = 0.78
     stage.sun.shadow.camera.layers.enable(1)
   }
+  stage.terrain?.update(250)
   if (stage.terrain) stage.terrain.object.position.y = -0.04
   stage.follow(domainTarget)
-  scene.add(buildTerrain(world, origin, DX, RES[0], 60))
+  scene.add(buildTerrain(world, origin, DX, RES[0], 24))
 
   const mpm = new MPMSolver(renderer, { ...config, height: world.height })
   mpm.object.visible = view.showParticles && mpm.supported

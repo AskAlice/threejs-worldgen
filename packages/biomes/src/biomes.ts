@@ -135,7 +135,16 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'none',
     shapeAmount: 0,
     grass: g('kentuckyBluegrass', 1, 1.1),
-    scatter: [s('oak', 40, 0.25, 0.7), s('shrub', 12, 0.15, 0.6), s('rock', 18, 0.15, 0.5)]
+    scatter: [
+      s('oak', 45, 0.22, 0.7),
+      s('cottonwood', 45, 0.22, 0.75),
+      s('scrubOak', 26, 0.2, 0.7),
+      s('rabbitbrush', 10, 0.25, 0.6),
+      s('shrub', 12, 0.15, 0.6),
+      s('savannahGrass', 2.8, 0.45, 0.7),
+      s('bunchgrass', 3.5, 0.35, 0.6),
+      s('rock', 18, 0.15, 0.5)
+    ]
   },
   {
     id: 'deciduousForest',
@@ -153,6 +162,8 @@ export const BIOMES: readonly BiomeDef[] = [
       s('oak', 7, 0.8, 0.6),
       s('beech', 7, 0.7, 0.6),
       s('maple', 8, 0.6, 0.6),
+      s('cottonwood', 22, 0.25, 0.65),
+      s('scrubOak', 16, 0.2, 0.7),
       s('fern', 3, 0.35, 0.7),
       s('boulder', 25, 0.2, 0.5)
     ]
@@ -197,7 +208,12 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'hummocks',
     shapeAmount: 0.6,
     grass: g('frostbite', 0.7, 0.45),
-    scatter: [s('dwarfShrub', 4, 0.5, 0.6), s('rock', 9, 0.35, 0.4), s('pebble', 3, 0.3, 0.3)]
+    scatter: [
+      s('dwarfShrub', 4, 0.5, 0.6),
+      s('bunchgrass', 4.5, 0.25, 0.6),
+      s('rock', 9, 0.35, 0.4),
+      s('pebble', 3, 0.3, 0.3)
+    ]
   },
   {
     id: 'glacier',
@@ -225,7 +241,13 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'none',
     shapeAmount: 0,
     grass: g('fineFescue', 0.85, 0.5),
-    scatter: [s('boulder', 12, 0.35, 0.5), s('rock', 6, 0.35, 0.4), s('dwarfShrub', 5, 0.25, 0.6)]
+    scatter: [
+      s('boulder', 12, 0.35, 0.5),
+      s('rock', 6, 0.35, 0.4),
+      s('dwarfShrub', 5, 0.25, 0.6),
+      s('bunchgrass', 3.5, 0.35, 0.6),
+      s('juniper', 20, 0.15, 0.6)
+    ]
   },
   {
     id: 'mountainPeaks',
@@ -253,7 +275,14 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'dunes',
     shapeAmount: 9,
     grass: g(null, 0),
-    scatter: [s('deadSnag', 90, 0.15, 0.3)]
+    scatter: [
+      s('creosote', 14, 0.28, 0.55),
+      s('yucca', 22, 0.2, 0.5),
+      s('sagebrush', 12, 0.2, 0.6),
+      s('bunchgrass', 6, 0.2, 0.6),
+      s('deadSnag', 90, 0.15, 0.3),
+      s('rock', 26, 0.18, 0.5)
+    ]
   },
   {
     id: 'badlands',
@@ -267,7 +296,20 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'terraces',
     shapeAmount: 14,
     grass: g('goldenSavanna', 0.12, 0.6),
-    scatter: [s('cactus', 18, 0.35, 0.4), s('thornShrub', 10, 0.25, 0.5), s('boulder', 14, 0.3, 0.5)]
+    scatter: [
+      s('pinyon', 16, 0.38, 0.65),
+      s('juniper', 13, 0.45, 0.6),
+      s('scrubOak', 15, 0.25, 0.7),
+      s('sagebrush', 5.5, 0.5, 0.65),
+      s('rabbitbrush', 7, 0.32, 0.6),
+      s('creosote', 12, 0.22, 0.5),
+      s('yucca', 11, 0.3, 0.5),
+      s('bunchgrass', 3.5, 0.4, 0.6),
+      s('cactus', 18, 0.25, 0.4),
+      s('thornShrub', 14, 0.2, 0.5),
+      s('boulder', 14, 0.3, 0.5),
+      s('scree', 6, 0.25, 0.5)
+    ]
   },
   {
     id: 'savanna',
@@ -285,6 +327,10 @@ export const BIOMES: readonly BiomeDef[] = [
       s('acacia', 45, 0.45, 0.2),
       s('baobab', 160, 0.15, 0.1),
       s('thornShrub', 16, 0.2, 0.6),
+      s('savannahGrass', 2.2, 0.65, 0.65),
+      s('bunchgrass', 4.0, 0.3, 0.6),
+      s('yucca', 22, 0.18, 0.5),
+      s('creosote', 16, 0.15, 0.5),
       s('rock', 30, 0.1, 0.5)
     ]
   },
@@ -321,7 +367,9 @@ export const BIOMES: readonly BiomeDef[] = [
     grass: g('zoysiaGrass', 0.6, 0.8),
     scatter: [
       s('maple', 9, 0.55, 0.5),
+      s('scrubOak', 14, 0.25, 0.6),
       s('thornShrub', 6, 0.4, 0.5),
+      s('savannahGrass', 3.2, 0.4, 0.6),
       s('baobab', 120, 0.2, 0.2),
       s('rock', 20, 0.15, 0.5)
     ]
@@ -340,8 +388,14 @@ export const BIOMES: readonly BiomeDef[] = [
     grass: g('buffaloGrass', 0.7, 0.8),
     scatter: [
       s('olive', 14, 0.5, 0.5),
+      s('scrubOak', 10, 0.45, 0.65),
+      s('juniper', 14, 0.3, 0.6),
+      s('pinyon', 18, 0.22, 0.6),
+      s('sagebrush', 6, 0.35, 0.6),
+      s('yucca', 14, 0.22, 0.5),
       s('shrub', 3.5, 0.55, 0.6),
       s('cypress', 30, 0.15, 0.6),
+      s('bunchgrass', 3.5, 0.45, 0.6),
       s('rock', 10, 0.3, 0.5)
     ]
   },
@@ -357,7 +411,18 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'none',
     shapeAmount: 0,
     grass: g('autumnHaze', 0.9, 0.7),
-    scatter: [s('dwarfShrub', 8, 0.25, 0.5), s('rock', 25, 0.15, 0.5)]
+    scatter: [
+      s('sagebrush', 4.5, 0.65, 0.65),
+      s('rabbitbrush', 5.5, 0.45, 0.6),
+      s('bunchgrass', 2.8, 0.6, 0.6),
+      s('savannahGrass', 4.0, 0.35, 0.6),
+      s('juniper', 18, 0.28, 0.65),
+      s('pinyon', 22, 0.2, 0.65),
+      s('scrubOak', 18, 0.2, 0.7),
+      s('cottonwood', 65, 0.15, 0.8),
+      s('dwarfShrub', 8, 0.25, 0.5),
+      s('rock', 16, 0.25, 0.5)
+    ]
   },
   {
     id: 'wetland',
@@ -371,7 +436,13 @@ export const BIOMES: readonly BiomeDef[] = [
     shape: 'flatten',
     shapeAmount: 1,
     grass: g('tallFescue', 0.8, 1.3),
-    scatter: [s('reed', 1.6, 0.7, 0.7), s('cypress', 12, 0.4, 0.6), s('deadSnag', 40, 0.2, 0.4)]
+    scatter: [
+      s('reed', 1.6, 0.7, 0.7),
+      s('cottonwood', 14, 0.45, 0.65),
+      s('cypress', 12, 0.4, 0.6),
+      s('savannahGrass', 3.2, 0.35, 0.6),
+      s('deadSnag', 40, 0.2, 0.4)
+    ]
   },
   {
     id: 'mangrove',

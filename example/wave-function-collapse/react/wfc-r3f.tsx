@@ -13,6 +13,16 @@ import {
   type WFCModelImpl
 } from 'threejs-wave-function-collapse/react'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
+import {
+  WFC_AMBIENT_GRASS,
+  WFC_PAD_OFFSET,
+  WFC_STAGE_Y,
+  WFC_TERRAIN_CONFIG,
+  WFC_TREES_CONFIG,
+  buildCourtyardPerimeterProps
+} from '../shared/site-scenery'
+import { createGlobePatchGeometry } from '../../shared/globe'
+import { createPlazaGroundMaterial } from '../../shared/shared'
 import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 const spec = panels['threejs-wave-function-collapse']
@@ -29,8 +39,10 @@ const parseVec3Param = (raw: string | null): V3 | null => {
   const parts = raw.split(',').map(Number)
   return parts.length === 3 && parts.every(Number.isFinite) ? [parts[0], parts[1], parts[2]] : null
 }
-const initialCamPos: V3 = parseVec3Param(params.get('cam')) ?? [28, 22, 30]
-const initialCamTarget: V3 = parseVec3Param(params.get('target')) ?? [0, 6, 0]
+const initialCamPos: V3 = parseVec3Param(params.get('cam')) ?? [28, 22 + WFC_STAGE_Y, 30]
+const initialCamTarget: V3 = parseVec3Param(params.get('target')) ?? [0, 6 + WFC_STAGE_Y, 0]
+const WFC_FLAT_PAD = { radius: 44, falloff: 110, elevation: WFC_STAGE_Y + WFC_PAD_OFFSET }
+const WFC_EXCLUDE = (x: number, z: number) => Math.max(Math.abs(x), Math.abs(z)) < 22
 
 interface LoadedTilesetBundle {
   readonly manifest: TilesetManifest
@@ -130,35 +142,62 @@ function Scene() {
     ].join('\n')
   })
 
+  const plazaGeo = useMemo(
+    () => createGlobePatchGeometry(46, 48, () => WFC_STAGE_Y, { lift: 0, edgeDrop: 0.52, taperStart: 0.41 }),
+    []
+  )
+  const plazaMat = useMemo(() => createPlazaGroundMaterial({ tileScale: 1.25 }), [])
+  const plazaProps = useMemo(() => buildCourtyardPerimeterProps(WFC_STAGE_Y, 18, 16.2), [])
+  useEffect(
+    () => () => {
+      plazaGeo.dispose()
+      plazaMat.dispose()
+    },
+    [plazaGeo, plazaMat]
+  )
+
   return (
     <>
       <DemoWorld
         omit={[]}
-        flatPad={{ radius: 42, falloff: 110, elevation: -0.06 }}
-        clearRadius={46}
+        exposure={1}
+        flatPad={WFC_FLAT_PAD}
+        clearRadius={23}
+        exclude={WFC_EXCLUDE}
+        trees={WFC_TREES_CONFIG}
+        grass={WFC_AMBIENT_GRASS}
+        terrain={WFC_TERRAIN_CONFIG}
         target={initialCamTarget}
         extent={45}
         sunElevation={34}
         sunAzimuth={220}
+        onReady={(d) => d?.terrain?.update(250)}
       />
       <View position={initialCamPos} target={initialCamTarget} />
-      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[52, 52]} />
-        <meshStandardMaterial color="#7a7f78" roughness={0.94} />
-      </mesh>
-      <gridHelper args={[45, 15, '#444b48', '#606662']} position={[0, 0.01, 0]} />
+      <mesh geometry={plazaGeo} material={plazaMat} receiveShadow />
+      <primitive object={plazaProps} />
+      <gridHelper
+        args={[45, 15, '#444b48', '#606662']}
+        position={[0, WFC_STAGE_Y + 0.015, 0]}
+        visible={params.has('grid')}
+      />
       {bundle && (
-        <WFCBuilding
-          ref={modelRef}
-          manifest={bundle.manifest}
-          library={bundle.library}
-          {...wfc}
-          size={size}
-          footprint={footprint}
-        />
+        <group position={[0, WFC_STAGE_Y, 0]}>
+          <WFCBuilding
+            ref={modelRef}
+            manifest={bundle.manifest}
+            library={bundle.library}
+            {...wfc}
+            size={size}
+            footprint={footprint}
+          />
+        </group>
       )}
     </>
   )
 }
+
+const hudEl = document.getElementById('hud')
+if (hudEl) hudEl.textContent = 'loading tileset…'
 
 mount(<Scene />, { fov: 48, near: 0.2, far: 350_000, position: initialCamPos })

@@ -595,7 +595,11 @@ export class World {
       river = smoothstep(r0.width, r0.width * 0.35, rn) * mask
       if (valley > 0) {
         const low = base + hills * 0.35 + mountains * 0.15
-        const surface = sea + Math.max(0.4, (low - sea) * (1 - r0.valleyDepth))
+        // Taper the river water surface smoothly down to sea level near the coast so rivers never sit
+        // perched on a +0.4 m flat ledge across low coastal beaches or shallow estuaries.
+        const coastTaper = smoothstep(sea, sea + 4, Math.min(low, h))
+        const surface =
+          sea + Math.min(Math.max(0, h - sea), Math.max(0.4, (low - sea) * (1 - r0.valleyDepth)) * coastTaper)
         h = lerp(h, Math.min(h, surface + 0.6), valley)
         h = lerp(h, surface - r0.depth, river)
         if (river > 0.02 && h < surface) waterLevel = surface

@@ -1,6 +1,10 @@
 import * as THREE from 'three/webgpu'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
+import { createSample } from 'threejs-biomes'
+import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import { propAssets } from 'threejs-props'
+import { Scatter, disposeLayers } from 'threejs-scatter'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { vehicleAssets } from 'threejs-vehicles'
 import {
   AssetRegistry,
@@ -56,15 +60,17 @@ actions.after(camActions)
 
 const LIGHT_DISTANCE = 240
 const env = await createDemoWorld({
-  omit: ['props', 'vehicles'],
+  omit: ['props', 'vehicles', 'trees', 'scatter', 'grass'],
   seed,
   depthBuffer: 'logarithmic',
   toneMapping: THREE.AgXToneMapping,
   exposure: 1.0,
   near: 0.25,
   minDistance: 0.8,
-  clearRadius: 95,
+  clearRadius: 130,
   terrain: {
+    buildBudget: 40,
+    jobsPerWorker: 8,
     receiveShadow: true,
     castShadow: true,
     keepAlive: 120,
@@ -80,7 +86,7 @@ const env = await createDemoWorld({
     azimuth: 225,
     shadowRange: 110,
     shadowDistance: LIGHT_DISTANCE,
-    shadowMapSize: 4096,
+    shadowMapSize: 2048,
     clock: { date: '2026-06-21T12:00:00Z', dayLength: 1200, paused: true },
     lighting: {
       autoExposure: true,
@@ -118,6 +124,7 @@ interface PlacedEntry {
   plan: SpawnPlan
   object: THREE.Object3D
   asset: AssetDef
+  radius: number
 }
 
 const registry = new AssetRegistry().register(...propAssets(), ...vehicleAssets(), ...blenderAssets())
@@ -129,6 +136,7 @@ let focused: PlacedEntry | undefined
 let focusCycle = 0
 let overrides: Record<string, unknown> = {}
 let paramsGui: GUI | undefined
+let refreshFloraMask: (() => void) | null = null
 
 // Camera glide state; cancelled immediately if the user grabs the viewport.
 const glide = {
@@ -201,14 +209,31 @@ function enableShadows(object: THREE.Object3D): void {
   })
 }
 
+function horizontalRadius(box: THREE.Box3, asset: AssetDef): number {
+  const sx = box.max.x - box.min.x
+  const sz = box.max.z - box.min.z
+  const measured = Math.hypot(sx, sz) * 0.5
+  const minByCat =
+    asset.category === 'building' || asset.category === 'structure' ? 6.5 : asset.category === 'vehicle' ? 3.8 : 1.4
+  return Math.max(minByCat, Number.isFinite(measured) ? measured : minByCat)
+}
+
+function groundSlopeAt(x: number, z: number, step = 2.5): number {
+  const hx = (world.height(x + step, z) - world.height(x - step, z)) / (2 * step)
+  const hz = (world.height(x, z + step) - world.height(x, z - step)) / (2 * step)
+  return Math.hypot(hx, hz)
+}
+
 function addEntry(plan: SpawnPlan, object: THREE.Object3D, asset: AssetDef): PlacedEntry {
   object.position.set(plan.x, plan.y, plan.z)
   object.rotation.y = plan.yaw
   object.updateMatrixWorld(true)
   enableShadows(object)
   scene.add(object)
+  const box = measureBox(object, plan)
+  const radius = horizontalRadius(box, asset)
   placed.push(plan)
-  const entry: PlacedEntry = { plan, object, asset }
+  const entry: PlacedEntry = { plan, object, asset, radius }
   entries.push(entry)
   return entry
 }
@@ -267,7 +292,23 @@ async function place(x: number, z: number): Promise<void> {
     return
   }
   focused = addEntry(result.plan, result.object, selected)
+  refreshFloraMask?.()
   render()
+}
+
+function overlapsExisting(
+  x: number,
+  z: number,
+  candidateRadius: number,
+  surface: AssetDef['placement']['surface']
+): boolean {
+  if (surface === 'air') return false
+  for (const e of entries) {
+    if (e.asset.placement.surface === 'air') continue
+    const minGap = e.radius + candidateRadius + 4.0
+    if (Math.hypot(x - e.plan.x, z - e.plan.z) < minGap) return true
+  }
+  return false
 }
 
 async function spawn(): Promise<void> {
@@ -279,23 +320,42 @@ async function spawn(): Promise<void> {
     (query.length > 0 && matches.length > 0 && matches.every((m) => m.asset.category === 'road'))
   const ids = (allowRoads ? matches : matches.filter((m) => m.asset.category !== 'road')).map((m) => m.asset.id)
   if (!ids.length) return
+  const targetAdd = entries.length === 0 ? 18 : 6
   const plans = planSpawns(
     registry,
     world,
     frame,
     controls.target.x,
     controls.target.z,
-    110,
-    24,
+    105,
+    96,
     `${seed}:${placed.length}:spawn`,
     { ids }
   )
+  let added = 0
   for (const plan of plans) {
+    if (added >= targetAdd) break
     const asset = registry.get(plan.id)
     if (!asset) continue
+    const isLarge = asset.category === 'building' || asset.category === 'structure'
+    const isVehicle = asset.category === 'vehicle'
+    if (asset.placement.surface !== 'air') {
+      const slope = groundSlopeAt(plan.x, plan.z, isLarge ? 4 : 2)
+      if (isLarge && slope > 0.16) continue
+      if (isVehicle && slope > 0.24) continue
+      const estRadius = isLarge ? 10.5 : isVehicle ? 5.5 : 2.2
+      if (overlapsExisting(plan.x, plan.z, estRadius, asset.placement.surface)) continue
+    }
     const object = await registry.create(plan.id, plan.id === selected?.id ? overrides : {}, plan.seed)
+    object.position.set(plan.x, plan.y, plan.z)
+    object.rotation.y = plan.yaw
+    object.updateMatrixWorld(true)
+    const measuredR = horizontalRadius(measureBox(object, plan), asset)
+    if (overlapsExisting(plan.x, plan.z, measuredR, asset.placement.surface)) continue
     addEntry(plan, object, asset)
+    added++
   }
+  refreshFloraMask?.()
   render()
 }
 
@@ -315,6 +375,7 @@ function clear(): void {
   placed.length = 0
   focused = undefined
   focusCycle = 0
+  refreshFloraMask?.()
   render()
 }
 
@@ -638,6 +699,298 @@ if (focusParam) {
   frameOverview(true)
 }
 
+// Coastal Plains & Utah scatter + footprint-masked universal ambient grass around placed gallery assets.
+const GALLERY_SPECIES: VegetationSpecies[] = [
+  {
+    name: 'sagebrush',
+    density: 0.42,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.82,
+    cluster: { scale: 42, threshold: 0.38, strength: 0.72 }
+  },
+  {
+    name: 'rabbitbrush',
+    density: 0.34,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.82,
+    cluster: { scale: 38, threshold: 0.4, strength: 0.7 }
+  },
+  {
+    name: 'creosote',
+    density: 0.22,
+    group: 'shrub',
+    spacing: 3.4,
+    maxSlope: 0.8,
+    cluster: { scale: 46, threshold: 0.44, strength: 0.68 }
+  },
+  {
+    name: 'yucca',
+    density: 0.2,
+    group: 'shrub',
+    spacing: 3.2,
+    maxSlope: 0.8,
+    cluster: { scale: 44, threshold: 0.45, strength: 0.7 }
+  },
+  {
+    name: 'savannahGrass',
+    density: 0.48,
+    group: 'understory',
+    spacing: 2.1,
+    maxSlope: 0.84,
+    cluster: { scale: 28, threshold: 0.36, strength: 0.74 }
+  },
+  {
+    name: 'bunchgrass',
+    density: 0.52,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.86,
+    cluster: { scale: 24, threshold: 0.34, strength: 0.72 }
+  },
+  {
+    name: 'fern',
+    density: 0.28,
+    group: 'understory',
+    spacing: 2.2,
+    maxSlope: 0.8,
+    cluster: { scale: 26, threshold: 0.44, strength: 0.7 }
+  },
+  {
+    name: 'juniper',
+    density: 0.26,
+    group: 'aridWoodland',
+    spacing: 7.5,
+    maxSlope: 0.74,
+    cluster: { scale: 72, threshold: 0.44, strength: 0.76 }
+  },
+  {
+    name: 'pinyon',
+    density: 0.24,
+    group: 'aridWoodland',
+    spacing: 8.0,
+    maxSlope: 0.74,
+    cluster: { scale: 78, threshold: 0.46, strength: 0.76 }
+  },
+  {
+    name: 'scrubOak',
+    density: 0.26,
+    group: 'aridWoodland',
+    spacing: 6.5,
+    maxSlope: 0.76,
+    cluster: { scale: 68, threshold: 0.42, strength: 0.74 }
+  },
+  {
+    name: 'cottonwood',
+    density: 0.22,
+    group: 'broadleaf',
+    spacing: 11.0,
+    maxSlope: 0.6,
+    cluster: { scale: 95, threshold: 0.46, strength: 0.78 }
+  },
+  {
+    name: 'oak',
+    density: 0.24,
+    group: 'broadleaf',
+    spacing: 11.5,
+    maxSlope: 0.65,
+    cluster: { scale: 105, threshold: 0.44, strength: 0.76 }
+  },
+  { name: 'boulder', density: 0.12 },
+  { name: 'rock', density: 0.18 }
+]
+const SMALL_GALLERY_FLORA = /^(sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|fern|boulder|rock)$/
+const floraSample = createSample(8)
+const grassColorSample = createSample(8)
+const sampleRaw = (lx: number, lz: number, out: typeof floraSample) => {
+  const bp = frame.basePoint(lx, lz)
+  world.sampleAt(bp[0], bp[1], bp[2], out)
+  return out
+}
+const isNearPlacedAsset = (x: number, z: number, pad: number): boolean => {
+  for (const e of entries) {
+    if (e.asset.placement.surface === 'air') continue
+    const r = e.radius + pad
+    if (Math.hypot(x - e.plan.x, z - e.plan.z) < r) return true
+  }
+  return false
+}
+const isNearWaterGallery = (lx: number, lz: number, margin: number): boolean => {
+  const seaElev = world.options.seaLevel
+  for (const [dx, dz] of [
+    [0, 0],
+    [margin, 0],
+    [-margin, 0],
+    [0, margin],
+    [0, -margin]
+  ]) {
+    sampleRaw(lx + dx, lz + dz, floraSample)
+    if (floraSample.elevation < seaElev + 0.85) return true
+    if (!Number.isNaN(floraSample.waterLevel) && floraSample.elevation <= floraSample.waterLevel + 0.6) return true
+    if (floraSample.river > 0.012) return true
+  }
+  return false
+}
+
+const floraLayers = await createVegetationLayers({
+  species: GALLERY_SPECIES,
+  variants: 1,
+  seed,
+  simplifiedDetail: 0.35,
+  castShadow: true,
+  renderer: url.has('impostors') ? renderer : null,
+  lodDistances: [85, 220, 620],
+  impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
+  density: (name, x, z) => {
+    const isSmall = SMALL_GALLERY_FLORA.test(name)
+    if (isNearPlacedAsset(x, z, isSmall ? 3.2 : 8.5)) return 0
+    if (!isSmall && Math.hypot(x - camera.position.x, z - camera.position.z) < 22) return 0
+    if (isNearWaterGallery(x, z, isSmall ? 1.5 : 4.5)) return 0
+    sampleRaw(x, z, floraSample)
+    const aboveSea = floraSample.elevation - world.options.seaLevel
+    if (aboveSea < (isSmall ? 0.9 : 2.2)) return 0
+    if (floraSample.temperature < world.options.ground.snowTemperature) return 0
+    let w = 0
+    for (let k = 0; k < floraSample.count; k++) {
+      const b = world.options.biomes[floraSample.biomes[k]]
+      const entry = b?.scatter.find((e) => e.species === name)
+      if (entry) w += floraSample.weights[k] * entry.probability
+    }
+    if (w > 0) return Math.min(1, w * (isSmall ? 1.3 : 0.85))
+    const shoreFactor = THREE.MathUtils.smoothstep(aboveSea, 1.0, 3.2)
+    if (name === 'sagebrush' || name === 'bunchgrass' || name === 'savannahGrass') return 0.32 * shoreFactor
+    if (name === 'rabbitbrush' || name === 'creosote' || name === 'yucca') return 0.2 * shoreFactor
+    if (name === 'juniper' || name === 'pinyon' || name === 'scrubOak')
+      return 0.14 * THREE.MathUtils.smoothstep(aboveSea, 2.5, 9.0)
+    return 0
+  }
+})
+const floraScatter = Scatter.create({
+  camera,
+  frame,
+  origin: frame.origin,
+  terrain: world.height,
+  layers: floraLayers,
+  seed,
+  maxDistance: 420,
+  buildBudget: 8
+})
+scene.add(floraScatter.object)
+
+const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
+{
+  const baseStyle = grassPresets.utahSteppe
+  const bc0 = new THREE.Color(baseStyle.baseColor)
+  const bc1 = new THREE.Color(baseStyle.tipColor)
+  const bm = [bc0.r * 0.45 + bc1.r * 0.55, bc0.g * 0.45 + bc1.g * 0.55, bc0.b * 0.45 + bc1.b * 0.55]
+  const tc0 = new THREE.Color()
+  const tc1 = new THREE.Color()
+  const gc = new THREE.Color()
+  for (let i = 0; i < world.options.biomes.length; i++) {
+    const b = world.options.biomes[i]
+    const pName = (b.grass.preset && b.grass.preset in grassPresets ? b.grass.preset : 'utahSteppe') as GrassPresetName
+    const st = grassPresets[pName]
+    tc0.set(st.baseColor)
+    tc1.set(st.tipColor)
+    gc.set(b.groundTint)
+    const tr = (tc0.r * 0.45 + tc1.r * 0.55) * 0.72 + bm[0] * gc.r * 1.25 * 0.28
+    const tg = (tc0.g * 0.45 + tc1.g * 0.55) * 0.72 + bm[1] * gc.g * 1.25 * 0.28
+    const tb = (tc0.b * 0.45 + tc1.b * 0.55) * 0.72 + bm[2] * gc.b * 1.25 * 0.28
+    biomeTintTable[i * 3] = Math.min(1.45, Math.max(0.85, (tr + 0.04) / (bm[0] + 0.04)))
+    biomeTintTable[i * 3 + 1] = Math.min(1.45, Math.max(0.85, (tg + 0.04) / (bm[1] + 0.04)))
+    biomeTintTable[i * 3 + 2] = Math.min(1.45, Math.max(0.85, (tb + 0.04) / (bm[2] + 0.04)))
+  }
+}
+const grassColorOut: [number, number, number] = [1, 1, 1]
+const grassTerrain = (x: number, z: number): number => {
+  if (isNearPlacedAsset(x, z, 2.0)) return NaN
+  sampleRaw(x, z, floraSample)
+  if (floraSample.elevation < world.options.seaLevel + 0.9) return NaN
+  if (!Number.isNaN(floraSample.waterLevel) && floraSample.elevation <= floraSample.waterLevel + 0.55) return NaN
+  if (floraSample.river > 0.012) return NaN
+  if (floraSample.temperature < world.options.ground.snowTemperature) return NaN
+  return world.height(x, z)
+}
+const floraGrass = await Grass.create({
+  camera,
+  renderer,
+  frame,
+  origin: frame.origin,
+  terrain: grassTerrain,
+  sun: sky.sun,
+  preset: 'utahSteppe',
+  type: 'blades',
+  detail: 'ambient',
+  tileSize: 25,
+  maxDistance: 165,
+  bladeWidth: 0.045,
+  lods: [
+    { distance: 22, density: 1, segments: 3 },
+    { distance: 55, density: 0.48, segments: 2 },
+    { distance: 110, density: 0.2, segments: 1 },
+    { distance: 165, density: 0.06, segments: 1 }
+  ],
+  maxBladeHeight: 0.34,
+  cameraClearance: 2.6,
+  maxSlope: 0.82,
+  buildBudget: 4,
+  density: (x, z) => {
+    if (isNearPlacedAsset(x, z, 2.0)) return 0
+    sampleRaw(x, z, floraSample)
+    const aboveSea = floraSample.elevation - world.options.seaLevel
+    const aboveWater = Number.isNaN(floraSample.waterLevel) ? Infinity : floraSample.elevation - floraSample.waterLevel
+    if (aboveSea < 0.9 || aboveWater < 0.55 || floraSample.river > 0.012) return 0
+    const seaFade = THREE.MathUtils.smoothstep(aboveSea, 0.9, 2.2)
+    const waterFade = Number.isNaN(floraSample.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.4)
+    let minPad = 1
+    for (const e of entries) {
+      if (e.asset.placement.surface === 'air') continue
+      const d = Math.hypot(x - e.plan.x, z - e.plan.z) - (e.radius + 2.0)
+      if (d < 2.5) minPad = Math.min(minPad, THREE.MathUtils.smoothstep(d, 0, 2.5))
+    }
+    return Math.min(1, 0.8 * seaFade * waterFade * minPad)
+  },
+  sampleColor: (x, z) => {
+    sampleRaw(x, z, grassColorSample)
+    let r = 0,
+      g = 0,
+      b = 0,
+      wSum = 0
+    for (let k = 0; k < grassColorSample.count; k++) {
+      const idx = grassColorSample.biomes[k]
+      const w = grassColorSample.weights[k]
+      r += biomeTintTable[idx * 3] * w
+      g += biomeTintTable[idx * 3 + 1] * w
+      b += biomeTintTable[idx * 3 + 2] * w
+      wSum += w
+    }
+    if (wSum > 1e-4) {
+      grassColorOut[0] = r / wSum
+      grassColorOut[1] = g / wSum
+      grassColorOut[2] = b / wSum
+    } else {
+      grassColorOut[0] = grassColorOut[1] = grassColorOut[2] = 1
+    }
+    return grassColorOut
+  }
+})
+scene.add(floraGrass.object)
+env.terrain?.update(250)
+floraScatter.update(80)
+floraGrass.update(80)
+refreshFloraMask = () => {
+  floraScatter.regenerate()
+  floraScatter.update(24)
+  floraGrass.setTerrain(grassTerrain)
+  floraGrass.update(24)
+}
+addEventListener('beforeunload', () => {
+  floraGrass.dispose()
+  floraScatter.dispose()
+  disposeLayers(floraLayers)
+})
+
 Object.assign(window, {
   env,
   world,
@@ -682,5 +1035,11 @@ renderer.setAnimationLoop(() => {
 
   ocean.update(dt)
   rivers.update(dt)
+  setTreeEnvironment({ sun: sky.sun })
+  floraScatter.setOrigin(frame.origin, frame)
+  floraScatter.update()
+  floraGrass.setOrigin(frame.origin, frame)
+  floraGrass.set({ sun: sky.sun })
+  floraGrass.update()
   env.render()
 })

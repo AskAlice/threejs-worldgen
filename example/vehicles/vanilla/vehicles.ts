@@ -4,23 +4,17 @@ import {
   abs,
   attribute,
   clamp,
-  dFdx,
-  dFdy,
   float,
   floor,
   fract,
   fwidth,
   hash,
-  length,
   max,
   mix,
   mx_noise_float,
   normalGeometry,
-  normalView,
   positionGeometry,
-  positionView,
   positionWorld,
-  select,
   smoothstep,
   step,
   uniform,
@@ -28,8 +22,11 @@ import {
   vec3
 } from 'three/tsl'
 import { RoadGraph, cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
+import { Grass } from 'threejs-grass'
 import { ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { ROAD_PART, RoadSurface } from 'threejs-props'
+import { Scatter, disposeLayers } from 'threejs-scatter'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import {
   applyContactAO,
   configureDirectionalShadow,
@@ -67,12 +64,17 @@ import { patch, type Ranges } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
 import {
   FIELD,
+  GALLERY_BAYS,
   GALLERY_ROWS,
   JUNCTION,
   SMOKE,
+  createPlinthMaterials,
+  createStudioTarmac,
   fieldMesh,
+  isGallerySurfaceExcluded,
   junctionLoop,
   junctionMesh,
+  perturbNormal,
   pullAway,
   rowPosition,
   skyEnvironment,
@@ -140,84 +142,6 @@ function tickFps() {
 if (params.has('scene')) await liveScene()
 else await gallery()
 
-/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
-function perturbNormal(height: THREE.Node<'float'>, strength: number | THREE.Node<'float'>): THREE.Node<'vec3'> {
-  const sx = dFdx(positionView)
-  const sy = dFdy(positionView)
-  const n = normalView
-  const r1 = sy.cross(n)
-  const r2 = n.cross(sx)
-  const det = sx.dot(r1)
-  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
-  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
-  const bumped = det.abs().mul(n).sub(grad)
-  const len = length(bumped)
-  return select(len.greaterThan(1e-5), bumped.div(len), n)
-}
-
-function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(680, 620).rotateX(-Math.PI / 2).translate(10, 0, 130)
-  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.88, metalness: 0.02 })
-  const p = positionWorld
-  const relief = worldMicroReliefNode({
-    macroScale: 0.18,
-    grainScale: 5.5,
-    albedoContrast: 0.14,
-    roughnessContrast: 0.11,
-    fadeStart: 22,
-    fadeEnd: 180
-  })
-  const grain = mx_noise_float(p.mul(2.8))
-    .mul(0.035)
-    .add(mx_noise_float(p.mul(0.22)).mul(0.04))
-  // Concrete apron expansion joints (10 m bays) — architectural tarmac, not a wireframe grid.
-  const gx = abs(fract(p.x.div(10).add(0.5)).sub(0.5)).mul(10)
-  const gz = abs(fract(p.z.div(10).add(0.5)).sub(0.5)).mul(10)
-  const seam = float(1).sub(smoothstep(0.015, 0.06, gx).mul(smoothstep(0.015, 0.06, gz)))
-
-  // Studio zones: concrete-grey showcase bays around front exhibits & rows, dark tarmac elsewhere.
-  const inFront = smoothstep(8, 2, p.z).mul(smoothstep(-44, -38, p.z))
-  const inRows = smoothstep(38, 44, p.z)
-    .mul(smoothstep(235, 225, p.z))
-    .mul(smoothstep(42, 34, abs(p.x)))
-  const padMask = max(inFront, inRows.mul(0.65))
-  const baseAsphalt = vec3(0.18, 0.195, 0.215).add(grain)
-  const concretePad = vec3(0.32, 0.335, 0.35).add(grain.mul(0.9))
-  let col = mix(baseAsphalt, concretePad, padMask)
-    .mul(float(1).sub(seam.mul(0.28)))
-    .mul(relief.albedoMod)
-
-  // Painted studio tarmac markings: yellow safety divider stripe at z = 6 and scale-zone borders.
-  const stripe = float(1)
-    .sub(smoothstep(0.06, 0.14, abs(p.z.sub(6))))
-    .mul(smoothstep(74, 68, abs(p.x.sub(10))))
-  const zoneDiv1 = float(1)
-    .sub(smoothstep(0.04, 0.11, abs(p.x.add(15))))
-    .mul(smoothstep(5, 0, p.z))
-    .mul(smoothstep(-40, -35, p.z))
-  const zoneDiv2 = float(1)
-    .sub(smoothstep(0.04, 0.11, abs(p.x.sub(34))))
-    .mul(smoothstep(5, 0, p.z))
-    .mul(smoothstep(-40, -35, p.z))
-  const mark = max(stripe, max(zoneDiv1, zoneDiv2))
-  col = mix(col, vec3(0.84, 0.64, 0.16), mark.mul(0.9))
-
-  mat.colorNode = col
-  mat.roughnessNode = specularAARoughnessNode(
-    mix(float(0.86), float(0.76), padMask).add(seam.mul(0.08)).add(relief.roughnessMod).clamp(0.15, 0.98),
-    0.32
-  )
-  mat.normalNode = perturbNormal(relief.bumpHeight, mix(float(0.018), float(0.012), padMask))
-  applyMaterialStatesTo(
-    mat,
-    { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
-    { look }
-  )
-  const ground = new THREE.Mesh(geo, mat)
-  ground.receiveShadow = true
-  return ground
-}
-
 async function gallery() {
   const rowName = params.get('row')
   camera.position.set(8, 26, 36)
@@ -230,7 +154,16 @@ async function gallery() {
     controls,
     seed: 11,
     flatPad: { radius: 580, falloff: 260, elevation: -0.65 },
-    clearRadius: 590,
+    clearRadius: 0,
+    exclude: (x, z) => isGallerySurfaceExcluded(x, z, false),
+    grass: {
+      detail: 'ambient',
+      minAltitude: -10_000,
+      maxAltitude: 10_000,
+      maxDistance: 240,
+      tileSize: 25,
+      maxBladeHeight: 0.26
+    },
     sky: {
       elevation: 32,
       azimuth: 52,
@@ -269,54 +202,7 @@ async function gallery() {
   shared.speed = 6
   for (const k of ['type', 'params', 'tint', 'heading']) delete shared[k]
 
-  // Comparative scale zones on the studio apron:
-  // 1) Land 1:1 zone (car, pickup, bicycle, tractor, truck) at honest real-world proportions;
-  // 2) Rail & Sea zone (boats at real/half scale; liner, train & carrier on scale-model plinths);
-  // 3) Air & Space zone (aircraft & launch pad on scale-model plinths).
-  interface BayLayout {
-    x: number
-    z: number
-    scale: number
-    yaw?: number
-    plinthRadius?: number
-  }
-  const bays: Record<VehicleType, BayLayout> = {
-    car: { x: -36, z: -28, scale: 1 },
-    pickup: { x: -30, z: -28, scale: 1 },
-    bicycle: { x: -24, z: -28, scale: 1 },
-    tractor: { x: -18, z: -28, scale: 1 },
-    truck: { x: -22, z: -8, scale: 0.85, yaw: Math.PI / 2 },
-    'fishing-boat': { x: -8, z: -28, scale: 0.55, plinthRadius: 5.0 },
-    speedboat: { x: 3, z: -28, scale: 0.88, plinthRadius: 4.0 },
-    hovercraft: { x: 14, z: -28, scale: 0.42, plinthRadius: 4.8 },
-    'cruise-liner': { x: 27, z: -28, scale: 0.05, plinthRadius: 6.0 },
-    train: { x: -3, z: -8, scale: 0.22, yaw: Math.PI / 2, plinthRadius: 6.2 },
-    'aircraft-carrier': { x: 15, z: -8, scale: 0.042, yaw: Math.PI / 2, plinthRadius: 7.4 },
-    airplane: { x: 42, z: -28, scale: 0.24, plinthRadius: 6.4 },
-    'fighter-jet': { x: 55, z: -28, scale: 0.48, plinthRadius: 5.0 },
-    rocket: { x: 34, z: -8, scale: 0.22, plinthRadius: 5.2 }
-  }
-  const plinthRelief = worldMicroReliefNode({
-    macroScale: 0.4,
-    grainScale: 7.5,
-    albedoContrast: 0.08,
-    roughnessContrast: 0.08,
-    fadeStart: 14,
-    fadeEnd: 120
-  })
-  const plinthBase = new THREE.Color('#24272c')
-  const plinthMat = new THREE.MeshStandardNodeMaterial({ color: '#24272c', roughness: 0.68, metalness: 0.15 })
-  plinthMat.colorNode = vec3(plinthBase.r, plinthBase.g, plinthBase.b).mul(plinthRelief.albedoMod)
-  plinthMat.roughnessNode = clamp(float(0.68).add(plinthRelief.roughnessMod), 0.25, 0.95)
-  applyContactAO(plinthMat, {
-    height: 0.18,
-    strength: 0.4,
-    creviceStrength: 0.22,
-    baseY: 0,
-    space: 'world',
-    floor: 0.45
-  })
-  const plinthTrimMat = new THREE.MeshStandardNodeMaterial({ color: '#c49a2c', roughness: 0.5, metalness: 0.2 })
+  const { plinthMat, plinthTrimMat } = createPlinthMaterials()
 
   const vehicles = VEHICLE_TYPES.map((type, i) => {
     const v = new Vehicle(
@@ -324,7 +210,7 @@ async function gallery() {
       { look: galleryLook }
     )
     v.fleet.set({ wakes: false })
-    const bay = bays[type]
+    const bay = GALLERY_BAYS[type]
     const pivot = new THREE.Group()
     const holder = new THREE.Group()
     const plinthH = bay.plinthRadius ? 0.22 : 0
@@ -488,6 +374,9 @@ async function gallery() {
       controls.target.set((x0 + x1) / 2, 0.8, z)
     }
   }
+  controls.update()
+  env.scatter?.update(Infinity)
+  env.grass?.update(Infinity)
   const all = {
     set: (input: any) => {
       for (const { v } of vehicles) {
@@ -670,7 +559,7 @@ async function liveScene() {
   const origin = world.frame.origin
 
   const demoWorld = await createDemoWorld({
-    omit: ['vehicles', 'water', 'props', 'trees', 'scatter', 'grass'],
+    omit: ['terrain', 'vehicles', 'water', 'props', 'trees', 'scatter', 'grass'],
     renderer,
     scene,
     camera,
@@ -883,6 +772,174 @@ async function liveScene() {
   })
   scene.add(railMesh(rail))
 
+  // Ambient grass + Plains/Utah outskirts scatter strictly clear of roads, sidewalks, buildings, pads, rail & ocean.
+  const bldgBoxes: [number, number, number, number][] = []
+  for (let j = 0; j < N - 1; j++) {
+    for (let i = 0; i < N - 1; i++) {
+      for (let q = 0; q < 4; q++) {
+        const seed = i * 17 + j * 31 + q * 7
+        const w = S * (0.24 + (seed % 5) * 0.012)
+        const d = S * (0.24 + ((seed + 2) % 5) * 0.012)
+        const cx = X0 + (i + 0.5) * S + ((q % 2) - 0.5) * S * 0.4
+        const cz = Z0 + (j + 0.5) * S + (Math.floor(q / 2) - 0.5) * S * 0.4
+        bldgBoxes.push([cx - w / 2, cx + w / 2, cz - d / 2, cz + d / 2])
+      }
+    }
+  }
+  const edgeSegs = graph.edges.map((e) => {
+    const a = graph.nodes[e.a],
+      b = graph.nodes[e.b]
+    const dx = b.x - a.x,
+      dz = b.z - a.z
+    return { ax: a.x, az: a.z, dx, dz, invL2: 1 / (dx * dx + dz * dz || 1), hw: e.width / 2 + 2.0 }
+  })
+  const railSegs = rail.map((p, idx) => {
+    const q = rail[(idx + 1) % rail.length]
+    const dx = q[0] - p[0],
+      dz = q[2] - p[2]
+    return { ax: p[0], az: p[2], dx, dz, invL2: 1 / (dx * dx + dz * dz || 1) }
+  })
+  const isLiveExcluded = (x: number, z: number, isTall: boolean) => {
+    if (x > SHORE - 26 || terrainHeight(x, z) < -0.05) return true
+    if (x >= X0 - 74 && x <= X0 - 5 && z >= Z0 + 104 && z <= Z0 + 136) return true
+    if (Math.hypot(x - pad[0], z - pad[2]) < 56) return true
+    const bPad = isTall ? 3.5 : 1.6
+    for (const [x0, x1, z0, z1] of bldgBoxes) {
+      if (x >= x0 - bPad && x <= x1 + bPad && z >= z0 - bPad && z <= z1 + bPad) return true
+    }
+    const rPad = isTall ? 2.8 : 1.1
+    for (const s of edgeSegs) {
+      const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (z - s.az) * s.dz) * s.invL2))
+      if (Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t)) < s.hw + rPad) return true
+    }
+    const railPad = isTall ? 6.5 : 4.2
+    for (const s of railSegs) {
+      const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (z - s.az) * s.dz) * s.invL2))
+      if (Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t)) < railPad) return true
+    }
+    if (isTall && x >= X0 - 18 && x <= X0 + (N - 1) * S + 18 && z >= Z0 - 18 && z <= Z0 + (N - 1) * S + 18) {
+      return true
+    }
+    return false
+  }
+
+  const liveGrass = await Grass.create({
+    camera,
+    scene,
+    renderer,
+    terrain: (x, z) => (isLiveExcluded(x, z, false) ? NaN : terrainHeight(x, z)),
+    density: (x, z) => (isLiveExcluded(x, z, false) ? 0 : 0.75),
+    detail: 'ambient',
+    preset: 'kentuckyBluegrass',
+    tileSize: 25,
+    maxDistance: 165,
+    maxBladeHeight: 0.24,
+    cameraClearance: 2.5,
+    castShadow: false,
+    receiveShadow: true,
+    sun: sky.sun
+  })
+  const baseLiveGrassColor = new THREE.Color(liveGrass.settings.baseColor)
+  const tipLiveGrassColor = new THREE.Color(liveGrass.settings.tipColor)
+  const baseLiveGrassHeight = liveGrass.settings.bladeHeight
+
+  const liveVegSpecies: VegetationSpecies[] = [
+    {
+      name: 'sagebrush',
+      density: 0.42,
+      group: 'shrub',
+      spacing: 3.0,
+      cluster: { scale: 45, threshold: 0.38, strength: 0.72 }
+    },
+    {
+      name: 'rabbitbrush',
+      density: 0.34,
+      group: 'shrub',
+      spacing: 3.0,
+      cluster: { scale: 40, threshold: 0.42, strength: 0.7 }
+    },
+    {
+      name: 'bunchgrass',
+      density: 0.48,
+      group: 'understory',
+      spacing: 2.2,
+      cluster: { scale: 28, threshold: 0.36, strength: 0.72 }
+    },
+    {
+      name: 'savannahGrass',
+      density: 0.4,
+      group: 'understory',
+      spacing: 2.2,
+      cluster: { scale: 30, threshold: 0.4, strength: 0.7 }
+    },
+    {
+      name: 'juniper',
+      density: 0.28,
+      group: 'aridWoodland',
+      spacing: 7.5,
+      cluster: { scale: 76, threshold: 0.44, strength: 0.76 }
+    },
+    {
+      name: 'scrubOak',
+      density: 0.3,
+      group: 'aridWoodland',
+      spacing: 6.5,
+      cluster: { scale: 68, threshold: 0.42, strength: 0.74 }
+    },
+    {
+      name: 'oak',
+      density: 0.24,
+      group: 'broadleaf',
+      spacing: 11.0,
+      cluster: { scale: 95, threshold: 0.44, strength: 0.78 }
+    },
+    {
+      name: 'cottonwood',
+      density: 0.2,
+      group: 'broadleaf',
+      spacing: 11.0,
+      cluster: { scale: 95, threshold: 0.46, strength: 0.78 }
+    },
+    { name: 'boulder', density: 0.1 },
+    { name: 'rock', density: 0.16 }
+  ]
+  const liveVegLayers = await createVegetationLayers({
+    species: liveVegSpecies,
+    variants: 1,
+    seed: 5,
+    simplifiedDetail: 0.35,
+    castShadow: true,
+    renderer: null,
+    lodDistances: [160, 400, 900],
+    density: (name, x, z) => {
+      if (x < -1900 || x > SHORE - 26 || z < -1100 || z > 1200) return 0
+      const isTall = name === 'juniper' || name === 'scrubOak' || name === 'oak' || name === 'cottonwood'
+      if (isLiveExcluded(x, z, isTall)) return 0
+      if (isTall) {
+        const dTownCam = Math.hypot(x - (X0 + S * 3 + 78), z - (Z0 + S * 4 + 124))
+        const dPadCam = Math.hypot(x - (pad[0] - 135), z - (pad[2] + 150))
+        if (dTownCam < 22 || dPadCam < 22) return 0
+        return terrainHeight(x, z) > 0.6 ? 0.52 : 0.34
+      }
+      const inGrid = x >= X0 - 12 && x <= X0 + (N - 1) * S + 12 && z >= Z0 - 12 && z <= Z0 + (N - 1) * S + 12
+      if (inGrid) return name === 'bunchgrass' || name === 'savannahGrass' ? 0.38 : name === 'sagebrush' ? 0.16 : 0
+      return 0.6
+    }
+  })
+  const liveScatter = Scatter.create({
+    camera,
+    scene,
+    terrain: terrainHeight,
+    layers: liveVegLayers,
+    seed: 5,
+    maxDistance: 900
+  })
+  addEventListener('beforeunload', () => {
+    liveGrass.dispose()
+    liveScatter.dispose()
+    disposeLayers(liveVegLayers)
+  })
+
   // Collision-avoiding ambient Traffic on the town road network.
   const traffic = new Traffic(
     {
@@ -1085,6 +1142,33 @@ async function liveScene() {
     fleet.set({ exposure })
     traffic.fleet.set({ exposure })
   }
+  const tmpGrassBase = new THREE.Color()
+  const tmpGrassTip = new THREE.Color()
+  const charGrassColor = new THREE.Color('#1b1612')
+  const snowGrassColor = new THREE.Color('#e2e9f2')
+  const syncLiveGrassWeather = (wet: number, snow: number, burn: number) => {
+    tmpGrassBase.copy(baseLiveGrassColor)
+    tmpGrassTip.copy(tipLiveGrassColor)
+    if (wet > 0) {
+      tmpGrassBase.multiplyScalar(1 - 0.35 * wet)
+      tmpGrassTip.multiplyScalar(1 - 0.35 * wet)
+    }
+    if (burn > 0) {
+      tmpGrassBase.lerp(charGrassColor, burn * 0.9)
+      tmpGrassTip.lerp(charGrassColor, burn * 0.9)
+    }
+    if (snow > 0) {
+      const sAmt = Math.min(1, snow * 1.1)
+      tmpGrassBase.lerp(snowGrassColor, sAmt)
+      tmpGrassTip.lerp(snowGrassColor, sAmt)
+    }
+    liveGrass.set({
+      baseColor: `#${tmpGrassBase.getHexString()}`,
+      tipColor: `#${tmpGrassTip.getHexString()}`,
+      bladeHeight: baseLiveGrassHeight * (1 - snow * 0.55)
+    })
+  }
+
   const setStates = () => {
     const states = {
       wetness: ui.wet ? 1 : 0,
@@ -1099,6 +1183,8 @@ async function liveScene() {
     groundWeather.snow.value = states.snow
     groundWeather.burn.value = states.burn
     groundWeather.damage.value = states.damage
+    setTreeEnvironment({ sun: sky.sun, ...states })
+    syncLiveGrassWeather(states.wetness, states.snow, states.burn)
   }
 
   nightHook = (n: number) => {
@@ -1160,8 +1246,13 @@ async function liveScene() {
     calibrateLiveShadows(name)
     controls.target.copy(target())
     camera.position.copy(controls.target).add(new THREE.Vector3(o[0], o[1], o[2]))
+    controls.update()
+    liveGrass.update(100)
+    liveScatter.update(180)
   }
   goTo('town')
+  liveGrass.update(250)
+  liveScatter.update(450)
 
   const fleetSync = {
     set(input: Record<string, unknown>) {
@@ -1257,6 +1348,8 @@ async function liveScene() {
     fleet.update(dt, env)
     ocean.time = fleet.sim.time
     ocean.update(0)
+    liveGrass.update()
+    liveScatter.update()
     demoWorld.update(dt)
     if (scene.environment && ocean.settings.environment !== scene.environment)
       ocean.set({ environment: scene.environment })

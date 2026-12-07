@@ -1,6 +1,14 @@
 import * as THREE from 'three/webgpu'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
+import { createGlobePatchGeometry } from '../../shared/globe'
 import { createDemoWorld, createPlazaGroundMaterial } from '../../shared/shared'
+import {
+  WFC_AMBIENT_GRASS,
+  WFC_PAD_OFFSET,
+  WFC_STAGE_Y,
+  WFC_TERRAIN_CONFIG,
+  WFC_TREES_CONFIG
+} from '../shared/site-scenery'
 import {
   DEFAULT_SPOT_SIZE,
   VolumeBuildingModel,
@@ -22,7 +30,7 @@ import {
 type EditorTool = 'add' | 'remove' | 'footprint'
 type MassingPreset = 'courtyard' | 'stepped' | 'plaza' | 'twins'
 
-const STAGE_Y = 1.2
+const STAGE_Y = WFC_STAGE_Y
 const VOLUME_DIMS: Vec3 = [16, 10, 16]
 const CELL_SIZE: Vec3 = DEFAULT_SPOT_SIZE
 
@@ -34,29 +42,36 @@ const env = await createDemoWorld({
   target: [0, 7.5 + STAGE_Y, 0],
   exposure: 1.04,
   bloom: true,
-  flatPad: { radius: 48, falloff: 120, elevation: STAGE_Y },
-  clearRadius: 34,
-  exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 31,
+  flatPad: { radius: 52, falloff: 120, elevation: STAGE_Y + WFC_PAD_OFFSET },
+  clearRadius: 35,
+  exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 34,
+  trees: WFC_TREES_CONFIG,
+  grass: WFC_AMBIENT_GRASS,
+  terrain: WFC_TERRAIN_CONFIG,
   sky: { elevation: 34, azimuth: 220, shadowRange: 42, shadowDistance: 120 }
 })
 const { renderer, scene, camera } = env
 const controls = env.controls!
 
-// Architectural stone paver plaza with storefront street band & curbs; grid hidden unless `?grid`.
-const groundGeo = new THREE.PlaneGeometry(62, 62)
+// Architectural stone paver plaza tapering below `WorldTerrain` cleanly outside the interactive volume bounds; grid hidden unless `?grid`.
+const groundGeo = createGlobePatchGeometry(68, 48, () => STAGE_Y, { lift: 0, edgeDrop: 0.56, taperStart: 0.44 })
 const groundMat = createPlazaGroundMaterial({ tileScale: 1.35, streetZ: [20.5, 26.5] })
 const ground = new THREE.Mesh(groundGeo, groundMat)
-ground.position.y = STAGE_Y
-ground.rotation.x = -Math.PI / 2
 ground.receiveShadow = true
 scene.add(ground)
 
+// Perimeter dressed-stone curbs anchoring the courtyard pad and flanking the foreground street band.
 const streetTrim = new THREE.Group()
 const curbMat = new THREE.MeshStandardNodeMaterial({ color: '#8d8a82', roughness: 0.85, metalness: 0.04 })
-const curbGeo = new THREE.BoxGeometry(62, 0.16, 0.34)
-for (const zCurb of [20.32, 26.68]) {
-  const curb = new THREE.Mesh(curbGeo, curbMat)
-  curb.position.set(0, STAGE_Y + 0.08, zCurb)
+for (const [w, d, x, z] of [
+  [58.4, 0.38, 0, -29],
+  [0.38, 58.4, -29, 0],
+  [0.38, 58.4, 29, 0],
+  [58.4, 0.34, 0, 20.32],
+  [58.4, 0.34, 0, 26.68]
+] as const) {
+  const curb = new THREE.Mesh(new THREE.BoxGeometry(w, 0.16, d), curbMat)
+  curb.position.set(x, STAGE_Y + 0.08, z)
   curb.castShadow = curb.receiveShadow = true
   streetTrim.add(curb)
 }
@@ -450,6 +465,7 @@ gui
 gui.close()
 
 addEventListener('beforeunload', () => {
+  renderer.setAnimationLoop(null)
   model.dispose()
   colliderMat.dispose()
   pointSphereGeo.dispose()

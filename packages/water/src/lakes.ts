@@ -201,6 +201,8 @@ export class Lakes {
       this.lakeMaterial?.dispose()
       this.riverMaterial?.dispose()
       this.lakeMaterial = createWaterMaterial(this.uniforms, 'waves', s.environment, this.prepass)
+      // Finite lakes do not span the planetary horizon; keep depthWrite off so shallow feathered shores and overlapping rivers never contaminate the depth buffer.
+      this.lakeMaterial.depthWrite = false
       this.riverMaterial = createWaterMaterial(this.riverUniforms, 'flow', s.environment, this.prepass)
       if (this.lakeMesh) this.lakeMesh.material = this.lakeMaterial
       if (this.riverMesh) this.riverMesh.material = this.riverMaterial
@@ -409,9 +411,10 @@ function buildLakeGeometry(h: HydrologyResult, expand: number): BufferGeometry |
   return g
 }
 
-/** One mesh for all rivers: a ribbon per polyline at its water surface, wide enough to reach under the carved banks. */
+/** One mesh for all rivers: a tucked 4-point ribbon per polyline at its water surface, keeping edges tucked under carved banks. */
 function buildRiverGeometry(h: HydrologyResult, o: LakesSettings): BufferGeometry | null {
   const { x0, z0, cellSize: cs, cols, rows } = h.grid
+  const seaLevel = h.options.seaLevel
   const pos: number[] = [],
     flow: number[] = [],
     local: number[] = [],
@@ -421,16 +424,29 @@ function buildRiverGeometry(h: HydrologyResult, o: LakesSettings): BufferGeometr
       r = Math.round((z - z0) / cs)
     return c >= 0 && r >= 0 && c < cols && r < rows && h.lakeIndex[r * cols + c] >= 0
   }
+  const pushVert = (x: number, y: number, z: number, fx: number, fz: number) => {
+    pos.push(x - x0, y, z - z0)
+    flow.push(fx, fz)
+    local.push(x, z)
+  }
+  const clampAdvance = (px: number, pz: number, prevX: number, prevZ: number, tx: number, tz: number) => {
+    const d = (px - prevX) * tx + (pz - prevZ) * tz
+    return d < 0.25 ? [prevX + tx * 0.25, prevZ + tz * 0.25] : [px, pz]
+  }
   for (const river of h.rivers) {
     const p = river.points
-    // Skip the stretches inside a lake: the lake surface is drawn there, and two water surfaces at the
-    // same level z-fight.
-    for (const [from, to] of runs(p, inLake)) {
+    const skip = (i: number) => inLake(p[i][0], p[i][1]) || river.surface[i] <= seaLevel + 0.04
+    // Skip stretches inside a lake or already at sea level so two water surfaces never z-fight.
+    for (const [from, to] of runs(p, skip)) {
       const base = pos.length / 3
-      let prevLx = 0,
-        prevLz = 0,
-        prevRx = 0,
-        prevRz = 0
+      let prevOLx = 0,
+        prevOLz = 0,
+        prevILx = 0,
+        prevILz = 0,
+        prevIRx = 0,
+        prevIRz = 0,
+        prevORx = 0,
+        prevORz = 0
       for (let i = from; i < to; i++) {
         const a = p[Math.max(from, i - 1)],
           b = p[Math.min(to - 1, i + 1)]
@@ -440,39 +456,44 @@ function buildRiverGeometry(h: HydrologyResult, o: LakesSettings): BufferGeometr
         tx /= len
         tz /= len
         const halfChannel = river.width[i] / 2
-        const half = halfChannel + Math.min(cs * 1.1, Math.max(cs * 0.5, halfChannel * 0.45))
-        // Speed from the surface slope along the river.
+        const halfOuter = halfChannel + Math.min(cs * 0.55, 2.6)
         const drop = river.surface[Math.max(from, i - 1)] - river.surface[Math.min(to - 1, i + 1)]
         const slope = Math.max(0, drop) / len
         const speed = Math.min(o.maxFlowSpeed, Math.max(o.minFlowSpeed, o.flowSpeed * Math.sqrt(slope / 0.01)))
-        let lx = p[i][0] + tz * half,
-          lz = p[i][1] - tx * half
-        let rx = p[i][0] - tz * half,
-          rz = p[i][1] + tx * half
+        const fx = tx * speed,
+          fz = tz * speed
+        let olx = p[i][0] + tz * halfOuter,
+          olz = p[i][1] - tx * halfOuter
+        let ilx = p[i][0] + tz * halfChannel,
+          ilz = p[i][1] - tx * halfChannel
+        let irx = p[i][0] - tz * halfChannel,
+          irz = p[i][1] + tx * halfChannel
+        let orx = p[i][0] - tz * halfOuter,
+          orz = p[i][1] + tx * halfOuter
         if (i > from) {
-          // Prevent inner-bend bank vertices from crossing behind the previous cross-section
-          // and inverting triangle winding (which would backface-cull FrontSide water ribbons).
-          const dL = (lx - prevLx) * tx + (lz - prevLz) * tz
-          if (dL < 0.25) {
-            lx = prevLx + tx * 0.25
-            lz = prevLz + tz * 0.25
-          }
-          const dR = (rx - prevRx) * tx + (rz - prevRz) * tz
-          if (dR < 0.25) {
-            rx = prevRx + tx * 0.25
-            rz = prevRz + tz * 0.25
-          }
+          ;[olx, olz] = clampAdvance(olx, olz, prevOLx, prevOLz, tx, tz)
+          ;[ilx, ilz] = clampAdvance(ilx, ilz, prevILx, prevILz, tx, tz)
+          ;[irx, irz] = clampAdvance(irx, irz, prevIRx, prevIRz, tx, tz)
+          ;[orx, orz] = clampAdvance(orx, orz, prevORx, prevORz, tx, tz)
         }
-        prevLx = lx
-        prevLz = lz
-        prevRx = rx
-        prevRz = rz
-        pos.push(lx - x0, river.surface[i], lz - z0, rx - x0, river.surface[i], rz - z0)
-        flow.push(tx * speed, tz * speed, tx * speed, tz * speed)
-        local.push(lx, lz, rx, rz)
+        prevOLx = olx
+        prevOLz = olz
+        prevILx = ilx
+        prevILz = ilz
+        prevIRx = irx
+        prevIRz = irz
+        prevORx = orx
+        prevORz = orz
+        const y = river.surface[i]
+        pushVert(olx, y - 0.25, olz, fx, fz)
+        pushVert(ilx, y, ilz, fx, fz)
+        pushVert(irx, y, irz, fx, fz)
+        pushVert(orx, y - 0.25, orz, fx, fz)
         if (i > from) {
-          const k = base + (i - from - 1) * 2 // left, right of the previous point
-          index.push(k, k + 1, k + 2, k + 1, k + 3, k + 2)
+          const k = base + (i - from - 1) * 4
+          for (let s = 0; s < 3; s++) {
+            index.push(k + s, k + s + 1, k + 4 + s, k + s + 1, k + 4 + s + 1, k + 4 + s)
+          }
         }
       }
     }
@@ -486,12 +507,12 @@ function buildRiverGeometry(h: HydrologyResult, o: LakesSettings): BufferGeometr
   return g
 }
 
-/** Index ranges `[from, to)` of a polyline that are not in a lake, at least two points long. */
-function runs(points: [number, number][], inLake: (x: number, z: number) => boolean): [number, number][] {
+/** Index ranges `[from, to)` of a polyline that are not skipped, at least two points long. */
+function runs(points: [number, number][], skip: (idx: number) => boolean): [number, number][] {
   const out: [number, number][] = []
   let from = -1
   for (let i = 0; i <= points.length; i++) {
-    const wet = i < points.length && !inLake(points[i][0], points[i][1])
+    const wet = i < points.length && !skip(i)
     if (wet) {
       if (from < 0) from = i
       continue

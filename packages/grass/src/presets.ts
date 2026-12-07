@@ -35,7 +35,7 @@ export interface GrassStyle {
 const preset = (s: GrassStyle) => s
 
 /**
- * Twelve ready-made looks: eight inspired by real species and four stylized ones. Pass a name as
+ * Fifteen ready-made looks: eleven inspired by real species/ecosystems and four stylized ones. Pass a name as
  * `preset`, then override any {@link GrassStyle} field you like.
  */
 export const presets = {
@@ -183,6 +183,60 @@ export const presets = {
     patchiness: 0.4,
     translucency: 0.56,
     roughness: 0.54
+  }),
+  /** Utah Steppe: sparse, clumpy warm olive-sage to straw-ochre desert steppe bunchgrass. */
+  utahSteppe: preset({
+    density: 64,
+    bladeHeight: 0.34,
+    heightVariation: 0.5,
+    bladeWidth: 0.052,
+    widthVariation: 0.32,
+    curvature: 0.85,
+    stiffness: 1.05,
+    clumping: 0.86,
+    clumpSize: 0.65,
+    baseColor: '#7b7f4c',
+    tipColor: '#dfc87d',
+    colorVariation: 0.16,
+    patchiness: 0.45,
+    translucency: 0.62,
+    roughness: 0.56
+  }),
+  /** Plains Prairie: sweeping Great Plains mixed prairie grass with a golden-green seasonal gradient. */
+  plainsPrairie: preset({
+    density: 42,
+    bladeHeight: 0.65,
+    heightVariation: 0.45,
+    bladeWidth: 0.042,
+    widthVariation: 0.3,
+    curvature: 0.55,
+    stiffness: 0.85,
+    clumping: 0.52,
+    clumpSize: 0.5,
+    baseColor: '#354c1e',
+    tipColor: '#b7a84f',
+    colorVariation: 0.17,
+    patchiness: 0.48,
+    translucency: 0.76,
+    roughness: 0.52
+  }),
+  /** Ground Cover: short, soft, low-contrast universal turf that preserves paths, buildings and vistas. */
+  groundCover: preset({
+    density: 45,
+    bladeHeight: 0.16,
+    heightVariation: 0.28,
+    bladeWidth: 0.032,
+    widthVariation: 0.22,
+    curvature: 0.35,
+    stiffness: 1.3,
+    clumping: 0.25,
+    clumpSize: 0.35,
+    baseColor: '#394f26',
+    tipColor: '#627d42',
+    colorVariation: 0.1,
+    patchiness: 0.28,
+    translucency: 0.42,
+    roughness: 0.56
   }),
   // Stylized
   /** Toon Meadow (stylized): wide, saturated, bright green blades. */

@@ -3,6 +3,30 @@ import { neutralGrassMap, type GrassUniforms } from './material.ts'
 import { presets, type GrassStyle, type PresetName } from './presets.ts'
 import type { GrassMap } from './grass-map.ts'
 
+/** Quality/coverage preset tier (`'ambient'` is lightweight universal ground cover). */
+export type GrassDetail = 'full' | 'balanced' | 'ambient'
+
+/** Per-sample `[0..1]` local density multiplier in tangent-plane XZ coordinates. */
+export type GrassDensityFn = (x: number, z: number) => number
+
+/** Per-sample linear RGB tint multiplier `[r, g, b]` in tangent-plane XZ coordinates. */
+export type GrassColorFn = (x: number, z: number) => [number, number, number]
+
+/** Tangent frame matching `threejs-biomes` `LocalFrame`: x = east, y = up, z = south (`-north`). */
+export interface GrassFrame {
+  /** Planet-centred position of the frame origin (metres). */
+  origin: readonly number[]
+  /** Unit east vector (+X). */
+  east: readonly number[]
+  /** Unit north vector (-Z). */
+  north: readonly number[]
+  /** Unit up vector (+Y). */
+  up: readonly number[]
+}
+
+/** Floating render origin as `[x, y, z]` array or `{ x, y, z }` vector. */
+export type GrassOrigin = readonly number[] | { readonly x: number; readonly y: number; readonly z: number }
+
 /**
  * One of the four levels of detail. Density is interpolated linearly between consecutive LODs, so
  * blades thin out smoothly with distance instead of popping at tile borders.
@@ -78,12 +102,40 @@ export interface GrassSettings extends GrassStyle {
   debugLods: boolean
   /** Milliseconds per frame spent (re)building tiles, nearest first. Spreads work to avoid frame spikes. */
   buildBudget: number
+  /** Detail tier: `'full'` (default), `'balanced'`, or `'ambient'` (lightweight low ground cover). */
+  detail: GrassDetail
+  /** Radius around the camera inside which blades smoothly shrink/fade (metres; `0` disables). */
+  cameraClearance: number
+  /** Hard ceiling on blade height in metres (`Infinity` disables clamping). */
+  maxBladeHeight: number
+  /** Minimum terrain altitude in metres (`-Infinity` disables). */
+  minAltitude: number
+  /** Maximum terrain altitude in metres (`Infinity` disables). */
+  maxAltitude: number
+  /** Optional `[0..1]` local density multiplier function resolved from function-valued `density`. */
+  densityFn: GrassDensityFn | null
+  /** Optional linear RGB tint multiplier sampled per blade in local XZ coordinates. */
+  sampleColor: GrassColorFn | null
+  /** Floating render origin subtracted from `frame.origin` (world position at render `(0, 0, 0)`). */
+  origin: [number, number, number]
+  /** Optional spherical/local tangent frame placing the field on a globe or tilted terrain. */
+  frame: GrassFrame | null
 }
 
 /** Partial settings accepted by {@link Grass.create}, {@link Grass.set} and the `<Grass>` component. */
-export type GrassInput = Partial<Omit<GrassSettings, 'wind'>> & {
+export type GrassInput = Partial<
+  Omit<GrassSettings, 'wind' | 'density' | 'densityFn' | 'sampleColor' | 'origin' | 'frame'>
+> & {
   /** Wind settings to change; unspecified fields keep their current value. */
   wind?: Partial<WindOptions>
+  /** Blades per square metre, or a `(x, z) => [0..1]` local density multiplier function. */
+  density?: number | GrassDensityFn
+  /** Optional linear RGB tint multiplier sampled per blade in local XZ coordinates. */
+  sampleColor?: GrassColorFn | null
+  /** Floating render origin `[x, y, z]` or Vector3-like object. */
+  origin?: GrassOrigin
+  /** Optional spherical/local tangent frame (`LocalFrame` compatible). */
+  frame?: GrassFrame | null
 }
 
 const DEFAULTS: Omit<GrassSettings, keyof GrassStyle | 'wind'> = {
@@ -106,17 +158,74 @@ const DEFAULTS: Omit<GrassSettings, keyof GrassStyle | 'wind'> = {
   receiveShadow: true,
   sun: null,
   debugLods: false,
-  buildBudget: 3
+  buildBudget: 3,
+  detail: 'full',
+  cameraClearance: 0,
+  maxBladeHeight: Infinity,
+  minAltitude: -Infinity,
+  maxAltitude: Infinity,
+  densityFn: null,
+  sampleColor: null,
+  origin: [0, 0, 0],
+  frame: null
 }
+const BALANCED_LODS: GrassLOD[] = [
+  { distance: 8, density: 1, segments: 4 },
+  { distance: 22, density: 0.3, segments: 3 },
+  { distance: 52, density: 0.09, segments: 2 },
+  { distance: 105, density: 0.02, segments: 1 }
+]
+const AMBIENT_LODS: GrassLOD[] = [
+  { distance: 6, density: 1, segments: 3 },
+  { distance: 16, density: 0.35, segments: 2 },
+  { distance: 38, density: 0.1, segments: 1 },
+  { distance: 80, density: 0.02, segments: 1 }
+]
 const DEFAULT_WIND: WindOptions = { direction: [1, 0.35], strength: 0.45, scale: 0.045, speed: 0.8 }
 
 /** Billboard clumps hold ~9 strands, so they need far fewer instances for the same look. */
 export const BILLBOARD_DENSITY_RATIO = 1 / 5
 
+/** Tile density multiplier for each {@link GrassDetail} tier. */
+export function detailDensityScale(detail: GrassDetail): number {
+  if (detail === 'ambient') return 0.4
+  if (detail === 'balanced') return 0.68
+  return 1
+}
+
+/** Normalises an array or Vector3-like origin into a fresh `[x, y, z]` tuple. */
+export function normalizeOrigin(origin?: GrassOrigin): [number, number, number] {
+  if (!origin) return [0, 0, 0]
+  if ('x' in origin) return [origin.x, origin.y, origin.z]
+  return [origin[0] ?? 0, origin[1] ?? 0, origin[2] ?? 0]
+}
+
 /** Merges defaults ← preset ← input into complete settings and validates them. */
 export function resolveSettings(input: GrassInput): GrassSettings {
   const preset = presets[input.preset ?? DEFAULTS.preset]
-  const s: GrassSettings = { ...DEFAULTS, ...preset, ...input, wind: { ...DEFAULT_WIND, ...input.wind } }
+  const detail: GrassDetail = input.detail ?? DEFAULTS.detail
+  const isAmbient = detail === 'ambient'
+  const isBalanced = detail === 'balanced'
+  const { density: densityInput, origin: originInput, wind: windInput, ...rest } = input
+  const density = typeof densityInput === 'number' ? densityInput : preset.density
+  const densityFn = typeof densityInput === 'function' ? densityInput : null
+  const s: GrassSettings = {
+    ...DEFAULTS,
+    ...preset,
+    ...rest,
+    detail,
+    density,
+    densityFn,
+    sampleColor: input.sampleColor ?? null,
+    origin: normalizeOrigin(originInput),
+    frame: input.frame ?? null,
+    lods: input.lods ?? (isAmbient ? AMBIENT_LODS : isBalanced ? BALANCED_LODS : DEFAULTS.lods),
+    maxDistance: input.maxDistance ?? (isAmbient ? 110 : isBalanced ? 160 : DEFAULTS.maxDistance),
+    maxBladeHeight: input.maxBladeHeight ?? (isAmbient ? 0.28 : DEFAULTS.maxBladeHeight),
+    cameraClearance: input.cameraClearance ?? (isAmbient ? 1.8 : DEFAULTS.cameraClearance),
+    castShadow: input.castShadow ?? (isAmbient ? false : DEFAULTS.castShadow),
+    wind: { ...DEFAULT_WIND, ...windInput }
+  }
   if (s.lods.length !== 4) throw new Error('Grass: `lods` must contain exactly 4 levels.')
   return s
 }
@@ -128,6 +237,8 @@ export function writeSettings(u: GrassUniforms, s: GrassSettings): void {
   u.colorVariation.value = s.colorVariation
   u.bladeHeight.value = s.bladeHeight
   u.bladeWidth.value = s.bladeWidth
+  u.maxBladeHeight.value = Number.isFinite(s.maxBladeHeight) ? Math.max(0, s.maxBladeHeight) : 1e6
+  u.cameraClearance.value = Math.max(0, s.cameraClearance)
   u.curvature.value = s.curvature
   u.stiffness.value = Math.max(0.05, s.stiffness)
   u.windDirection.value.set(...s.wind.direction).normalize()
@@ -151,17 +262,41 @@ export function writeSettings(u: GrassUniforms, s: GrassSettings): void {
   }
 }
 
+const fnIds = new WeakMap<object, number>()
+let nextFnId = 1
+function fnId(fn: object | null | undefined): number {
+  if (!fn) return 0
+  let id = fnIds.get(fn)
+  if (!id) fnIds.set(fn, (id = nextFnId++))
+  return id
+}
+
+function numKey(n: number): number | string {
+  return n === Infinity ? 'inf' : n === -Infinity ? '-inf' : n
+}
+
+/** Key identifying a tangent frame; used to rebuild tiles only when the frame itself changes. */
+export function frameKey(frame: GrassFrame | null): string {
+  return frame ? JSON.stringify([frame.origin, frame.east, frame.north, frame.up]) : ''
+}
+
 /** Settings that change tile contents and therefore require a rebuild. */
 export function layoutKey(s: GrassSettings): string {
   return JSON.stringify([
     s.type,
     s.tileSize,
     s.density,
+    s.detail,
     s.heightVariation,
     s.widthVariation,
     s.clumping,
     s.clumpSize,
     s.maxSlope,
+    Number.isFinite(s.maxBladeHeight) ? [numKey(s.maxBladeHeight), s.bladeHeight] : 'inf',
+    numKey(s.minAltitude),
+    numKey(s.maxAltitude),
+    fnId(s.densityFn),
+    fnId(s.sampleColor),
     s.lods
   ])
 }

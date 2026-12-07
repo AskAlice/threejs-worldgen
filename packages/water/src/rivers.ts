@@ -389,17 +389,41 @@ export class Rivers {
 
     const n = res + 1
     const level = new Float32Array(n * n).fill(NaN)
+    const flowLevel = new Float32Array(n * n).fill(NaN)
     const strength = new Float32Array(n * n)
+    const terrain = new Float32Array(n * n).fill(NaN)
+    const rawWater = new Float32Array(n * n).fill(NaN)
+    const seaGrid = new Float32Array(n * n)
+    const origWet = new Uint8Array(n * n)
     const done = new Uint8Array(n * n)
+    const sea = this.world.options.seaLevel
+    const sphere = this.world.options.surface === 'sphere' && typeof frame.basePoint === 'function' && Boolean(frame.up)
+    const localSea = (wx: number, wz: number): number => {
+      if (!sphere) return sea
+      const p = frame.basePoint(wx, wz, _p)
+      const len = Math.hypot(p[0], p[1], p[2]) || 1
+      const cos = (p[0] * frame.up[0] + p[1] * frame.up[1] + p[2] * frame.up[2]) / len
+      const drop = this.world.options.radius - this.world.options.radius * cos
+      return sea * cos - drop
+    }
     let wet = 0
     const visit = (a: number, b: number) => {
       const i = b * n + a
-      if (done[i]) return !Number.isNaN(level[i]) || strength[i] > 0
+      if (done[i]) return origWet[i] === 1 || strength[i] > 0
       done[i] = 1
-      const v = frame.sample(x0 + a * cs, z0 + b * cs, sample, cs * 2)
+      const wx = x0 + a * cs,
+        wz = z0 + b * cs
+      const v = frame.sample(wx, wz, sample, cs * 2)
+      const sl = localSea(wx, wz)
       strength[i] = v.river
-      if (v.river >= s.minStrength && !Number.isNaN(v.waterLevel)) {
-        level[i] = v.waterLevel + s.surfaceOffset
+      terrain[i] = v.elevation
+      rawWater[i] = v.waterLevel
+      seaGrid[i] = sl
+      const riverSurface = v.waterLevel + s.surfaceOffset
+      if (v.river >= s.minStrength && !Number.isNaN(v.waterLevel) && riverSurface > sl + SEA_CLEARANCE) {
+        level[i] = riverSurface
+        flowLevel[i] = riverSurface
+        origWet[i] = 1
         wet++
       }
       return v.river > 0
@@ -431,8 +455,8 @@ export class Rivers {
       yield
     }
     if (!wet) return null
-    dilate(level, n, s.expand)
-    return buildSurface(level, strength, n, cs, x0, z0, s)
+    dilate(level, flowLevel, terrain, rawWater, seaGrid, origWet, n, s.expand, s.surfaceOffset, visit)
+    return buildSurface(level, flowLevel, strength, origWet, n, cs, x0, z0, s)
   }
 
   private finish(tile: Tile, geometry: BufferGeometry | null) {
@@ -440,6 +464,7 @@ export class Rivers {
     if (!geometry) return
     const mesh = new Mesh(geometry, this.material!)
     mesh.name = `River tile ${tile.ix},${tile.iz}`
+    mesh.renderOrder = 1
     mesh.position.set(tile.ix * this.settings.tileSize, geometry.userData.y as number, tile.iz * this.settings.tileSize)
     mesh.updateMatrix()
     mesh.matrixAutoUpdate = false
@@ -469,14 +494,33 @@ export class Rivers {
   }
 }
 
-/** Grows the wet area by `steps` cells; new cells take the mean level of their wet neighbours. */
-function dilate(level: Float32Array, n: number, steps: number) {
+const SEA_CLEARANCE = 0.04
+const BANK_OFFSET = 0.1
+
+/**
+ * Grows the wet area by `steps` cells so river edges tuck under banks without spilling into the ocean
+ * or hovering above dry terrain. New cells take the mean hydraulic level of wet neighbours for flow,
+ * clamped strictly below `terrain[i] - BANK_OFFSET` for vertex Y.
+ */
+function dilate(
+  level: Float32Array,
+  flowLevel: Float32Array,
+  terrain: Float32Array,
+  rawWater: Float32Array,
+  seaGrid: Float32Array,
+  origWet: Uint8Array,
+  n: number,
+  steps: number,
+  surfaceOffset: number,
+  ensureCell: (a: number, b: number) => void
+) {
   for (let k = 0; k < steps; k++) {
-    const prev = level.slice()
+    const prevLevel = level.slice()
+    const prevFlow = flowLevel.slice()
     for (let b = 0; b < n; b++) {
       for (let a = 0; a < n; a++) {
         const i = b * n + a
-        if (!Number.isNaN(prev[i])) continue
+        if (!Number.isNaN(prevLevel[i])) continue
         let sum = 0,
           count = 0
         for (let db = -1; db <= 1; db++) {
@@ -484,23 +528,33 @@ function dilate(level: Float32Array, n: number, steps: number) {
             const aa = a + da,
               bb = b + db
             if (aa < 0 || bb < 0 || aa >= n || bb >= n) continue
-            const v = prev[bb * n + aa]
-            if (!Number.isNaN(v)) {
-              sum += v
-              count++
-            }
+            const ni = bb * n + aa
+            const fv = prevFlow[ni]
+            if (Number.isNaN(fv)) continue
+            // Stop expanding past bank vertices already well underground so ridges are never tunnelled.
+            if (!origWet[ni] && terrain[ni] - prevLevel[ni] >= 0.25) continue
+            sum += fv
+            count++
           }
         }
-        if (count) level[i] = sum / count
+        if (!count) continue
+        ensureCell(a, b)
+        if (!Number.isNaN(rawWater[i]) && rawWater[i] + surfaceOffset <= seaGrid[i] + SEA_CLEARANCE) continue
+        const mean = sum / count
+        if (mean <= seaGrid[i] + SEA_CLEARANCE) continue
+        flowLevel[i] = mean
+        level[i] = Math.min(mean, terrain[i] - BANK_OFFSET)
       }
     }
   }
 }
 
-/** Triangulates every grid cell whose four corners have water, with per-vertex flow. */
+/** Triangulates every grid cell whose four corners have water (at least one originally wet), with per-vertex flow. */
 function buildSurface(
   level: Float32Array,
+  flowLevel: Float32Array,
   strength: Float32Array,
+  origWet: Uint8Array,
   n: number,
   cs: number,
   x0: number,
@@ -534,7 +588,14 @@ function buildSurface(
       const span = (Number(ok1) + Number(ok0)) * cs
       return span ? ((ok1 ? f[b1 * n + a1] : f[i]) - (ok0 ? f[b0 * n + a0] : f[i])) / span : 0
     }
-    const [fx, fz] = riverFlow(g(1, 0, level), g(0, 1, level), g(1, 0, strength), g(0, 1, strength), strength[i], flow)
+    const [fx, fz] = riverFlow(
+      g(1, 0, flowLevel),
+      g(0, 1, flowLevel),
+      g(1, 0, strength),
+      g(0, 1, strength),
+      strength[i],
+      flow
+    )
     index[i] = pos.length / 3
     pos.push(a * cs, l - y, b * cs)
     flows.push(fx, fz)
@@ -552,6 +613,7 @@ function buildSurface(
         Number.isNaN(level[i + n + 1])
       )
         continue
+      if (!origWet[i] && !origWet[i + 1] && !origWet[i + n] && !origWet[i + n + 1]) continue
       const p00 = at(a, b),
         p10 = at(a + 1, b),
         p01 = at(a, b + 1),
@@ -663,4 +725,5 @@ export function waterAt(
 
 const _v = new Vector3()
 const _l: [number, number, number] = [0, 0, 0]
+const _p: [number, number, number] = [0, 0, 0]
 const pick = (p: [number, number, number]): [number, number] => [p[0], p[2]]

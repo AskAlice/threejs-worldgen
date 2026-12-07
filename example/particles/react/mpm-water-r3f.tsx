@@ -32,6 +32,7 @@ import {
   waterLoop,
   waterView
 } from '../shared/mpm-water-scene'
+import { PARTICLES_AMBIENT_GRASS, PARTICLES_STEPPE_SPECIES, PARTICLES_TERRAIN_SYNC } from '../shared/webgpu-ready'
 import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 // threejs-particles MPM water in React Three Fiber: the water sandbox of mpm-water.ts with <MPM>, <FluidSurface> and
@@ -68,14 +69,17 @@ function Stage() {
     <>
       <DemoWorld
         omit={['water', 'props', 'vehicles']}
-        flatPad={{ radius: 24, falloff: 65, elevation: -0.45 }}
-        clearRadius={28}
+        flatPad={{ radius: 18, falloff: 55, elevation: -0.35 }}
+        clearRadius={15.5}
+        exclude={(x, z) => Math.max(Math.abs(x), Math.abs(z)) < 14.5}
+        trees={{ species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 }}
+        grass={{ ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 }}
         weather={{ wetness: 0.65 }}
         target={[0.15, 0.1, -0.25]}
         extent={4.2}
         sunElevation={58}
         sunAzimuth={225}
-        terrain={{ castShadow: false }}
+        terrain={PARTICLES_TERRAIN_SYNC}
         sky={{
           shadowDistance: 12,
           shadowMapSize: 2048,
@@ -90,6 +94,7 @@ function Stage() {
           fogDensity: 0.0012
         }}
         onReady={(d) => {
+          d?.terrain?.update(250)
           if (!d?.sun) return
           d.sun.shadow.radius = 3
           d.sun.shadow.bias = -0.0005
@@ -209,5 +214,5 @@ mount(
     </>
   ),
   { fov: 50, near: 0.03, far: 350_000 },
-  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1.1 }
+  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1.1, depthBuffer: 'logarithmic' }
 )

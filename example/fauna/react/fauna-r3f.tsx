@@ -1,13 +1,27 @@
-import type * as THREE from 'three/webgpu'
-import { useEffect, useRef, useState } from 'react'
-import { useThree } from '@react-three/fiber'
+import * as THREE from 'three/webgpu'
+import { uniform } from 'three/tsl'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import { OrbitControls } from '@react-three/drei'
 import { useControls } from 'leva'
 import { createSample, type LocalFrame } from 'threejs-biomes'
-import { cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
-import { FISH_SPECIES, Fauna, Fish, FishImpl, type FaunaImpl } from 'threejs-fauna/react'
+import { loadBlenderAssets } from 'threejs-city'
+import { FISH_SPECIES, Fauna, Fish, FishImpl, type FaunaImpl, type FishImpl as FishInstance } from 'threejs-fauna/react'
 import { panels } from '../shared/fauna.panel'
+import {
+  BLENDER_LIVESTOCK_IDS,
+  createCoastalFlora,
+  createGallerySeabed,
+  createGalleryWaterSurface,
+  createMarineSnow,
+  createUnderwaterDome,
+  createUnderwaterEnvironment,
+  findDryLivestockSite,
+  mountLivestockHerd,
+  type CoastalFloraHandle
+} from '../shared/fauna-scene'
 import { createGlobeWorld } from '../../shared/globe'
-import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-fauna in React Three Fiber. Gallery: a <Fish> per species swimming in place, each species
 // editable. River mouth: one <Fauna> (fish schools and bird flocks) streaming around the camera on a
@@ -24,7 +38,17 @@ const START = IDS.map((preset, i) => {
 })
 
 /** One gallery fish and its folder. `all` scales its speed and adds to its turn (fauna.ts's "all fish" folder). */
-function GalleryFish({ id, i, all }: { id: string; i: number; all: { speed: number; turn: number } }) {
+function GalleryFish({
+  id,
+  i,
+  all,
+  fishesRef
+}: {
+  id: string
+  i: number
+  all: { speed: number; turn: number }
+  fishesRef: React.RefObject<(FishInstance | null)[]>
+}) {
   const settings = useSpec('Fish', { ...spec.Fish, target: START[i] }, { collapsed: true, folder: `Fish: ${id}` })
   return (
     // Each fish shown about 0.6 m long so small and large species compare by shape.
@@ -34,6 +58,9 @@ function GalleryFish({ id, i, all }: { id: string; i: number; all: { speed: numb
       scale={0.6 / FISH_SPECIES[id].length}
     >
       <Fish
+        ref={(inst) => {
+          fishesRef.current[i] = inst
+        }}
         {...settings}
         preset={id}
         speed={settings.speed * all.speed}
@@ -43,19 +70,80 @@ function GalleryFish({ id, i, all }: { id: string; i: number; all: { speed: numb
   )
 }
 
+function UnderwaterGalleryEnv({ fishesRef }: { fishesRef: React.RefObject<(FishInstance | null)[]> }) {
+  const { gl, scene, camera } = useThree()
+  const uTime = useMemo(() => uniform(0), [])
+  const dome = useMemo(() => createUnderwaterDome(48, uTime, uniform(1)), [uTime])
+  const seabed = useMemo(() => createGallerySeabed(uTime), [uTime])
+  const waterSurface = useMemo(() => createGalleryWaterSurface(1.98, uTime), [uTime])
+  const snow = useMemo(() => createMarineSnow(320, [7.5, 4.5, 6.5], uTime, uniform(2.55)), [uTime])
+
+  useEffect(() => {
+    const renderer = gl as unknown as THREE.WebGPURenderer
+    const underwaterEnv = createUnderwaterEnvironment(renderer)
+    scene.environment = underwaterEnv.texture
+    scene.environmentIntensity = 1.15
+    scene.background = new THREE.Color('#093c52')
+    scene.fog = new THREE.FogExp2('#0b4861', 0.088)
+    return () => {
+      scene.environment = null
+      scene.background = null
+      scene.fog = null
+      underwaterEnv.dispose()
+    }
+  }, [gl, scene])
+
+  useFrame(({ clock, controls }) => {
+    const t = clock.elapsedTime
+    uTime.value = t
+    for (const f of fishesRef.current) f?.uniforms.caustics.value.set(0.32, t)
+    const tgt = (controls as { target?: THREE.Vector3 } | null)?.target
+    if (camera.position.y < -0.35) {
+      camera.position.y = -0.35
+      if (tgt) camera.lookAt(tgt)
+    } else if (camera.position.y > 1.78) {
+      camera.position.y = 1.78
+      if (tgt) camera.lookAt(tgt)
+    }
+    dome.position.copy(camera.position)
+  })
+
+  return (
+    <>
+      <directionalLight
+        color="#d8f8ff"
+        intensity={3.4}
+        position={[2.4, 7.5, 3.6]}
+        castShadow
+        shadow-mapSize={[2048, 2048]}
+        shadow-bias={-0.0005}
+        shadow-normalBias={0.02}
+        shadow-camera-left={-3.5}
+        shadow-camera-right={3.5}
+        shadow-camera-top={3.5}
+        shadow-camera-bottom={-3.5}
+        shadow-camera-near={1}
+        shadow-camera-far={20}
+      />
+      <hemisphereLight args={['#7ce6f6', '#163a47', 1.15]} />
+      <primitive object={dome} />
+      <primitive object={seabed} />
+      <primitive object={waterSurface} />
+      <primitive object={snow} />
+      <OrbitControls makeDefault enableDamping target={[0, 0.7, 0]} />
+    </>
+  )
+}
+
 function Gallery() {
   const all = useControls('All fish', { speed: { value: 1, min: 0, max: 4 }, turn: { value: 0, min: -1, max: 1 } })
+  const fishesRef = useRef<(FishInstance | null)[]>([])
   useHud(() => `threejs-fauna · <Fish> × ${IDS.length} species, each shown ~0.6 m long\none InstancedMesh each`)
   return (
     <>
-      <DemoWorld
-        omit={['water', 'trees', 'grass', 'scatter', 'props', 'vehicles']}
-        flatPad={{ radius: 30, falloff: 80, elevation: -0.6 }}
-        target={[0, 0.7, 0]}
-        extent={10}
-      />
+      <UnderwaterGalleryEnv fishesRef={fishesRef} />
       {IDS.map((id, i) => (
-        <GalleryFish key={id} id={id} i={i} all={all} />
+        <GalleryFish key={id} id={id} i={i} all={all} fishesRef={fishesRef} />
       ))}
       <View position={[0, 0.7, 3.4]} target={[0, 0.7, 0]} />
     </>
@@ -68,80 +156,19 @@ const CENTER: [number, number] = [0, 0]
 const ORIGIN = world.frame.origin
 const s = createSample(8)
 
-const BLENDER_LIVESTOCK_IDS = [
-  'livestock-cow-holstein',
-  'livestock-cow-brown',
-  'livestock-sheep',
-  'livestock-pig',
-  'livestock-chicken-white',
-  'livestock-chicken-brown'
-] as const
-
-const LIVESTOCK_OFFSETS: readonly [number, number, number][] = [
-  [0, 0, 0.3],
-  [3.4, 1.4, -1.1],
-  [-3.0, 2.2, 1.9],
-  [2.2, -2.8, -2.4],
-  [-1.6, -1.8, 0.8],
-  [-2.6, -2.4, -0.7]
-]
-
 /** Dry-bank pasture herd featuring all 6 Blender livestock GLBs. */
 function BlenderLivestock({ frame, seaLevel }: { frame: LocalFrame; seaLevel: number }) {
   const ref = useRef<THREE.Group>(null)
   useEffect(() => {
     let cancelled = false
-    void loadBlenderAssets(BLENDER_LIVESTOCK_IDS, { fallback: false }).then((templates) => {
-      const group = ref.current
-      if (cancelled || !group) return
-      const probe = createSample(8)
-      let px = 0
-      let pz = 0
-      let found = false
-      for (let r = 18; r <= 200 && !found; r += 6) {
-        for (let k = 0; k < 24; k++) {
-          const ang = (k / 24) * Math.PI * 2
-          const x = Math.cos(ang) * r
-          const z = Math.sin(ang) * r
-          frame.sample(x, z, probe, 1)
-          if (!Number.isNaN(probe.waterLevel) || probe.elevation <= seaLevel + 0.8) continue
-          let dryClear = true
-          for (const [ox, oz] of [
-            [4, 0],
-            [-4, 0],
-            [0, 4],
-            [0, -4]
-          ]) {
-            frame.sample(x + ox, z + oz, probe, 1)
-            if (!Number.isNaN(probe.waterLevel) || probe.elevation <= seaLevel + 0.4) {
-              dryClear = false
-              break
-            }
-          }
-          if (dryClear) {
-            px = x
-            pz = z
-            found = true
-            break
-          }
-        }
-      }
-      if (!found) return
-      group.clear()
-      BLENDER_LIVESTOCK_IDS.forEach((id, i) => {
-        const tpl = templates.get(id)
-        if (!tpl) return
-        const [dx, dz, yaw] = LIVESTOCK_OFFSETS[i]
-        frame.sample(px + dx, pz + dz, probe, 1)
-        const dry = Number.isNaN(probe.waterLevel)
-        const ax = dry ? px + dx : px
-        const az = dry ? pz + dz : pz
-        const inst = cloneBlenderTemplate(tpl)
-        inst.position.set(ax, frame.height(ax, az), az)
-        inst.rotation.y = yaw
-        group.add(inst)
+    void loadBlenderAssets(BLENDER_LIVESTOCK_IDS, { fallback: false })
+      .catch(() => new Map())
+      .then((templates) => {
+        const group = ref.current
+        if (cancelled || !group) return
+        mountLivestockHerd(group, templates, frame, seaLevel)
+        Object.assign(window, { livestockGroup: group })
       })
-    })
     return () => {
       cancelled = true
       ref.current?.clear()
@@ -150,12 +177,67 @@ function BlenderLivestock({ frame, seaLevel }: { frame: LocalFrame; seaLevel: nu
   return <group ref={ref} name="BlenderLivestock" />
 }
 
+function CoastalFlora({
+  livestockCenter,
+  onReady
+}: {
+  livestockCenter: [number, number] | null
+  onReady: (ready: boolean) => void
+}) {
+  const demoWorld = useDemoWorld()
+  const { gl, scene, camera } = useThree()
+  useEffect(() => {
+    if (!demoWorld) return
+    onReady(false)
+    let cancelled = false
+    let raf = 0
+    let handle: CoastalFloraHandle | null = null
+    void createCoastalFlora({
+      world,
+      frame: world.frame,
+      origin: ORIGIN,
+      camera,
+      scene: scene as unknown as THREE.Scene,
+      renderer: gl as unknown as THREE.WebGPURenderer,
+      sun: demoWorld.sun,
+      livestockCenter,
+      cameraPoints: [[-28, 48]]
+    }).then((flora) => {
+      if (cancelled) {
+        flora.dispose()
+        return
+      }
+      flora.setOrigin(ORIGIN)
+      flora.grass.update(Infinity)
+      flora.scatter.update(Infinity)
+      demoWorld.rivers?.set({ absorption: [0.58, 0.24, 0.15], scatterColor: '#134248' })
+      demoWorld.rivers?.update(0, Infinity)
+      handle = flora
+      let settle = 0
+      const finish = () => {
+        if (cancelled) return
+        if (++settle >= 30) onReady(true)
+        else raf = requestAnimationFrame(finish)
+      }
+      raf = requestAnimationFrame(finish)
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+      handle?.dispose()
+    }
+  }, [demoWorld, gl, scene, camera, livestockCenter?.[0], livestockCenter?.[1], onReady])
+  return null
+}
+
 function RiverMouth() {
   const { camera, controls } = useThree() as unknown as {
     camera: import('three/webgpu').Camera
     controls: { target: { x: number; z: number } } | null
   }
   const [fauna, setFauna] = useState<FaunaImpl | null>(null)
+  const [floraReady, setFloraReady] = useState(false)
+  const livestockCenter = useMemo(() => findDryLivestockSite(world.frame, world.options.seaLevel), [])
   const { fishOn, birdsOn } = useControls('Fauna', {
     fishOn: { value: true, label: 'fish' },
     birdsOn: { value: true, label: 'birds' }
@@ -169,6 +251,7 @@ function RiverMouth() {
     world.frame.sample(CENTER[0] + t.x, CENTER[1] + t.z, s, 1)
     const f = fauna?.layers.fish?.stats,
       b = fauna?.layers.birds?.stats
+    if (!floraReady) return 'loading coastal flora…'
     return [
       'threejs-fauna · <Fauna> (fish schools + bird flocks)',
       `fish: ${f?.animals ?? 0} in ${f?.groups ?? 0} schools · ${f?.pending ?? 0} tiles pending`,
@@ -178,7 +261,25 @@ function RiverMouth() {
   })
   return (
     <>
-      <DemoWorld omit={['props', 'vehicles']} world={world} clearRadius={18} target={[0, 0, 0]} extent={300} />
+      <DemoWorld
+        omit={['trees', 'scatter', 'grass', 'props', 'vehicles']}
+        world={world}
+        extent={2000}
+        water={{ prepass: true, riverMaxDistance: 2000 }}
+        terrain={{
+          buildBudget: 12,
+          jobsPerWorker: 4,
+          castShadow: true,
+          receiveShadow: true,
+          material: { detail: 1.2, detailScale: 1.5, bump: 1.4, detailDistance: 260 }
+        }}
+        sunElevation={36}
+        sunAzimuth={145}
+        exposure={1.05}
+        sky={{ fogDensity: 0.00045 }}
+      >
+        <CoastalFlora livestockCenter={livestockCenter} onReady={setFloraReady} />
+      </DemoWorld>
       <Fauna
         ref={setFauna}
         world={world}
@@ -188,13 +289,14 @@ function RiverMouth() {
         birds={birdsOn && birds}
       />
       <BlenderLivestock frame={world.frame} seaLevel={world.options.seaLevel} />
-      <View position={[-40, 25, 60]} target={[0, -1, 0]} />
+      <View position={[-28, 20, 48]} target={[25, 0.4, 0]} />
     </>
   )
 }
 
+const defaultView = new URLSearchParams(location.search).has('world') ? 'river mouth' : 'gallery'
 function Scene() {
-  const { view } = useControls('Scene', { view: { value: 'gallery', options: ['gallery', 'river mouth'] } })
+  const { view } = useControls('Scene', { view: { value: defaultView, options: ['gallery', 'river mouth'] } })
   return view === 'gallery' ? <Gallery /> : <RiverMouth />
 }
 

@@ -4,6 +4,7 @@ import {
   InstancedBufferAttribute,
   InstancedBufferGeometry,
   InstancedMesh,
+  Matrix4,
   Mesh,
   Vector3,
   type BufferGeometry,
@@ -56,6 +57,21 @@ export interface ScatterLayer extends PlacementRules {
 /** A layer as accepted by {@link Scatter.set}: `name` is required, every other field has a default. */
 export type ScatterLayerInput = Partial<ScatterLayer> & Pick<ScatterLayer, 'name'>
 
+/** Tangent frame matching `threejs-biomes` `LocalFrame`: x = east, y = up, z = south (`-north`). */
+export interface ScatterFrame {
+  /** Planet-centred position of the frame origin (metres). */
+  origin: readonly number[]
+  /** Unit east vector (+X). */
+  east: readonly number[]
+  /** Unit north vector (-Z). */
+  north: readonly number[]
+  /** Unit up vector (+Y). */
+  up: readonly number[]
+}
+
+/** Floating render origin as `[x, y, z]` array or `{ x, y, z }` vector. */
+export type ScatterOrigin = readonly number[] | { readonly x: number; readonly y: number; readonly z: number }
+
 /** Every setting of a {@link Scatter}. */
 export interface ScatterSettings {
   /** World seed. Same seed + same layers = same placement. */
@@ -70,14 +86,22 @@ export interface ScatterSettings {
   lodHysteresis: number
   /** How far (metres) the camera moves before instances are re-sorted into levels of detail. */
   refreshDistance: number
+  /** Floating render origin subtracted from `frame.origin` (world position at render `(0, 0, 0)`). */
+  origin: [number, number, number]
+  /** Optional spherical/local tangent frame placing the scatter on a globe or tilted terrain. */
+  frame: ScatterFrame | null
   /** The kinds of objects to scatter. */
   layers: ScatterLayer[]
 }
 
 /** Partial settings accepted by {@link Scatter.create}, {@link Scatter.set} and the `<Scatter>` component. */
-export type ScatterInput = Partial<Omit<ScatterSettings, 'layers'>> & {
+export type ScatterInput = Partial<Omit<ScatterSettings, 'layers' | 'origin' | 'frame'>> & {
   /** Layers to scatter; replaces the previous list. Missing layer fields take their defaults. */
   layers?: ScatterLayerInput[]
+  /** Floating render origin `[x, y, z]` or Vector3-like object. */
+  origin?: ScatterOrigin
+  /** Optional spherical/local tangent frame (`LocalFrame` compatible). */
+  frame?: ScatterFrame | null
 }
 
 /** Options for {@link Scatter.create}. */
@@ -120,13 +144,23 @@ export interface ScatterInstance {
   random: number
 }
 
-const DEFAULTS: Omit<ScatterSettings, 'layers'> = {
+const DEFAULTS: Omit<ScatterSettings, 'layers' | 'origin' | 'frame'> = {
   seed: 1,
   tileSize: 64,
   maxDistance: 600,
   buildBudget: 4,
   lodHysteresis: 0.1,
   refreshDistance: 1
+}
+
+function normalizeOrigin(origin?: ScatterOrigin): [number, number, number] {
+  if (!origin) return [0, 0, 0]
+  if ('x' in origin) return [origin.x, origin.y, origin.z]
+  return [origin[0] ?? 0, origin[1] ?? 0, origin[2] ?? 0]
+}
+
+function frameKey(frame: ScatterFrame | null): string {
+  return frame ? JSON.stringify([frame.origin, frame.east, frame.north, frame.up]) : ''
 }
 
 const LAYER_DEFAULTS: Omit<ScatterLayer, 'name'> = {
@@ -267,12 +301,38 @@ export class Scatter {
     this.dirty = true
   }
 
+  /** Moves the floating origin (and optionally updates the tangent frame). Rebuilds tiles only if `frame` changed. */
+  setOrigin(origin: ScatterOrigin, frame?: ScatterFrame | null): this {
+    const input: ScatterInput = { origin: normalizeOrigin(origin) }
+    if (frame !== undefined) input.frame = frame
+    return this.set(input)
+  }
+
   private apply(): this {
     const layers = (this.input.layers ?? []).map(resolveLayer)
-    const s: ScatterSettings = { ...DEFAULTS, ...(this.input as any), layers }
+    const { origin: originInput, frame: frameInput, layers: _layers, ...rest } = this.input
+    const frame = frameInput ?? null
+    const origin = normalizeOrigin(originInput)
+    const s: ScatterSettings = { ...DEFAULTS, ...rest, origin, frame, layers }
     this.settings = s
 
-    const layoutKey = JSON.stringify([s.seed, s.tileSize])
+    if (frame) {
+      const { origin: fo, east: e, up: u, north: n } = frame
+      this.object.position.set(fo[0] - origin[0], fo[1] - origin[1], fo[2] - origin[2])
+      _frameMat.makeBasis(
+        _fx.set(e[0], e[1], e[2]).normalize(),
+        _fy.set(u[0], u[1], u[2]).normalize(),
+        _fz.set(-n[0], -n[1], -n[2]).normalize()
+      )
+      this.object.quaternion.setFromRotationMatrix(_frameMat)
+    } else {
+      this.object.position.set(origin[0] ? -origin[0] : 0, origin[1] ? -origin[1] : 0, origin[2] ? -origin[2] : 0)
+      this.object.quaternion.identity()
+    }
+    this.object.updateMatrix()
+    this.object.updateMatrixWorld(true)
+
+    const layoutKey = JSON.stringify([s.seed, s.tileSize, frameKey(frame)])
     if (layoutKey !== this.layoutKey) {
       this.layoutKey = layoutKey
       this.tiles.clear()
@@ -321,7 +381,10 @@ export class Scatter {
   update(budget: number = this.settings.buildBudget): void {
     const s = this.settings
     const frame = ++this.frame
-    const cam = this.camera.getWorldPosition(_v)
+    if (this.camera.matrixAutoUpdate) this.camera.updateMatrixWorld()
+    this.object.updateMatrixWorld(true)
+    const camWorld = this.camera.getWorldPosition(_v)
+    const cam = this.worldToLocal(camWorld, _camLocal)
     const ts = s.tileSize
     const reach = Math.max(0, ...this.groups.map((g) => g.range))
     const r = Math.ceil(reach / ts)
@@ -568,6 +631,21 @@ export class Scatter {
   private retire(pool: Pool) {
     for (const mesh of pool.meshes) mesh.removeFromParent()
   }
+
+  private worldToLocal(world: Vector3, out: Vector3): Vector3 {
+    const m = this.object.matrixWorld.elements
+    const dx = world.x - m[12]
+    const dy = world.y - m[13]
+    const dz = world.z - m[14]
+    const sx = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] || 1
+    const sy = m[4] * m[4] + m[5] * m[5] + m[6] * m[6] || 1
+    const sz = m[8] * m[8] + m[9] * m[9] + m[10] * m[10] || 1
+    return out.set(
+      (dx * m[0] + dy * m[1] + dz * m[2]) / sx,
+      (dx * m[4] + dy * m[5] + dz * m[6]) / sy,
+      (dx * m[8] + dy * m[9] + dz * m[10]) / sz
+    )
+  }
 }
 
 /** A new geometry sharing `source`'s index, attributes, bounds and (optionally) groups; its own instance attributes go on top. */
@@ -709,6 +787,11 @@ export function disposeLayers(layers: readonly Pick<ScatterLayer, 'lods' | 'impo
 }
 
 const _v = new Vector3()
+const _camLocal = new Vector3()
+const _frameMat = new Matrix4()
+const _fx = new Vector3()
+const _fy = new Vector3()
+const _fz = new Vector3()
 
 /**
  * Minimum instances per pooled mesh. three.js draws instanced meshes whose matrices fit a uniform buffer (64 KB on

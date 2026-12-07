@@ -24,9 +24,14 @@ import {
   Rivers,
   WaterPrepass,
   computeHydrology,
+  hydrologyWaterAt,
   riverModifiers,
-  waterAt
+  waterAt,
+  type HydrologyResult
 } from 'threejs-water'
+import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
+import { Scatter, disposeLayers } from 'threejs-scatter'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
@@ -135,10 +140,15 @@ const locateCoast = (): CoastSite => {
   let bestSite: CoastSite | null = null
   let bestScore = -Infinity
 
+  const darkBiomes = new Set(['volcanic', 'glacier', 'mountainPeaks', 'tundra'])
+  const warmCoastBiomes = new Set(['steppe', 'grassland', 'savanna', 'badlands', 'mediterranean', 'coast'])
+
   for (let lat = 32; lat >= -32; lat -= 1.25) {
     for (let lon = -160; lon <= 160; lon += 1.25) {
       const f0 = world.frameAt(lat, lon)
       world.sampleAt(f0.origin[0], f0.origin[1], f0.origin[2], probe)
+      const b0 = world.options.biomes[probe.biomes[0]]?.id ?? ''
+      if (darkBiomes.has(b0)) continue
       if (probe.continentalness <= -0.1 || probe.continentalness >= 0.1) continue
       if (probe.elevation <= sea - 20 || probe.elevation >= sea + 55) continue
 
@@ -163,8 +173,21 @@ const locateCoast = (): CoastSite => {
       const cLat = Math.asin(THREE.MathUtils.clamp(base[1] / len, -1, 1)) * deg
       const cLon = Math.atan2(base[0], base[2]) * deg
       const cf = world.frameAt(cLat, cLon)
+      cf.sample(0, 0, probe)
+      const siteBiome = world.options.biomes[probe.biomes[0]]?.id ?? ''
+      if (darkBiomes.has(siteBiome)) continue
       const h0 = cf.height(0, 0)
       if (h0 < sea + 0.5 || h0 > sea + 4.0) continue
+
+      // Reward scenic sunlit Plains/Utah/coastal biomes and nearby coastal river mouths.
+      let nearRiver = false
+      for (let a = 0; a < 8 && !nearRiver; a++) {
+        const ang = (a / 8) * Math.PI * 2
+        cf.sample(Math.cos(ang) * 140, Math.sin(ang) * 140, probe)
+        if (probe.river > 0.04) nearRiver = true
+      }
+      const warmBonus = warmCoastBiomes.has(siteBiome) ? 1.8 : 0
+      const riverBonus = nearRiver ? 1.4 : 0
 
       // Verify both submerged seabed (<= sea - 3 m) and rising coastal land (>= sea + 3 m) within 120 m.
       let hasSeaWithin120 = false
@@ -185,10 +208,18 @@ const locateCoast = (): CoastSite => {
         if (Math.max(h60, h90, h120) >= sea + 3.2) hasLandWithin120 = true
         peakHeadland = Math.max(peakHeadland, cf.height(ca * 220, sa * 220), cf.height(ca * 420, sa * 420))
 
-        // Open bay test: submerged mooring within 60-95 m + deep open ocean out at 250 m & 650 m.
+        // Open bay test: submerged mooring within 72-108 m with clear water around the hull + deep open ocean out at 250 m & 650 m.
         let moorDist = -1
-        for (const r of [60, 72, 84, 96]) {
-          if (cf.height(ca * r, sa * r) <= sea - 3.0) {
+        for (const r of [72, 84, 96, 108]) {
+          const mx = ca * r
+          const mz = sa * r
+          if (
+            cf.height(mx, mz) <= sea - 3.2 &&
+            cf.height(mx + 4, mz) <= sea - 2.2 &&
+            cf.height(mx - 4, mz) <= sea - 2.2 &&
+            cf.height(mx, mz + 4) <= sea - 2.2 &&
+            cf.height(mx, mz - 4) <= sea - 2.2
+          ) {
             moorDist = r
             break
           }
@@ -244,10 +275,16 @@ const locateCoast = (): CoastSite => {
       }
 
       if (clearScore < -4) continue
+      // Reject candidate sites where the camera hill itself sits on volcanic/dark ground.
+      const azChosen = Math.PI - bestAngle + chosenSign * 0.42
+      cf.sample(fx + Math.cos(azChosen) * 65, fz - Math.sin(azChosen) * 65, probe)
+      const hillBiome = world.options.biomes[probe.biomes[0]]?.id ?? ''
+      if (darkBiomes.has(hillBiome)) continue
       const fBase = cf.basePoint(fx, fz)
       const fLen = Math.hypot(fBase[0], fBase[1], fBase[2]) || 1
       const reliefScore = THREE.MathUtils.clamp((peakHeadland - sea) / 90, 0, 1.4)
-      const siteScore = bestOpenScore + clearScore * 0.4 + reliefScore * 1.5 - Math.abs(cLat) * 0.03
+      const siteScore =
+        bestOpenScore + clearScore * 0.4 + reliefScore * 1.5 + warmBonus + riverBonus - Math.abs(cLat) * 0.03
       if (siteScore > bestScore) {
         bestScore = siteScore
         bestSite = {
@@ -277,7 +314,6 @@ const locateCoast = (): CoastSite => {
 }
 
 const coastSite = planet ? locateCoast() : null
-const findCoast = (): [number, number] => (coastSite ? [coastSite.lat, coastSite.lon] : [originLat, originLon])
 
 const coastDistanceFor = (name: PresetName) => (name === 'calm' ? 82 : name === 'storm' ? 145 : 132)
 const coastElevationFor = (name: PresetName) => (name === 'calm' ? 0.16 : name === 'storm' ? 0.16 : 0.175)
@@ -286,14 +322,14 @@ const coastAzimuth = (site: CoastSite) => Math.PI - site.seawardAngle + site.qua
 if (planet && coastSite) {
   const startOrbit = urlView === 'orbit'
   if (!startOrbit) {
-    // Derive sun direction relative to the chosen coastal frame: ~30° elevation, quartering across
-    // the seaward bay for crisp specular wave highlights, sunlit terrain relief, and sail contrast.
+    // Derive sun direction relative to the chosen coastal frame: ~32° elevation, 3/4 cross-key from behind the
+    // camera shoulder so coastal tree trunks, bark, and headland slopes catch warm sun alongside wave glints.
     const cf = world.frameAt(coastSite.lat, coastSite.lon)
     const cUp = new THREE.Vector3(...cf.up)
     const cEast = new THREE.Vector3(...cf.east)
     const cSouth = new THREE.Vector3(...cf.north).negate()
-    const sunAngle = coastSite.seawardAngle - coastSite.quarterSign * 0.78
-    const sunEl = 0.52
+    const sunAngle = coastSite.seawardAngle - coastSite.quarterSign * 2.32
+    const sunEl = 0.56
     sunDir
       .copy(cUp)
       .multiplyScalar(Math.sin(sunEl))
@@ -332,17 +368,18 @@ const terrain = await WorldTerrain.create({
   rootSize: planet ? 4096 : 2048,
   viewDistance: planet ? 60_000 : 6_000,
   lodFactor: planet ? 2.5 : 3.2,
-  minChunkSize: planet ? 1 : 8,
+  minChunkSize: planet ? 1 : 4,
   skirt: 0.05,
   jobsPerWorker: 4,
   buildBudget: 16,
-  material: { detail: 2.2, detailScale: 2.2, detailDistance: 450, bump: 2.2, saturation: 1.25, brightness: 1.0 }
+  material: { detail: 0.72, detailScale: 1.35, detailDistance: 360, bump: 0.65, saturation: 1.12, brightness: 1.0 }
 })
 
 let sky: Sky | null = null
 let sun: THREE.DirectionalLight
 let hemi: THREE.HemisphereLight
 let skyFill: THREE.DirectionalLight | null = null
+let bounceFill: THREE.DirectionalLight | null = null
 let ambientFill: THREE.AmbientLight | null = null
 let weather: Weather | null = null
 let atmosphere: WeatherAtmosphere | null = null
@@ -368,7 +405,7 @@ const createPlanetSkyEnvironment = () => {
   const uSun = uniform(sunDir.clone())
   const uZenith = uniform(new THREE.Color('#2a68cc'))
   const uHorizon = uniform(new THREE.Color('#accceb'))
-  const uGround = uniform(new THREE.Color('#142430'))
+  const uGround = uniform(new THREE.Color('#72604b'))
   const uSolarBoost = uniform(0.75)
 
   const dir = normalize(positionLocal)
@@ -403,13 +440,13 @@ const createPlanetSkyEnvironment = () => {
     uSun.value.copy(sunDirection)
     if (storm) {
       uZenith.value.set('#364252')
-      uHorizon.value.set('#647486')
-      uGround.value.set('#1a2430')
+      uHorizon.value.set('#6e7f92')
+      uGround.value.set('#4c5764')
       uSolarBoost.value = 0.28
     } else {
       uZenith.value.set('#2a68cc')
       uHorizon.value.set('#accceb')
-      uGround.value.set('#142430')
+      uGround.value.set('#7a6852')
       uSolarBoost.value = 0.78
     }
     target = pmrem.fromScene(envScene, 0, 0.1, 200, { size: 128, renderTarget: target })
@@ -447,17 +484,21 @@ if (planet) {
   scene.fog = new THREE.FogExp2(skyDay.getHex(), 0)
   sun = new THREE.DirectionalLight('#fff5e6', 3.1)
   sun.position.copy(sunDir)
-  // World-+Y HemisphereLight shines groundColor onto non-+Y latitudes; keep local-up sky fill + ambient bounce instead.
+  // World-+Y HemisphereLight shines groundColor onto non-+Y latitudes; pair zenith skyFill with a gentle
+  // horizon-level warm terrain/sky bounce fill so vertical tree bark stays naturally lit from all sides.
   hemi = new THREE.HemisphereLight('#a9cbff', '#2b241c', 0)
-  skyFill = new THREE.DirectionalLight('#a9cbff', 0.42)
-  ambientFill = new THREE.AmbientLight('#4d5a6b', 0.25)
+  skyFill = new THREE.DirectionalLight('#b4d0f8', 0.72)
+  bounceFill = new THREE.DirectionalLight('#ccb79b', 0.56)
+  ambientFill = new THREE.AmbientLight('#9fb3c8', 0.68)
   const o0 = currentOrigin()
   const oLen = Math.hypot(o0[0], o0[1], o0[2]) || 1
-  skyFill.position.set(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
-  scene.add(sun, hemi, skyFill, ambientFill)
+  const upVec0 = new THREE.Vector3(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
+  skyFill.position.copy(upVec0)
+  bounceFill.position.copy(upVec0).multiplyScalar(0.32).addScaledVector(sunDir, -0.95).normalize()
+  scene.add(sun, hemi, skyFill, bounceFill, ambientFill)
 
   planetSkyEnv = createPlanetSkyEnvironment()
-  scene.environmentIntensity = 0.65
+  scene.environmentIntensity = 0.85
   addEventListener('beforeunload', () => planetSkyEnv?.dispose())
 
   weather = new Weather({ seed: world.options.seed, fronts: { coverage: -0.18 } }, world)
@@ -543,7 +584,7 @@ const rivers = await Rivers.create({
   origin: currentOrigin(),
   environment: activeEnv,
   maxDistance: planet ? 3000 : 1200,
-  surfaceOffset: planet ? 0 : 0.14,
+  surfaceOffset: 0,
   prepass
 })
 rivers.update(0, 2000)
@@ -590,7 +631,6 @@ const boatLocalUp = new THREE.Vector3(0, 1, 0)
 const boatYawQuat = new THREE.Quaternion()
 if (planet && coastSite) {
   const cf = world.frameAt(coastSite.lat, coastSite.lon)
-  const bUp = new THREE.Vector3(...cf.up)
   const bEast = new THREE.Vector3(...cf.east)
   const bSouth = new THREE.Vector3(...cf.north).negate()
   const [bx, bz] = coastSite.boatOffset
@@ -599,21 +639,356 @@ if (planet && coastSite) {
     .addScaledVector(bEast, bx)
     .addScaledVector(bSouth, bz)
   boatLocalUp.copy(boatWorldPos).normalize()
-  boatWorldPos.copy(boatLocalUp).multiplyScalar(world.options.radius + world.options.seaLevel + 0.25)
+  boatWorldPos.copy(boatLocalUp).multiplyScalar(world.options.radius + world.options.seaLevel + 0.16)
   boat.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), boatLocalUp)
   boatYawQuat.setFromAxisAngle(boatLocalUp, -coastSite.seawardAngle + 0.95)
   boat.quaternion.premultiply(boatYawQuat)
 } else {
+  const flatSea = world.options.seaLevel
+  let flatMoorDist = 56
+  for (const r of [48, 60, 74, 90, 108]) {
+    const px = center[0] + Math.cos(seaAngle) * r + Math.cos(seaAngle + Math.PI / 2) * 10
+    const pz = center[1] + Math.sin(seaAngle) * r + Math.sin(seaAngle + Math.PI / 2) * 10
+    if (
+      frame.height(px, pz) <= flatSea - 2.5 &&
+      frame.height(px + 4, pz) <= flatSea - 1.6 &&
+      frame.height(px - 4, pz) <= flatSea - 1.6
+    ) {
+      flatMoorDist = r
+      break
+    }
+  }
   const mooring = local(
-    Math.cos(seaAngle) * 46 + Math.cos(seaAngle + Math.PI / 2) * 10,
+    Math.cos(seaAngle) * flatMoorDist + Math.cos(seaAngle + Math.PI / 2) * 10,
     0,
-    Math.sin(seaAngle) * 46 + Math.sin(seaAngle + Math.PI / 2) * 10
+    Math.sin(seaAngle) * flatMoorDist + Math.sin(seaAngle + Math.PI / 2) * 10
   )
   boat.position.set(mooring.x, 0, mooring.z)
-  boat.position.y = boatSurfaceY() + 0.35
+  boat.position.y = boatSurfaceY() + 0.18
   boat.rotation.y = -seaAngle + 0.85
 }
 scene.add(boat)
+
+// Coastal Plains & Utah flora scatter + detail-optimized universal ambient grass.
+const floraFrame: LocalFrame = planet && coastSite ? world.frameAt(coastSite.lat, coastSite.lon) : frame
+const floraSample = createSample(8)
+const grassSample = createSample(8)
+const grassColorSample = createSample(8)
+const seaElev = world.options.seaLevel
+const sampleRaw = (lx: number, lz: number, out: typeof floraSample) => {
+  if (planet) {
+    const bp = floraFrame.basePoint(lx, lz)
+    world.sampleAt(bp[0], bp[1], bp[2], out)
+  } else {
+    floraFrame.sample(lx, lz, out)
+  }
+  return out
+}
+const boatLocalLx = planet && coastSite ? coastSite.boatOffset[0] : center[0] + boat.position.dot(east)
+const boatLocalLz = planet && coastSite ? coastSite.boatOffset[1] : center[1] + boat.position.dot(south)
+const sightFocusLx = planet && coastSite ? coastSite.focusOffset[0] : center[0] + Math.cos(seaAngle) * 45
+const sightFocusLz = planet && coastSite ? coastSite.focusOffset[1] : center[1] + Math.sin(seaAngle) * 45
+
+let activeHydrology: HydrologyResult | null = null
+const hydroProbe = { kind: 'none' as 'none' | 'sea' | 'lake' | 'river', level: NaN, depth: 0, flowX: 0, flowZ: 0 }
+const isNearHydrologyWater = (lx: number, lz: number, margin: number): boolean => {
+  if (!activeHydrology) return false
+  for (const [dx, dz] of [
+    [0, 0],
+    [margin, 0],
+    [-margin, 0],
+    [0, margin],
+    [0, -margin]
+  ]) {
+    const h = hydrologyWaterAt(activeHydrology, lx + dx, lz + dz, hydroProbe)
+    if (h.kind !== 'none' && h.depth > -0.5) return true
+  }
+  return false
+}
+
+// Keep tall trees clear of every camera lens position and the foreground sightlines toward boat/coast.
+const cameraPositions: readonly [number, number][] =
+  planet && coastSite
+    ? (['calm', 'breeze', 'storm'] as const).map((preset) => {
+        const d = coastDistanceFor(preset) * Math.cos(coastElevationFor(preset))
+        const az = coastAzimuth(coastSite)
+        return [coastSite.focusOffset[0] + Math.cos(az) * d, coastSite.focusOffset[1] - Math.sin(az) * d]
+      })
+    : [[center[0] - Math.cos(seaAngle) * 130, center[1] - Math.sin(seaAngle) * 130]]
+
+const distPointToSeg = (px: number, pz: number, ax: number, az: number, bx: number, bz: number): number => {
+  const abx = bx - ax
+  const abz = bz - az
+  const len2 = abx * abx + abz * abz
+  if (len2 < 1e-6) return Math.hypot(px - ax, pz - az)
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / len2))
+  return Math.hypot(px - (ax + t * abx), pz - (az + t * abz))
+}
+const isInCameraCorridor = (lx: number, lz: number): boolean => {
+  if (Math.hypot(lx - sightFocusLx, lz - sightFocusLz) < 28) return true
+  for (const [cx, cz] of cameraPositions) {
+    if (Math.hypot(lx - cx, lz - cz) < 28) return true
+    if (distPointToSeg(lx, lz, cx, cz, boatLocalLx, boatLocalLz) < 18) return true
+  }
+  return false
+}
+
+const COAST_SPECIES: VegetationSpecies[] = [
+  {
+    name: 'sagebrush',
+    density: 0.42,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.82,
+    cluster: { scale: 42, threshold: 0.36, strength: 0.72 }
+  },
+  {
+    name: 'rabbitbrush',
+    density: 0.34,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.82,
+    cluster: { scale: 38, threshold: 0.4, strength: 0.7 }
+  },
+  {
+    name: 'creosote',
+    density: 0.24,
+    group: 'shrub',
+    spacing: 3.4,
+    maxSlope: 0.8,
+    cluster: { scale: 48, threshold: 0.44, strength: 0.68 }
+  },
+  {
+    name: 'yucca',
+    density: 0.2,
+    group: 'shrub',
+    spacing: 3.2,
+    maxSlope: 0.8,
+    cluster: { scale: 44, threshold: 0.46, strength: 0.7 }
+  },
+  {
+    name: 'savannahGrass',
+    density: 0.48,
+    group: 'understory',
+    spacing: 2.1,
+    maxSlope: 0.84,
+    cluster: { scale: 28, threshold: 0.36, strength: 0.74 }
+  },
+  {
+    name: 'bunchgrass',
+    density: 0.52,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.86,
+    cluster: { scale: 24, threshold: 0.34, strength: 0.72 }
+  },
+  {
+    name: 'fern',
+    density: 0.28,
+    group: 'understory',
+    spacing: 2.1,
+    maxSlope: 0.8,
+    cluster: { scale: 26, threshold: 0.44, strength: 0.7 }
+  },
+  {
+    name: 'juniper',
+    density: 0.26,
+    group: 'aridWoodland',
+    spacing: 7.5,
+    maxSlope: 0.74,
+    cluster: { scale: 72, threshold: 0.44, strength: 0.76 }
+  },
+  {
+    name: 'pinyon',
+    density: 0.24,
+    group: 'aridWoodland',
+    spacing: 8.0,
+    maxSlope: 0.74,
+    cluster: { scale: 78, threshold: 0.46, strength: 0.76 }
+  },
+  {
+    name: 'scrubOak',
+    density: 0.28,
+    group: 'aridWoodland',
+    spacing: 6.5,
+    maxSlope: 0.76,
+    cluster: { scale: 68, threshold: 0.42, strength: 0.74 }
+  },
+  {
+    name: 'cottonwood',
+    density: 0.22,
+    group: 'broadleaf',
+    spacing: 10.5,
+    maxSlope: 0.6,
+    cluster: { scale: 88, threshold: 0.46, strength: 0.78 }
+  },
+  {
+    name: 'oak',
+    density: 0.2,
+    group: 'broadleaf',
+    spacing: 10.5,
+    maxSlope: 0.65,
+    cluster: { scale: 95, threshold: 0.45, strength: 0.76 }
+  },
+  { name: 'boulder', density: 0.14 },
+  { name: 'rock', density: 0.2 }
+]
+
+const SMALL_FLORA_RE = /^(sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|fern|boulder|rock)$/
+const floraSeed = typeof world.options.seed === 'number' ? world.options.seed : 7
+const scatterLayers = await createVegetationLayers({
+  species: COAST_SPECIES,
+  variants: 1,
+  seed: floraSeed,
+  simplifiedDetail: 0.35,
+  castShadow: true,
+  renderer: null,
+  density: (name, lx, lz) => {
+    sampleRaw(lx, lz, floraSample)
+    const aboveSea = floraSample.elevation - seaElev
+    const aboveWater = Number.isNaN(floraSample.waterLevel) ? Infinity : floraSample.elevation - floraSample.waterLevel
+    const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 4.5) : floraSample.river <= 0.012
+    if (!riverFree || aboveSea < 0.75 || aboveWater < 0.55) return 0
+    if (floraSample.temperature < world.options.ground.snowTemperature) return 0
+    if (Math.hypot(lx - boatLocalLx, lz - boatLocalLz) < 14) return 0
+    for (const [cx, cz] of cameraPositions) {
+      if (Math.hypot(lx - cx, lz - cz) < 9.5) return 0
+    }
+    const isSmall = SMALL_FLORA_RE.test(name)
+    if (!isSmall && (aboveSea < 2.4 || isInCameraCorridor(lx, lz))) return 0
+    let w = 0
+    for (let k = 0; k < floraSample.count; k++) {
+      const b = world.options.biomes[floraSample.biomes[k]]
+      const entry = b?.scatter.find((e) => e.species === name)
+      if (entry) w += floraSample.weights[k] * entry.probability
+    }
+    if (w > 0) return Math.min(1, w * (isSmall ? 1.35 : 0.9))
+    // Keep bare coastal bluffs organically vegetated with Plains/Utah low scrub & foothill trees above beaches.
+    const shoreFactor = THREE.MathUtils.smoothstep(aboveSea, 0.9, 3.2)
+    if (name === 'sagebrush' || name === 'bunchgrass' || name === 'savannahGrass') return 0.34 * shoreFactor
+    if (name === 'rabbitbrush' || name === 'creosote' || name === 'yucca') return 0.22 * shoreFactor
+    if (name === 'rock' || name === 'boulder') return 0.18
+    if (name === 'juniper' || name === 'scrubOak' || name === 'pinyon')
+      return 0.16 * THREE.MathUtils.smoothstep(aboveSea, 2.4, 8.0)
+    if (name === 'cottonwood' && floraSample.valley > 0.15)
+      return 0.24 * THREE.MathUtils.smoothstep(aboveWater, 0.55, 2.5)
+    return 0
+  }
+})
+const floraScatter = Scatter.create({
+  camera,
+  scene,
+  frame: floraFrame,
+  origin: currentOrigin(),
+  terrain: floraFrame.height,
+  layers: scatterLayers,
+  seed: floraSeed,
+  maxDistance: 360,
+  buildBudget: 3
+})
+
+const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
+{
+  const baseStyle = grassPresets.utahSteppe
+  const bc0 = new THREE.Color(baseStyle.baseColor)
+  const bc1 = new THREE.Color(baseStyle.tipColor)
+  const bm = [bc0.r * 0.45 + bc1.r * 0.55, bc0.g * 0.45 + bc1.g * 0.55, bc0.b * 0.45 + bc1.b * 0.55]
+  const tc0 = new THREE.Color()
+  const tc1 = new THREE.Color()
+  const gc = new THREE.Color()
+  for (let i = 0; i < world.options.biomes.length; i++) {
+    const b = world.options.biomes[i]
+    const pName = (b.grass.preset && b.grass.preset in grassPresets ? b.grass.preset : 'utahSteppe') as GrassPresetName
+    const st = grassPresets[pName]
+    tc0.set(st.baseColor)
+    tc1.set(st.tipColor)
+    gc.set(b.groundTint)
+    const tr = (tc0.r * 0.45 + tc1.r * 0.55) * 0.72 + bm[0] * gc.r * 1.25 * 0.28
+    const tg = (tc0.g * 0.45 + tc1.g * 0.55) * 0.72 + bm[1] * gc.g * 1.25 * 0.28
+    const tb = (tc0.b * 0.45 + tc1.b * 0.55) * 0.72 + bm[2] * gc.b * 1.25 * 0.28
+    biomeTintTable[i * 3] = Math.min(1.45, Math.max(0.92, (tr + 0.04) / (bm[0] + 0.04)))
+    biomeTintTable[i * 3 + 1] = Math.min(1.45, Math.max(0.92, (tg + 0.04) / (bm[1] + 0.04)))
+    biomeTintTable[i * 3 + 2] = Math.min(1.45, Math.max(0.92, (tb + 0.04) / (bm[2] + 0.04)))
+  }
+}
+const grassColorOut: [number, number, number] = [1, 1, 1]
+const floraGrassTerrain = (lx: number, lz: number) => {
+  sampleRaw(lx, lz, grassSample)
+  const aboveSea = grassSample.elevation - seaElev
+  const aboveWater = Number.isNaN(grassSample.waterLevel) ? Infinity : grassSample.elevation - grassSample.waterLevel
+  const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 2.2) : grassSample.river <= 0.012
+  if (!riverFree || aboveSea < 0.9 || aboveWater < 0.55) return NaN
+  if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
+  return floraFrame.height(lx, lz)
+}
+const floraGrass = await Grass.create({
+  camera,
+  scene,
+  renderer,
+  frame: floraFrame,
+  origin: currentOrigin(),
+  terrain: floraGrassTerrain,
+  sun,
+  preset: 'utahSteppe',
+  type: planet ? 'billboards' : 'blades',
+  detail: 'ambient',
+  tileSize: 25,
+  maxDistance: 135,
+  bladeWidth: planet ? 0.068 : 0.042,
+  maxBladeHeight: 0.34,
+  cameraClearance: 2.8,
+  maxSlope: 0.82,
+  buildBudget: 4,
+  density: (lx, lz) => {
+    sampleRaw(lx, lz, floraSample)
+    const aboveSea = floraSample.elevation - seaElev
+    const aboveWater = Number.isNaN(floraSample.waterLevel) ? Infinity : floraSample.elevation - floraSample.waterLevel
+    const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 2.2) : floraSample.river <= 0.012
+    if (!riverFree || aboveSea < 0.9 || aboveWater < 0.55) return 0
+    const seaFade = THREE.MathUtils.smoothstep(aboveSea, 0.9, 2.5)
+    const waterFade = Number.isNaN(floraSample.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.5)
+    const snowFade = THREE.MathUtils.smoothstep(
+      floraSample.temperature,
+      world.options.ground.snowTemperature,
+      world.options.ground.snowTemperature + 3.0
+    )
+    let cov = 0
+    for (let k = 0; k < floraSample.count; k++) {
+      const b = world.options.biomes[floraSample.biomes[k]]
+      if (b?.grass.preset) cov += floraSample.weights[k] * b.grass.coverage
+    }
+    const baseCov = cov > 0.02 ? Math.max(cov, planet ? 0.72 : 0.85) : planet ? 0.65 : 0.82
+    return Math.min(1, baseCov * seaFade * waterFade * snowFade)
+  },
+  sampleColor: (lx, lz) => {
+    sampleRaw(lx, lz, grassColorSample)
+    let r = 0,
+      g = 0,
+      b = 0,
+      wSum = 0
+    for (let k = 0; k < grassColorSample.count; k++) {
+      const idx = grassColorSample.biomes[k]
+      const w = grassColorSample.weights[k]
+      r += biomeTintTable[idx * 3] * w
+      g += biomeTintTable[idx * 3 + 1] * w
+      b += biomeTintTable[idx * 3 + 2] * w
+      wSum += w
+    }
+    if (wSum > 1e-4) {
+      grassColorOut[0] = r / wSum
+      grassColorOut[1] = g / wSum
+      grassColorOut[2] = b / wSum
+    } else {
+      grassColorOut[0] = grassColorOut[1] = grassColorOut[2] = 1
+    }
+    return grassColorOut
+  }
+})
+addEventListener('beforeunload', () => {
+  floraGrass.dispose()
+  floraScatter.dispose()
+  disposeLayers(scatterLayers)
+})
 
 const ui = {
   preset: initialPreset,
@@ -627,6 +1002,8 @@ let stormFogBoost = 1
 const spec = panels['threejs-water']
 const lakeOptions = structuredClone(DEFAULT_LAKES)
 lakeOptions.detail = 0.2
+lakeOptions.foam = 0.22
+lakeOptions.foamWidth = 0.35
 
 function applyPreset(name: PresetName) {
   ui.preset = name
@@ -674,14 +1051,18 @@ function applyPreset(name: PresetName) {
       sun.intensity = 3.2
       sun.color.set('#fff5e6')
       if (skyFill) {
-        skyFill.color.set('#a9cbff')
-        skyFill.intensity = 0.44
+        skyFill.color.set('#b4d0f8')
+        skyFill.intensity = 0.74
+      }
+      if (bounceFill) {
+        bounceFill.color.set('#ccb79b')
+        bounceFill.intensity = 0.64
       }
       if (ambientFill) {
-        ambientFill.color.set('#4c5f75')
-        ambientFill.intensity = 0.24
+        ambientFill.color.set('#9fb3c8')
+        ambientFill.intensity = 0.72
       }
-      scene.environmentIntensity = 0.65
+      scene.environmentIntensity = 0.85
       planetSkyEnv?.update(focusUp, sunDir, false)
     } else if (sky) {
       sky.set({
@@ -753,14 +1134,18 @@ function applyPreset(name: PresetName) {
       sun.intensity = 1.45
       sun.color.set('#cfdbe8')
       if (skyFill) {
-        skyFill.color.set('#8094aa')
-        skyFill.intensity = 0.62
+        skyFill.color.set('#a3b6cc')
+        skyFill.intensity = 0.86
+      }
+      if (bounceFill) {
+        bounceFill.color.set('#9fb0c4')
+        bounceFill.intensity = 0.82
       }
       if (ambientFill) {
-        ambientFill.color.set('#4e5d6f')
-        ambientFill.intensity = 0.42
+        ambientFill.color.set('#95a8be')
+        ambientFill.intensity = 0.9
       }
-      scene.environmentIntensity = 0.78
+      scene.environmentIntensity = 0.88
       planetSkyEnv?.update(focusUp, sunDir, true)
     } else if (sky) {
       sky.set({
@@ -834,14 +1219,18 @@ function applyPreset(name: PresetName) {
       sun.intensity = 3.1
       sun.color.set('#fff5e6')
       if (skyFill) {
-        skyFill.color.set('#a9cbff')
-        skyFill.intensity = 0.42
+        skyFill.color.set('#b4d0f8')
+        skyFill.intensity = 0.72
+      }
+      if (bounceFill) {
+        bounceFill.color.set('#ccb79b')
+        bounceFill.intensity = 0.64
       }
       if (ambientFill) {
-        ambientFill.color.set('#4d5a6b')
-        ambientFill.intensity = 0.25
+        ambientFill.color.set('#9fb3c8')
+        ambientFill.intensity = 0.72
       }
-      scene.environmentIntensity = 0.65
+      scene.environmentIntensity = 0.85
       planetSkyEnv?.update(focusUp, sunDir, false)
     } else if (sky) {
       sky.set({
@@ -995,12 +1384,22 @@ renderer.setAnimationLoop(() => {
   ocean.setOrigin(origin)
   rivers.setOrigin(origin)
   lakes?.setOrigin(origin)
+  const nearCoast = !planet || (surfaceControls?.distance ?? 0) < 3500
+  floraScatter.object.visible = nearCoast
+  floraGrass.object.visible = nearCoast
+  if (nearCoast) {
+    setTreeEnvironment({ sun })
+    floraScatter.setOrigin(origin, floraFrame)
+    floraGrass.setOrigin(origin, floraFrame)
+    floraGrass.set({ sun })
+  }
 
   let oceanOpacity = 1
   if (planet) {
     const oLen = Math.hypot(origin[0], origin[1], origin[2])
     if (oLen > 0) focusUp.set(origin[0] / oLen, origin[1] / oLen, origin[2] / oLen)
     skyFill?.position.copy(focusUp)
+    bounceFill?.position.copy(focusUp).multiplyScalar(0.32).addScaledVector(sunDir, -0.95).normalize()
     planetSkyEnv?.update(focusUp, sunDir, ui.preset === 'storm')
 
     clouds?.setOrigin(origin).setSunDirection(sunDir).update(weatherTime)
@@ -1018,7 +1417,7 @@ renderer.setAnimationLoop(() => {
     const by = boatWorldPos.y - origin[1]
     const bz = boatWorldPos.z - origin[2]
     const bw = ocean.waterAt(bx, by, bz)
-    boat.position.set(bw.surface[0], bw.surface[1], bw.surface[2]).addScaledVector(boatLocalUp, 0.25)
+    boat.position.set(bw.surface[0], bw.surface[1], bw.surface[2]).addScaledVector(boatLocalUp, 0.16)
     boat.visible = (surfaceControls?.distance ?? 0) < 4000
 
     // Bridge sea-level atmospheric haze / storm squall fog smoothly below cloud altitude before aerialVeil takes over.
@@ -1042,7 +1441,7 @@ renderer.setAnimationLoop(() => {
     if (scene.fog instanceof THREE.FogExp2) {
       scene.fog.density = Math.min(baseFogDensity, stormFogBoost / (3000 + Math.max(0, ocean.stats.altitude) * 15))
     }
-    boat.position.y = boatSurfaceY() + 0.35
+    boat.position.y = boatSurfaceY() + 0.18
   }
 
   const runPass =
@@ -1088,121 +1487,159 @@ renderer.setAnimationLoop(() => {
   ].join('\n')
 })
 
-/** Turns the noise rivers off, runs drainage on the patch, carves the rivers/lakes and shows the lakes. */
-function runHydrology() {
+/** Turns the noise rivers off, runs drainage on the patch, carves the rivers/lakes, rebuilds terrain & flora, and moors cleanly. */
+async function runHydrology(): Promise<void> {
   hud.textContent = 'running hydrology…'
-  setTimeout(() => {
-    world.set({ rivers: { enabled: false } })
-    const region = { x: center[0] - 700, z: center[1] - 700, width: 1400, depth: 1400, cellSize: 6 }
-    const hydrology = computeHydrology(world.height, region, {
-      seaLevel: world.options.seaLevel,
-      riverArea: 550_000,
-      minWidth: 16,
-      widthFactor: 18,
-      minDepth: 2.0,
-      fill: 0.92,
-      bankFalloff: 1.8,
-      minLakeArea: 1200
-    })
-    world.addModifier(...riverModifiers(hydrology, frame))
-    lakes?.dispose()
-    lakes = new Lakes({
-      ...structuredClone(lakeOptions),
-      hydrology,
-      frame,
-      camera,
-      scene,
-      sun,
-      origin: currentOrigin(),
-      environment: activeEnv,
-      prepass: ui.prepass ? prepass : null
-    })
-    activeLakeLevel = null
-    if (hydrology.lakes.length > 0) {
-      const bx0 = center[0] + boat.position.dot(east)
-      const bz0 = center[1] + boat.position.dot(south)
-      const cs = hydrology.grid.cellSize
-      let bestLake = hydrology.lakes[0]
-      let bestDist = Infinity
-      for (const l of hydrology.lakes) {
-        const [c0, r0, bw, bh] = l.bounds
-        const mx = hydrology.grid.x0 + (c0 + bw * 0.5) * cs
-        const mz = hydrology.grid.z0 + (r0 + bh * 0.5) * cs
-        const d = Math.hypot(mx - bx0, mz - bz0)
-        if (d < bestDist) {
-          bestDist = d
-          bestLake = l
-        }
-      }
-      const [c0, r0, bw, bh] = bestLake.bounds
-      const shoreDist = new Int32Array(bw * bh).fill(9999)
-      const bfs: number[] = []
+  world.set({ rivers: { enabled: false } })
+  rivers.object.visible = false
+  const region = { x: center[0] - 700, z: center[1] - 700, width: 1400, depth: 1400, cellSize: 4 }
+  const hydrology = computeHydrology(world.height, region, {
+    seaLevel: world.options.seaLevel,
+    riverArea: 550_000,
+    minWidth: 16,
+    widthFactor: 18,
+    minDepth: 2.8,
+    fill: 0.68,
+    bankFalloff: 1.6,
+    minLakeArea: 2200,
+    minLakeDepth: 0.9
+  })
+  activeHydrology = hydrology
+  world.addModifier(...riverModifiers(hydrology, frame))
+  lakes?.dispose()
+  lakes = new Lakes({
+    ...structuredClone(lakeOptions),
+    hydrology,
+    frame,
+    camera,
+    scene,
+    sun,
+    origin: currentOrigin(),
+    environment: activeEnv,
+    prepass: ui.prepass ? prepass : null
+  })
+  activeLakeLevel = null
+  if (hydrology.lakes.length > 0) {
+    const cs = hydrology.grid.cellSize
+    camera.updateMatrixWorld()
+    const projVec = new THREE.Vector3()
+    let bestX = 0
+    let bestZ = 0
+    let bestLevel = NaN
+    let bestScore = -Infinity
+
+    // Score visible foreground open-water centers across all lakes using 8-connected Chamfer Euclidean distance-to-shore
+    // and line-of-sight clearance so the boat moors clearly in wide open water rather than a far ridge or shoreline pinch.
+    const camLocalLx = center[0] + camera.position.dot(east)
+    const camLocalLz = center[1] + camera.position.dot(south)
+    const camH = h0 + camera.position.dot(up)
+    for (const lake of hydrology.lakes) {
+      const [c0, r0, bw, bh] = lake.bounds
+      const shoreCells = new Float32Array(bw * bh)
+      shoreCells.fill(1e6)
       for (let r = 0; r < bh; r++) {
         for (let c = 0; c < bw; c++) {
           const idx = r * bw + c
-          if (!bestLake.mask[idx]) {
-            shoreDist[idx] = 0
-            bfs.push(c, r)
+          if (!lake.mask[idx]) {
+            shoreCells[idx] = 0
           } else if (r === 0 || c === 0 || r === bh - 1 || c === bw - 1) {
-            shoreDist[idx] = 1
-            bfs.push(c, r)
+            shoreCells[idx] = 1
           }
         }
       }
-      for (let head = 0; head < bfs.length; head += 2) {
-        const c = bfs[head]
-        const r = bfs[head + 1]
-        const nextDist = shoreDist[r * bw + c] + 1
-        for (const [dc, dr] of [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1]
-        ]) {
-          const nc = c + dc
-          const nr = r + dr
-          if (
-            nc >= 0 &&
-            nr >= 0 &&
-            nc < bw &&
-            nr < bh &&
-            bestLake.mask[nr * bw + nc] &&
-            nextDist < shoreDist[nr * bw + nc]
-          ) {
-            shoreDist[nr * bw + nc] = nextDist
-            bfs.push(nc, nr)
-          }
-        }
-      }
-      camera.updateMatrixWorld()
-      const projVec = new THREE.Vector3()
-      let bestX = bx0
-      let bestZ = bz0
-      let bestScore = -Infinity
       for (let r = 0; r < bh; r++) {
         for (let c = 0; c < bw; c++) {
-          const sd = shoreDist[r * bw + c]
-          if (sd <= 0 || !bestLake.mask[r * bw + c]) continue
+          const idx = r * bw + c
+          let d = shoreCells[idx]
+          if (d === 0) continue
+          if (c > 0) d = Math.min(d, shoreCells[idx - 1] + 1)
+          if (r > 0) d = Math.min(d, shoreCells[idx - bw] + 1)
+          if (c > 0 && r > 0) d = Math.min(d, shoreCells[idx - bw - 1] + Math.SQRT2)
+          if (c + 1 < bw && r > 0) d = Math.min(d, shoreCells[idx - bw + 1] + Math.SQRT2)
+          shoreCells[idx] = d
+        }
+      }
+      for (let r = bh - 1; r >= 0; r--) {
+        for (let c = bw - 1; c >= 0; c--) {
+          const idx = r * bw + c
+          let d = shoreCells[idx]
+          if (d === 0) continue
+          if (c + 1 < bw) d = Math.min(d, shoreCells[idx + 1] + 1)
+          if (r + 1 < bh) d = Math.min(d, shoreCells[idx + bw] + 1)
+          if (c + 1 < bw && r + 1 < bh) d = Math.min(d, shoreCells[idx + bw + 1] + Math.SQRT2)
+          if (c > 0 && r + 1 < bh) d = Math.min(d, shoreCells[idx + bw - 1] + Math.SQRT2)
+          shoreCells[idx] = d
+        }
+      }
+
+      let lakeMaxDist = 0
+      for (let i = 0; i < shoreCells.length; i++) {
+        if (lake.mask[i] && shoreCells[i] > lakeMaxDist) lakeMaxDist = shoreCells[i]
+      }
+      if (lakeMaxDist * cs < 12) continue
+
+      for (let r = 0; r < bh; r++) {
+        for (let c = 0; c < bw; c++) {
+          const idx = r * bw + c
+          if (!lake.mask[idx]) continue
+          const shoreMeters = shoreCells[idx] * cs
+          if (shoreMeters < Math.min(18, lakeMaxDist * cs * 0.65)) continue
           const lx = hydrology.grid.x0 + (c0 + c) * cs
           const lz = hydrology.grid.z0 + (r0 + r) * cs
-          const pLocal = local(lx - center[0], bestLake.level - h0, lz - center[1])
+          const depth = lake.level - frame.height(lx, lz)
+          if (depth < 0.25) continue
+          const pLocal = local(lx - center[0], lake.level - h0, lz - center[1])
           projVec.copy(pLocal).project(camera)
+          const camDist = Math.hypot(lx - camLocalLx, lz - camLocalLz)
           const sx = (projVec.x + 1) * 0.5
           const sy = (1 - projVec.y) * 0.5
-          const inView = projVec.z < 1 && sx >= 0.15 && sx <= 0.85 && sy >= 0.35 && sy <= 0.7
-          const depth = bestLake.level - frame.height(lx, lz)
-          const score = (inView ? 1000 : 0) + sd * 10 + depth
+          const inView = projVec.z > -1 && projVec.z < 1 && sx >= 0.16 && sx <= 0.84 && sy >= 0.34 && sy <= 0.72
+          let clearSight = inView
+          if (clearSight) {
+            for (let s = 1; s <= 6; s++) {
+              const t = s / 7
+              const rayH = camH + (lake.level + 2 - camH) * t
+              if (frame.height(camLocalLx + (lx - camLocalLx) * t, camLocalLz + (lz - camLocalLz) * t) > rayH) {
+                clearSight = false
+                break
+              }
+            }
+          }
+          const nearBonus = clearSight && camDist >= 55 && camDist <= 270 ? 20_000 : clearSight ? 8_000 : 0
+          const distPenalty = Math.abs(camDist - 150) * 18
+          const score = nearBonus + shoreMeters * 220 + depth * 12 - distPenalty
           if (score > bestScore) {
             bestScore = score
             bestX = lx
             bestZ = lz
+            bestLevel = lake.level
           }
         }
       }
-      const pos = local(bestX - center[0], 0, bestZ - center[1])
-      activeLakeLevel = bestLake.level - h0
-      boat.position.set(pos.x, activeLakeLevel + 0.35, pos.z)
     }
-    Object.assign(window, { lakes })
-  }, 30)
+    if (bestScore > -Infinity && Number.isFinite(bestLevel)) {
+      const pos = local(bestX - center[0], 0, bestZ - center[1])
+      activeLakeLevel = bestLevel - h0
+      boat.position.set(pos.x, activeLakeLevel + 0.16, pos.z)
+    }
+  }
+  Object.assign(window, { lakes })
+
+  // Await full worker terrain rebuild before returning so no popped chunks or underwater trees remain.
+  const deadline = performance.now() + 8000
+  let stableFrames = 0
+  while (performance.now() < deadline) {
+    terrain.update(64)
+    if (terrain.stats.queued === 0 && terrain.stats.building === 0) {
+      stableFrames++
+      if (stableFrames >= 4) break
+    } else {
+      stableFrames = 0
+    }
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
+  }
+  floraScatter.regenerate()
+  floraScatter.update(32)
+  floraGrass.setTerrain(floraGrassTerrain)
+  floraGrass.update(32)
 }

@@ -9,6 +9,7 @@ import {
   PATCH_SIZE,
   SIZE,
   countSurveyHits,
+  createHeightfieldFlora,
   createHorizonSkirt,
   createReticle,
   createRockOutcrop,
@@ -36,18 +37,34 @@ const env = await createDemoWorld({
   cameraPosition: CAMERA_POSITION,
   target: CAMERA_TARGET,
   near: 0.5,
-  exposure: 0.54,
-  flatPad: { radius: 135, falloff: 190, elevation: -4.5 },
-  clearRadius: 150,
-  terrain: { castShadow: false },
+  exposure: 0.72,
+  flatPad: { radius: 185, falloff: 140, elevation: -7.0 },
+  clearRadius: 145,
+  terrain: { castShadow: false, buildBudget: 48, jobsPerWorker: 8 },
+  grass: {
+    preset: 'plainsPrairie',
+    type: 'blades',
+    detail: 'ambient',
+    bladeWidth: 0.048,
+    maxBladeHeight: 0.34,
+    cameraClearance: 2.6,
+    maxDistance: 250,
+    lods: [
+      { distance: 24, density: 1, segments: 3 },
+      { distance: 65, density: 0.5, segments: 2 },
+      { distance: 135, density: 0.22, segments: 1 },
+      { distance: 225, density: 0.08, segments: 1 }
+    ],
+    minAltitude: -Infinity
+  },
   sky: {
-    elevation: 19,
-    azimuth: 56,
+    elevation: 26,
+    azimuth: 252,
     shadowRange: 135,
     shadowDistance: 260,
     shadowMapSize: 2048,
     clouds: { coverage: 0.42 },
-    lighting: { sunIntensity: 3.8, environmentIntensity: 0.36, fogDensity: 0.00085 },
+    lighting: { sunIntensity: 3.8, environmentIntensity: 0.56, fogDensity: 0.00032 },
     skyFog: true
   }
 })
@@ -81,7 +98,8 @@ const surveyGhost = new THREE.Mesh(new THREE.BufferGeometry(), surveyGhostMat)
 surveyGhost.visible = false
 
 const reticle = createReticle()
-scene.add(skirt.outerSkirt, skirt.meshApron, fnSource, meshSource, surveyGhost, reticle.object)
+const flora = await createHeightfieldFlora({ camera, renderer, sun: env.sun })
+scene.add(skirt.outerSkirt, skirt.meshApron, fnSource, meshSource, surveyGhost, flora.group, reticle.object)
 
 const spec = panels['threejs-heightfield']
 const sampler = structuredClone(spec.createHeightSampler.target ?? { maxResolution: 1024 })
@@ -116,6 +134,7 @@ function showSource() {
   meshSource.visible = showMesh
   skirt.outerSkirt.visible = view.showSource
   skirt.meshApron.visible = showMesh
+  flora.group.visible = view.showSource
   surveyGhost.visible = !view.showSource && (view.contours || view.slopeHeatmap)
 }
 
@@ -188,6 +207,7 @@ function build() {
 // raycastHeight under the pointer with surface-aligned reticle.
 const raycaster = new THREE.Raycaster()
 const pointer = new THREE.Vector2(0, 0)
+let pointerMoved = false
 let hit: THREE.Vector3 | null = null
 let castUs = 0
 function cast() {
@@ -196,12 +216,14 @@ function cast() {
   const t0 = performance.now()
   hit = raycastHeight(sample, raycaster.ray.origin, raycaster.ray.direction, ray.maxDistance, ray.step)
   castUs = (performance.now() - t0) * 1000
-  survey.updateHit(hit)
-  reticle.update(hit, sample, slopeOptions.e)
+  const visibleHit = pointerMoved ? hit : null
+  survey.updateHit(visibleHit)
+  reticle.update(visibleHit, sample, slopeOptions.e)
   showHud()
 }
 
 const onPointerMove = (e: PointerEvent) => {
+  pointerMoved = true
   pointer.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1)
   cast()
 }
@@ -254,6 +276,20 @@ createPanel(
   { title: 'threejs-heightfield' }
 )
 build()
+hud.textContent = 'streaming valley terrain…'
+{
+  const deadline = performance.now() + 3500
+  while (env.terrain && env.terrain.stats.queued + env.terrain.stats.building > 0 && performance.now() < deadline) {
+    env.terrain.update(48)
+    await new Promise((r) => setTimeout(r, 80))
+  }
+}
+env.terrain?.update(64)
+flora.scatter.update(80)
+flora.grass.update(80)
+env.grass?.update(80)
+env.scatter?.update(80)
+showHud()
 
 let lastTick = performance.now()
 renderer.setAnimationLoop(() => {
@@ -261,6 +297,7 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(0.1, (now - lastTick) / 1000)
   lastTick = now
   env.update(dt)
+  flora.update(env.sun)
   env.render()
 })
 
@@ -281,6 +318,7 @@ const dispose = () => {
     outcrop.dispose()
     bridge.dispose()
     skirt.dispose()
+    flora.dispose()
     reticle.dispose()
     survey.dispose()
     env.dispose()

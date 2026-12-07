@@ -29,6 +29,9 @@ import {
   vec3
 } from 'three/tsl'
 import { Sky } from 'threejs-sky'
+import { Grass } from 'threejs-grass'
+import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import type { World, WorldTerrain } from 'threejs-biomes'
 import { slopeAt, type HeightFn } from 'threejs-heightfield'
 import {
@@ -1683,6 +1686,265 @@ export function createReticle(): SurveyReticle {
       beadGeo.dispose()
       ringMat.dispose()
       beadMat.dispose()
+    }
+  }
+}
+
+// ---------- Highland Plains & Utah Vegetation + Universal Ambient Grass ----------
+
+export const HEIGHTFIELD_FLORA_SPECIES: VegetationSpecies[] = [
+  {
+    name: 'sagebrush',
+    density: 0.46,
+    group: 'shrub',
+    spacing: 2.8,
+    maxSlope: 0.68,
+    cluster: { scale: 36, threshold: 0.36, strength: 0.72 }
+  },
+  {
+    name: 'rabbitbrush',
+    density: 0.36,
+    group: 'shrub',
+    spacing: 2.8,
+    maxSlope: 0.68,
+    cluster: { scale: 34, threshold: 0.4, strength: 0.7 }
+  },
+  {
+    name: 'creosote',
+    density: 0.24,
+    group: 'shrub',
+    spacing: 3.3,
+    maxSlope: 0.66,
+    cluster: { scale: 42, threshold: 0.44, strength: 0.68 }
+  },
+  {
+    name: 'yucca',
+    density: 0.22,
+    group: 'shrub',
+    spacing: 3.2,
+    maxSlope: 0.66,
+    cluster: { scale: 40, threshold: 0.45, strength: 0.7 }
+  },
+  {
+    name: 'savannahGrass',
+    density: 0.48,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.64,
+    cluster: { scale: 26, threshold: 0.35, strength: 0.74 }
+  },
+  {
+    name: 'bunchgrass',
+    density: 0.52,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.66,
+    cluster: { scale: 22, threshold: 0.34, strength: 0.72 }
+  },
+  {
+    name: 'juniper',
+    density: 0.28,
+    group: 'aridWoodland',
+    spacing: 7.5,
+    maxSlope: 0.48,
+    cluster: { scale: 68, threshold: 0.42, strength: 0.76 }
+  },
+  {
+    name: 'pinyon',
+    density: 0.25,
+    group: 'aridWoodland',
+    spacing: 8.0,
+    maxSlope: 0.48,
+    cluster: { scale: 74, threshold: 0.44, strength: 0.76 }
+  },
+  {
+    name: 'scrubOak',
+    density: 0.28,
+    group: 'aridWoodland',
+    spacing: 6.5,
+    maxSlope: 0.5,
+    cluster: { scale: 64, threshold: 0.42, strength: 0.74 }
+  },
+  {
+    name: 'cottonwood',
+    density: 0.22,
+    group: 'broadleaf',
+    spacing: 11.5,
+    maxSlope: 0.4,
+    cluster: { scale: 82, threshold: 0.46, strength: 0.78 }
+  },
+  { name: 'boulder', density: 0.14, maxSlope: 0.72 },
+  { name: 'rock', density: 0.18, maxSlope: 0.75 }
+]
+
+const SMALL_HEIGHTFIELD_FLORA = /^(sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|boulder|rock)$/
+
+function distToSegment2D(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const abx = bx - ax
+  const abz = bz - az
+  const len2 = abx * abx + abz * abz
+  if (len2 < 1e-6) return Math.hypot(px - ax, pz - az)
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / len2))
+  return Math.hypot(px - (ax + t * abx), pz - (az + t * abz))
+}
+
+/** Excludes bridge, approach trail, rock outcrop, and showcase camera sightlines from heightfield flora. */
+export function isHeightfieldStructureOrSightline(x: number, z: number, pad: number, includeTrees = false): boolean {
+  // 1. Stone arch bridge & cobbled deck + approach shoulders at (-7, -40).
+  const bx = x - BRIDGE_CENTER[0]
+  const bz = z - BRIDGE_CENTER[1]
+  if (Math.abs(bx) < 23.0 + pad && Math.abs(bz) < 5.6 + pad) return true
+
+  // 2. Stratified rock outcrop + talus apron at (-35, 10), rotated OUTCROP_ROT_Y.
+  const ox = x - OUTCROP_CENTER[0]
+  const oz = z - OUTCROP_CENTER[1]
+  const c = Math.cos(-OUTCROP_ROT_Y)
+  const sn = Math.sin(-OUTCROP_ROT_Y)
+  const lx = ox * c - oz * sn
+  const lz = ox * sn + oz * c
+  const rx = 12.2 + pad
+  const rz = 16.0 + pad
+  if ((lx * lx) / (rx * rx) + (lz * lz) / (rz * rz) < 1) return true
+
+  // 3. Keep tall trees out of the three showcase shot cameras and sightline corridors.
+  if (includeTrees) {
+    if (Math.hypot(x - CAMERA_POSITION[0], z - CAMERA_POSITION[2]) < 22) return true
+    if (distToSegment2D(x, z, -25, -16, -7, -40) < 16) return true
+    if (distToSegment2D(x, z, -56, 29, -35, 10) < 14) return true
+  }
+  return false
+}
+
+export interface HeightfieldFlora {
+  group: THREE.Group
+  scatter: Scatter
+  grass: Grass
+  layers: ScatterLayer[]
+  update: (sun?: THREE.DirectionalLight | null) => void
+  dispose: () => void
+}
+
+/**
+ * Populates the heightfield highland valley (0..146 m) with Plains & Utah scatter (`sagebrush`, `rabbitbrush`,
+ * `creosote`, `yucca`, `savannahGrass`, `bunchgrass`, `juniper`, `pinyon`, `scrubOak`, `cottonwood`) and
+ * view-safe universal ambient `Grass` blades, masked strictly off the bridge, outcrop, and cliff faces.
+ */
+export async function createHeightfieldFlora(options: {
+  camera: THREE.Camera
+  renderer: THREE.WebGPURenderer
+  sun?: THREE.DirectionalLight | null
+  seed?: number
+}): Promise<HeightfieldFlora> {
+  const { camera, renderer, sun = null, seed = 7 } = options
+  const group = new THREE.Group()
+  group.name = 'heightfield-flora'
+
+  const slopeValue = (x: number, z: number): number => {
+    const e = 0.75
+    const hx = (skirtHeight(x + e, z) - skirtHeight(x - e, z)) / (2 * e)
+    const hz = (skirtHeight(x, z + e) - skirtHeight(x, z - e)) / (2 * e)
+    return Math.hypot(hx, hz)
+  }
+
+  const layers = await createVegetationLayers({
+    species: HEIGHTFIELD_FLORA_SPECIES,
+    variants: 1,
+    seed,
+    simplifiedDetail: 0.35,
+    castShadow: true,
+    renderer: null,
+    lodDistances: [110, 320, 900],
+    density: (name, x, z) => {
+      const r = Math.hypot(x, z)
+      if (r > 184) return 0
+      const isSmall = SMALL_HEIGHTFIELD_FLORA.test(name)
+      if (isHeightfieldStructureOrSightline(x, z, isSmall ? 1.8 : 6.0, !isSmall)) return 0
+      const sl = slopeValue(x, z)
+      if (!isSmall && sl > 0.45) return 0
+      if (isSmall && sl > 0.68) return 0
+      const h = skirtHeight(x, z)
+      if (name === 'cottonwood') {
+        // Riparian cottonwoods favor the lower valley swale while staying clear of the bridge.
+        return h < -2.0 ? 0.55 : 0.08
+      }
+      if (name === 'juniper' || name === 'pinyon' || name === 'scrubOak') {
+        return 0.42 * smoothstepJS(0.45, 0.12, sl)
+      }
+      return 0.72 * smoothstepJS(0.68, 0.25, sl)
+    }
+  })
+
+  const scatter = Scatter.create({
+    camera,
+    terrain: skirtHeight,
+    layers,
+    seed,
+    maxDistance: 260,
+    buildBudget: 4
+  })
+  group.add(scatter.object)
+
+  const grassTerrain = (x: number, z: number): number => {
+    if (Math.hypot(x, z) > 184) return NaN
+    if (isHeightfieldStructureOrSightline(x, z, 1.4, false)) return NaN
+    if (slopeValue(x, z) > 0.58) return NaN
+    return skirtHeight(x, z)
+  }
+
+  const grass = await Grass.create({
+    camera,
+    renderer,
+    terrain: grassTerrain,
+    sun,
+    preset: 'plainsPrairie',
+    type: 'blades',
+    detail: 'ambient',
+    tileSize: 25,
+    maxDistance: 230,
+    bladeWidth: 0.048,
+    lods: [
+      { distance: 24, density: 1, segments: 3 },
+      { distance: 65, density: 0.5, segments: 2 },
+      { distance: 135, density: 0.22, segments: 1 },
+      { distance: 225, density: 0.08, segments: 1 }
+    ],
+    maxBladeHeight: 0.34,
+    cameraClearance: 2.6,
+    maxSlope: 0.58,
+    buildBudget: 4,
+    density: (x, z) => {
+      const r = Math.hypot(x, z)
+      if (r > 184) return 0
+      if (isHeightfieldStructureOrSightline(x, z, 1.4, false)) return 0
+      const sl = slopeValue(x, z)
+      if (sl > 0.58) return 0
+      const slopeFade = smoothstepJS(0.58, 0.26, sl)
+      const edgeFade = smoothstepJS(184, 170, r)
+      return 0.85 * slopeFade * edgeFade
+    }
+  })
+  group.add(grass.object)
+
+  const update = (nextSun: THREE.DirectionalLight | null = sun) => {
+    if (nextSun) {
+      setTreeEnvironment({ sun: nextSun })
+      grass.set({ sun: nextSun })
+    }
+    scatter.update()
+    grass.update()
+  }
+
+  return {
+    group,
+    scatter,
+    grass,
+    layers,
+    update,
+    dispose() {
+      grass.dispose()
+      scatter.dispose()
+      disposeLayers(layers)
+      group.removeFromParent()
     }
   }
 }

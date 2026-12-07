@@ -1,7 +1,7 @@
 import type { Group, Vector3 } from 'three/webgpu'
 import { slopeAt, type HeightFn } from 'threejs-heightfield'
 import { hash2, mulberry32, valueNoise } from './random.ts'
-import { BILLBOARD_DENSITY_RATIO, type GrassSettings } from './grass-settings.ts'
+import { BILLBOARD_DENSITY_RATIO, detailDensityScale, type GrassSettings } from './grass-settings.ts'
 import type { TileGeometry, TileGeometryStore } from './grass-geometry.ts'
 import type { Retirement } from './retirement.ts'
 
@@ -17,6 +17,7 @@ export interface CellCache {
   offsets: Float32Array
   params: Float32Array
   patches: Float32Array
+  colors: Float32Array
 }
 
 export interface Tile {
@@ -177,7 +178,9 @@ export class TileStream {
   get cellFull() {
     const s = this.ctx.settings()
     const cs = s.tileSize / this.cellsPerSide
-    return Math.ceil(s.density * cs * cs * (this.ctx.billboard() ? BILLBOARD_DENSITY_RATIO : 1))
+    return Math.ceil(
+      s.density * detailDensityScale(s.detail) * cs * cs * (this.ctx.billboard() ? BILLBOARD_DENSITY_RATIO : 1)
+    )
   }
 
   /** Blade candidates each cell of a tile needs for the current camera position. */
@@ -255,7 +258,8 @@ export class TileStream {
       count: 0,
       offsets: new Float32Array(0),
       params: new Float32Array(0),
-      patches: new Float32Array(0)
+      patches: new Float32Array(0),
+      colors: new Float32Array(0)
     }
     for (let k = 0; k < clumps; k++) {
       cell.clumpX[k] = a * cs + clumpRand() * cs
@@ -276,6 +280,12 @@ export class TileStream {
     const oz = tile.iz * s.tileSize
     const clumping = this.ctx.billboard() ? 0 : s.clumping // a billboard already is a tuft
     const checkSlope = Number.isFinite(s.maxSlope)
+    const checkMinAlt = Number.isFinite(s.minAltitude)
+    const checkMaxAlt = Number.isFinite(s.maxAltitude)
+    const clampHeight = Number.isFinite(s.maxBladeHeight) && s.bladeHeight > 0
+    const maxScale = clampHeight ? Math.max(0, s.maxBladeHeight) / s.bladeHeight : Infinity
+    const densityFn = s.densityFn
+    const sampleColor = s.sampleColor
     const { rand, clumpX, clumpZ, clumpH } = cell
     const clumps = clumpX.length
 
@@ -290,8 +300,9 @@ export class TileStream {
       cell.offsets = resize(cell.offsets, 4)
       cell.params = resize(cell.params, 4)
       cell.patches = resize(cell.patches, 3)
+      cell.colors = resize(cell.colors, 3)
     }
-    const { offsets, params, patches } = cell
+    const { offsets, params, patches, colors } = cell
 
     for (let i = cell.candidates; i < upTo; i++) {
       let lx = cx + rand() * cs
@@ -313,15 +324,23 @@ export class TileStream {
       }
       const wx = ox + lx
       const wz = oz + lz
+      if (densityFn) {
+        const d = densityFn(wx, wz)
+        if (!(d > 0)) continue
+        if (d < 1 && hash2((seed * 4294967296) | 0, i) / 4294967296 >= d) continue
+      }
       const y = height(wx, wz)
       if (y !== y) continue
+      if (checkMinAlt && y < s.minAltitude) continue
+      if (checkMaxAlt && y > s.maxAltitude) continue
       if (checkSlope && slopeAt(height, wx, wz) > s.maxSlope) continue
       const o = cell.count * 4
       offsets[o] = lx
       offsets[o + 1] = y
       offsets[o + 2] = lz
       offsets[o + 3] = yaw
-      params[o] = 1 + (hr * 2 - 1) * s.heightVariation
+      const rawScale = 1 + (hr * 2 - 1) * s.heightVariation
+      params[o] = clampHeight ? Math.min(rawScale, maxScale) : rawScale
       params[o + 1] = ws
       params[o + 2] = (i + 0.5) / full
       params[o + 3] = seed
@@ -331,6 +350,16 @@ export class TileStream {
       // Flow field: a slowly meandering lean direction, so the field looks brushed into swirls
       // rather than combed in one direction.
       patches[p + 2] = valueNoise(wx * 0.07 - 5.1, wz * 0.07 + 9.4) + valueNoise(wx * 0.19 + 2.3, wz * 0.19 - 7.7) * 0.4
+      if (sampleColor) {
+        const col = sampleColor(wx, wz)
+        colors[p] = Number.isFinite(col[0]) ? col[0] : 1
+        colors[p + 1] = Number.isFinite(col[1]) ? col[1] : 1
+        colors[p + 2] = Number.isFinite(col[2]) ? col[2] : 1
+      } else {
+        colors[p] = 1
+        colors[p + 1] = 1
+        colors[p + 2] = 1
+      }
       cell.count++
     }
     cell.candidates = upTo

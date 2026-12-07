@@ -674,18 +674,22 @@ export function snowStage(
   const insideDist = (x: number, z: number) =>
     Math.min(x - domainRect[0], domainRect[1] - x, z - domainRect[2], domainRect[3] - z)
   const skirtReach = (x: number, z: number) =>
-    2.25 * DX +
+    2.5 * DX +
     (0.45 * valueNoise(x / (3.5 * DX) + 3.1, z / (3.5 * DX) - 1.7) +
       0.25 * valueNoise(x / (1.6 * DX) - 5.3, z / (1.6 * DX) + 2.9)) *
       DX
+  const baseSnowY = (x: number, z: number) => {
+    const c = cover(x, z)
+    return farGround(x, z) + spec.edgeDepth * c * c
+  }
   const nearLift = (x: number, z: number) => {
     const c = cover(x, z)
     const base = spec.edgeDepth * c * c
     const dIn = insideDist(x, z)
     if (dIn <= 0) return base
-    const t = smooth(0.4 * DX, skirtReach(x, z), dIn)
-    const tuck = 0.006 * smooth(0, 0.4 * DX, dIn)
-    return (base - tuck) * (1 - t) - 0.025 * t
+    const t = smooth(0.45 * DX, skirtReach(x, z), dIn)
+    const tuck = 0.0008 * smooth(0, 0.45 * DX, dIn)
+    return (base - tuck) * (1 - t) - 0.03 * t
   }
   const nearRing = terrainMesh(
     farGround,
@@ -700,21 +704,34 @@ export function snowStage(
       insideDist(x0, z0) > skirtReach(x0, z0) + 0.01 * DX &&
       insideDist(x0 + step, z0) > skirtReach(x0 + step, z0) + 0.01 * DX &&
       insideDist(x0, z0 + step) > skirtReach(x0, z0 + step) + 0.01 * DX &&
-      insideDist(x0 + step, z0 + step) > skirtReach(x0 + step, z0 + step) + 0.01 * DX
+      insideDist(x0 + step, z0 + step) > skirtReach(x0 + step, z0 + step) + 0.01 * DX,
+    baseSnowY
   )
+  // Keep skirt normals identical to `MPMSnowSurface`'s flat perimeter normals and skip near-border shadow casting on flat sites.
+  nearRing.castShadow = spec.ring > 12
   const farGroundTapered = (x: number, z: number) => {
     const r = Math.hypot(x - center[0], z - center[1])
     return farGround(x, z) - (r > 110 ? 8 * smooth(110, 160, r) : 0)
   }
+  const ringDistOut = (x: number, z: number) =>
+    Math.max(ringRect[0] - x, x - ringRect[1], ringRect[2] - z, z - ringRect[3])
   const farRange = terrainMesh(
     farGroundTapered,
     [center[0] - 160, center[0] + 160, center[1] - 160, center[1] + 160],
     3,
     [domainRect[0] - 1, domainRect[1] + 1, domainRect[2] - 1, domainRect[3] + 1],
-    (x, z) => spec.edgeDepth * cover(x, z) ** 2 - 0.03,
+    (x, z) => {
+      const c = cover(x, z)
+      const base = spec.edgeDepth * c * c
+      // Tuck -4 cm under the inner edge of nearRing, rising flush to `base` right where nearRing ends.
+      const dRing = ringDistOut(x, z)
+      return dRing >= 0 ? base : base - 0.04 * (1 - smooth(-2.5, 0, dRing))
+    },
     cover,
     land,
-    false
+    false,
+    null,
+    (x, z) => farGroundTapered(x, z) + spec.edgeDepth * cover(x, z) ** 2
   )
   disposables.push(land, nearRing.geometry, farRange.geometry)
   add(nearRing, farRange)
@@ -903,7 +920,8 @@ export function terrainMesh(
   cover: (x: number, z: number) => number,
   material: THREE.Material,
   shadows: boolean,
-  skipQuad?: ((x0: number, z0: number, step: number) => boolean) | null
+  skipQuad?: ((x0: number, z0: number, step: number) => boolean) | null,
+  normalHeight?: ((x: number, z: number) => number) | null
 ) {
   const nx = Math.round((rect[1] - rect[0]) / step) + 1,
     nz = Math.round((rect[3] - rect[2]) / step) + 1
@@ -932,7 +950,22 @@ export function terrainMesh(
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geo.setAttribute('cover', new THREE.BufferAttribute(snow, 1))
   geo.setIndex(new THREE.BufferAttribute(new Uint32Array(index), 1))
-  geo.computeVertexNormals()
+  if (normalHeight) {
+    const nrm = new Float32Array(nx * nz * 3)
+    const e = Math.min(0.05, step)
+    for (let k = 0; k < nz; k++)
+      for (let i = 0; i < nx; i++) {
+        const x = rect[0] + i * step,
+          z = rect[2] + k * step
+        const hx = (normalHeight(x + e, z) - normalHeight(x - e, z)) / (2 * e)
+        const hz = (normalHeight(x, z + e) - normalHeight(x, z - e)) / (2 * e)
+        const len = Math.hypot(hx, 1, hz) || 1
+        nrm.set([-hx / len, 1 / len, -hz / len], (k * nx + i) * 3)
+      }
+    geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3))
+  } else {
+    geo.computeVertexNormals()
+  }
   const mesh = new THREE.Mesh(geo, material)
   mesh.receiveShadow = shadows
   mesh.castShadow = shadows
@@ -1472,7 +1505,7 @@ export class Walker {
     t: number,
     speed: number,
     sink: number
-  ): { c: [number, number, number]; t: [number, number]; target: number } {
+  ): { c: [number, number, number]; t: [number, number]; target: number; swing: number } {
     const S = 1.3,
       T = S / speed
     const u = t / T + k / 2,
@@ -1483,7 +1516,10 @@ export class Walker {
       q.p[0] - q.t[1] * 0.11 * (k ? -1 : 1),
       q.p[1] + q.t[0] * 0.11 * (k ? -1 : 1)
     ]
-    let xz: [number, number], heading: [number, number], y: number
+    let xz: [number, number],
+      heading: [number, number],
+      y: number,
+      swing = 0
     if (phi < 0.6) {
       const q = plant(n)
       xz = side(q)
@@ -1498,9 +1534,10 @@ export class Walker {
         pb = side(b)
       xz = [pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f]
       heading = [a.t[0] + (b.t[0] - a.t[0]) * f, a.t[1] + (b.t[1] - a.t[1]) * f]
-      y = this.top(xz[0], xz[1]) - sink * (1 - smooth(0, 0.15, psi)) + 0.12 * Math.sin(Math.PI * psi)
+      swing = Math.sin(Math.PI * psi)
+      y = this.top(xz[0], xz[1]) - sink * (1 - smooth(0, 0.15, psi)) + 0.048 * swing
     }
-    return { c: [xz[0], y, xz[1]], t: heading, target: plant(phi < 0.6 ? n : n + 1).p[0] }
+    return { c: [xz[0], y, xz[1]], t: heading, target: plant(phi < 0.6 ? n : n + 1).p[0], swing }
   }
 
   colliders(t: number, kind: 'boots' | 'wheels', speed: number, sink: number): MPMCollider[] {
@@ -1517,8 +1554,9 @@ export class Walker {
         // wall would push snow into the wall cells, where it freezes.
         const [tx, tz] = now.t
         const m = this.boots[k]
-        m.position.set(now.c[0], now.c[1], now.c[2])
-        m.rotation.set(0, -Math.atan2(tz, tx), 0)
+        const visY = Math.max(now.c[1], this.top(now.c[0], now.c[2]) - 0.13)
+        m.position.set(now.c[0], visY, now.c[2])
+        m.rotation.set(0, -Math.atan2(tz, tx), -0.18 * now.swing)
         m.visible = true
         const o = this.spec.origin,
           end = o[0] + (this.spec.resolution[0] - 1) * this.spec.cellSize

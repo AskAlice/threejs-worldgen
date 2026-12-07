@@ -13,6 +13,12 @@ import {
   jellyShadowCaster,
   jellyStats
 } from '../shared/mpm-scene'
+import {
+  PARTICLES_AMBIENT_GRASS,
+  PARTICLES_STEPPE_SPECIES,
+  PARTICLES_TERRAIN_SYNC,
+  pointToSegmentDistXZ
+} from '../shared/webgpu-ready'
 import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 import type { DemoWorld as DemoWorldHandle } from '../../shared/shared'
 
@@ -26,7 +32,7 @@ const params = new URLSearchParams(location.search)
 const { world, DX, RES, span, origin, config, dropAt } = jellyScene()
 // The panel starts at the sandbox's solver settings (its origin is the site jellyScene found), as mpm.ts's does.
 const spec = { ...panels['threejs-particles'].MPMSolver, target: resolveMPMOptions(config) }
-const terrain = buildTerrain(world, origin, DX, RES[0], 60)
+const terrain = buildTerrain(world, origin, DX, RES[0], 24)
 const domainCenter: [number, number, number] = [
   origin[0] + span / 2,
   world.height(origin[0] + span / 2, origin[2] + span / 2),
@@ -149,13 +155,19 @@ function Scene() {
         omit={['props', 'vehicles']}
         world={world}
         clearCenter={[domainCenter[0], domainCenter[2]]}
-        clearRadius={Math.max(28, span * 0.9)}
+        clearRadius={Math.max(21, span * 0.72)}
+        exclude={(x, z) =>
+          Math.max(Math.abs(x - domainCenter[0]), Math.abs(z - domainCenter[2])) < span * 0.5 + 3.5 ||
+          pointToSegmentDistXZ(x, z, c0[0], c0[2], c0[0] + 2.1 * edge, c0[2] + 2.4 * edge) < 4.5
+        }
+        trees={{ species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 }}
+        grass={PARTICLES_AMBIENT_GRASS}
         target={domainCenter}
         extent={20}
         sunElevation={40}
         sunAzimuth={235}
         clouds={{ coverage: 0.32 }}
-        terrain={{ castShadow: false }}
+        terrain={PARTICLES_TERRAIN_SYNC}
         sky={{
           shadowDistance: 60,
           shadowMapSize: 2048,
@@ -170,6 +182,7 @@ function Scene() {
             d.sun.shadow.intensity = 0.78
             d.sun.shadow.camera.layers.enable(1)
           }
+          d?.terrain?.update(250)
           if (d?.terrain) d.terrain.object.position.y = -0.04
           stageRef.current = d
         }}
@@ -194,5 +207,5 @@ function Check() {
 mount(
   params.has('check') ? <Check /> : <Scene />,
   { fov: 50, near: 0.1, far: 350_000 },
-  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 0.95 }
+  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 0.95, depthBuffer: 'logarithmic' }
 )

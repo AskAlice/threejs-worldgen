@@ -60,7 +60,17 @@ const NAMES: SpeciesName[] = [
   'tallGrassTuft',
   'succulent',
   'bamboo',
-  'lilyPad'
+  'lilyPad',
+  'sagebrush',
+  'rabbitbrush',
+  'creosote',
+  'yucca',
+  'savannahGrass',
+  'bunchgrass',
+  'juniper',
+  'pinyon',
+  'scrubOak',
+  'cottonwood'
 ]
 const LEAFLESS = ['deadSnag', 'cactus', 'succulent', 'lilyPad']
 const FRUITING = ['apple', 'berryBush', 'flowers']
@@ -981,4 +991,49 @@ test('trees 04: irregular cypress vertical flame masses with recesses/tips and o
   }
   assert.equal(steepTipCurtains, 0, `no oak leaf cards fold into steep tip curtains (${steepTipCurtains}/${cards})`)
   assert.equal(verticalBlades, 0, `no oak leaf cards stand as steep vertical blades (${verticalBlades}/${cards})`)
+})
+
+test('Plains and Utah flora species: deterministic non-empty trunk & foliage within expected height ranges', () => {
+  const ranges: Readonly<Record<string, readonly [number, number]>> = {
+    sagebrush: [0.7, 1.2],
+    rabbitbrush: [0.8, 1.3],
+    creosote: [1.1, 1.8],
+    yucca: [0.9, 1.5],
+    savannahGrass: [0.65, 1.05],
+    bunchgrass: [0.35, 0.6],
+    juniper: [3.2, 5.0],
+    pinyon: [3.8, 5.8],
+    scrubOak: [2.6, 4.5],
+    cottonwood: [8.0, 13.0]
+  }
+  for (const [name, [minH, maxH]] of Object.entries(ranges)) {
+    const params = species[name as SpeciesName]
+    assert.ok(params, `species.${name} is defined`)
+    for (const seed of [1, 5, 11]) {
+      const [full, simple] = generateTreeLevels(params, seed, [1, 0.35])
+      const repeat = generateTree(params, seed)
+      assert.ok(positions(full.trunk).length > 0, `${name} seed=${seed} has non-empty trunk`)
+      assert.ok(full.leaves && positions(full.leaves).length > 0, `${name} seed=${seed} has non-empty foliage`)
+      assert.ok(positions(simple.trunk).length > 0, `${name} seed=${seed} simplified LOD keeps trunk`)
+      assert.ok(
+        simple.leaves && positions(simple.leaves).length > 0,
+        `${name} seed=${seed} simplified LOD keeps foliage`
+      )
+      assert.ok(repeat.leaves, `${name} seed=${seed} repeat has leaves`)
+      assert.deepEqual(positions(full.trunk), positions(repeat.trunk), `${name} trunk deterministic for seed=${seed}`)
+      assert.deepEqual(
+        positions(full.leaves),
+        positions(repeat.leaves),
+        `${name} foliage deterministic for seed=${seed}`
+      )
+      const h = full.bounds.max.y
+      assert.ok(h >= minH && h <= maxH, `${name} seed=${seed} height ${h.toFixed(3)} m in [${minH}, ${maxH}]`)
+      for (const v of positions(full.trunk)) assert.ok(Number.isFinite(v), `${name} trunk finite`)
+      for (const v of positions(full.leaves)) assert.ok(Number.isFinite(v), `${name} leaves finite`)
+    }
+    const a = generateTree(params, 1)
+    const b = generateTree(params, 7)
+    assert.ok(a.leaves && b.leaves, `${name} generates leaves across seeds`)
+    assert.notDeepEqual(positions(a.leaves), positions(b.leaves), `${name} varies across seeds`)
+  }
 })

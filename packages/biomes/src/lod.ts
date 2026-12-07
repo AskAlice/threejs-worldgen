@@ -125,7 +125,9 @@ export function selectChunks(
   const visible = (b: ChunkBounds) => {
     const d = distance(b)
     if (!sphere) return d - b.radius < s.viewDistance
-    const reach = Math.sqrt(Math.max(0, (R + b.maxElevation) ** 2 - R * R))
+    // Clamp seabed chunks at or above seaLevel + 500 so built submarine chunks never horizon-cull into rectangular holes behind coastal waves.
+    const effElev = Math.max(b.maxElevation, world.options.seaLevel + 500)
+    const reach = Math.sqrt(Math.max(0, (R + effElev) ** 2 - R * R))
     return d - b.radius < horizon + reach
   }
   const built = (k: ChunkKey) => bounds(k) !== undefined

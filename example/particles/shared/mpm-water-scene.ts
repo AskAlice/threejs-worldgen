@@ -303,7 +303,9 @@ export function waterGround(puddles: PuddleField, view: WaterView) {
   const nearTerrain = terrainMesh(-6, 6, 0.05, ground, 0)
   nearTerrain.castShadow = true
   nearTerrain.receiveShadow = true
-  const farTerrain = terrainMesh(-28, 28, 0.5, ground, -0.03, 16)
+  // Outer apron shares exact grid lines at ±6 m (step 0.4 m) and skips interior quads strictly inside ±5.2 m so coarse
+  // far triangles never bridge above nearTerrain's puddle hollows, tucking under the ±5.2..6.0 m skirt to meet seamlessly.
+  const farTerrain = terrainMesh(-20, 20, 0.4, ground, 0, 9, -0.62, 5.2, 6.0)
   farTerrain.receiveShadow = true
   const props = bankProps(puddleTex, origin, span, rainAmount, outsideWet)
   const meshes: THREE.Object3D[] = [nearTerrain, farTerrain, ...props]
@@ -599,47 +601,74 @@ function groundMaterial(
   return m
 }
 
-// A terrain grid from `lo` to `hi` (both axes, world metres) at `step`, from the height function, lowered by `drop`.
+// A terrain grid from `lo` to `hi` (both axes, world metres) at `step`, from the height function, lowered by `drop`,
+// with optional interior `holeBound` skip + `skirtJoin` overlap beneath `nearTerrain`, and outer apron tapering cleanly.
 function terrainMesh(
   lo: number,
   hi: number,
   step: number,
   material: THREE.Material,
   drop: number,
-  taperStart = Infinity
+  taperStart = Infinity,
+  taperTargetY = -0.62,
+  holeBound = 0,
+  skirtJoin = 0
 ) {
   const n = Math.round((hi - lo) / step) + 1
+  const spanLen = Math.max(1e-5, hi - lo)
   const pos = new Float32Array(n * n * 3),
-    nrm = new Float32Array(n * n * 3)
-  const sampleY = (x: number, z: number) => {
+    nrm = new Float32Array(n * n * 3),
+    uvs = new Float32Array(n * n * 2)
+  const visibleY = (x: number, z: number) => {
+    const base = height(x, z) + drop
     const r = Math.max(Math.abs(x), Math.abs(z))
-    const edgeDrop =
-      Number.isFinite(taperStart) && r > taperStart ? 0.55 * smooth((r - taperStart) / (hi - taperStart)) : 0
-    return height(x, z) + drop - edgeDrop
+    if (!Number.isFinite(taperStart) || r <= taperStart) return base
+    const t = smooth((r - taperStart) / (hi - taperStart))
+    return base * (1 - t) + Math.min(base - 0.35, taperTargetY) * t
+  }
+  const sampleY = (x: number, z: number) => {
+    const y = visibleY(x, z)
+    if (skirtJoin <= holeBound) return y
+    const r = Math.max(Math.abs(x), Math.abs(z))
+    if (r >= skirtJoin) return y
+    const t = smooth((skirtJoin - r) / (skirtJoin - holeBound))
+    return y - 0.06 * t
   }
   for (let k = 0; k < n; k++)
     for (let i = 0; i < n; i++) {
       const x = lo + i * step,
         z = lo + k * step,
         e = Math.min(step, 0.05)
-      const hx = (sampleY(x + e, z) - sampleY(x - e, z)) / (2 * e),
-        hz = (sampleY(x, z + e) - sampleY(x, z - e)) / (2 * e)
+      const hx = (visibleY(x + e, z) - visibleY(x - e, z)) / (2 * e),
+        hz = (visibleY(x, z + e) - visibleY(x, z - e)) / (2 * e)
       const l = Math.hypot(hx, 1, hz)
-      pos.set([x, sampleY(x, z), z], (k * n + i) * 3)
-      nrm.set([-hx / l, 1 / l, -hz / l], (k * n + i) * 3)
+      const vIdx = k * n + i
+      pos.set([x, sampleY(x, z), z], vIdx * 3)
+      nrm.set([-hx / l, 1 / l, -hz / l], vIdx * 3)
+      uvs.set([(x - lo) / spanLen, (z - lo) / spanLen], vIdx * 2)
     }
-  const index = new Uint32Array((n - 1) * (n - 1) * 6)
-  let q = 0
+  const index: number[] = []
+  const eps = 1e-5
   for (let k = 0; k < n - 1; k++)
     for (let i = 0; i < n - 1; i++) {
+      const x0 = lo + i * step,
+        z0 = lo + k * step
+      if (
+        holeBound > 0 &&
+        x0 >= -holeBound - eps &&
+        x0 + step <= holeBound + eps &&
+        z0 >= -holeBound - eps &&
+        z0 + step <= holeBound + eps
+      )
+        continue
       const a = k * n + i
-      index.set([a, a + n, a + 1, a + 1, a + n, a + n + 1], q)
-      q += 6
+      index.push(a, a + n, a + 1, a + 1, a + n, a + n + 1)
     }
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3))
-  geo.setIndex(new THREE.BufferAttribute(index, 1))
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
+  geo.setIndex(index)
   geo.computeBoundingSphere()
   return new THREE.Mesh(geo, material)
 }
@@ -674,6 +703,32 @@ function bumpNormal(h: THREE.Node<'float'>, strength: number | THREE.Node<'float
   return normalize(select(dot(perturbed, perturbed).greaterThan(1e-20), perturbed, n))
 }
 
+function smoothSharedNormals(geo: THREE.BufferGeometry) {
+  geo.computeVertexNormals()
+  const pos = geo.attributes.position
+  const nrm = geo.attributes.normal
+  const acc = new Map<string, [number, number, number]>()
+  const keyAt = (i: number) =>
+    `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`
+  for (let i = 0; i < pos.count; i++) {
+    const k = keyAt(i)
+    const entry = acc.get(k)
+    if (entry) {
+      entry[0] += nrm.getX(i)
+      entry[1] += nrm.getY(i)
+      entry[2] += nrm.getZ(i)
+    } else {
+      acc.set(k, [nrm.getX(i), nrm.getY(i), nrm.getZ(i)])
+    }
+  }
+  for (let i = 0; i < pos.count; i++) {
+    const s = acc.get(keyAt(i))!
+    const len = Math.hypot(s[0], s[1], s[2]) || 1
+    nrm.setXYZ(i, s[0] / len, s[1] / len, s[2] / len)
+  }
+  nrm.needsUpdate = true
+}
+
 function rockGeometry(seed: number, detail: number, flatBottom: boolean) {
   const geo = new THREE.IcosahedronGeometry(1, detail)
   const pos = geo.attributes.position
@@ -693,7 +748,7 @@ function rockGeometry(seed: number, detail: number, flatBottom: boolean) {
     if (flatBottom && y < -0.22) y = -0.22 + (y + 0.22) * 0.35
     pos.setXYZ(i, nx * disp, y, nz * disp)
   }
-  geo.computeVertexNormals()
+  smoothSharedNormals(geo)
   geo.computeBoundingSphere()
   return geo
 }
@@ -702,16 +757,18 @@ function twigGeometry() {
   const segs = 7,
     radSegs = 6
   const pos: number[] = [],
+    uvs: number[] = [],
     idx: number[] = []
   for (let i = 0; i <= segs; i++) {
     const t = i / segs
     const x = t - 0.5
-    const bendY = Math.sin(t * Math.PI) * 0.032 + (t - 0.5) * 0.015
+    const bendY = Math.sin(t * Math.PI) * 0.014 + (t - 0.5) * 0.008
     const bendZ = Math.sin(t * 4.2 + 0.5) * 0.045
     const r = 0.032 * (1 - t * 0.38)
     for (let j = 0; j <= radSegs; j++) {
       const a = (j / radSegs) * Math.PI * 2
       pos.push(x, bendY + Math.cos(a) * r, bendZ + Math.sin(a) * r)
+      uvs.push(t, j / radSegs)
     }
   }
   const row = radSegs + 1
@@ -722,6 +779,7 @@ function twigGeometry() {
     }
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2))
   geo.setIndex(idx)
   geo.computeVertexNormals()
   geo.computeBoundingSphere()
@@ -758,7 +816,7 @@ function bankProps(
 
     const p = positionWorld
     const n1 = mx_noise_float(p.mul(6.5)).mul(0.5).add(0.5)
-    const n2 = mx_noise_float(p.mul(22)).mul(0.5).add(0.5)
+    const n2 = mx_noise_float(p.mul(10.0)).mul(0.5).add(0.5)
     const cell = mx_worley_noise_vec2(p.mul(9.5))
     const stone = mix(
       vec3(0.24, 0.23, 0.21),
@@ -772,8 +830,8 @@ function bankProps(
     const mossCol = mix(vec3(0.055, 0.095, 0.028), vec3(0.135, 0.195, 0.052), n2)
     const base = mix(stone, mossCol, moss)
     m.colorNode = base.mul(mix(float(1), float(0.46), wet))
-    m.roughnessNode = mix(mix(float(0.86), float(0.92), moss), mix(float(0.14), float(0.44), moss), wet)
-    m.normalNode = bumpNormal(n2.mul(0.5).add(cell.x.mul(0.5)), 0.14)
+    m.roughnessNode = mix(mix(float(0.86), float(0.95), moss), mix(float(0.48), float(0.74), moss), wet)
+    m.normalNode = bumpNormal(n2.mul(0.5).add(cell.x.mul(0.5)), 0.036)
     return m
   }
   const twigMat = (() => {
@@ -807,24 +865,24 @@ function bankProps(
       sx: r * (0.85 + rand() * 0.4),
       sy: r * flatRatio * (0.8 + rand() * 0.35),
       sz: r * (0.85 + rand() * 0.4),
-      sink: r * 0.28,
+      sink: r * 0.36,
       color: pickTint()
     })
   }
 
-  // Framing boulders flanking the waterfall notch and breaking up the sinusoidal lip line.
+  // Framing boulders seated firmly back on the plateau shoulder flanking the waterfall notch (never overhanging the drop).
   for (const [x, dz, r] of [
-    [0.37, -0.04, 0.13],
-    [0.83, -0.03, 0.14],
-    [0.2, -0.08, 0.1],
-    [1.01, -0.06, 0.11],
-    [-0.18, -0.03, 0.13],
-    [-0.55, 0.01, 0.15],
-    [-0.95, -0.04, 0.12],
-    [-1.42, 0.0, 0.14],
-    [-1.82, -0.05, 0.11],
-    [1.36, -0.02, 0.13],
-    [1.76, 0.01, 0.12]
+    [0.37, -0.18, 0.13],
+    [0.83, -0.18, 0.14],
+    [0.2, -0.22, 0.1],
+    [1.01, -0.2, 0.11],
+    [-0.18, -0.18, 0.13],
+    [-0.55, -0.18, 0.15],
+    [-0.95, -0.2, 0.12],
+    [-1.42, -0.18, 0.14],
+    [-1.82, -0.2, 0.11],
+    [1.36, -0.18, 0.13],
+    [1.76, -0.18, 0.12]
   ] as const) {
     pushRock(x, lip(x) + dz, r)
   }
@@ -907,6 +965,9 @@ function bankProps(
     scl = new THREE.Vector3(),
     mat = new THREE.Matrix4()
 
+  const groundMin = (x: number, z: number, r: number) =>
+    Math.min(height(x, z), height(x + r, z), height(x - r, z), height(x, z + r), height(x, z - r))
+
   const buildMesh = (geo: THREE.BufferGeometry, material: THREE.Material, items: Placement[], tilt: number) => {
     const mesh = new THREE.InstancedMesh(geo, material, items.length)
     mesh.castShadow = true
@@ -919,7 +980,8 @@ function bankProps(
       quat.setFromUnitVectors(up, nrm)
       yawQ.setFromAxisAngle(up, rand() * Math.PI * 2)
       quat.multiply(yawQ)
-      pos.set(it.x, height(it.x, it.z) - it.sink, it.z)
+      const anchorY = Math.min(height(it.x, it.z), groundMin(it.x, it.z, Math.max(it.sx, it.sz) * 0.55)) - it.sink
+      pos.set(it.x, anchorY, it.z)
       scl.set(it.sx, it.sy, it.sz)
       mat.compose(pos, quat, scl)
       mesh.setMatrixAt(i, mat)
@@ -937,7 +999,7 @@ function bankProps(
     const x = -2.0 + rand() * 4.0,
       z = -2.1 + rand() * 4.2
     if (inDamBox(x, z) || inStream(x, z, 0.24) || inPool(x, z, 0.4)) continue
-    if (Math.abs(z - lip(x)) < 0.14) continue
+    if (Math.abs(z - lip(x)) < 0.2) continue
     const len = 0.11 + rand() * 0.17,
       thick = 0.75 + rand() * 0.6
     twigs.push({
@@ -946,7 +1008,7 @@ function bankProps(
       sx: len,
       sy: thick * 0.12,
       sz: thick * 0.12,
-      sink: -0.004,
+      sink: 0.004,
       color: new THREE.Color(twigPalette[Math.floor(rand() * twigPalette.length)])
     })
   }

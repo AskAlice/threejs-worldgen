@@ -108,7 +108,7 @@ const smoothstep = (e0: number, e1: number, x: number) => {
   const t = clamp01((x - e0) / (e1 - e0 || 1))
   return t * t * (3 - 2 * t)
 }
-const linearToSrgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(clamp01(c), 1 / 2.4) - 0.055)
+const linearToSrgb = (c: number) => (c <= 0.0031308 ? c * 12.92 : 1.055 * clamp01(c) ** (1 / 2.4) - 0.055)
 
 interface Lenticel {
   u: number
@@ -322,38 +322,38 @@ export function drawBarkPBRTextures(
         rough = 0.8 + creaseDip * 0.13 + (1 - mottle) * 0.06
         ao = 0.82 + 0.18 * (1 - creaseDip)
       } else if (style === 'fibrous') {
-        normalStrength = 3.4
-        // Cypress / redwood: crisp high-frequency interlacing vertical stringy fibrous bark strips readable at 2 m.
+        normalStrength = 2.0
+        // Softened stringy fibrous bark strips: readable ridge grain without harsh black/white noise speckle close-up.
         const warpU = (fbmP(u, v, 6, 5, 3, styleSeed + 19) - 0.5) * 0.065
         const strands = ridgedP(u + warpU, v, 26, 5, 4, styleSeed)
         const subStrands = ridgedP(u - warpU * 0.7, v, 52, 10, 3, styleSeed + 37)
         const fineFibers = fbmP(u + warpU * 0.4, v, 84, 20, 3, styleSeed + 53)
         const crossBreak = fbmP(u, v, 12, 18, 2, styleSeed + 89)
         const ridge = smoothstep(0.2, 0.82, strands * 0.62 + subStrands * 0.24 + fineFibers * 0.14)
-        h = 0.12 + ridge * 0.7 + (subStrands - 0.5) * 0.16 + (fineFibers - 0.5) * 0.14
-        const depth = 0.44 + ridge * (0.64 + 0.14 * contrast) + (fineFibers - 0.5) * 0.1
-        const weather = smoothstep(0.58, 0.94, ridge) * (0.5 + 0.5 * crossBreak) * 0.16
-        r = depth * (1.06 - weather * 0.14) + weather * 0.13
-        g = depth * (0.95 + weather * 0.1) + weather * 0.12
-        b = depth * (0.86 + weather * 0.22) + weather * 0.12
-        rough = 0.94 - ridge * 0.11 + (1 - fineFibers) * 0.04
-        ao = 0.44 + 0.56 * smoothstep(0.06, 0.65, ridge)
+        h = 0.22 + ridge * 0.56 + (subStrands - 0.5) * 0.12 + (fineFibers - 0.5) * 0.08
+        const depth = 0.68 + ridge * (0.36 + 0.08 * contrast) + (fineFibers - 0.5) * 0.08
+        const weather = smoothstep(0.58, 0.94, ridge) * (0.5 + 0.5 * crossBreak) * 0.12
+        r = depth * (1.05 - weather * 0.12) + weather * 0.1
+        g = depth * (0.96 + weather * 0.08) + weather * 0.09
+        b = depth * (0.88 + weather * 0.16) + weather * 0.09
+        rough = 0.92 - ridge * 0.09 + (1 - fineFibers) * 0.04
+        ao = 0.68 + 0.32 * smoothstep(0.06, 0.65, ridge)
       } else if (style === 'plated') {
-        normalStrength = 3.3
-        // Conifer (pine/spruce/fir): crisp overlapping scaly bark plates separated by deep reddish fissures.
+        normalStrength = 2.1
+        // Conifer (pine/spruce/fir): softened overlapping scaly bark plates separated by warm cinnamon-grey fissures.
         const warpU = (fbmP(u, v, 5, 5, 3, styleSeed + 17) - 0.5) * 0.06
         const warpV = (fbmP(u, v, 5, 5, 3, styleSeed + 43) - 0.5) * 0.045
         const vert = ridgedP(u + warpU, v + warpV, 16, 5, 3, styleSeed)
         const horiz = ridgedP(u + warpU, v + warpV, 7, 18, 2, styleSeed + 61)
         const plate = smoothstep(0.22, 0.68, Math.min(vert * 1.08, horiz * 1.15))
         const flake = fbmP(u, v, 44, 44, 3, styleSeed + 101)
-        h = 0.12 + plate * 0.7 + (flake - 0.5) * 0.18
-        const shade = 0.44 + plate * 0.68 + (flake - 0.5) * 0.16
-        r = shade * (1.08 - plate * 0.06)
-        g = shade * (0.96 + plate * 0.04)
-        b = shade * (0.88 + plate * 0.1)
-        rough = 0.95 - plate * 0.13 + (1 - flake) * 0.04
-        ao = 0.44 + 0.56 * plate
+        h = 0.22 + plate * 0.56 + (flake - 0.5) * 0.12
+        const shade = 0.65 + plate * 0.4 + (flake - 0.5) * 0.1
+        r = shade * (1.06 - plate * 0.05)
+        g = shade * (0.97 + plate * 0.04)
+        b = shade * (0.9 + plate * 0.08)
+        rough = 0.92 - plate * 0.1 + (1 - flake) * 0.04
+        ao = 0.66 + 0.34 * plate
       } else if (style === 'ringed') {
         normalStrength = 2.2
         // Palm / bamboo: horizontal annular leaf-scar rings + fine vertical vascular fibers.
@@ -382,8 +382,10 @@ export function drawBarkPBRTextures(
         const crack = fbmP(u + warpU * 0.6, v, 40, 22, 3, styleSeed + 109)
         const micro = fbmP(u, v, 76, 76, 3, styleSeed + 149)
         const plateBreak = smoothstep(0.76, 0.96, crossCrack) * 0.22
-        const ridge = smoothstep(0.24 - contrast * 0.07, 0.78, primary * 0.66 + subFissure * 0.2 + crack * 0.14) * (1 - plateBreak)
-        h = 0.08 + ridge * (0.56 + 0.28 * contrast) + (subFissure - 0.5) * 0.14 + (micro - 0.5) * 0.14 - plateBreak * 0.2
+        const ridge =
+          smoothstep(0.24 - contrast * 0.07, 0.78, primary * 0.66 + subFissure * 0.2 + crack * 0.14) * (1 - plateBreak)
+        h =
+          0.08 + ridge * (0.56 + 0.28 * contrast) + (subFissure - 0.5) * 0.14 + (micro - 0.5) * 0.14 - plateBreak * 0.2
 
         // Dark shadowed fissures, weathered flaky grey-brown ridge crests, subtle lichen nuance.
         const lo = 0.48 - contrast * 0.2

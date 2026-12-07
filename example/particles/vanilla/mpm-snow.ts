@@ -5,6 +5,7 @@ import { MPMSnowSurface, MPMSolver, ParticleSystem, SNOW_PRESETS } from 'threejs
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-snow.panel'
+import { PARTICLES_TERRAIN_SYNC, createParticlesRenderer } from '../shared/webgpu-ready'
 import {
   SPINDRIFT,
   Walker,
@@ -26,21 +27,11 @@ import {
 // simulated domain. `?check` instead runs a tiny snow scene on the GPU and the CPU reference and compares them.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const { renderer } = await createParticlesRenderer(params, {
+  depthBuffer: 'logarithmic',
+  toneMapping: THREE.AgXToneMapping,
+  shadowType: THREE.PCFShadowMap
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFShadowMap // soft through `shadow.radius`
-document.body.appendChild(renderer.domElement)
-await renderer.init()
 
 async function sandbox(name: SceneName) {
   const preset = params.get('preset')
@@ -64,7 +55,7 @@ async function sandbox(name: SceneName) {
     clearCenter: [cx, cz],
     clearRadius: 165,
     weather: { snow: 0.95 },
-    terrain: { castShadow: false },
+    terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: spec.sun[0],
       azimuth: spec.sun[1],
@@ -85,6 +76,7 @@ async function sandbox(name: SceneName) {
     env.sun.shadow.normalBias = 0.06
     env.sun.shadow.radius = 3
   }
+  env.terrain?.update(250)
   env.follow(domainTarget)
   snowStage(renderer, scene, spec, camera, { skipEnvironment: true })
 

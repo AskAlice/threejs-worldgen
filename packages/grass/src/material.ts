@@ -33,6 +33,7 @@ import {
   normalize,
   positionGeometry,
   pow,
+  select,
   sin,
   smoothstep,
   sqrt,
@@ -80,6 +81,18 @@ export function createGrassUniforms() {
     bladeHeight: uniform(0),
     /** Blade base width in metres. */
     bladeWidth: uniform(0),
+    /** Hard ceiling on blade height in metres. */
+    maxBladeHeight: uniform(1e6),
+    /** Radius around camera inside which blades shrink/fade smoothly (metres; 0 = off). */
+    cameraClearance: uniform(0),
+    /** World-space origin of the tangent frame (`frame.origin - origin`). */
+    frameOrigin: uniform(new Vector3()),
+    /** Unit east (+X) axis of the tangent frame in world space. */
+    frameEast: uniform(new Vector3(1, 0, 0)),
+    /** Unit up (+Y) axis of the tangent frame in world space. */
+    frameUp: uniform(new Vector3(0, 1, 0)),
+    /** Unit south (+Z = -north) axis of the tangent frame in world space. */
+    frameSouth: uniform(new Vector3(0, 0, 1)),
     /** Natural droop, 0..1. */
     curvature: uniform(0),
     /** Resistance to wind and interaction (never below 0.05). */
@@ -187,11 +200,20 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const aOffset = attribute('aOffset', 'vec4')
   const aParams = attribute('aParams', 'vec4')
   const aPatch = attribute('aPatch', 'vec3')
+  const aColorNode = Fn((builder: { geometry?: { hasAttribute(name: string): boolean } }) =>
+    builder.geometry?.hasAttribute('aColor') ? attribute('aColor', 'vec3') : vec3(1, 1, 1)
+  )() as Node<'vec3'>
   const seed = aParams.w
   const t = positionGeometry.y // 0 at root, 1 at tip
 
-  const root = modelWorldMatrix.mul(vec4(aOffset.xyz, 1)).xyz
-  const toView = u.viewPosition.xz.sub(root.xz)
+  const toFrameLocal = (p: Node<'vec3'>) => {
+    const d = p.sub(u.frameOrigin)
+    return vec3(dot(d, u.frameEast), dot(d, u.frameUp), dot(d, u.frameSouth))
+  }
+  const rootWorld = modelWorldMatrix.mul(vec4(aOffset.xyz, 1)).xyz
+  const root = toFrameLocal(rootWorld)
+  const viewLocal = toFrameLocal(u.viewPosition)
+  const toView = viewLocal.xz.sub(root.xz)
   const dist = length(toView)
 
   // Density fraction, piecewise-linear across the 4 LOD distances. Continuous in distance,
@@ -229,9 +251,16 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const edgeTaper = mix(float(0.3), float(1), smoothstep(0, 0.75, map.coverage))
 
   const distanceFade = float(1).sub(smoothstep(u.maxDistance.mul(0.76), u.maxDistance, dist))
-  const fade = thin.mul(covered).mul(distanceFade)
+  const clr = max(u.cameraClearance, 1e-4)
+  const camDelta = viewLocal.sub(root)
+  const camDist = length(vec3(camDelta.x, camDelta.y.mul(0.4), camDelta.z))
+  const clearanceFade = select(u.cameraClearance.greaterThan(0), smoothstep(clr.mul(0.35), clr, camDist), float(1))
+  const fade = thin.mul(covered).mul(distanceFade).mul(clearanceFade)
 
-  const height = u.bladeHeight.mul(aParams.x).mul(map.height).mul(edgeTaper).mul(heightTaper).mul(fade)
+  const height = min(u.bladeHeight.mul(aParams.x).mul(map.height), u.maxBladeHeight)
+    .mul(edgeTaper)
+    .mul(heightTaper)
+    .mul(fade)
   const width = billboard
     ? u.bladeHeight.mul(1.35).mul(aParams.y).mul(widthCompensation).mul(widthTaper).mul(fade)
     : u.bladeWidth.mul(aParams.y).mul(widthCompensation).mul(widthTaper).mul(fade)
@@ -250,9 +279,10 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
     Loop({ start: int(0), end: u.interactorCount, type: 'int', condition: '<' }, ({ i }) => {
       const it = u.interactors.element(i) as any
       const radius = max(it.w, 1e-4)
-      const delta = root.xz.sub(it.xz)
+      const itLocal = toFrameLocal(it.xyz)
+      const delta = root.xz.sub(itLocal.xz)
       const falloff = float(1).sub(smoothstep(radius.mul(0.35), radius, length(delta)))
-      const gate = step(1e-4, it.w).mul(float(1).sub(smoothstep(radius, radius.mul(2), abs(root.y.sub(it.y)))))
+      const gate = step(1e-4, it.w).mul(float(1).sub(smoothstep(radius, radius.mul(2), abs(root.y.sub(itLocal.y)))))
       push.addAssign(normalize(delta.add(1e-5)).mul(falloff.mul(gate)))
     })
     return push.mul(u.interactionStrength)
@@ -312,6 +342,7 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
 
   // Static per-blade extras for the fragment stage: large-scale light/dark and dry patches.
   const patches = varying(vec2(aPatch.x, aPatch.y))
+  const biomeTint = varying(aColorNode, 'vGrassColor')
   const farness = vExtra.y
   const farLod = vExtra.z
   const dryMask = vExtra.w.mul(float(1).sub(farness))
@@ -441,7 +472,7 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
     const strawBase = mix(u.baseColor.rgb.mul(vec3(1.35, 1.05, 0.45)), vec3(0.2, 0.14, 0.045), 0.72)
     const strawTip = mix(u.tipColor.rgb.mul(vec3(1.25, 1.05, 0.45)), vec3(0.48, 0.36, 0.12), 0.72)
     const straw = mix(strawBase, strawTip, pow(tipT, 0.85)).mul(variation)
-    c = mix(c, straw, strandDry)
+    c = mix(c, straw, strandDry).mul(biomeTint)
 
     // Field-scale variation: brighter/darker patches and sun-dried yellowish areas.
     c = c.mul(float(1).add(patches.x.mul(u.patchiness).mul(0.7)))
@@ -486,7 +517,7 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
 
   // Thin blades transmit warm chlorophyll sunlight + wrap diffuse when backlit or grazing.
   const translucency = Fn(() => {
-    const bladeAlbedo = mix(u.baseColor.rgb, u.tipColor.rgb, t)
+    const bladeAlbedo = mix(u.baseColor.rgb, u.tipColor.rgb, t).mul(biomeTint)
     const chlorophyll = mix(vec3(1.4, 1.35, 0.45), vec3(1.22, 1.0, 0.48), dryMask)
     const tint = bladeAlbedo.mul(chlorophyll).mul(u.sunColor.rgb)
     const strength = u.translucency

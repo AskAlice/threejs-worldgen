@@ -1,4 +1,4 @@
-import { Suspense, useCallback, useMemo, useRef } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
 import {
@@ -16,10 +16,22 @@ import {
   type VolumeController,
   type VolumePickMode
 } from 'threejs-wave-function-collapse/react'
+import { createGlobePatchGeometry } from '../../shared/globe'
 import { createPlazaGroundMaterial } from '../../shared/shared'
 import { DemoWorld, View, mount, useHud } from '../../shared/r3f-shared'
+import {
+  WFC_AMBIENT_GRASS,
+  WFC_PAD_OFFSET,
+  WFC_STAGE_Y,
+  WFC_TERRAIN_CONFIG,
+  WFC_TREES_CONFIG
+} from '../shared/site-scenery'
 
-const STAGE_Y = 1.2
+const STAGE_Y = WFC_STAGE_Y
+const VOL_FLAT_PAD = { radius: 74, falloff: 140, elevation: STAGE_Y + WFC_PAD_OFFSET }
+const VOL_CLEAR_CENTER: [number, number] = [6, 0]
+const VOL_TARGET: [number, number, number] = [4, 7 + STAGE_Y, 0]
+const VOL_EXCLUDE = (x: number, z: number) => Math.max(Math.abs(x - 6), Math.abs(z)) < 48
 
 const NEIGHBOR_LOT: readonly (readonly [number, number])[] = [
   [0, 0],
@@ -68,6 +80,17 @@ function Scene() {
   const volumeRef = useRef<VolumeController | null>(null)
   const buildingRef = useRef<VolumeBuildingHandle | null>(null)
   const plazaMaterial = useMemo(() => createPlazaGroundMaterial({ tileScale: 1.35, streetZ: [11.5, 17.5] }), [])
+  const plazaGeometry = useMemo(
+    () => createGlobePatchGeometry(100, 48, () => STAGE_Y, { lift: 0, edgeDrop: 0.62, taperStart: 0.45 }),
+    []
+  )
+  useEffect(
+    () => () => {
+      plazaGeometry.dispose()
+      plazaMaterial.dispose()
+    },
+    [plazaGeometry, plazaMaterial]
+  )
   const showGrid = params.has('grid')
 
   const configSetLoaderOptions = useMemo(() => ({ renderer: gl }), [gl])
@@ -112,24 +135,28 @@ function Scene() {
     <>
       <DemoWorld
         omit={[]}
-        flatPad={{ radius: 58, falloff: 120, elevation: STAGE_Y }}
-        clearRadius={48}
-        target={[4, 7 + STAGE_Y, 0]}
+        flatPad={VOL_FLAT_PAD}
+        clearCenter={VOL_CLEAR_CENTER}
+        clearRadius={50}
+        exclude={VOL_EXCLUDE}
+        trees={WFC_TREES_CONFIG}
+        grass={WFC_AMBIENT_GRASS}
+        terrain={WFC_TERRAIN_CONFIG}
+        target={VOL_TARGET}
         extent={55}
         sunElevation={34}
         sunAzimuth={220}
+        onReady={(d) => d?.terrain?.update(250)}
       />
       <View position={[38, 28 + STAGE_Y, 42]} target={[6, 7.5 + STAGE_Y, 0]} />
 
-      <mesh position={[6, STAGE_Y, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow material={plazaMaterial}>
-        <planeGeometry args={[92, 92]} />
-      </mesh>
+      <mesh position={[6, 0, 0]} receiveShadow geometry={plazaGeometry} material={plazaMaterial} />
       <mesh position={[6, STAGE_Y + 0.08, 11.35]} castShadow receiveShadow>
-        <boxGeometry args={[92, 0.16, 0.34]} />
+        <boxGeometry args={[90, 0.16, 0.34]} />
         <meshStandardMaterial color="#8d8a82" roughness={0.85} metalness={0.04} />
       </mesh>
       <mesh position={[6, STAGE_Y + 0.08, 17.65]} castShadow receiveShadow>
-        <boxGeometry args={[92, 0.16, 0.34]} />
+        <boxGeometry args={[90, 0.16, 0.34]} />
         <meshStandardMaterial color="#8d8a82" roughness={0.85} metalness={0.04} />
       </mesh>
       <gridHelper args={[72, 24, '#5a5f63', '#73787c']} position={[6, STAGE_Y + 0.015, 0]} visible={showGrid} />
@@ -183,5 +210,8 @@ function Scene() {
     </>
   )
 }
+
+const hudEl = document.getElementById('hud')
+if (hudEl) hudEl.textContent = 'threejs-wave-function-collapse · R3F volume editor · initializing…'
 
 mount(<Scene />, { fov: 44, near: 0.2, far: 350_000, position: [38, 28 + STAGE_Y, 42] })

@@ -1,17 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { cameraPosition, distance, float, mx_noise_float, positionWorld, smoothstep } from 'three/tsl'
-import { hash01, mulberry32, seedOf } from 'threejs-biomes'
-import { City, mergeOptions, pointInPolygon, SETTLEMENT_SIZES, type CityInput, type CityPlan } from 'threejs-city'
+import { City, mergeOptions, SETTLEMENT_SIZES, type CityInput } from 'threejs-city'
 import { Props } from 'threejs-props'
-import {
-  createBarkMaterial,
-  createLeafMaterial,
-  generateTree,
-  setTreeEnvironment,
-  species,
-  type SpeciesName
-} from 'threejs-trees'
-import { Traffic } from 'threejs-vehicles'
 import { classOf, createPanel, specOptions, type PanelClass } from '../../shared/panel'
 import { createGlobeWorld, setGlobeSkySun } from '../../shared/globe'
 import { createDemoWorld } from '../../shared/shared'
@@ -25,19 +15,27 @@ import {
   siteInput,
   type PlannerMapOptions
 } from '../shared/city.panel'
+import {
+  cityGlobeSunAngles,
+  createCityTrafficController,
+  createCityTreeSystem,
+  isExcludedByCity,
+  setTreeEnvironment,
+  syncCityGrassWeather
+} from '../shared/city-scenery'
 
 // threejs-city demo: a settlement placed by the settlement planner (generatePopulation, then planCities) on a
 // DemoWorld (`omit: ['trees', 'scatter', 'props', 'vehicles']` because city renders its own street trees, farm props,
-// and ambient traffic) with weather-synced WorldTerrain, physically based Sky + clouds + Ocean & Rivers.
+// Plains/Utah outskirts scatter, and ambient traffic) with weather-synced WorldTerrain, ambient grass, Sky + clouds + Ocean & Rivers.
 // Keys (they drive the panel): 1–6 class · R new seed · N night · W wet · S snow · B burn · D damage · G layout
 
-const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')
 const world = createGlobeWorld({ seed: 11 })
 const origin = world.frame.origin
 const best = demoSites(world)
 const planner = plannerPopulation(world)
 let site = best('town')
+let city: City | undefined
 
 const env = await createDemoWorld({
   omit: ['trees', 'scatter', 'props', 'vehicles'],
@@ -46,6 +44,15 @@ const env = await createDemoWorld({
   near: 0.5,
   maxPolarAngle: Math.PI * 0.495,
   minDistance: 4,
+  exclude: (x, z) => isExcludedByCity(city, world, x, z, false),
+  grass: {
+    detail: 'ambient',
+    minAltitude: -10_000,
+    maxAltitude: 10_000,
+    maxDistance: 140,
+    tileSize: 25,
+    maxBladeHeight: 0.24
+  },
   water: { prepass: true, riverMaxDistance: 2500 },
   onTerrainMaterial: (mat) => {
     const microGrain = mx_noise_float(positionWorld.mul(3.8))
@@ -96,11 +103,8 @@ function drawMap() {
 }
 
 function syncGlobeSun(hour: number, nightBlend = 0) {
-  const dayPhase = Math.sin(((hour - 6) / 12) * Math.PI)
-  const dayElev = hour >= 6 && hour <= 18 ? 4 + 44 * Math.max(0, dayPhase) : -14
-  const elev = THREE.MathUtils.lerp(dayElev, -14, nightBlend)
-  const az = ((hour - 6) * 15 + 90) % 360
-  setGlobeSkySun(sky, elev, az)
+  const { elevation, azimuth } = cityGlobeSunAngles(hour, nightBlend)
+  setGlobeSkySun(sky, elevation, azimuth)
 }
 syncGlobeSun(15.5, 0)
 env.follow(controls.target)
@@ -110,52 +114,11 @@ let lastShadowHalf = 180
 const dayFill = new THREE.HemisphereLight('#c4dcff', '#5e5545', 0.25)
 scene.add(dayFill)
 
-// Pre-generated tree prototypes (street, park, and countryside species), instanced per city plan.
-const TREE_SPECIES: readonly SpeciesName[] = ['maple', 'oak', 'birch', 'spruce', 'olive', 'palm']
-interface TreeProto {
-  trunkGeo: THREE.BufferGeometry
-  leavesGeo: THREE.BufferGeometry | null
-  barkMat: THREE.MeshStandardNodeMaterial
-  leafMat: THREE.MeshStandardNodeMaterial
-}
-const treeProtos = new Map<SpeciesName, TreeProto>()
-for (const name of TREE_SPECIES) {
-  const p = species[name]
-  const geo = generateTree(p, 11 + name.length * 17, { detail: 0.72 })
-  treeProtos.set(name, {
-    trunkGeo: geo.trunk,
-    leavesGeo: geo.leaves,
-    barkMat: createBarkMaterial(p),
-    leafMat: createLeafMaterial(p)
-  })
-}
-const treesGroup = new THREE.Group()
-treesGroup.name = 'CityTrees'
-scene.add(treesGroup)
-
-function clearTrees() {
-  for (const child of treesGroup.children) {
-    if (child instanceof THREE.InstancedMesh) child.dispose()
-  }
-  treesGroup.clear()
-}
-
-// Ambient traffic on the city's road network.
-const traffic = new Traffic({ max: 140, spawnRate: 45, population: 0.6, parked: 0.25 })
-scene.add(traffic.object)
-
-function applyTrafficShadows() {
-  traffic.object.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      obj.castShadow = true
-      obj.receiveShadow = true
-    }
-  })
-}
+const treeSystem = createCityTreeSystem(world, scene)
+const trafficCtrl = createCityTrafficController(scene)
+const { traffic } = trafficCtrl
 
 let input: CityInput = {} // everything changed in the panel, kept when a new size moves the city to another site
-let city!: City
-const warmCam = new THREE.PerspectiveCamera(50, 1, 1, 100)
 
 // Only ever called from `queue` (or before it exists), so regenerations never overlap.
 async function place() {
@@ -167,7 +130,9 @@ async function place() {
   camera.position.set(site.x + r * 0.9, y + r * 0.7, site.z + r * 1.1)
   camera.updateMatrixWorld()
   rivers.set({ maxDistance: Math.min(4500, Math.max(2000, r * 2.4)) })
+  rivers.update(0, 600)
   terrain.update(120)
+  env.grass?.update(Infinity)
   drawMap()
   Object.assign(globalThis, { city, camera, controls, world, sky, terrain, ocean, rivers, traffic, disposeScene })
 }
@@ -177,7 +142,7 @@ await place()
 let props: Props | null = null
 let propsPlan: unknown = null
 function syncFarmProps() {
-  if (city.plan === propsPlan) return
+  if (!city || city.plan === propsPlan) return
   propsPlan = city.plan
   props?.dispose()
   props = null
@@ -185,210 +150,6 @@ function syncFarmProps() {
   if (!farm?.props.length) return
   props = new Props({ placements: farm.props, states: city.options.weather.roads })
   city.local.add(props.object)
-}
-
-// Street, park, and countryside trees rebuilt whenever the city plan changes.
-let treesPlan: unknown = null
-function syncTrees() {
-  const plan = city.plan
-  if (!plan || plan === treesPlan) return
-  treesPlan = plan
-  clearTrees()
-
-  const palette: SpeciesName[] =
-    plan.architecture === 'cold'
-      ? ['spruce', 'birch']
-      : plan.architecture === 'arid'
-        ? ['olive', 'palm']
-        : ['maple', 'oak', 'birch']
-  const streetSpecies: SpeciesName =
-    plan.architecture === 'cold' ? 'birch' : plan.architecture === 'arid' ? 'olive' : 'birch'
-
-  const buckets = new Map<SpeciesName, THREE.Matrix4[]>()
-  for (const s of palette) buckets.set(s, [])
-  const maxTrees = 1100
-  let total = 0
-
-  const roadClear = (x: number, z: number, minPad = 2.0): boolean => {
-    for (const e of plan.graph.edges) {
-      const a = plan.graph.nodes[e.a],
-        b = plan.graph.nodes[e.b]
-      const abx = b.x - a.x,
-        abz = b.z - a.z
-      const l2 = abx * abx + abz * abz || 1
-      const t = Math.min(1, Math.max(0, ((x - a.x) * abx + (z - a.z) * abz) / l2))
-      const d = Math.hypot(x - (a.x + abx * t), z - (a.z + abz * t))
-      if (d < e.width / 2 + e.sidewalk + minPad) return false
-    }
-    return true
-  }
-
-  const pushTree = (name: SpeciesName, x: number, y: number, z: number, scale: number, yaw: number) => {
-    if (total >= maxTrees) return
-    const list = buckets.get(name)
-    if (!list) return
-    const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(x, y, z),
-      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
-      new THREE.Vector3(scale, scale, scale)
-    )
-    list.push(m)
-    total++
-  }
-
-  const rand = mulberry32(seedOf(city.options.seed) ^ 0x74ee)
-  const treeOffset = city.options.terrain.roadOffset + city.options.roadLook.kerbHeight - 0.04
-
-  // 1. Park trees inside park lots.
-  for (const lot of plan.lots) {
-    if (lot.district !== 'park' || total >= maxTrees) continue
-    let minX = Infinity,
-      minZ = Infinity,
-      maxX = -Infinity,
-      maxZ = -Infinity
-    for (const [x, z] of lot.polygon) {
-      minX = Math.min(minX, x)
-      minZ = Math.min(minZ, z)
-      maxX = Math.max(maxX, x)
-      maxZ = Math.max(maxZ, z)
-    }
-    const step = 14
-    for (let x = minX + step * 0.5; x < maxX && total < maxTrees; x += step) {
-      for (let z = minZ + step * 0.5; z < maxZ && total < maxTrees; z += step) {
-        const px = x + (rand() - 0.5) * step * 0.7
-        const pz = z + (rand() - 0.5) * step * 0.7
-        if (!pointInPolygon(px, pz, lot.polygon)) continue
-        if (plan.site.wet(px, pz) || !roadClear(px, pz, 2.5)) continue
-        const sp = palette[Math.floor(rand() * palette.length)]
-        pushTree(sp, px, world.height(px, pz) - 0.08, pz, 0.65 + rand() * 0.4, rand() * Math.PI * 2)
-      }
-    }
-  }
-
-  // 2. Street trees along urban paved sidewalks (offset between street lights and clear of junctions).
-  for (const e of plan.graph.edges) {
-    if (total >= maxTrees) break
-    if (e.bridge || e.surface !== 'asphalt' || e.sidewalk < 1.8) continue
-    const len = plan.graph.length(e.id)
-    const usable = len - 24
-    if (usable <= 0) continue
-    const n = Math.max(1, Math.floor(usable / 28))
-    const a = plan.graph.nodes[e.a],
-      b = plan.graph.nodes[e.b]
-    const ux = (b.x - a.x) / len,
-      uz = (b.z - a.z) / len
-    const lx = -uz,
-      lz = ux
-    const pts = plan.profiles[e.id].points
-    const yAt = (t: number) => {
-      const f = t * (pts.length - 1)
-      const i = Math.min(pts.length - 2, Math.floor(f))
-      return pts[i][1] + (pts[i + 1][1] - pts[i][1]) * (f - i)
-    }
-    const lat = e.width / 2 + Math.min(e.sidewalk - 0.5, 0.85)
-    for (let i = 0; i < n && total < maxTrees; i++) {
-      const t = (12 + ((i + 0.5) / n) * usable) / len
-      const side = (i + e.id) % 2 === 0 ? 1 : -1
-      const px = a.x + ux * (t * len) + lx * side * lat
-      const pz = a.z + uz * (t * len) + lz * side * lat
-      if (plan.site.wet(px, pz) || city.buildingAt(px, pz)) continue
-      const sp = e.type === 'primary' && palette.length > 0 ? palette[i % palette.length] : streetSpecies
-      const scale = sp === 'birch' ? 0.42 + rand() * 0.14 : 0.46 + rand() * 0.14
-      pushTree(sp, px, yAt(t) + treeOffset, pz, scale, rand() * Math.PI * 2)
-    }
-  }
-
-  // 3. Light countryside / outskirts trees around the settlement (skipping roads, buildings, and farm fields).
-  const farm = plan.farm
-  const ruralQuota = Math.min(220, Math.max(30, maxTrees - total))
-  const rOut = plan.radius
-  for (let i = 0; i < ruralQuota * 3 && total < maxTrees; i++) {
-    const ang = hash01(i, 19, 3, seedOf(city.options.seed)) * Math.PI * 2
-    const dist = rOut * (0.65 + hash01(i, 31, 7, seedOf(city.options.seed)) * 0.9)
-    const px = plan.center[0] + Math.cos(ang) * dist
-    const pz = plan.center[1] + Math.sin(ang) * dist
-    if (city.buildingAt(px, pz) || !roadClear(px, pz, 4.5)) continue
-    if (farm) {
-      if (pointInPolygon(px, pz, farm.yard)) continue
-      if (farm.fields.some((f) => pointInPolygon(px, pz, f.polygon))) continue
-    }
-    const smp = world.sample(px, pz)
-    if (smp.waterLevel > smp.elevation) continue
-    if (plan.site.contains(px, pz) && plan.site.slope(px, pz) > 0.55) continue
-    const sp = palette[i % palette.length]
-    pushTree(sp, px, smp.elevation - 0.1, pz, 0.7 + (i % 5) * 0.08, ang)
-  }
-
-  for (const [sp, matrices] of buckets) {
-    if (!matrices.length) continue
-    const proto = treeProtos.get(sp)
-    if (!proto) continue
-    const trunk = new THREE.InstancedMesh(proto.trunkGeo, proto.barkMat, matrices.length)
-    trunk.castShadow = trunk.receiveShadow = true
-    for (let i = 0; i < matrices.length; i++) trunk.setMatrixAt(i, matrices[i])
-    trunk.instanceMatrix.needsUpdate = true
-    trunk.computeBoundingSphere()
-    treesGroup.add(trunk)
-    if (proto.leavesGeo) {
-      const leaves = new THREE.InstancedMesh(proto.leavesGeo, proto.leafMat, matrices.length)
-      leaves.castShadow = leaves.receiveShadow = true
-      for (let i = 0; i < matrices.length; i++) leaves.setMatrixAt(i, matrices[i])
-      leaves.instanceMatrix.needsUpdate = true
-      leaves.computeBoundingSphere()
-      treesGroup.add(leaves)
-    }
-  }
-}
-
-// Traffic synced to city plan: warm-started with an off-scene dummy camera so vehicles are on the streets immediately.
-let trafficPlan: CityPlan | null = null
-function syncTraffic() {
-  const plan = city.plan
-  if (!plan || plan === trafficPlan) return
-  trafficPlan = plan
-  const sizePop: Record<string, number> = {
-    farmstead: 0.12,
-    hamlet: 0.2,
-    village: 0.35,
-    town: 0.6,
-    city: 0.85,
-    metropolis: 0.9
-  }
-  const sizeParked: Record<string, number> = {
-    farmstead: 0.05,
-    hamlet: 0.08,
-    village: 0.15,
-    town: 0.25,
-    city: 0.3,
-    metropolis: 0.3
-  }
-  const sz = city.options.size
-  traffic.object.position.y = city.options.terrain.roadOffset
-  traffic.set({
-    seed: city.options.seed,
-    population: sizePop[sz] ?? 0.5,
-    parked: sizeParked[sz] ?? 0.2,
-    innerRadius: 12,
-    outerRadius: Math.max(420, plan.radius * 1.15),
-    spawnRate: 120
-  })
-  traffic.setRoads(city.graph)
-  applyTrafficShadows()
-
-  // Warm-start with an upward-looking off-screen dummy camera at the settlement centre so vehicles populate roads on Frame 1.
-  const y = world.height(site.x, site.z)
-  warmCam.position.set(site.x, y + 60, site.z)
-  warmCam.lookAt(site.x, y + 500, site.z)
-  warmCam.updateMatrixWorld()
-  for (let i = 0; i < 35; i++) traffic.update(0.1, warmCam)
-
-  traffic.set({
-    innerRadius: Math.min(70, Math.max(24, plan.radius * 0.2)),
-    outerRadius: Math.max(1100, plan.radius * 2.5),
-    spawnRate: 45
-  })
-  lastOuterRadius = -1
-  lastWeatherKey = ''
 }
 
 // Panel changes are batched (a layout change regenerates the city); a new size picks that size's best site.
@@ -404,7 +165,7 @@ function flush() {
       if (p.size) {
         site = best(p.size)
         await place()
-      } else city.set(p)
+      } else city?.set(p)
     })
     .catch((e) => console.error(e))
 }
@@ -416,7 +177,7 @@ const cityInput = {
     timer = setTimeout(flush, 100)
   }
 }
-const cityClass = classOf('City', cityInput, city.options, specOptions(panels['threejs-city'].City))
+const cityClass = classOf('City', cityInput, city!.options, specOptions(panels['threejs-city'].City))
 const gui = createPanel([{ name: 'threejs-city', classes: [cityClass, mapPanel] }], { title: 'threejs-city' })
 const ui = {
   timeOfDay: 15.5,
@@ -433,8 +194,8 @@ const sandbox = gui.addFolder('sandbox')
 sandbox
   .add(ui, 'timeOfDay', 0, 24, 0.1)
   .name('time of day')
-  .onChange((h: number) => syncGlobeSun(h, city.options.facade.night))
-sandbox.add(ui, 'trees').onChange((v: boolean) => (treesGroup.visible = v))
+  .onChange((h: number) => syncGlobeSun(h, city!.options.facade.night))
+sandbox.add(ui, 'trees').onChange((v: boolean) => (treeSystem.group.visible = v))
 sandbox.add(ui, 'traffic').onChange((v: boolean) => (traffic.object.visible = v))
 sandbox.add(ui, 'water').onChange((v: boolean) => {
   ocean.object.visible = v
@@ -461,7 +222,7 @@ const onKeyDown = (e: KeyboardEvent) => {
   if (size) setOption(['size'], size)
   if (k === 'r') setOption(['seed'], (Number(t.seed) || 0) + 1)
   if (k === 'g') setOption(['style'], styles[(styles.indexOf(t.style) + 1) % styles.length])
-  if (k === 'n') fade = (fade ?? city.options.facade.night) > 0.5 ? 0 : 1
+  if (k === 'n') fade = (fade ?? city!.options.facade.night) > 0.5 ? 0 : 1
   const toggle = { w: 'wetness', s: 'snow', b: 'burn', d: 'damage' } as const
   if (k in toggle) {
     const key = toggle[k as keyof typeof toggle]
@@ -477,14 +238,8 @@ function disposeScene() {
   clearTimeout(timer)
   city?.dispose()
   props?.dispose()
-  traffic.dispose()
-  clearTrees()
-  for (const proto of treeProtos.values()) {
-    proto.trunkGeo.dispose()
-    proto.leavesGeo?.dispose()
-    proto.barkMat.dispose()
-    proto.leafMat.dispose()
-  }
+  trafficCtrl.dispose()
+  treeSystem.dispose()
   dayFill.dispose()
   env.dispose()
   gui.destroy()
@@ -493,29 +248,29 @@ addEventListener('beforeunload', disposeScene)
 
 let lastTick = performance.now()
 let lastSkySync = -1
-let lastOuterRadius = -1
 let lastWeatherKey = ''
 
 renderer.setAnimationLoop(() => {
   const now = performance.now()
   const dt = Math.min(0.05, Math.max(0, (now - lastTick) / 1000))
   lastTick = now
+  const activeCity = city!
 
   controls.update()
   syncFarmProps()
-  syncTrees()
-  syncTraffic()
+  if (treeSystem.sync(activeCity)) env.grass?.update(Infinity)
+  if (trafficCtrl.sync(activeCity, world)) lastWeatherKey = ''
 
   if (fade !== null) {
-    const n = city.options.facade.night,
+    const n = activeCity.options.facade.night,
       next = n + (fade - n) * 0.06
     if (Math.abs(fade - next) < 0.004) {
       setOption(['facade', 'night'], fade)
       fade = null
-    } else city.set({ facade: { night: next } })
+    } else activeCity.set({ facade: { night: next } })
   }
 
-  const panelNight = city.options.facade.night
+  const panelNight = activeCity.options.facade.night
   if (Math.abs(panelNight - lastSkySync) > 0.015) {
     lastSkySync = panelNight
     ui.timeOfDay = THREE.MathUtils.lerp(15.5, 22.0, panelNight)
@@ -533,16 +288,17 @@ renderer.setAnimationLoop(() => {
   env.follow(controls.target)
 
   const nightLevel = Math.max(panelNight, sky.night)
-  city.uniforms.night.value = nightLevel
+  activeCity.uniforms.night.value = nightLevel
   dayFill.intensity = 0.25 * (1 - sky.night * 0.85)
   renderer.toneMappingExposure = THREE.MathUtils.lerp(0.85, 1.15, sky.night)
 
-  // Sync weather states across terrain, farm props, trees, and traffic.
-  const roadW = city.options.weather.roads
+  // Sync weather states across terrain, grass, farm props, trees, and traffic.
+  const roadW = activeCity.options.weather.roads
   const wKey = `${roadW.wetness}|${roadW.snow}|${roadW.burn}|${roadW.damage}|${nightLevel.toFixed(2)}`
   if (wKey !== lastWeatherKey) {
     lastWeatherKey = wKey
     env.setWeather(roadW)
+    syncCityGrassWeather(env.grass, roadW)
     props?.set({ states: roadW })
     traffic.fleet.set({ lights: nightLevel, states: roadW })
   }
@@ -554,18 +310,10 @@ renderer.setAnimationLoop(() => {
     damage: roadW.damage
   })
 
-  if (ui.traffic) {
-    const r = city.plan?.radius ?? 500
-    const nextOuter = Math.round(Math.max(1100, camDist * 1.8 + r))
-    if (Math.abs(nextOuter - lastOuterRadius) > 25) {
-      lastOuterRadius = nextOuter
-      traffic.set({ outerRadius: nextOuter })
-    }
-    traffic.update(dt, camera)
-  }
+  if (ui.traffic) trafficCtrl.update(dt, camera, activeCity, camDist)
 
-  const s = city.stats
-  const farm = city.plan?.farm
+  const s = activeCity.stats
+  const farm = activeCity.plan?.farm
   const crops = farm
     ? farm.fields.reduce<Record<string, number>>((m, f) => {
         m[f.crop] = (m[f.crop] ?? 0) + 1
@@ -573,7 +321,7 @@ renderer.setAnimationLoop(() => {
       }, {})
     : null
   if (hud) {
-    hud.textContent = `threejs-city — ${city.options.size} (${city.plan?.architecture ?? '…'}, ${city.plan?.style ?? '…'})
+    hud.textContent = `threejs-city — ${activeCity.options.size} (${activeCity.plan?.architecture ?? '…'}, ${activeCity.plan?.style ?? '…'})
 ${s.buildings} buildings (${s.wfcBuildings} WFC${s.blenderBuildings ? `, ${s.blenderBuildings} Blender` : ''}${s.blenderProps ? ` · ${s.blenderProps} Blender props` : ''}) · ${s.roadKm.toFixed(1)} km roads · ${s.bridges} bridges · pop ≈ ${s.population.toLocaleString()}
 ${
   crops

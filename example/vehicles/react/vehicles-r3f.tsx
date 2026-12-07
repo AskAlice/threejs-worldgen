@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
 import { RoadGraph, cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
+import { createContactShadowDecal } from 'threejs-sky'
 import {
   DEFAULT_EXHAUST,
   DEFAULT_FLEET,
@@ -19,14 +20,19 @@ import {
   type VehicleImpl,
   type VehicleType
 } from 'threejs-vehicles/react'
+import { StateLook, createMaterialStateUniforms } from 'threejs-weathering'
 import type { Choices, Ranges } from '../../shared/leva-options'
-import { DemoWorld, View, mount, useHud, useOptions, type V3 } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useDemoWorld, useHud, useOptions, type V3 } from '../../shared/r3f-shared'
 import {
   FIELD,
+  GALLERY_BAYS,
   GALLERY_ROWS,
   JUNCTION,
   SMOKE,
+  createPlinthMaterials,
+  createStudioTarmac,
   fieldMesh,
+  isGallerySurfaceExcluded,
   junctionLoop,
   junctionMesh,
   pullAway,
@@ -36,9 +42,10 @@ import {
   smokeMesh
 } from '../shared/vehicles-rows'
 
-// threejs-vehicles in React Three Fiber. Gallery: a <Vehicle> per type, with shared settings and each
-// type's own parameters, plus the real-scale rows (car lookalikes, pickups, trucks, tractors) behind it. Traffic: one <Fleet> on a threejs-city RoadGraph street grid, with planes
-// overhead and a rocket launch. Every control is a component prop; the instances are never remounted.
+// threejs-vehicles in React Three Fiber. Gallery: a <Vehicle> per type on real-scale bays & scale-model
+// plinths, plus the real-scale rows (cars, pickups, trucks, tractors) and Blender RVs on a studio tarmac
+// apron surrounded by Plains/Utah outskirts scrub & ambient grass. Traffic: one <Fleet> on a threejs-city
+// RoadGraph street grid, with planes overhead and a rocket launch.
 const { type: _t, params: _p, tint: _c, heading: _h, ...SHARED } = { ...DEFAULT_VEHICLE, speed: 6 }
 
 const defs = VEHICLE_TYPES.flatMap((type) =>
@@ -51,31 +58,114 @@ const PARAM_CONTROLS = {
   choices: Object.fromEntries(defs.flatMap(([k, d]) => (d.type === 'choice' ? [[k, d.options]] : []))) as Choices
 }
 
-/** One vehicle on a turntable, shown about 9 m long so a bicycle and a carrier compare by shape. */
+/** One vehicle on its real-scale bay or scale-model plinth matching `vehicles.ts`. */
 function Exhibit({
   type,
   index,
   turntable,
-  settings
+  settings,
+  plinthMat,
+  plinthTrimMat
 }: {
   type: VehicleType
   index: number
   turntable: boolean
   settings: Record<string, any>
+  plinthMat: THREE.MeshStandardNodeMaterial
+  plinthTrimMat: THREE.MeshStandardNodeMaterial
 }) {
   const pivot = useRef<THREE.Group>(null)
+  const holder = useRef<THREE.Group>(null)
+  const [vehicle, setVehicle] = useState<VehicleImpl | null>(null)
+  const bay = GALLERY_BAYS[type]
+  const plinthH = bay.plinthRadius ? 0.22 : 0
+
+  useEffect(() => {
+    if (!vehicle) return
+    vehicle.fleet.set({ wakes: false })
+    vehicle.object.scale.setScalar(bay.scale)
+    vehicle.update(0)
+    const box = new THREE.Box3().setFromObject(vehicle.object)
+    const center = box.getCenter(new THREE.Vector3())
+    vehicle.object.position.set(-center.x, plinthH - box.min.y, -center.z)
+  })
+
+  const shadowDecal = useMemo(() => {
+    if (bay.plinthRadius) {
+      const span = (bay.plinthRadius - 0.18) * 1.9
+      return createContactShadowDecal({
+        width: Math.min(span, 5.2),
+        depth: Math.min(span, 7.6),
+        opacity: 0.46,
+        softness: 0.56,
+        yOffset: plinthH + 0.009
+      })
+    }
+    return createContactShadowDecal({ width: 3.4, depth: 5.8, opacity: 0.52, softness: 0.58, yOffset: 0.012 })
+  }, [bay.plinthRadius, plinthH])
+
+  const plinthShadow = useMemo(
+    () =>
+      bay.plinthRadius
+        ? createContactShadowDecal({
+            width: (bay.plinthRadius + 0.35) * 2.15,
+            depth: (bay.plinthRadius + 0.35) * 2.15,
+            opacity: 0.44,
+            softness: 0.48,
+            yOffset: 0.012
+          })
+        : null,
+    [bay.plinthRadius]
+  )
+
+  useFrame((_, dt) => void (turntable && pivot.current && (pivot.current.rotation.y += dt * 0.3)))
+
+  return (
+    <group ref={pivot} position={[bay.x, 0, bay.z]}>
+      {bay.plinthRadius && (
+        <>
+          <mesh position={[0, plinthH / 2, 0]} castShadow receiveShadow material={plinthMat}>
+            <cylinderGeometry args={[bay.plinthRadius, bay.plinthRadius + 0.25, plinthH, 32]} />
+          </mesh>
+          <mesh position={[0, plinthH + 0.004, 0]} rotation-x={-Math.PI / 2} material={plinthTrimMat}>
+            <ringGeometry args={[bay.plinthRadius - 0.14, bay.plinthRadius - 0.02, 48]} />
+          </mesh>
+          {plinthShadow && <primitive object={plinthShadow} />}
+        </>
+      )}
+      <group ref={holder} rotation-y={bay.yaw ?? 0}>
+        <primitive object={shadowDecal} />
+        <Vehicle ref={setVehicle} type={type} seed={index + 1} {...settings} />
+      </group>
+    </group>
+  )
+}
+
+/** Real-scale gallery row item with water wakes suppressed on the concrete apron. */
+function RowExhibit({
+  position,
+  type,
+  seed,
+  params,
+  settings
+}: {
+  position: [number, number, number]
+  type: VehicleType
+  seed: number
+  params: Record<string, any>
+  settings: Record<string, any>
+}) {
   const [vehicle, setVehicle] = useState<VehicleImpl | null>(null)
   useEffect(() => {
     if (!vehicle) return
-    const m = vehicle.fleet.sim.models[0]
-    const k = 9 / Math.max(...m.size)
-    vehicle.object.scale.setScalar(k)
-    vehicle.object.position.y = -Math.min(...m.parts.map((p) => p.mesh.bounds[1])) * k
+    vehicle.fleet.set({ wakes: false })
+    vehicle.fleet.object.traverse((o) => {
+      if (o instanceof THREE.InstancedMesh) o.castShadow = o.receiveShadow = true
+    })
   })
-  useFrame((_, dt) => void (turntable && pivot.current && (pivot.current.rotation.y += dt * 0.3)))
   return (
-    <group ref={pivot} position={[((index % 4) - 1.5) * 15, 0, (Math.floor(index / 4) - 1) * 15]}>
-      <Vehicle ref={setVehicle} type={type} seed={index + 1} {...settings} />
+    <group position={position}>
+      <Vehicle ref={setVehicle} type={type} seed={seed} {...settings} params={params} />
     </group>
   )
 }
@@ -87,9 +177,20 @@ function SkyEnvironment() {
   return null
 }
 
+/** Keeps DemoWorld outskirts scatter & ambient grass updated immediately after camera/frame updates. */
+function OutskirtsSync() {
+  const demoWorld = useDemoWorld()
+  useEffect(() => {
+    if (!demoWorld) return
+    demoWorld.scatter?.update(Infinity)
+    demoWorld.grass?.update(Infinity)
+  }, [demoWorld])
+  return null
+}
+
 const BLENDER_RV_IDS = ['rv-motorhome-sand', 'rv-motorhome-white', 'rv-travel-trailer', 'rv-aluminium-caravan'] as const
 
-/** Back-row showcase of the 4 Blender RV/camper GLBs on the studio apron. */
+/** Back-row showcase of the 4 Blender RV/camper GLBs on the studio apron with grounded contact shadows. */
 function BlenderRvRow() {
   const ref = useRef<THREE.Group>(null)
   useEffect(() => {
@@ -102,8 +203,20 @@ function BlenderRvRow() {
         const tpl = templates.get(id)
         if (!tpl) return
         const inst = cloneBlenderTemplate(tpl)
-        inst.position.set(-24 + i * 16, 0, -36)
+        inst.position.set(-24 + i * 16, 0, -46)
         group.add(inst)
+        const rvBox = new THREE.Box3().setFromObject(inst)
+        const rvSize = rvBox.getSize(new THREE.Vector3())
+        const rvCenter = rvBox.getCenter(new THREE.Vector3())
+        const rvShadow = createContactShadowDecal({
+          width: Math.max(1.2, rvSize.x * 1.14),
+          depth: Math.max(2.0, rvSize.z * 1.1),
+          opacity: 0.5,
+          softness: 0.56,
+          yOffset: 0.012
+        })
+        rvShadow.position.set(rvCenter.x, 0.012, rvCenter.z)
+        group.add(rvShadow)
       })
     })
     return () => {
@@ -196,7 +309,7 @@ function Gallery({ night }: { night: number }) {
         target: [JUNCTION.min[0] + 25, 0, JUNCTION.min[1] + 25] as V3
       }
     const r = GALLERY_ROWS.findIndex((row) => row.name === frame)
-    if (r < 0) return { position: [0, 26, 52] as V3, target: [0, 2, 0] as V3 }
+    if (r < 0) return { position: [8, 26, 36] as V3, target: [8, 2, -15] as V3 }
     const [x0, z] = rowPosition(r, 0),
       [x1] = rowPosition(r, GALLERY_ROWS[r].items.length - 1)
     return {
@@ -218,7 +331,6 @@ function Gallery({ night }: { night: number }) {
       heat: [0, 1]
     }
   })
-  // Each type's own parameters, one folder per type (ranges and choices keyed by path, as names repeat across types).
   const perType = useOptions(
     'Per type',
     Object.fromEntries(
@@ -230,6 +342,28 @@ function Gallery({ night }: { night: number }) {
     PARAM_CONTROLS,
     true
   )
+
+  const galleryLook = useMemo(() => new StateLook(), [])
+  const galleryWeather = useMemo(() => createMaterialStateUniforms(), [])
+  const tarmac = useMemo(() => createStudioTarmac(galleryWeather, galleryLook), [galleryWeather, galleryLook])
+  const { plinthMat, plinthTrimMat } = useMemo(() => createPlinthMaterials(), [])
+
+  useEffect(() => {
+    galleryWeather.wetness.value = shared.wetness ?? 0
+    galleryWeather.snow.value = shared.snow ?? 0
+    galleryWeather.burn.value = shared.burn ?? 0
+    galleryWeather.damage.value = shared.damage ?? 0
+  }, [galleryWeather, shared.wetness, shared.snow, shared.burn, shared.damage])
+
+  useEffect(() => {
+    return () => {
+      tarmac.geometry.dispose()
+      ;(tarmac.material as THREE.Material).dispose()
+      plinthMat.dispose()
+      plinthTrimMat.dispose()
+    }
+  }, [tarmac, plinthMat, plinthTrimMat])
+
   useHud(
     () =>
       `threejs-vehicles · <Vehicle> × ${VEHICLE_TYPES.length}, each at ~9 m for comparison\none InstancedMesh per part (body, wheels, fans, stages), one material`
@@ -238,40 +372,59 @@ function Gallery({ night }: { night: number }) {
     <>
       <DemoWorld
         omit={['vehicles', 'props', 'water']}
-        flatPad={{ radius: 340, falloff: 220, elevation: -0.15 }}
-        clearRadius={360}
+        flatPad={{ radius: 580, falloff: 260, elevation: -0.65 }}
+        clearRadius={0}
+        exclude={(x, z) => isGallerySurfaceExcluded(x, z, false)}
+        grass={{
+          detail: 'ambient',
+          minAltitude: -10_000,
+          maxAltitude: 10_000,
+          maxDistance: 240,
+          tileSize: 25,
+          maxBladeHeight: 0.26
+        }}
         night={night}
-        target={[0, 0, 30]}
-        extent={140}
-      />
+        sunElevation={32}
+        sunAzimuth={52}
+        target={[8, 2, -15]}
+        extent={190}
+        sky={{
+          shadowDistance: 350,
+          clock: { date: '2026-06-21T14:30:00Z', paused: true },
+          lighting: {
+            shadows: true,
+            lightDistance: 350,
+            environmentIntensity: 0.65,
+            environmentFacesPerFrame: 6,
+            fogDensity: 0.00018,
+            autoExposure: false
+          },
+          skyFog: true
+        }}
+      >
+        <OutskirtsSync />
+      </DemoWorld>
       <SkyEnvironment />
-      {/* A road train on a loop through a large-radius junction: trailers off-track inside the kerb, not over it. */}
       <primitive object={junction.mesh} />
       <Fleet seed={4} groups={junction.groups} lights={night} />
-      {/* A tractor working a field in rows (its WheelInteractors are what threejs-grass bends blades around). */}
       <primitive object={field.mesh} />
       <Fleet seed={2} groups={field.groups} lights={night} />
-      {/* Smoke and exhaust: a steam and a diesel train, a truck pulling away, cars in cold, humid air. */}
       <primitive object={smoke.mesh} />
       <Fleet ref={setSmokeFleet} seed={3} groups={smoke.groups} lights={night} />
       {smokeFleet && <Exhaust fleet={smokeFleet} {...air} />}
-      <mesh rotation-x={-Math.PI / 2} position={[0, -0.01, 80]} receiveShadow>
-        <planeGeometry args={[400, 400]} />
-        <meshStandardNodeMaterial color="#8b8d8f" roughness={0.92} />
-      </mesh>
+      <primitive object={tarmac} />
       {GALLERY_ROWS.flatMap((row, r) =>
         row.items.map((item, i) => {
           const [x, z] = rowPosition(r, i)
           return (
-            <group key={`${row.name}-${i}`} position={[x, 0, z]}>
-              <Vehicle
-                type={item.type}
-                seed={11 + r * 17 + i}
-                {...shared}
-                params={item.params}
-                lights={Math.max(shared.lights, night)}
-              />
-            </group>
+            <RowExhibit
+              key={`${row.name}-${i}`}
+              position={[x, 0, z]}
+              type={item.type}
+              seed={11 + r * 17 + i}
+              params={item.params}
+              settings={{ ...shared, lights: Math.max(shared.lights, night) }}
+            />
           )
         })
       )}
@@ -284,6 +437,8 @@ function Gallery({ night }: { night: number }) {
             index={i}
             turntable={turntable}
             settings={{ ...shared, params, tint, lights: Math.max(shared.lights, night) }}
+            plinthMat={plinthMat}
+            plinthTrimMat={plinthTrimMat}
           />
         )
       })}
@@ -311,6 +466,21 @@ const graph = new RoadGraph(70)
     }
 }
 const center: [number, number, number] = [X0 + S * 3, 0, Z0 + S * 3]
+const trafficRoadSegs = graph.edges.map((e) => {
+  const a = graph.nodes[e.a],
+    b = graph.nodes[e.b]
+  const dx = b.x - a.x,
+    dz = b.z - a.z
+  return { ax: a.x, az: a.z, dx, dz, invL2: 1 / (dx * dx + dz * dz || 1), hw: e.width / 2 + 2.0 }
+})
+const isTrafficExcluded = (x: number, z: number) => {
+  if (Math.hypot(x - (X0 - 250), z - (Z0 + S * 3)) < 35) return true
+  for (const s of trafficRoadSegs) {
+    const t = Math.max(0, Math.min(1, ((x - s.ax) * s.dx + (z - s.az) * s.dz) * s.invL2))
+    if (Math.hypot(x - (s.ax + s.dx * t), z - (s.az + s.dz * t)) < s.hw + 1.4) return true
+  }
+  return false
+}
 
 function Traffic({ night }: { night: number }) {
   const [fleet, setFleet] = useState<FleetImpl | null>(null)
@@ -363,7 +533,7 @@ function Traffic({ night }: { night: number }) {
     [counts.cars, counts.buses, counts.bicycles, counts.airplanes]
   )
   const ground = useMemo(() => streets(graph), [])
-  useEffect(() => void Object.assign(window, { fleet }), [fleet]) // for the console
+  useEffect(() => void Object.assign(window, { fleet }), [fleet])
   useHud(() =>
     fleet ? `threejs-vehicles · <Fleet> on a RoadGraph\n${fleet.count} vehicles · ${fleet.drawCalls} draw calls` : ''
   )
@@ -371,12 +541,23 @@ function Traffic({ night }: { night: number }) {
     <>
       <DemoWorld
         omit={['vehicles', 'props']}
-        flatPad={{ radius: 850, falloff: 350, elevation: -0.05 }}
-        clearRadius={860}
+        flatPad={{ radius: 850, falloff: 350, elevation: -0.18 }}
+        clearRadius={0}
+        exclude={isTrafficExcluded}
+        grass={{
+          detail: 'ambient',
+          minAltitude: -10_000,
+          maxAltitude: 10_000,
+          maxDistance: 160,
+          tileSize: 25,
+          maxBladeHeight: 0.24
+        }}
         night={night}
         target={center}
         extent={600}
-      />
+      >
+        <OutskirtsSync />
+      </DemoWorld>
       <mesh geometry={ground} receiveShadow>
         <meshStandardNodeMaterial color="#3a3b3e" roughness={0.9} />
       </mesh>

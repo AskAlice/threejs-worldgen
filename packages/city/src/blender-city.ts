@@ -452,17 +452,23 @@ export function planCityBlenderAssets(
   houses.sort((a, b) => a.b.id - b.b.id)
 
   const maxBlenderBuildings = Math.max(8, Math.round(wfc.maxBuildings * 1.15))
+  const houseReserve =
+    houses.length > 0 ? Math.min(houses.length, Math.max(2, Math.floor(maxBlenderBuildings * 0.25))) : 0
+  const commercialReserve =
+    commercial.length > 0 ? Math.min(commercial.length, Math.max(2, Math.floor(maxBlenderBuildings * 0.25))) : 0
 
   // Place tall/office/apartment assets cleanly.
   let placedCount = 0
-  for (let i = 0; i < towers.length && placedCount < maxBlenderBuildings; i++) {
+  const towerCap = Math.max(1, maxBlenderBuildings - houseReserve - commercialReserve)
+  for (let i = 0; i < towers.length && placedCount < towerCap; i++) {
     const id = i % 2 === 0 ? 'city-office-tower' : 'city-apartments'
     if (placeOnLot(towers[i].b, id)) placedCount++
   }
 
   // Place largest commercial lot as Supermarket + Shopping Cart Corral near street entrance.
   let supermarketPlaced = false
-  for (let i = 0; i < commercial.length && placedCount < maxBlenderBuildings; i++) {
+  const commercialCap = Math.max(1, maxBlenderBuildings - houseReserve)
+  for (let i = 0; i < commercial.length && placedCount < commercialCap; i++) {
     const item = commercial[i]
     if (!supermarketPlaced && item.minSide >= 13) {
       if (placeOnLot(item.b, 'suburban-supermarket')) {

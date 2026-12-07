@@ -4,6 +4,12 @@ import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-water.panel'
 import {
+  PARTICLES_AMBIENT_GRASS,
+  PARTICLES_STEPPE_SPECIES,
+  PARTICLES_TERRAIN_SYNC,
+  createParticlesRenderer
+} from '../shared/webgpu-ready'
+import {
   RAIN,
   VIEWS,
   check,
@@ -27,22 +33,12 @@ import {
 // scene on the GPU and on the CPU reference and compares them (recorded as packages/particles/test/fixtures/).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  reversedDepthBuffer: hasWebGPU,
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const { renderer } = await createParticlesRenderer(params, {
+  depthBuffer: 'logarithmic',
+  toneMapping: THREE.AgXToneMapping,
+  exposure: 1.1,
+  shadowType: THREE.PCFShadowMap
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.toneMappingExposure = 1.1
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFShadowMap
-document.body.appendChild(renderer.domElement)
-await renderer.init()
 
 async function sandbox() {
   const muddy = params.has('muddy')
@@ -56,10 +52,13 @@ async function sandbox() {
     near: 0.03,
     cameraPosition: [initPos[0], initPos[1], initPos[2]],
     target: [initTarget[0], initTarget[1], initTarget[2]],
-    flatPad: { radius: 24, falloff: 65, elevation: -0.45 },
-    clearRadius: 28,
+    flatPad: { radius: 18, falloff: 55, elevation: -0.35 },
+    clearRadius: 15.5,
+    exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 14.5,
+    trees: { species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 },
+    grass: { ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 },
     weather: { wetness: 0.65 },
-    terrain: { castShadow: false },
+    terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: 58,
       azimuth: 225,
@@ -86,6 +85,7 @@ async function sandbox() {
   const camera = stage.camera as THREE.PerspectiveCamera
   const controls = stage.controls!
   const sun = stage.sun!
+  stage.terrain?.update(250)
   sun.shadow.radius = 3
   sun.shadow.bias = -0.0005
   sun.shadow.normalBias = 0.015

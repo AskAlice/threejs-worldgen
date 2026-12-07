@@ -15,7 +15,7 @@ import {
 import TerrainWorker from 'threejs-biomes/worker?worker'
 import { createPlanetNightLightsTexture, generatePlanetPopulation, renderPlanetNightLights } from 'threejs-city'
 import { Fauna } from 'threejs-fauna'
-import { Grass } from 'threejs-grass'
+import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { Sky } from 'threejs-sky'
 import { setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
@@ -142,17 +142,153 @@ const WEATHER_CONFIGS: Record<WeatherPreset, Parameters<Weather['set']>[0]> = {
 }
 
 const VEGETATION_SPECIES: VegetationSpecies[] = [
-  { name: 'oak', density: 0.36, group: 'broadleaf', cluster: { scale: 120, threshold: 0.44, strength: 0.88 } },
-  { name: 'maple', density: 0.26, group: 'broadleaf', cluster: { scale: 100, threshold: 0.48, strength: 0.8 } },
-  { name: 'redwood', density: 0.3, group: 'conifer', cluster: { scale: 150, threshold: 0.5, strength: 0.92 } },
-  { name: 'spruce', density: 0.34, group: 'conifer', cluster: { scale: 130, threshold: 0.48, strength: 0.88 } },
-  { name: 'birch', density: 0.22, group: 'broadleaf', cluster: { scale: 95, threshold: 0.5, strength: 0.8 } },
-  { name: 'palm', density: 0.22, cluster: { scale: 80, threshold: 0.52, strength: 0.75 } },
-  { name: 'shrub', density: 0.3, cluster: { scale: 45, threshold: 0.48, strength: 0.7 } },
-  { name: 'fern', density: 0.45, cluster: { scale: 28, threshold: 0.44, strength: 0.8 } },
-  { name: 'reed', density: 0.35, cluster: { scale: 20, threshold: 0.42, strength: 0.8 } },
+  {
+    name: 'oak',
+    density: 0.34,
+    group: 'broadleaf',
+    maxSlope: 0.65,
+    cluster: { scale: 120, threshold: 0.44, strength: 0.88 }
+  },
+  {
+    name: 'maple',
+    density: 0.25,
+    group: 'broadleaf',
+    maxSlope: 0.65,
+    cluster: { scale: 100, threshold: 0.48, strength: 0.8 }
+  },
+  {
+    name: 'cottonwood',
+    density: 0.24,
+    group: 'broadleaf',
+    maxSlope: 0.6,
+    cluster: { scale: 100, threshold: 0.44, strength: 0.8 }
+  },
+  {
+    name: 'redwood',
+    density: 0.28,
+    group: 'conifer',
+    maxSlope: 0.68,
+    cluster: { scale: 150, threshold: 0.5, strength: 0.92 }
+  },
+  {
+    name: 'spruce',
+    density: 0.32,
+    group: 'conifer',
+    maxSlope: 0.7,
+    cluster: { scale: 130, threshold: 0.48, strength: 0.88 }
+  },
+  {
+    name: 'birch',
+    density: 0.22,
+    group: 'broadleaf',
+    maxSlope: 0.65,
+    cluster: { scale: 95, threshold: 0.5, strength: 0.8 }
+  },
+  {
+    name: 'palm',
+    density: 0.22,
+    group: 'broadleaf',
+    maxSlope: 0.55,
+    cluster: { scale: 80, threshold: 0.52, strength: 0.75 }
+  },
+  {
+    name: 'juniper',
+    density: 0.28,
+    group: 'aridWoodland',
+    spacing: 7.5,
+    maxSlope: 0.74,
+    cluster: { scale: 76, threshold: 0.44, strength: 0.76 }
+  },
+  {
+    name: 'pinyon',
+    density: 0.25,
+    group: 'aridWoodland',
+    spacing: 8.0,
+    maxSlope: 0.74,
+    cluster: { scale: 82, threshold: 0.46, strength: 0.76 }
+  },
+  {
+    name: 'scrubOak',
+    density: 0.28,
+    group: 'aridWoodland',
+    spacing: 6.5,
+    maxSlope: 0.76,
+    cluster: { scale: 68, threshold: 0.42, strength: 0.74 }
+  },
+  {
+    name: 'sagebrush',
+    density: 0.44,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.82,
+    cluster: { scale: 42, threshold: 0.38, strength: 0.72 }
+  },
+  {
+    name: 'rabbitbrush',
+    density: 0.34,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.82,
+    cluster: { scale: 38, threshold: 0.4, strength: 0.7 }
+  },
+  {
+    name: 'creosote',
+    density: 0.22,
+    group: 'shrub',
+    spacing: 3.4,
+    maxSlope: 0.8,
+    cluster: { scale: 46, threshold: 0.44, strength: 0.68 }
+  },
+  {
+    name: 'yucca',
+    density: 0.2,
+    group: 'shrub',
+    spacing: 3.2,
+    maxSlope: 0.8,
+    cluster: { scale: 44, threshold: 0.45, strength: 0.7 }
+  },
+  {
+    name: 'shrub',
+    density: 0.28,
+    group: 'shrub',
+    spacing: 3.0,
+    maxSlope: 0.8,
+    cluster: { scale: 45, threshold: 0.48, strength: 0.7 }
+  },
+  {
+    name: 'savannahGrass',
+    density: 0.46,
+    group: 'understory',
+    spacing: 2.1,
+    maxSlope: 0.84,
+    cluster: { scale: 28, threshold: 0.36, strength: 0.74 }
+  },
+  {
+    name: 'bunchgrass',
+    density: 0.5,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.86,
+    cluster: { scale: 24, threshold: 0.34, strength: 0.72 }
+  },
+  {
+    name: 'fern',
+    density: 0.42,
+    group: 'understory',
+    spacing: 2.1,
+    maxSlope: 0.8,
+    cluster: { scale: 28, threshold: 0.44, strength: 0.8 }
+  },
+  {
+    name: 'reed',
+    density: 0.34,
+    group: 'understory',
+    spacing: 2.2,
+    maxSlope: 0.8,
+    cluster: { scale: 20, threshold: 0.42, strength: 0.8 }
+  },
   { name: 'boulder', density: 0.14 },
-  { name: 'rock', density: 0.18 }
+  { name: 'rock', density: 0.2 }
 ]
 
 const params = new URLSearchParams(location.search)
@@ -268,48 +404,44 @@ function findSurfaceSites(world: World): SurfaceSites {
       const biomeId = world.options.biomes[s.biomes[0]].id
       const distPenalty = Math.hypot(x, z) * 0.00008
 
-      if (relElev > 2 && relElev < 11 && s.continentalness > -0.05 && s.continentalness < 0.08 && s.temperature > 7) {
-        let seaA = 0
-        let bestSea = Infinity
-        let maxLand = -Infinity
-        let riverBonus = 0
+      if (
+        relElev >= 8 &&
+        relElev <= 36 &&
+        s.river < 0.02 &&
+        s.temperature > 7 &&
+        Math.abs(x) <= 3200 &&
+        Math.abs(z) <= 3200
+      ) {
         for (let a = 0; a < 8; a++) {
           const ang = (a / 8) * Math.PI * 2
-          const nx = x + Math.cos(ang) * 220
-          const nz = z + Math.sin(ang) * 220
-          world.sample(nx, nz, ns)
-          const nRel = ns.elevation - seaAt(nx, nz)
-          if (nRel < bestSea) {
-            bestSea = nRel
-            seaA = ang
+          const dx = Math.cos(ang)
+          const dz = Math.sin(ang)
+          const back = world.height(x - dx * 80, z - dz * 80) - seaAt(x - dx * 80, z - dz * 80)
+          const r120 = world.height(x + dx * 120, z + dz * 120) - seaAt(x + dx * 120, z + dz * 120)
+          const r280 = world.height(x + dx * 280, z + dz * 280) - seaAt(x + dx * 280, z + dz * 280)
+          const r600 = world.height(x + dx * 600, z + dz * 600) - seaAt(x + dx * 600, z + dz * 600)
+          const r1200 = world.height(x + dx * 1200, z + dz * 1200) - seaAt(x + dx * 1200, z + dz * 1200)
+          if (back <= relElev - 2 || r120 <= 1.5 || r120 >= relElev - 2 || r280 >= -2 || r600 >= -5 || r1200 >= -6)
+            continue
+          const camX = x - dx * 65
+          const camZ = z - dz * 65
+          const camH = world.height(camX, camZ)
+          const cam: [number, number, number] = [camX, Math.max(camH + 10, s.elevation + 14), camZ]
+          const tgtX = x + dx * 240
+          const tgtZ = z + dz * 240
+          const tgt: [number, number, number] = [
+            tgtX,
+            Math.max(seaAt(tgtX, tgtZ) + 1.5, world.height(tgtX, tgtZ) + 1.5),
+            tgtZ
+          ]
+          if (slopeAt(world, camX, camZ) < 0.35 && lineClear(world, cam, tgt, 3)) {
+            const score =
+              (GREEN_BIOMES.has(biomeId) ? 10 : 0) +
+              Math.min(18, -r1200) * 0.35 +
+              (s.river > 0.005 ? 2 : 0) -
+              Math.hypot(x, z) * 0.004
+            if (!bestCoast || score > bestCoast.score) bestCoast = { x, z, cam, tgt, score }
           }
-          if (nRel > maxLand) maxLand = nRel
-          if (ns.river > 0.08) riverBonus += 3
-        }
-        const camX = x - Math.cos(seaA) * 75
-        const camZ = z - Math.sin(seaA) * 75
-        const camH = world.height(camX, camZ)
-        const cam: [number, number, number] = [camX, Math.max(camH + 11, s.elevation + 15), camZ]
-        const tgtX = x + Math.cos(seaA) * 140
-        const tgtZ = z + Math.sin(seaA) * 140
-        const tgt: [number, number, number] = [
-          tgtX,
-          Math.max(seaAt(tgtX, tgtZ) + 1, world.height(tgtX, tgtZ) + 1),
-          tgtZ
-        ]
-        if (
-          bestSea < -2 &&
-          camH > s.elevation + 1 &&
-          slopeAt(world, camX, camZ) < 0.35 &&
-          lineClear(world, cam, tgt, 3)
-        ) {
-          const score =
-            (GREEN_BIOMES.has(biomeId) ? 8 : 0) +
-            Math.min(20, -bestSea) * 0.4 +
-            Math.min(60, maxLand) * 0.1 +
-            riverBonus -
-            distPenalty
-          if (!bestCoast || score > bestCoast.score) bestCoast = { x, z, cam, tgt, score }
         }
       }
 
@@ -441,7 +573,7 @@ function findOrbitCoast(world: World, sunDir: THREE.Vector3): [number, number] {
 /** Creates the surface world runtime composing terrain, sky, clouds, water, vegetation, grass, fauna, and weather. */
 async function createSurfaceRuntime(seed: number | string, weatherPreset: WeatherPreset): Promise<SurfaceRuntime> {
   setHudText('generating temperate region & terrain…')
-  const world = createGlobeWorld({ seed })
+  const world = createGlobeWorld({ seed, seaLevel: 0, continents: { landBias: 0.04 } })
   const sites = findSurfaceSites(world)
 
   const scene = new THREE.Scene()
@@ -458,12 +590,15 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   const terrain = await WorldTerrain.create({
     world,
     camera,
-    createWorker: () => new TerrainWorker(),
+    createWorker: undefined,
+    buildBudget: 40,
     origin: world.frame.origin,
     viewDistance: 240_000,
     receiveShadow: true,
-    keepAlive: 120
+    keepAlive: 120,
+    material: { detail: 1.45, detailScale: 1.5, detailDistance: 320, bump: 1.4 }
   })
+  terrain.update(250)
   scene.add(terrain.object)
 
   const sky = await Sky.create({
@@ -481,13 +616,13 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
       exposureRange: [0.35, 3.2],
       fogDensity: 0.00014,
       shadows: true,
-      lightDistance: 220,
+      lightDistance: 320,
       environmentIntensity: 0.58,
       sunIntensity: 3.6
     },
     clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 }
   })
-  Object.assign(sky.sun.shadow.camera, { left: -90, right: 90, top: 90, bottom: -90, near: 1, far: 600 })
+  Object.assign(sky.sun.shadow.camera, { left: -170, right: 170, top: 170, bottom: -170, near: 1, far: 700 })
   sky.sun.shadow.camera.updateProjectionMatrix()
   sky.follow(controls.target)
   sky.update(0)
@@ -550,25 +685,67 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     }
   }
   const cameraPositions = [sites.coastal.position, sites.forest.position, sites.river.position]
+  const SMALL_FLORA_RE =
+    /^(fern|reed|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|shrub|boulder|rock)$/
   const vegSample = createSample(8)
+  const sampleRaw = (lx: number, lz: number, out: typeof vegSample) => {
+    const bp = world.frame.basePoint(lx, lz)
+    world.sampleAt(bp[0], bp[1], bp[2], out)
+    return out
+  }
+  const isNearWaterFlora = (lx: number, lz: number, margin: number): boolean => {
+    const seaElev = world.options.seaLevel
+    for (const [dx, dz] of [
+      [0, 0],
+      [margin, 0],
+      [-margin, 0],
+      [0, margin],
+      [0, -margin]
+    ]) {
+      sampleRaw(lx + dx, lz + dz, vegSample)
+      if (vegSample.elevation < seaElev + 0.85) return true
+      if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.6) return true
+      if (vegSample.river > 0.012) return true
+    }
+    return false
+  }
   const biomeDensity = (name: string, x: number, z: number) => {
-    // Keep tall trees out of the immediate showcase camera lenses while preserving ferns/rocks.
-    if (name !== 'fern' && name !== 'reed' && name !== 'boulder' && name !== 'rock') {
+    const isSmall = SMALL_FLORA_RE.test(name)
+    // Keep tall trees out of the immediate showcase camera lenses while preserving ferns/rocks/scrub.
+    if (!isSmall) {
       for (const p of cameraPositions) {
-        if (Math.hypot(x - p[0], z - p[2]) < 18) return 0
+        if (Math.hypot(x - p[0], z - p[2]) < 22) return 0
       }
     }
-    world.sample(x, z, vegSample)
-    const minGroundOffset = name === 'reed' ? -0.45 : 0.3
-    if (!Number.isNaN(vegSample.waterLevel) && vegSample.waterLevel > vegSample.elevation + minGroundOffset) return 0
-    if (name === 'reed' && (Number.isNaN(vegSample.waterLevel) || vegSample.elevation > vegSample.waterLevel + 1.4))
+    if (name === 'reed') {
+      sampleRaw(x, z, vegSample)
+      if (
+        Number.isNaN(vegSample.waterLevel) ||
+        vegSample.waterLevel > vegSample.elevation + 0.4 ||
+        vegSample.elevation > vegSample.waterLevel + 1.3
+      )
+        return 0
+    } else if (isNearWaterFlora(x, z, isSmall ? 1.5 : 4.5)) {
       return 0
+    } else {
+      sampleRaw(x, z, vegSample)
+    }
+    const aboveSea = vegSample.elevation - world.options.seaLevel
+    if (name !== 'reed' && aboveSea < (isSmall ? 0.9 : 2.1)) return 0
+    if (vegSample.temperature < world.options.ground.snowTemperature) return 0
     let density = 0
     for (let k = 0; k < vegSample.count; k++) {
       const entry = world.options.biomes[vegSample.biomes[k]].scatter.find((item) => item.species === name)
       if (entry) density += vegSample.weights[k] * entry.probability
     }
-    return Math.min(1, density / (bestSpecies[name] || 1))
+    if (density > 0) return Math.min(1, density / (bestSpecies[name] || 1))
+    const shoreFactor = THREE.MathUtils.smoothstep(aboveSea, 1.0, 3.4)
+    if (name === 'sagebrush' || name === 'bunchgrass' || name === 'savannahGrass') return 0.34 * shoreFactor
+    if (name === 'rabbitbrush' || name === 'creosote' || name === 'yucca') return 0.2 * shoreFactor
+    if (name === 'juniper' || name === 'pinyon' || name === 'scrubOak')
+      return 0.14 * THREE.MathUtils.smoothstep(aboveSea, 2.4, 8.5)
+    if (name === 'cottonwood' && vegSample.valley > 0.15) return 0.2 * THREE.MathUtils.smoothstep(aboveSea, 1.8, 4.0)
+    return 0
   }
 
   const { createVegetationLayers } = await import('threejs-trees')
@@ -580,9 +757,8 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     simplifiedDetail: 0.35,
     castShadow: true,
     renderer: params.has('noimpostors') ? null : renderer,
-    impostor: isWebGPU
-      ? { mode: 'octahedral', frames: 6, size: 512, hemisphere: true, alphaTest: 0.5 }
-      : { mode: 'octahedral', frames: 4, size: 256, hemisphere: true, alphaTest: 0.5 },
+    lodDistances: [105, 280, 880],
+    impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
     density: biomeDensity,
     weather: {
       wetness: fieldNodes.wetness,
@@ -593,33 +769,122 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
 
   const scatter = Scatter.create({
     camera,
+    frame: world.frame,
+    origin: world.frame.origin,
     terrain: world.height,
     layers,
     seed: numericSeed,
-    maxDistance: isWebGPU ? 900 : 700,
-    buildBudget: 4
+    maxDistance: isWebGPU ? 600 : 520,
+    buildBudget: 8
   })
   scene.add(scatter.object)
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)
+  const grassColorSample = createSample(8)
+  const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
+  {
+    const baseStyle = grassPresets.utahSteppe
+    const bc0 = new THREE.Color(baseStyle.baseColor)
+    const bc1 = new THREE.Color(baseStyle.tipColor)
+    const bm = [bc0.r * 0.45 + bc1.r * 0.55, bc0.g * 0.45 + bc1.g * 0.55, bc0.b * 0.45 + bc1.b * 0.55]
+    const tc0 = new THREE.Color()
+    const tc1 = new THREE.Color()
+    const gc = new THREE.Color()
+    for (let i = 0; i < world.options.biomes.length; i++) {
+      const b = world.options.biomes[i]
+      const pName = (
+        b.grass.preset && b.grass.preset in grassPresets ? b.grass.preset : 'utahSteppe'
+      ) as GrassPresetName
+      const st = grassPresets[pName]
+      tc0.set(st.baseColor)
+      tc1.set(st.tipColor)
+      gc.set(b.groundTint)
+      const tr = (tc0.r * 0.45 + tc1.r * 0.55) * 0.72 + bm[0] * gc.r * 1.25 * 0.28
+      const tg = (tc0.g * 0.45 + tc1.g * 0.55) * 0.72 + bm[1] * gc.g * 1.25 * 0.28
+      const tb = (tc0.b * 0.45 + tc1.b * 0.55) * 0.72 + bm[2] * gc.b * 1.25 * 0.28
+      biomeTintTable[i * 3] = Math.min(1.45, Math.max(0.85, (tr + 0.04) / (bm[0] + 0.04)))
+      biomeTintTable[i * 3 + 1] = Math.min(1.45, Math.max(0.85, (tg + 0.04) / (bm[1] + 0.04)))
+      biomeTintTable[i * 3 + 2] = Math.min(1.45, Math.max(0.85, (tb + 0.04) / (bm[2] + 0.04)))
+    }
+  }
+  const grassColorOut: [number, number, number] = [1, 1, 1]
   const grassTerrain = (x: number, z: number): number => {
-    world.sample(x, z, grassSample)
-    if (!Number.isNaN(grassSample.waterLevel) && grassSample.waterLevel >= grassSample.elevation - 0.15) return NaN
-    if (grassSample.elevation < world.options.seaLevel - globeDrop(x, z) + 0.65) return NaN
-    const topBiome = world.options.biomes[grassSample.biomes[0]]
-    if (!topBiome.grass.preset) return NaN
-    return grassSample.elevation
+    sampleRaw(x, z, grassSample)
+    if (grassSample.elevation < world.options.seaLevel + 0.9) return NaN
+    if (!Number.isNaN(grassSample.waterLevel) && grassSample.elevation <= grassSample.waterLevel + 0.55) return NaN
+    if (grassSample.river > 0.012) return NaN
+    if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
+    return world.height(x, z)
   }
   const grass = await Grass.create({
     camera,
     renderer,
+    frame: world.frame,
+    origin: world.frame.origin,
     terrain: grassTerrain,
     sun: sky.sun,
-    preset: 'kentuckyBluegrass',
+    preset: 'utahSteppe',
+    type: 'blades',
+    detail: 'ambient',
     tileSize: 25,
-    maxDistance: isWebGPU ? 105 : 85,
-    buildBudget: 3
+    maxDistance: isWebGPU ? 220 : 185,
+    bladeWidth: 0.045,
+    lods: [
+      { distance: 22, density: 1, segments: 3 },
+      { distance: 58, density: 0.48, segments: 2 },
+      { distance: 120, density: 0.2, segments: 1 },
+      { distance: 205, density: 0.06, segments: 1 }
+    ],
+    maxBladeHeight: 0.34,
+    cameraClearance: 2.6,
+    maxSlope: 0.82,
+    buildBudget: 4,
+    density: (x, z) => {
+      sampleRaw(x, z, grassSample)
+      const aboveSea = grassSample.elevation - world.options.seaLevel
+      const aboveWater = Number.isNaN(grassSample.waterLevel)
+        ? Infinity
+        : grassSample.elevation - grassSample.waterLevel
+      if (aboveSea < 0.9 || aboveWater < 0.55 || grassSample.river > 0.012) return 0
+      const seaFade = THREE.MathUtils.smoothstep(aboveSea, 0.9, 2.2)
+      const waterFade = Number.isNaN(grassSample.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.4)
+      const snowFade = THREE.MathUtils.smoothstep(
+        grassSample.temperature,
+        world.options.ground.snowTemperature,
+        world.options.ground.snowTemperature + 3.0
+      )
+      let cov = 0
+      for (let k = 0; k < grassSample.count; k++) {
+        const b = world.options.biomes[grassSample.biomes[k]]
+        if (b?.grass.preset) cov += grassSample.weights[k] * b.grass.coverage
+      }
+      const baseCov = cov > 0.02 ? Math.max(cov, 0.78) : 0.72
+      return Math.min(1, baseCov * seaFade * waterFade * snowFade)
+    },
+    sampleColor: (x, z) => {
+      sampleRaw(x, z, grassColorSample)
+      let r = 0,
+        g = 0,
+        b = 0,
+        wSum = 0
+      for (let k = 0; k < grassColorSample.count; k++) {
+        const idx = grassColorSample.biomes[k]
+        const w = grassColorSample.weights[k]
+        r += biomeTintTable[idx * 3] * w
+        g += biomeTintTable[idx * 3 + 1] * w
+        b += biomeTintTable[idx * 3 + 2] * w
+        wSum += w
+      }
+      if (wSum > 1e-4) {
+        grassColorOut[0] = r / wSum
+        grassColorOut[1] = g / wSum
+        grassColorOut[2] = b / wSum
+      } else {
+        grassColorOut[0] = grassColorOut[1] = grassColorOut[2] = 1
+      }
+      return grassColorOut
+    }
   })
   scene.add(grass.object)
 
@@ -635,6 +900,11 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     birds: { density: 140, maxDistance: 420 }
   })
   scene.add(fauna.object)
+  terrain.update(120)
+  scatter.setOrigin(world.frame.origin, world.frame)
+  scatter.update(80)
+  grass.setOrigin(world.frame.origin, world.frame)
+  grass.update(80)
 
   const rain = new Precipitation({ weather, camera })
   const lightning = new Lightning({ weather, camera, radius: 4500 })
@@ -939,7 +1209,7 @@ syncViewButtons()
 const panelClasses: { name: string; classes: PanelClass[] }[] = []
 if (surface) {
   const s = surface
-  const { layers: _layers, ...scatterSettings } = s.scatter.settings
+  const { layers: _layers, frame: _frame, ...scatterSettings } = s.scatter.settings
   panelClasses.push(
     {
       name: 'threejs-biomes',
@@ -1015,9 +1285,17 @@ if (surface) {
         classOf(
           'Grass',
           s.grass,
-          { ...s.grass.settings, sun: null, grassMap: null, interactors: [] },
           {
-            skip: ['grassMap', 'interactors', 'lods', 'sun'],
+            ...s.grass.settings,
+            sun: null,
+            grassMap: null,
+            interactors: [],
+            densityFn: null,
+            sampleColor: null,
+            frame: null
+          },
+          {
+            skip: ['grassMap', 'interactors', 'lods', 'sun', 'densityFn', 'sampleColor', 'frame'],
             ranges: {
               maxDistance: [30, 300, 10],
               bladeHeight: [0.05, 2, 0.01],
@@ -1032,7 +1310,7 @@ if (surface) {
       name: 'threejs-scatter',
       classes: [
         classOf('Scatter', s.scatter, scatterSettings, {
-          skip: ['seed'],
+          skip: ['seed', 'frame'],
           ranges: { maxDistance: [200, 2000, 20], tileSize: [24, 192, 8], buildBudget: [1, 16, 0.5] }
         })
       ]
@@ -1324,7 +1602,9 @@ const loop = () => {
   s.terrain.update()
   s.ocean.update(dt)
   s.rivers.update(dt)
+  s.scatter.setOrigin(s.world.frame.origin, s.world.frame)
   s.scatter.update()
+  s.grass.setOrigin(s.world.frame.origin, s.world.frame)
   s.grass.update()
   s.fauna.update(dt)
 

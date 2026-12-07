@@ -3,6 +3,13 @@ import { ParticleGrid, ParticleLighting, ParticleSystem } from 'threejs-particle
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { createDemoWorld, createGroundMaterial } from '../../shared/shared'
 import {
+  PARTICLES_AMBIENT_GRASS,
+  PARTICLES_STEPPE_SPECIES,
+  PARTICLES_TERRAIN_SYNC,
+  createParticlesRenderer,
+  pointToSegmentDistXZ
+} from '../shared/webgpu-ready'
+import {
   BONFIRE_FLAT_PAD,
   BONFIRE_SKY,
   BONFIRE_VIEW,
@@ -23,15 +30,26 @@ import {
 // blackbody flames, lit volumetric smoke with a plume grid, spark streaks, rising heat haze). Every option of every
 // system is in the panel (particles.panel.ts lists the few left out, and why), with share-by-URL.
 const hud = document.getElementById('hud')
+const params = new URLSearchParams(location.search)
+const { renderer: initRenderer } = await createParticlesRenderer(params, {
+  depthBuffer: 'logarithmic',
+  toneMapping: THREE.AgXToneMapping
+})
 const env = await createDemoWorld({
   omit: ['water', 'props', 'vehicles'],
+  renderer: initRenderer,
   toneMapping: THREE.AgXToneMapping,
   depthBuffer: 'logarithmic',
   near: 0.1,
   cameraPosition: BONFIRE_VIEW.position,
   target: BONFIRE_VIEW.target,
   flatPad: BONFIRE_FLAT_PAD,
-  clearRadius: 28,
+  clearRadius: 21,
+  exclude: (x, z) =>
+    Math.hypot(x, z) < 20 || pointToSegmentDistXZ(x, z, 0, 0, BONFIRE_VIEW.position[0], BONFIRE_VIEW.position[2]) < 4.5,
+  trees: { species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 },
+  grass: { ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 },
+  terrain: PARTICLES_TERRAIN_SYNC,
   bloom: { strength: 0.22, radius: 0.35, threshold: 1.35 },
   sky: {
     ...BONFIRE_SKY,
@@ -45,7 +63,15 @@ const env = await createDemoWorld({
 const { renderer, scene, camera, isWebGPU } = env
 const controls = env.controls!
 const sky = env.sky!
+env.terrain?.update(250)
 configureBonfireSky(sky, controls.target)
+addEventListener('resize', () => {
+  if (camera instanceof THREE.PerspectiveCamera) {
+    camera.aspect = innerWidth / innerHeight
+    camera.updateProjectionMatrix()
+  }
+  renderer.setSize(innerWidth, innerHeight)
+})
 
 const bonfire = createBonfireScene(createGroundMaterial)
 scene.add(bonfire.object)

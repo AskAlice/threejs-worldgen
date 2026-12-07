@@ -3,6 +3,8 @@
 // through the mature field.
 import * as THREE from 'three/webgpu'
 import { GrassMap, pointInPolygon, type Corn, type CornField, type CornInput } from 'threejs-grass'
+import { Scatter, disposeLayers } from 'threejs-scatter'
+import { createVegetationLayers, type VegetationSpecies } from 'threejs-trees'
 import { Vehicle } from 'threejs-vehicles'
 
 import { createGlobePatchGeometry, globeDrop } from '../../shared/globe'
@@ -11,8 +13,8 @@ import { createGlobePatchGeometry, globeDrop } from '../../shared/globe'
 export const farm = (x: number, z: number) =>
   Math.sin(x * 0.006) * 3 + Math.cos(z * 0.0045) * 2.5 + Math.sin((x - z) * 0.013) * 0.8 - globeDrop(x, z)
 
-export function farmGeometry(size = 900, segments = 220) {
-  return createGlobePatchGeometry(size, segments, farm, { lift: 0.05, edgeDrop: 1.5, taperStart: 0.4 })
+export function farmGeometry(size = 1800, segments = 240) {
+  return createGlobePatchGeometry(size, segments, farm, { lift: 0, edgeDrop: 0, taperStart: 0.48 })
 }
 
 const field = (polygon: [number, number][], rowSpacing = 0.76, rowDirection?: number): CornField => {
@@ -171,5 +173,102 @@ export function view(name: string) {
   return {
     position: [px, farm(px, pz) + py, pz] as [number, number, number],
     target: [tx, farm(tx, tz) + ty, tz] as [number, number, number]
+  }
+}
+
+const VERGE_SPECIES: VegetationSpecies[] = [
+  {
+    name: 'cottonwood',
+    density: 0.34,
+    variants: 1,
+    group: 'windbreak',
+    spacing: 13,
+    maxSlope: 0.55,
+    cluster: { scale: 95, threshold: 0.38, strength: 0.72 }
+  },
+  {
+    name: 'juniper',
+    density: 0.24,
+    variants: 1,
+    group: 'windbreak',
+    spacing: 11,
+    maxSlope: 0.65,
+    cluster: { scale: 75, threshold: 0.42, strength: 0.7 }
+  },
+  {
+    name: 'sagebrush',
+    density: 0.48,
+    variants: 1,
+    group: 'verge',
+    spacing: 3.2,
+    maxSlope: 0.75,
+    cluster: { scale: 40, threshold: 0.36, strength: 0.7 }
+  },
+  {
+    name: 'rabbitbrush',
+    density: 0.36,
+    variants: 1,
+    group: 'verge',
+    spacing: 3.2,
+    maxSlope: 0.75,
+    cluster: { scale: 36, threshold: 0.4, strength: 0.68 }
+  },
+  {
+    name: 'bunchgrass',
+    density: 0.52,
+    variants: 1,
+    group: 'vergeGrass',
+    spacing: 2.2,
+    maxSlope: 0.8,
+    cluster: { scale: 26, threshold: 0.35, strength: 0.7 }
+  }
+]
+
+/**
+ * Subtle Plains/Utah shelterbelt trees and sagebrush verge along the far outer farm borders, strictly clear of
+ * every corn polygon, access track, and camera sightline.
+ */
+export async function createFarmVergeScatter(camera: THREE.Camera, scene: THREE.Scene) {
+  const inOuterVerge = (x: number, z: number): boolean => {
+    if (Math.max(Math.abs(x), Math.abs(z)) > 410) return false
+    const onFarBorder = z > 278 || x > 350 || x < -134
+    if (!onFarBorder) return false
+    if (Math.abs(x - 157 - Math.sin(z * 0.02) * 1.5) < 6.5) return false
+    if (Math.abs(z - 98 - Math.sin(x * 0.015) * 1.2) < 6.5) return false
+    for (const { field } of FIELDS) {
+      if (pointInPolygon(field.polygon, x, z)) return false
+      for (const [ox, oz] of [
+        [8, 0],
+        [-8, 0],
+        [0, 8],
+        [0, -8]
+      ]) {
+        if (pointInPolygon(field.polygon, x + ox, z + oz)) return false
+      }
+    }
+    return true
+  }
+
+  const layers = await createVegetationLayers({
+    species: VERGE_SPECIES,
+    variants: 1,
+    seed: 19,
+    simplifiedDetail: 0.35,
+    castShadow: true,
+    renderer: null,
+    density: (name, x, z) => {
+      if (!inOuterVerge(x, z)) return 0
+      if (name === 'cottonwood' || name === 'juniper') return z > 282 || x > 354 || x < -138 ? 0.65 : 0
+      return 0.85
+    }
+  })
+  const scatter = Scatter.create({ camera, scene, terrain: farm, layers, seed: 19, maxDistance: 560, buildBudget: 3 })
+  scatter.update(Infinity)
+  return {
+    scatter,
+    dispose: () => {
+      scatter.dispose()
+      disposeLayers(layers)
+    }
   }
 }

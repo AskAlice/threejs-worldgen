@@ -29,7 +29,7 @@ import {
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createSample, type TerrainInput, type World, type WorldInput, type WorldTerrain } from 'threejs-biomes'
-import { Grass, type GrassInput, type PresetName } from 'threejs-grass'
+import { Grass, presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import { Props } from 'threejs-props'
 import { planPowerLine } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
@@ -136,7 +136,7 @@ export interface DemoTreesOptions {
 
 /** Background grass configuration overrides for {@link DemoWorldOptions.grass}. */
 export interface DemoGrassOptions extends Partial<GrassInput> {
-  /** Grass preset name (default `'kentuckyBluegrass'`). */
+  /** Grass preset name (default `'groundCover'`). */
   preset?: PresetName
 }
 
@@ -297,16 +297,166 @@ export interface DemoWorld {
 }
 
 const DEFAULT_BG_SPECIES: VegetationSpecies[] = [
-  { name: 'oak', density: 0.28, group: 'broadleaf', cluster: { scale: 110, threshold: 0.4, strength: 0.8 } },
-  { name: 'birch', density: 0.22, group: 'broadleaf', cluster: { scale: 95, threshold: 0.42, strength: 0.75 } },
-  { name: 'spruce', density: 0.42, cluster: { scale: 140, threshold: 0.45, strength: 0.85 } },
-  { name: 'shrub', density: 0.22, cluster: { scale: 45, threshold: 0.45, strength: 0.7 } },
-  { name: 'fern', density: 0.36, cluster: { scale: 28, threshold: 0.45, strength: 0.75 } },
-  { name: 'boulder', density: 0.08 },
-  { name: 'rock', density: 0.12 }
+  // Temperate & riparian canopy (shared broadleaf & conifer blue-noise disks)
+  {
+    name: 'oak',
+    density: 0.28,
+    group: 'broadleaf',
+    maxSlope: 0.65,
+    cluster: { scale: 110, threshold: 0.4, strength: 0.8 }
+  },
+  {
+    name: 'birch',
+    density: 0.22,
+    group: 'broadleaf',
+    maxSlope: 0.65,
+    cluster: { scale: 95, threshold: 0.42, strength: 0.75 }
+  },
+  {
+    name: 'cottonwood',
+    density: 0.24,
+    group: 'broadleaf',
+    maxSlope: 0.6,
+    cluster: { scale: 105, threshold: 0.42, strength: 0.8 }
+  },
+  {
+    name: 'spruce',
+    density: 0.42,
+    group: 'conifer',
+    maxSlope: 0.7,
+    cluster: { scale: 140, threshold: 0.45, strength: 0.85 }
+  },
+  // Utah / semi-arid pinyon-juniper & scrub-oak woodland
+  {
+    name: 'pinyon',
+    density: 0.34,
+    group: 'aridWoodland',
+    maxSlope: 0.75,
+    cluster: { scale: 100, threshold: 0.42, strength: 0.78 }
+  },
+  {
+    name: 'juniper',
+    density: 0.38,
+    group: 'aridWoodland',
+    maxSlope: 0.75,
+    cluster: { scale: 90, threshold: 0.4, strength: 0.75 }
+  },
+  {
+    name: 'scrubOak',
+    density: 0.3,
+    group: 'aridWoodland',
+    maxSlope: 0.75,
+    cluster: { scale: 80, threshold: 0.42, strength: 0.75 }
+  },
+  // Plains & Utah steppe brush
+  {
+    name: 'sagebrush',
+    density: 0.45,
+    group: 'shrub',
+    spacing: 2.8,
+    maxSlope: 0.8,
+    cluster: { scale: 55, threshold: 0.4, strength: 0.72 }
+  },
+  {
+    name: 'rabbitbrush',
+    density: 0.34,
+    group: 'shrub',
+    spacing: 2.8,
+    maxSlope: 0.8,
+    cluster: { scale: 45, threshold: 0.42, strength: 0.7 }
+  },
+  {
+    name: 'shrub',
+    density: 0.24,
+    group: 'shrub',
+    spacing: 2.8,
+    maxSlope: 0.8,
+    cluster: { scale: 45, threshold: 0.45, strength: 0.7 }
+  },
+  // Ground tufts & ferns (bounded spacing keeps tile streaming fast)
+  {
+    name: 'savannahGrass',
+    density: 0.42,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.8,
+    cluster: { scale: 35, threshold: 0.4, strength: 0.72 }
+  },
+  {
+    name: 'bunchgrass',
+    density: 0.46,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.85,
+    cluster: { scale: 30, threshold: 0.38, strength: 0.7 }
+  },
+  {
+    name: 'fern',
+    density: 0.34,
+    group: 'understory',
+    spacing: 2.0,
+    maxSlope: 0.8,
+    cluster: { scale: 28, threshold: 0.45, strength: 0.75 }
+  },
+  // Rocks
+  { name: 'boulder', density: 0.09 },
+  { name: 'rock', density: 0.14 }
 ]
 
-const TALL_TREE_REGEX = /^(fern|shrub|reed|rock|boulder)$/
+const TALL_TREE_REGEX =
+  /^(fern|shrub|dwarfShrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|tallGrassTuft|flowers|succulent|reed|rock|boulder|pebble|scree)$/
+
+function smoothRange(a: number, b: number, v: number): number {
+  const t = Math.min(1, Math.max(0, (v - a) / (b - a)))
+  return t * t * (3 - 2 * t)
+}
+
+function buildBiomeGrassTints(world: World, basePreset: PresetName): Float32Array {
+  const baseStyle = grassPresets[basePreset]
+  const c0 = new THREE.Color(baseStyle.baseColor)
+  const c1 = new THREE.Color(baseStyle.tipColor)
+  const baseMid: [number, number, number] = [
+    c0.r * 0.45 + c1.r * 0.55,
+    c0.g * 0.45 + c1.g * 0.55,
+    c0.b * 0.45 + c1.b * 0.55
+  ]
+  const lum = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b
+  const baseLum = lum(baseMid[0], baseMid[1], baseMid[2])
+  const tints = new Float32Array(world.options.biomes.length * 3)
+  const t0 = new THREE.Color()
+  const t1 = new THREE.Color()
+  const gTint = new THREE.Color()
+  for (let i = 0; i < world.options.biomes.length; i++) {
+    const b = world.options.biomes[i]
+    const presetName = b.grass.preset
+    if (!presetName || !(presetName in grassPresets)) {
+      tints[i * 3] = 1
+      tints[i * 3 + 1] = 1
+      tints[i * 3 + 2] = 1
+      continue
+    }
+    const targetStyle = grassPresets[presetName as PresetName]
+    t0.set(targetStyle.baseColor)
+    t1.set(targetStyle.tipColor)
+    gTint.set(b.groundTint)
+    const tr = t0.r * 0.45 + t1.r * 0.55
+    const tg = t0.g * 0.45 + t1.g * 0.55
+    const tb = t0.b * 0.45 + t1.b * 0.55
+    const br = tr * 0.75 + baseMid[0] * gTint.r * 1.4 * 0.25
+    const bg = tg * 0.75 + baseMid[1] * gTint.g * 1.4 * 0.25
+    const bb = tb * 0.75 + baseMid[2] * gTint.b * 1.4 * 0.25
+    const rr = (br + 0.025) / (baseMid[0] + 0.025)
+    const rg = (bg + 0.025) / (baseMid[1] + 0.025)
+    const rb = (bb + 0.025) / (baseMid[2] + 0.025)
+    const rawLum = lum(baseMid[0] * rr, baseMid[1] * rg, baseMid[2] * rb)
+    const desiredLum = Math.min(0.24, Math.max(Math.max(0.08, baseLum * 0.75), lum(br, bg, bb)))
+    const gain = desiredLum / Math.max(rawLum, 1e-4)
+    tints[i * 3] = Math.min(2.2, Math.max(0.45, rr * gain))
+    tints[i * 3 + 1] = Math.min(2.2, Math.max(0.45, rg * gain))
+    tints[i * 3 + 2] = Math.min(2.2, Math.max(0.45, rb * gain))
+  }
+  return tints
+}
 
 /**
  * Instantiates the shared spherical-globe outdoor world (`biomes`, `terrain`, `sky`, `weathering`,
@@ -690,16 +840,24 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       const isTall = !TALL_TREE_REGEX.test(name)
       if (isExcluded(x, z, isTall)) return 0
       world.sample(x, z, vegSample)
-      if (!Number.isNaN(vegSample.waterLevel) && vegSample.waterLevel > vegSample.elevation + 0.3) return 0
-      if (sphere && vegSample.elevation < world.options.seaLevel - globeDrop(x, z, radius) + 0.6) return 0
+      const isAquatic = name === 'reed' || name === 'mangrove' || name === 'lilyPad'
+      if (!isAquatic) {
+        if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.35) return 0
+        const localSea = sphere ? world.options.seaLevel - globeDrop(x, z, radius) : world.options.seaLevel
+        if (vegSample.elevation < localSea + 0.6) return 0
+      }
       let d = 0
       for (let k = 0; k < vegSample.count; k++) {
         const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
         if (entry) d += vegSample.weights[k] * entry.probability
       }
       if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
-      // Gentle temperate perimeter fallback around local north-pole stages if biome table lacks a species
-      return isTall ? 0.14 : 0.22
+      // Fallback only for caller-supplied species absent from the world's biome scatter tables.
+      if (!(name in bestSpecies)) {
+        const topBiome = world.options.biomes[vegSample.biomes[0]]
+        if (topBiome && topBiome.scatter.length > 0) return isTall ? 0.14 : 0.22
+      }
+      return 0
     }
     const numSeed = typeof options.seed === 'number' ? Math.max(1, Math.round(options.seed)) : 11
     scatterLayers = await createVegetationLayers({
@@ -727,27 +885,125 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let grass: Grass | null = null
   if (enabled.grass && world) {
     const grassOpts = options.grass ?? {}
+    const cleanedGrassOpts = Object.fromEntries(
+      Object.entries(grassOpts).filter(([, v]) => v !== undefined)
+    ) as DemoGrassOptions
+    const basePreset: PresetName = grassOpts.preset ?? 'groundCover'
     const grassSample = createSample(8)
+    const grassDensitySample = createSample(8)
+    const grassColorSample = createSample(8)
+    const biomeTints = buildBiomeGrassTints(world, basePreset)
+    const grassRgb: [number, number, number] = [1, 1, 1]
+
+    world.sample(clearCenter[0], clearCenter[1], grassSample)
+    const lapse = Math.max(1, world.options.climate.lapseRate)
+    const stageSeaTemp =
+      grassSample.temperature + (Math.max(0, grassSample.elevation - world.options.seaLevel) * lapse) / 1000
+    const snowlineAlt =
+      world.options.seaLevel +
+      Math.max(
+        120,
+        ((stageSeaTemp + world.options.climate.temperatureRange * 0.5 - world.options.ground.snowTemperature) / lapse) *
+          1000
+      )
+    const treelineAlt = world.options.seaLevel + Math.max(220, world.options.rules.alpineMinHeight + 120)
+    const defaultMaxAltitude = Math.min(snowlineAlt, treelineAlt)
+
     const grassTerrain = (x: number, z: number): number => {
       if (isExcluded(x, z, false)) return NaN
       world.sample(x, z, grassSample)
-      if (!Number.isNaN(grassSample.waterLevel) && grassSample.waterLevel >= grassSample.elevation - 0.15) return NaN
-      if (sphere && grassSample.elevation < world.options.seaLevel - globeDrop(x, z, radius) + 0.65) return NaN
-      const topBiome = world.options.biomes[grassSample.biomes[0]]
-      if (!topBiome?.grass.preset) return NaN
+      if (!Number.isNaN(grassSample.waterLevel) && grassSample.elevation <= grassSample.waterLevel + 0.38) return NaN
+      const localSea = sphere ? world.options.seaLevel - globeDrop(x, z, radius) : world.options.seaLevel
+      if (grassSample.elevation < localSea + 0.4) return NaN
+      if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
+      let cov = 0
+      for (let k = 0; k < grassSample.count; k++) {
+        const b = world.options.biomes[grassSample.biomes[k]]
+        if (b?.grass.preset) cov += grassSample.weights[k] * b.grass.coverage
+      }
+      if (cov <= 0.02) return NaN
       return grassSample.elevation
     }
+
+    const grassDensity = (x: number, z: number): number => {
+      if (isExcluded(x, z, false)) return 0
+      world.sample(x, z, grassDensitySample)
+      const localSea = sphere ? world.options.seaLevel - globeDrop(x, z, radius) : world.options.seaLevel
+      if (grassDensitySample.elevation <= localSea + 0.4) return 0
+      if (
+        !Number.isNaN(grassDensitySample.waterLevel) &&
+        grassDensitySample.elevation <= grassDensitySample.waterLevel + 0.38
+      )
+        return 0
+      let cov = 0
+      for (let k = 0; k < grassDensitySample.count; k++) {
+        const b = world.options.biomes[grassDensitySample.biomes[k]]
+        if (b?.grass.preset) cov += grassDensitySample.weights[k] * b.grass.coverage
+      }
+      if (cov <= 0.02) return 0
+      const seaFade = smoothRange(localSea + 0.4, localSea + 1.15, grassDensitySample.elevation)
+      const waterFade = Number.isNaN(grassDensitySample.waterLevel)
+        ? 1
+        : smoothRange(
+            grassDensitySample.waterLevel + 0.38,
+            grassDensitySample.waterLevel + 1.0,
+            grassDensitySample.elevation
+          )
+      const snowTemp = world.options.ground.snowTemperature
+      const snowFade = smoothRange(snowTemp, snowTemp + 3.0, grassDensitySample.temperature)
+      const clearFade =
+        clearRadius > 0
+          ? smoothRange(clearRadius, clearRadius + 5, Math.hypot(x - clearCenter[0], z - clearCenter[1]))
+          : 1
+      return Math.min(1, cov * seaFade * waterFade * snowFade * clearFade)
+    }
+
+    const grassColor = (x: number, z: number): [number, number, number] => {
+      world.sample(x, z, grassColorSample)
+      let r = 0,
+        g = 0,
+        b = 0,
+        wSum = 0
+      for (let k = 0; k < grassColorSample.count; k++) {
+        const idx = grassColorSample.biomes[k]
+        const w = grassColorSample.weights[k]
+        if (!world.options.biomes[idx]?.grass.preset) continue
+        r += biomeTints[idx * 3] * w
+        g += biomeTints[idx * 3 + 1] * w
+        b += biomeTints[idx * 3 + 2] * w
+        wSum += w
+      }
+      if (wSum <= 1e-4) {
+        grassRgb[0] = 1
+        grassRgb[1] = 1
+        grassRgb[2] = 1
+      } else {
+        grassRgb[0] = r / wSum
+        grassRgb[1] = g / wSum
+        grassRgb[2] = b / wSum
+      }
+      return grassRgb
+    }
+
     grass = await Grass.create({
       camera,
       scene,
       renderer,
       terrain: grassTerrain,
       sun,
-      preset: grassOpts.preset ?? 'kentuckyBluegrass',
+      preset: basePreset,
+      detail: grassOpts.detail ?? 'ambient',
       tileSize: grassOpts.tileSize ?? 25,
-      maxDistance: grassOpts.maxDistance ?? 85,
+      maxDistance: grassOpts.maxDistance ?? 110,
+      maxBladeHeight: grassOpts.maxBladeHeight ?? 0.24,
+      cameraClearance: grassOpts.cameraClearance ?? 2.0,
+      minAltitude: grassOpts.minAltitude ?? world.options.seaLevel + 0.4,
+      maxAltitude: grassOpts.maxAltitude ?? defaultMaxAltitude,
+      maxSlope: grassOpts.maxSlope ?? 0.85,
+      density: grassOpts.density ?? grassDensity,
+      sampleColor: grassOpts.sampleColor ?? grassColor,
       buildBudget: grassOpts.buildBudget ?? 3,
-      ...grassOpts
+      ...cleanedGrassOpts
     })
   }
 
@@ -862,6 +1118,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
     if (terrain && world && sphere) syncGlobeTerrain(terrain, world, sunDir)
     placeSun(lastTarget)
+    grass?.set({ sun: sky?.sun ?? sun })
     setTreeEnvironment({ sun: sky?.sun ?? sun })
   }
 

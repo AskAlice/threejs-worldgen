@@ -23,6 +23,12 @@ import {
   updateFireLight,
   type BonfireScene
 } from '../shared/particles.panel'
+import {
+  PARTICLES_AMBIENT_GRASS,
+  PARTICLES_STEPPE_SPECIES,
+  PARTICLES_TERRAIN_SYNC,
+  pointToSegmentDistXZ
+} from '../shared/webgpu-ready'
 import { DemoWorld, Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 import { createGroundMaterial } from '../../shared/shared'
 
@@ -87,6 +93,8 @@ function StageSync({ sky, bonfire, fireLight }: { sky: SkyImpl; bonfire: Bonfire
 }
 
 function Fire({ sky }: { sky: SkyImpl }) {
+  const gl = useThree((s) => s.gl as unknown as { backend?: { isWebGPUBackend?: boolean } })
+  const isWebGPU = gl.backend?.isWebGPUBackend === true
   const options = {
     flames: useSpec('flames', spec.flames),
     smoke: useSpec('smoke', spec.smoke),
@@ -127,14 +135,18 @@ function Fire({ sky }: { sky: SkyImpl }) {
       <StageSync sky={sky} bonfire={bonfire} fireLight={fireLight} />
       <primitive object={bonfire.object} />
       <primitive object={fireLight} />
-      <Particles ref={ref('haze', 1)} {...props('haze')} lighting={lighting} />
-      <Particles ref={ref('flames', 3)} {...props('flames')} lighting={lighting} />
-      {/* The smoke and sparks read the plume grid (heat lifts them, smoke density shadows the smoke); flames and haze don't. */}
-      <ParticleGrid ref={refs.grid} {...grid} resolution={spec.grid.target?.resolution}>
-        <Particles ref={ref('smoke', 2)} {...props('smoke')} lighting={lighting} />
-        <Particles ref={ref('sparks', 4)} {...props('sparks')} lighting={lighting} />
-        <Splats flames={refs.flames} smoke={refs.smoke} grid={refs.grid} />
-      </ParticleGrid>
+      {isWebGPU && (
+        <>
+          <Particles ref={ref('haze', 1)} {...props('haze')} lighting={lighting} />
+          <Particles ref={ref('flames', 3)} {...props('flames')} lighting={lighting} />
+          {/* The smoke and sparks read the plume grid (heat lifts them, smoke density shadows the smoke); flames and haze don't. */}
+          <ParticleGrid ref={refs.grid} {...grid} resolution={spec.grid.target?.resolution}>
+            <Particles ref={ref('smoke', 2)} {...props('smoke')} lighting={lighting} />
+            <Particles ref={ref('sparks', 4)} {...props('sparks')} lighting={lighting} />
+            <Splats flames={refs.flames} smoke={refs.smoke} grid={refs.grid} />
+          </ParticleGrid>
+        </>
+      )}
     </>
   )
 }
@@ -146,12 +158,20 @@ function Scene() {
       <DemoWorld
         omit={['water', 'props', 'vehicles']}
         flatPad={BONFIRE_FLAT_PAD}
-        clearRadius={28}
+        clearRadius={21}
+        exclude={(x, z) =>
+          Math.hypot(x, z) < 20 ||
+          pointToSegmentDistXZ(x, z, 0, 0, BONFIRE_VIEW.position[0], BONFIRE_VIEW.position[2]) < 4.5
+        }
+        trees={{ species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 }}
+        grass={{ ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 }}
+        terrain={PARTICLES_TERRAIN_SYNC}
         sunElevation={3.8}
         sunAzimuth={255}
         clouds={{ coverage: 0.38 }}
         sky={{ ...BONFIRE_SKY, skyFog: true }}
         onReady={(d) => {
+          d?.terrain?.update(250)
           if (d?.sky) configureBonfireSky(d.sky)
           setSky(d?.sky ?? null)
         }}
@@ -163,4 +183,8 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 50, near: 0.1, far: 350_000 }, { toneMapping: THREE.AgXToneMapping })
+mount(
+  <Scene />,
+  { fov: 50, near: 0.1, far: 350_000 },
+  { toneMapping: THREE.AgXToneMapping, depthBuffer: 'logarithmic' }
+)

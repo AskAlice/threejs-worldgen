@@ -36,7 +36,7 @@ function Scene() {
   const terrain = useRef<THREE.Mesh>(null)
   const balls = [useRef<THREE.Mesh>(null), useRef<THREE.Mesh>(null)]
   const geometry = useMemo(
-    () => createGlobePatchGeometry(500, 160, globeHeight, { lift: 0.08, edgeDrop: 0.9, taperStart: 0.36 }),
+    () => createGlobePatchGeometry(1200, 220, globeHeight, { lift: 0, edgeDrop: 0.4, taperStart: 0.47 }),
     []
   )
   const [grass, setGrass] = useState<GrassImpl | null>(null)
@@ -119,7 +119,7 @@ function Scene() {
 
   useEffect(() => {
     const minimap = createMinimap(grassMap)
-    const hud = Object.assign(document.createElement('div'), { id: 'hud' })
+    const hud = Object.assign(document.createElement('div'), { id: 'hud', textContent: 'loading grass…' })
     document.body.append(minimap.canvas, hud)
     let raf = 0
     const tick = () => {
@@ -140,7 +140,7 @@ function Scene() {
   return (
     <>
       <DemoWorld
-        omit={['grass']}
+        omit={['grass', 'terrain']}
         world={globeWorld}
         clearRadius={42}
         sunElevation={light.elevation}

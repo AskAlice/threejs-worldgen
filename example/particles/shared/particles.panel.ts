@@ -240,7 +240,7 @@ export const BONFIRE_VIEW = {
 }
 
 /** Flat spherical stage pad under the bonfire ground patch so it blends cleanly into WorldTerrain. */
-export const BONFIRE_FLAT_PAD = { radius: 18, falloff: 55, elevation: -0.1 } as const
+export const BONFIRE_FLAT_PAD = { radius: 22, falloff: 60, elevation: -0.14 } as const
 
 /** Golden-hour / dusk sky settings shared between vanilla and R3F sandboxes. */
 export const BONFIRE_SKY: SkyInput = {
@@ -436,20 +436,19 @@ export function createBonfireScene(
   const materials: THREE.Material[] = []
   const rand = createSeededRng(4021)
 
-  // 1. Scorched PBR ground (flat clearing around the fire pit, gentle forest-floor relief tapering under WorldTerrain).
+  // 1. Scorched PBR ground (flat clearing around the fire pit, gentle positive forest-floor relief tapering cleanly below WorldTerrain).
   const groundGeo = new THREE.PlaneGeometry(52, 52, 96, 96).rotateX(-Math.PI / 2)
   const gPos = groundGeo.attributes.position
   for (let i = 0; i < gPos.count; i++) {
     const x = gPos.getX(i),
       z = gPos.getZ(i)
     const r = Math.hypot(x, z)
-    const hill =
-      r <= 5.5
-        ? 0
-        : smoothstepJS(5.5, 18, r) *
-          (0.55 * Math.sin(x * 0.08 + 0.4) * Math.cos(z * 0.07 - 0.3) + 0.25 * Math.sin((x - z) * 0.14))
-    const taper = smoothstepJS(17.7, 26, Math.max(Math.abs(x), Math.abs(z)))
-    gPos.setY(i, hill - 0.5 * taper)
+    const reliefWave =
+      0.5 + 0.35 * Math.sin(x * 0.09 + 0.4) * Math.cos(z * 0.08 - 0.3) + 0.15 * Math.sin((x - z) * 0.14)
+    const moundFade = 1 - smoothstepJS(14.5, 20.5, r)
+    const hill = r <= 5.5 ? 0 : smoothstepJS(5.5, 13.5, r) * moundFade * 0.34 * Math.max(0, reliefWave)
+    const taper = smoothstepJS(17.5, 25.5, Math.max(Math.abs(x), Math.abs(z)))
+    gPos.setY(i, hill - 0.46 * taper)
   }
   groundGeo.computeVertexNormals()
   const pXZ = positionWorld.xz

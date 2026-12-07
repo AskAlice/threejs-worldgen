@@ -354,7 +354,8 @@ export function createBarkMaterial(
     .mul(mix(float(0.78), float(1.06), plates))
     .mul(mix(float(0.9), float(1.08), micro))
     .clamp(0, 1)
-  let detail: any = mix(float(1 - p.barkContrast * 0.72), float(1.04), ridges)
+  const detailLo = p.height <= 2.5 ? Math.max(0.68, 1 - contrast * 0.35) : Math.max(0.48, 1 - contrast * 0.55)
+  let detail: any = mix(float(detailLo), float(1.04), ridges)
   if (p.barkMarks > 0) {
     const marks = smoothstep(
       0.52,
@@ -373,19 +374,24 @@ export function createBarkMaterial(
   // Green plants vary like foliage; wood only a little.
   let color: any = tinted(varied(vertexColor().rgb.mul(detail), p, GREEN.includes(p.kind) ? 1 : 0.3))
   let rough: any = mix(float(0.96), float(0.84), ridges)
-  if (!GREEN.includes(p.kind)) {
-    const mossH = Math.min(1.6, Math.max(0.35, p.height * 0.08))
-    const aridOrDead = p.leafStyle === 'acacia' || p.leafShape === 'none'
-    const mossWeight = aridOrDead ? 0.25 : 0.75
+  if (!GREEN.includes(p.kind) && p.height > 2.2) {
+    const mossH = Math.min(1.4, Math.max(0.32, p.height * 0.07))
+    const dryBark =
+      p.leafStyle === 'acacia' ||
+      p.leafStyle === 'oak' ||
+      p.leafShape === 'none' ||
+      p.barkStyle === 'plated' ||
+      p.barkStyle === 'fibrous'
+    const mossWeight = dryBark ? 0.12 : 0.48
     const heightFade = float(1).sub(smoothstep(float(0.05), float(mossH), positionGeometry.y))
     const mossNoise = mx_fractal_noise_float(positionGeometry.mul(2.8).add(vec3(0, 0.4, 0)), 3, 2, 0.5)
       .mul(0.5)
       .add(0.5)
     const creviceBias = float(1).sub(ridges).mul(0.28).add(max(normalLocal.y, 0).mul(0.25))
-    const mossCover = smoothstep(0.42, 0.68, mossNoise.add(creviceBias))
+    const mossCover = smoothstep(0.45, 0.72, mossNoise.add(creviceBias))
       .mul(heightFade)
-      .mul(float(mossWeight).add(w.wetness.mul(0.2)).min(0.9))
-    const mossColor = mix(vec3(0.07, 0.115, 0.028), vec3(0.115, 0.175, 0.045), micro)
+      .mul(float(mossWeight).add(w.wetness.mul(0.18)).min(0.72))
+    const mossColor = mix(vec3(0.13, 0.175, 0.055), vec3(0.19, 0.235, 0.085), micro)
     color = mix(color, mossColor, mossCover)
     rough = mix(rough, float(0.88), mossCover)
   }
@@ -405,16 +411,17 @@ export function createBarkMaterial(
   m.roughnessNode = specularAARoughnessNode(look.roughness, 0.38)
   const barkHeight = ridges.add(relief.bumpHeight.sub(0.5).mul(0.35))
   m.normalNode = bumpedNormal(barkHeight, 0.85 * contrast + 0.12)
+  const aoFloor = p.height <= 2.5 ? 0.68 : 0.56
   const contactAO = contactAONode({
     height: p.kind === 'lilyPad' ? 0.02 : Math.min(1.35, Math.max(0.25, p.height * 0.085)),
-    strength: p.kind === 'lilyPad' ? 0.1 : 0.48,
-    creviceStrength: p.kind === 'lilyPad' ? 0.1 : 0.28,
+    strength: p.kind === 'lilyPad' ? 0.1 : 0.4,
+    creviceStrength: p.kind === 'lilyPad' ? 0.1 : 0.22,
     baseY: 0,
     heightNode: positionGeometry.y,
-    floor: 0.34
+    floor: aoFloor
   })
-  const furrowAO = mix(float(1 - contrast * 0.34), float(1), ridges)
-  m.aoNode = clamp(contactAO.mul(furrowAO), 0.28, 1)
+  const furrowAO = mix(float(1 - contrast * (p.height <= 2.5 ? 0.16 : 0.24)), float(1), ridges)
+  m.aoNode = clamp(contactAO.mul(furrowAO), p.height <= 2.5 ? 0.64 : 0.52, 1)
   const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0))
   m.positionNode = dropped(swaying, w.damage.mul(0.45))
   return m

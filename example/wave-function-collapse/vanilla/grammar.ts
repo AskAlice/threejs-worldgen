@@ -1,22 +1,20 @@
 import * as THREE from 'three/webgpu'
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { clamp, float, vec3 } from 'three/tsl'
 import {
-  Sky,
   applyContactAO,
   configureDirectionalShadow,
   createContactShadowDecal,
   specularAARoughnessNode,
   worldMicroReliefNode
 } from 'threejs-sky'
+import { createGlobePatchGeometry } from '../../shared/globe'
 import {
-  EQUINOX_DATE,
   applyCleanChromeFromSearch,
+  createDemoWorld,
   createPlazaGroundMaterial,
-  equinoxSunLongitude,
-  installDemoShot,
-  setSkySunAngles
+  installDemoShot
 } from '../../shared/shared'
+import { WFC_AMBIENT_GRASS, WFC_PAD_OFFSET, WFC_TERRAIN_CONFIG, WFC_TREES_CONFIG } from '../shared/site-scenery'
 import {
   ARCHITECTURAL_EXAMPLE_PRESETS,
   GraphGrammarModel,
@@ -38,61 +36,122 @@ import {
 
 const params = new URLSearchParams(location.search)
 const isClean = applyCleanChromeFromSearch()
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  forceWebGL: params.has('webgl')
-})
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 0.96
-renderer.shadowMap.enabled = true
-renderer.shadowMap.type = THREE.PCFShadowMap
-document.body.appendChild(renderer.domElement)
-await renderer.init()
 
-const scene = new THREE.Scene()
+// Parse initial URL query parameters before initializing world/plaza bounds.
+const presetParam = params.get('preset') as ArchitecturalExamplePreset | null
+let activePreset: ArchitecturalExamplePreset =
+  presetParam && ARCHITECTURAL_EXAMPLE_PRESETS.includes(presetParam) ? presetParam : 'chamfered-manor'
 
-const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.25, 2500)
-camera.position.set(34, 24, 36)
-const controls = new OrbitControls(camera, renderer.domElement)
-controls.enableDamping = true
-controls.target.set(0, 6, 0)
-controls.update()
+const seedParam = Number(params.get('seed'))
+let activeSeed = Number.isInteger(seedParam) && seedParam > 0 ? seedParam : 7
 
-const sky = await Sky.create({
-  renderer,
-  scene,
-  camera,
-  clock: { date: EQUINOX_DATE, paused: true },
-  observer: { latitude: 0, longitude: 0 },
-  clouds: { enabled: true, coverage: 0.34, density: 0.78 },
-  lighting: {
-    shadows: true,
-    lightDistance: 120,
-    sunIntensity: 3.35,
-    environmentIntensity: 0.56,
-    environmentFacesPerFrame: 6,
-    fog: true,
-    fogDensity: 0.0026,
-    autoExposure: false
+const stepsParam = Number(params.get('steps'))
+let activeSteps = Number.isInteger(stepsParam) && stepsParam >= 1 && stepsParam <= 16 ? stepsParam : 6
+
+const curvedParam = params.get('curved')
+let activeCurvedMode: 'none' | 'exterior' | 'all' =
+  curvedParam === 'exterior' || curvedParam === 'all' ? curvedParam : 'none'
+
+const morphParam = Number(params.get('morph'))
+let activeMorph = Number.isFinite(morphParam) ? Math.max(-1, Math.min(1, morphParam)) : 0
+
+let showOverlay = params.get('overlay') === '1'
+let showDecorations = params.get('decor') !== '0'
+const activeVariant = params.get('variant') || 'auto'
+const closeupParam = params.get('closeup')
+
+const tilesetParam = params.get('tileset')
+const forceSynthetic = params.has('synthetic') || tilesetParam === 'synthetic'
+const tilesetUrls: readonly string[] | null = forceSynthetic
+  ? null
+  : tilesetParam
+    ? [tilesetParam]
+    : ['/assets/wfc/tileset.json']
+
+// Cache compiled grammars per preset so switching presets is instant.
+const grammarCache = new Map<ArchitecturalExamplePreset, CompiledGraphGrammar>()
+const getGrammar = (preset: ArchitecturalExamplePreset): CompiledGraphGrammar => {
+  let g = grammarCache.get(preset)
+  if (!g) {
+    g = compileArchitecturalGrammar(preset)
+    grammarCache.set(preset, g)
+  }
+  return g
+}
+
+// Create initial model first so dynamic plaza apron & vegetation exclusions fit any preset cleanly.
+const buildModelOptions = () => ({
+  seed: activeSeed,
+  targetSteps: activeSteps,
+  parallelMorph: activeMorph,
+  materialVariant: activeVariant,
+  showGraphOverlay: showOverlay,
+  showDecorations,
+  curvedEdges: {
+    mode: activeCurvedMode,
+    curvature: 0.16,
+    segments: 6,
+    directionBias: 1
   }
 })
-const sunLon = equinoxSunLongitude(sky)
-const setSun = (elevationDeg: number, azimuthDeg: number) => {
-  setSkySunAngles(sky, elevationDeg, azimuthDeg, sunLon)
-  sky.update(0)
-}
-setSun(27, 122)
-configureDirectionalShadow(sky.sun, { range: 38, mapSize: 2048, near: 2, far: 260, radius: 2 })
 
-// Textured ashlar travertine/limestone plaza ground plane blending into atmospheric horizon haze.
-const groundGeo = new THREE.PlaneGeometry(360, 360)
+let { model, usedFallback } = await GraphGrammarModel.createWithFallback(
+  getGrammar(activePreset),
+  tilesetUrls,
+  buildModelOptions()
+)
+
+const siteClearBox = { minX: -24, maxX: 24, minZ: -24, maxZ: 24 }
+if (model.result) {
+  const [minX, minY, maxX, maxY] = model.result.payload.embedded.bounds2D
+  const cx0 = (minX + maxX) * 0.5
+  const cz0 = -(minY + maxY) * 0.5
+  const hw0 = Math.max(16, (maxX - minX) * 0.5 + 8)
+  const hd0 = Math.max(16, (maxY - minY) * 0.5 + 8)
+  siteClearBox.minX = cx0 - hw0
+  siteClearBox.maxX = cx0 + hw0
+  siteClearBox.minZ = cz0 - hd0
+  siteClearBox.maxZ = cz0 + hd0
+}
+
+const env = await createDemoWorld({
+  omit: [],
+  fov: 42,
+  near: 0.25,
+  cameraPosition: [34, 24, 36],
+  target: [0, 6, 0],
+  toneMapping: THREE.ACESFilmicToneMapping,
+  exposure: 0.96,
+  bloom: false,
+  flatPad: { radius: 48, falloff: 115, elevation: WFC_PAD_OFFSET },
+  clearRadius: 24,
+  exclude: (x, z) =>
+    x >= siteClearBox.minX && x <= siteClearBox.maxX && z >= siteClearBox.minZ && z <= siteClearBox.maxZ,
+  trees: WFC_TREES_CONFIG,
+  grass: WFC_AMBIENT_GRASS,
+  terrain: WFC_TERRAIN_CONFIG,
+  sky: {
+    elevation: 27,
+    azimuth: 122,
+    shadowRange: 38,
+    shadowDistance: 120,
+    clouds: { coverage: 0.34, density: 0.78 },
+    lighting: {
+      shadows: true,
+      lightDistance: 120,
+      sunIntensity: 3.35,
+      environmentIntensity: 0.56,
+      environmentFacesPerFrame: 6,
+      autoExposure: false
+    },
+    fogDensity: 0.0022
+  }
+})
+const { renderer, scene } = env
+const camera = env.camera as THREE.PerspectiveCamera
+const controls = env.controls!
+const sky = env.sky!
 const groundMat = createPlazaGroundMaterial({ tileScale: 1.3 })
-const ground = new THREE.Mesh(groundGeo, groundMat)
-ground.rotation.x = -Math.PI / 2
-ground.receiveShadow = true
-scene.add(ground)
 
 function createSiteNodeMaterial(
   baseHex: string,
@@ -170,70 +229,6 @@ ringMesh.position.y = 0.015
 ringMesh.receiveShadow = true
 ringMesh.visible = !isClean
 scene.add(ringMesh)
-
-// Parse initial URL query parameters.
-const presetParam = params.get('preset') as ArchitecturalExamplePreset | null
-let activePreset: ArchitecturalExamplePreset =
-  presetParam && ARCHITECTURAL_EXAMPLE_PRESETS.includes(presetParam) ? presetParam : 'chamfered-manor'
-
-const seedParam = Number(params.get('seed'))
-let activeSeed = Number.isInteger(seedParam) && seedParam > 0 ? seedParam : 7
-
-const stepsParam = Number(params.get('steps'))
-let activeSteps = Number.isInteger(stepsParam) && stepsParam >= 1 && stepsParam <= 16 ? stepsParam : 6
-
-const curvedParam = params.get('curved')
-let activeCurvedMode: 'none' | 'exterior' | 'all' =
-  curvedParam === 'exterior' || curvedParam === 'all' ? curvedParam : 'none'
-
-const morphParam = Number(params.get('morph'))
-let activeMorph = Number.isFinite(morphParam) ? Math.max(-1, Math.min(1, morphParam)) : 0
-
-let showOverlay = params.get('overlay') === '1'
-let showDecorations = params.get('decor') !== '0'
-const activeVariant = params.get('variant') || 'auto'
-const closeupParam = params.get('closeup')
-
-const tilesetParam = params.get('tileset')
-const forceSynthetic = params.has('synthetic') || tilesetParam === 'synthetic'
-const tilesetUrls: readonly string[] | null = forceSynthetic
-  ? null
-  : tilesetParam
-    ? [tilesetParam]
-    : ['/assets/wfc/tileset.json']
-
-// Cache compiled grammars per preset so switching presets is instant.
-const grammarCache = new Map<ArchitecturalExamplePreset, CompiledGraphGrammar>()
-const getGrammar = (preset: ArchitecturalExamplePreset): CompiledGraphGrammar => {
-  let g = grammarCache.get(preset)
-  if (!g) {
-    g = compileArchitecturalGrammar(preset)
-    grammarCache.set(preset, g)
-  }
-  return g
-}
-
-// Create initial model (loads real Blender WFC GLBs with retry, or falls back to synthetic assets).
-const buildModelOptions = () => ({
-  seed: activeSeed,
-  targetSteps: activeSteps,
-  parallelMorph: activeMorph,
-  materialVariant: activeVariant,
-  showGraphOverlay: showOverlay,
-  showDecorations,
-  curvedEdges: {
-    mode: activeCurvedMode,
-    curvature: 0.16,
-    segments: 6,
-    directionBias: 1
-  }
-})
-
-let { model, usedFallback } = await GraphGrammarModel.createWithFallback(
-  getGrammar(activePreset),
-  tilesetUrls,
-  buildModelOptions()
-)
 scene.add(model.object)
 
 const clearSiteGrounding = () => {
@@ -256,6 +251,27 @@ const rebuildSiteGrounding = () => {
   const spanZ = Math.max(6, maxY - minY)
   const maxH = res.payload.building.volumes.reduce((m, v) => Math.max(m, v.height), 9)
 
+  // Finite stone courtyard apron matching the preset footprint and tapering seamlessly below `WorldTerrain`.
+  const margin = 2.6
+  const halfW = spanX * 0.5 + margin
+  const halfD = spanZ * 0.5 + margin
+  siteClearBox.minX = Math.min(siteClearBox.minX, cx - halfW - 5.5)
+  siteClearBox.maxX = Math.max(siteClearBox.maxX, cx + halfW + 5.5)
+  siteClearBox.minZ = Math.min(siteClearBox.minZ, cz - halfD - 5.5)
+  siteClearBox.maxZ = Math.max(siteClearBox.maxZ, cz + halfD + 5.5)
+
+  const plazaSize = Math.max(halfW, halfD) * 2 + 10
+  const plazaGeo = createGlobePatchGeometry(plazaSize, 40, () => 0, {
+    lift: 0,
+    edgeDrop: 0.52,
+    taperStart: 0.41
+  })
+  const plazaMesh = new THREE.Mesh(plazaGeo, groundMat)
+  plazaMesh.position.set(cx, 0, cz)
+  plazaMesh.receiveShadow = true
+  siteGroup.add(plazaMesh)
+  siteGeometries.push(plazaGeo)
+
   // Soft contact shadow decal anchoring the building base into the stone plaza.
   const decal = createContactShadowDecal({
     width: spanX * 1.18 + 1.8,
@@ -271,9 +287,6 @@ const rebuildSiteGrounding = () => {
   if (!Array.isArray(decal.material)) siteMaterials.push(decal.material)
 
   // Dressed granite perimeter curb apron with an open civic front entrance gap on +Z.
-  const margin = 2.6
-  const halfW = spanX * 0.5 + margin
-  const halfD = spanZ * 0.5 + margin
   const curbH = 0.22
   const curbT = 0.42
   const entryGap = Math.min(spanX * 0.45, 4.4)
@@ -336,13 +349,14 @@ const rebuildSiteGrounding = () => {
     }
   }
 
-  const ringRadius = Math.max(22, Math.hypot(halfW, halfD) + 5.5)
+  const ringRadius = Math.max(halfW, halfD) + 1.2
   ringMesh.position.set(cx, 0.015, cz)
   ringMesh.scale.setScalar(ringRadius / 24)
   ringMesh.visible = !isClean
 
   const shadowRange = Math.max(26, Math.max(spanX, spanZ) * 0.78 + maxH * 0.7 + 6)
-  configureDirectionalShadow(sky.sun, { range: shadowRange, mapSize: 2048, near: 2, far: 280, radius: 2 })
+  env.setShadowExtent(shadowRange)
+  if (env.sun) configureDirectionalShadow(env.sun, { range: shadowRange, mapSize: 2048, near: 2, far: 280, radius: 2 })
 }
 
 const frameCameraToModel = () => {
@@ -535,23 +549,16 @@ btnDecor.addEventListener('click', () => {
   refreshHud()
 })
 
-addEventListener('resize', () => {
-  camera.aspect = innerWidth / innerHeight
-  camera.updateProjectionMatrix()
-  renderer.setSize(innerWidth, innerHeight)
-})
-
 addEventListener('beforeunload', () => {
   clearSiteGrounding()
   model.dispose()
-  sky.dispose()
-  groundGeo.dispose()
   groundMat.dispose()
   curbMat.dispose()
   soilMat.dispose()
   foliageMat.dispose()
   ringGeo.dispose()
   ringMat.dispose()
+  env.dispose()
 })
 
 installDemoShot(() => ({
@@ -559,18 +566,19 @@ installDemoShot(() => ({
   controls,
   scene,
   renderer,
-  setSun,
-  follow: (target) => {
-    if (target) sky.follow(target)
-    sky.update(0)
-  },
+  setSun: env.setSun,
+  setNight: env.setNight,
+  setWeather: env.setWeather,
+  follow: env.follow,
   extras: { model, sky }
 }))
 
+let lastTime = performance.now()
 renderer.setAnimationLoop(() => {
-  controls.update()
+  const now = performance.now()
+  const dt = Math.min(0.1, (now - lastTime) / 1000)
+  lastTime = now
   model.update()
-  sky.follow(controls.target)
-  sky.update(0)
-  renderer.render(scene, camera)
+  env.update(dt)
+  env.render()
 })

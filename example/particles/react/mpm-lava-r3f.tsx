@@ -32,6 +32,7 @@ import {
   lavaScene,
   lavaStats
 } from '../shared/mpm-lava-scene'
+import { PARTICLES_TERRAIN_SYNC } from '../shared/webgpu-ready'
 import { DemoWorld, Post, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-particles MPM lava in React Three Fiber: the lava sandbox of mpm-lava.ts with <MPM>, <MPMLava> and <Particles>
@@ -226,9 +227,10 @@ function Scene() {
         sunElevation={params.has('night') ? -14 : 32}
         sunAzimuth={135}
         clouds={{ coverage: 0.34 }}
-        terrain={{ castShadow: true }}
+        terrain={{ ...PARTICLES_TERRAIN_SYNC, castShadow: true }}
         sky={{ lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }, skyFog: true }}
         onReady={(d) => {
+          d?.terrain?.update(250)
           terrain.current = d?.terrain ?? null
           if (d?.camera instanceof THREE.PerspectiveCamera && d.camera.near > 0.05) {
             d.camera.near = 0.05
@@ -255,5 +257,5 @@ function Check() {
 mount(
   params.has('check') ? <Check /> : <Scene />,
   { fov: 45, near: 0.05, far: 350_000 },
-  { toneMapping: THREE.AgXToneMapping }
+  { toneMapping: THREE.AgXToneMapping, depthBuffer: 'logarithmic' }
 )

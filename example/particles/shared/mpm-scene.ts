@@ -294,14 +294,19 @@ function createTerrainMaterial() {
   const geomN = normalize(normalWorldGeometry)
   const steep = smoothstep(0.88, 0.68, geomN.y)
   const vertexCol = attribute('color', 'vec3')
+  const edgeBlend = attribute('uv', 'vec2').x
 
-  // Warm sunlit soil/mineral palette blended with biomes ground color so refracted gel sees crisp texture.
-  const baseSoil = mix(vertexCol.mul(2.4), vec3(0.28, 0.24, 0.14), 0.35)
-  const ochre = vec3(0.36, 0.28, 0.17)
-  let albedo: any = mix(baseSoil, ochre, macro.mul(0.55).add(clod.mul(0.35)).mul(0.65))
-  albedo = albedo.mul(mix(float(0.72), float(1.18), clod.mul(0.65).add(grain.mul(0.35).mul(fineFade))))
-  albedo = mix(albedo, vec3(0.48, 0.43, 0.35), speckle.mul(fineFade).mul(0.62))
-  albedo = mix(albedo, vec3(0.28, 0.27, 0.25).mul(mix(float(0.8), float(1.2), pebble)), steep)
+  // Warm sunlit soil/mineral palette near the jelly smoothly grading into surrounding biomes hillside ground.
+  const baseSoil = mix(vertexCol.mul(2.1), vec3(0.28, 0.24, 0.14), 0.32)
+  const ochre = vec3(0.35, 0.27, 0.16)
+  let dirt: any = mix(baseSoil, ochre, macro.mul(0.55).add(clod.mul(0.35)).mul(0.65))
+  dirt = dirt.mul(mix(float(0.72), float(1.18), clod.mul(0.65).add(grain.mul(0.35).mul(fineFade))))
+  dirt = mix(dirt, vec3(0.48, 0.43, 0.35), speckle.mul(fineFade).mul(0.62))
+  dirt = mix(dirt, vec3(0.28, 0.27, 0.25).mul(mix(float(0.8), float(1.2), pebble)), steep)
+  const surroundingTint = vertexCol
+    .mul(mix(float(0.84), float(1.18), clod.mul(0.55).add(pebble.mul(0.45))))
+    .add(vec3(0.08, 0.075, 0.06).mul(speckle.mul(fineFade)))
+  const albedo = mix(dirt, surroundingTint, edgeBlend)
   m.colorNode = albedo
 
   const reliefAt = (xz: any) => {
@@ -335,7 +340,7 @@ function createTerrainMaterial() {
 let sharedTerrainMat: THREE.MeshStandardNodeMaterial | null = null
 
 // Terrain mesh with vertices on the solver's node columns (so the drawn ground is the surface the particles
-// collide with), extended `pad` cells beyond the domain, shaded with procedural PBR micro-normal and roughness.
+// collide with), extended `pad` cells beyond the domain and curved/noise-tapered smoothly beneath `WorldTerrain`.
 export function buildTerrain(
   world: World,
   origin: [number, number, number],
@@ -346,20 +351,43 @@ export function buildTerrain(
 ) {
   const n = cells + 2 * pad
   const pos = new Float32Array(n * n * 3),
-    col = new Float32Array(n * n * 3)
+    col = new Float32Array(n * n * 3),
+    uvs = new Float32Array(n * n * 2)
   const s = createSample(8)
   const c = new THREE.Color()
+  const smoothTaper = (edge0: number, edge1: number, v: number) => {
+    const t = Math.max(0, Math.min(1, (v - edge0) / Math.max(1e-5, edge1 - edge0)))
+    return t * t * (3 - 2 * t)
+  }
+  const halfDom = (cells - 1) * dx * 0.5
+  const cx = origin[0] + halfDom
+  const cz = origin[2] + halfDom
+  const rim = Math.max(dx * 6, pad * dx)
+  const outerR = halfDom + rim
   for (let k = 0; k < n; k++)
     for (let i = 0; i < n; i++) {
-      const x = origin[0] + (i - pad) * dx,
-        z = origin[2] + (k - pad) * dx
-      const h = world.height(x, z)
+      const ix = i - pad,
+        kz = k - pad
+      const x = origin[0] + ix * dx,
+        z = origin[2] + kz * dx
+      const rx = x - cx,
+        rz = z - cz
+      const rad = Math.hypot(rx, rz)
+      const ang = Math.atan2(rz, rx)
+      const wobble = 1 + 0.1 * Math.sin(3 * ang + 0.7) + 0.06 * Math.cos(5 * ang - 1.1)
+      const effR = rad * wobble
+      const inDomain = ix >= 0 && ix < cells && kz >= 0 && kz < cells
+      const edgeDrop = inDomain ? 0 : 0.095 * smoothTaper(halfDom * 0.94, outerR * 0.95, effR)
+      const blend = smoothTaper(halfDom * 0.5, outerR * 0.85, effR)
+      const h = world.height(x, z) - edgeDrop
       const slope =
         Math.hypot(world.height(x + 1, z) - world.height(x - 1, z), world.height(x, z + 1) - world.height(x, z - 1)) / 2
       const g = world.ground(world.sample(x, z, s), slope).color
       c.setRGB(g[0], g[1], g[2], THREE.SRGBColorSpace)
-      pos.set([x, h, z], (k * n + i) * 3)
-      col.set([c.r, c.g, c.b], (k * n + i) * 3)
+      const vIdx = k * n + i
+      pos.set([x, h, z], vIdx * 3)
+      col.set([c.r, c.g, c.b], vIdx * 3)
+      uvs.set([blend, 0], vIdx * 2)
     }
   const index = new Uint32Array((n - 1) * (n - 1) * 6)
   let q = 0
@@ -372,6 +400,7 @@ export function buildTerrain(
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geo.setAttribute('color', new THREE.BufferAttribute(col, 3))
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
   geo.setIndex(new THREE.BufferAttribute(index, 1))
   geo.computeVertexNormals()
   sharedTerrainMat ??= createTerrainMaterial()

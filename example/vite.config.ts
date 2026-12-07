@@ -249,6 +249,7 @@ export default defineConfig(({ command }) => ({
   // 8460 is deliberately far from Vite's 5173 so this server never collides with another project;
   // strictPort fails loudly rather than drifting to another port.
   server: { host: true, port: 8460, strictPort: true, allowedHosts: true },
+  preview: { host: true, port: 8460, strictPort: true, allowedHosts: true },
   worker: { format: 'es' },
   build: {
     target: 'esnext',

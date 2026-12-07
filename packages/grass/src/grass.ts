@@ -1,5 +1,6 @@
 import {
   Group,
+  Matrix4,
   Vector3,
   type Camera,
   type DirectionalLight,
@@ -19,9 +20,13 @@ import type { GrassMap } from './grass-map.ts'
 import {
   layoutKey as computeLayoutKey,
   materialKey as computeMaterialKey,
+  frameKey as computeFrameKey,
+  normalizeOrigin,
   resolveSettings,
   writeSettings,
+  type GrassFrame,
   type GrassInput,
+  type GrassOrigin,
   type GrassSettings,
   type ObjectRef,
   type WindOptions
@@ -117,6 +122,7 @@ export class Grass {
   private layoutKey = ''
   private layoutTileSize = 0
   private layoutType = ''
+  private frameKey = ''
   /** `settings.type` resolved once per apply; decides geometry, density, clumping and material. */
   private billboard = false
   private materialKey = ''
@@ -178,14 +184,31 @@ export class Grass {
     return this.set(input)
   }
 
+  /** Moves the floating origin (and optionally updates the tangent frame). Keeps cached tiles unless `frame` changed. */
+  setOrigin(origin: GrassOrigin, frame?: GrassFrame | null): this {
+    const input: GrassInput = { origin: normalizeOrigin(origin) }
+    if (frame !== undefined) input.frame = frame
+    return this.set(input)
+  }
+
   private apply(): this {
     const s = resolveSettings(this.input)
     this.settings = s
     this.billboard = s.type === 'billboards'
     writeSettings(this.uniforms, s)
 
+    const nextFrameKey = computeFrameKey(s.frame)
+    const frameChanged = nextFrameKey !== this.frameKey
+    this.frameKey = nextFrameKey
+    this.applyFrameTransform(s)
+
     const layoutKey = computeLayoutKey(s)
-    if (layoutKey !== this.layoutKey) {
+    if (frameChanged) {
+      this.layoutKey = layoutKey
+      this.layoutTileSize = s.tileSize
+      this.layoutType = s.type
+      this.stream.clear()
+    } else if (layoutKey !== this.layoutKey) {
       const tileSizeChanged = this.layoutTileSize !== s.tileSize
       const typeChanged = this.layoutType !== s.type
       this.layoutKey = layoutKey
@@ -244,8 +267,12 @@ export class Grass {
     const terrain = resolveTerrain(this.terrain)
     if (terrain !== this.resolvedTerrain) this.adoptTerrain(terrain)
     this.retirement.beginFrame()
+    if (this.camera.matrixAutoUpdate) this.camera.updateMatrixWorld()
+    this.object.updateMatrixWorld(true)
+    this.syncFrameUniforms()
     const cam = this.camera.getWorldPosition(_cam)
-    const { tiles, instances } = this.stream.update(cam, budget)
+    const camLocal = this.worldToLocal(cam, _camLocal)
+    const { tiles, instances } = this.stream.update(camLocal, budget)
 
     this.uniforms.viewPosition.value.copy(cam)
     const sun = s.sun
@@ -257,6 +284,50 @@ export class Grass {
     writeInteractors(this.uniforms, s.interactors)
     this.stats.tiles = tiles
     this.stats.instances = instances
+  }
+
+  private applyFrameTransform(s: GrassSettings): void {
+    const [ox, oy, oz] = s.origin
+    if (s.frame) {
+      const { origin: fo, east: e, up: u, north: n } = s.frame
+      this.object.position.set(fo[0] - ox, fo[1] - oy, fo[2] - oz)
+      _frameMat.makeBasis(
+        _fx.set(e[0], e[1], e[2]).normalize(),
+        _fy.set(u[0], u[1], u[2]).normalize(),
+        _fz.set(-n[0], -n[1], -n[2]).normalize()
+      )
+      this.object.quaternion.setFromRotationMatrix(_frameMat)
+    } else {
+      this.object.position.set(ox ? -ox : 0, oy ? -oy : 0, oz ? -oz : 0)
+      this.object.quaternion.identity()
+    }
+    this.object.updateMatrix()
+    this.object.updateMatrixWorld(true)
+    this.syncFrameUniforms()
+  }
+
+  private syncFrameUniforms(): void {
+    const m = this.object.matrixWorld
+    this.uniforms.frameOrigin.value.setFromMatrixPosition(m)
+    m.extractBasis(this.uniforms.frameEast.value, this.uniforms.frameUp.value, this.uniforms.frameSouth.value)
+    this.uniforms.frameEast.value.normalize()
+    this.uniforms.frameUp.value.normalize()
+    this.uniforms.frameSouth.value.normalize()
+  }
+
+  private worldToLocal(world: Vector3, out: Vector3): Vector3 {
+    const m = this.object.matrixWorld.elements
+    const dx = world.x - m[12]
+    const dy = world.y - m[13]
+    const dz = world.z - m[14]
+    const sx = m[0] * m[0] + m[1] * m[1] + m[2] * m[2] || 1
+    const sy = m[4] * m[4] + m[5] * m[5] + m[6] * m[6] || 1
+    const sz = m[8] * m[8] + m[9] * m[9] + m[10] * m[10] || 1
+    return out.set(
+      (dx * m[0] + dy * m[1] + dz * m[2]) / sx,
+      (dx * m[4] + dy * m[5] + dz * m[6]) / sy,
+      (dx * m[8] + dy * m[9] + dz * m[10]) / sz
+    )
   }
 
   /** Removes the grass from the scene and frees its GPU resources. */
@@ -320,3 +391,8 @@ export class Grass {
 }
 
 const _cam = new Vector3()
+const _camLocal = new Vector3()
+const _frameMat = new Matrix4()
+const _fx = new Vector3()
+const _fy = new Vector3()
+const _fz = new Vector3()

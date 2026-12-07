@@ -1,6 +1,6 @@
 import type * as THREE from 'three/webgpu'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useFrame, useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
 import { Corn, Grass, type CornImpl, type GrassImpl } from 'threejs-grass/react'
 import { panels } from '../shared/corn.panel'
@@ -8,6 +8,7 @@ import {
   FIELDS,
   SUN,
   TRACTOR_RADIUS,
+  createFarmVergeScatter,
   createTractor,
   driveTractor,
   farm,
@@ -25,6 +26,26 @@ const params = new URLSearchParams(location.search)
 const start = view(params.get('view') ?? '20')
 const t0 = Number(params.get('t') ?? 50)
 const grassMap = farmGrassMap()
+
+function FarmVerge() {
+  const { camera, scene } = useThree()
+  useEffect(() => {
+    let cancelled = false
+    let verge: Awaited<ReturnType<typeof createFarmVergeScatter>> | null = null
+    void createFarmVergeScatter(camera, scene as unknown as THREE.Scene).then((v) => {
+      if (cancelled) {
+        v.dispose()
+        return
+      }
+      verge = v
+    })
+    return () => {
+      cancelled = true
+      verge?.dispose()
+    }
+  }, [camera, scene])
+  return null
+}
 
 function Scene() {
   const terrain = useRef<THREE.Mesh>(null)
@@ -64,14 +85,13 @@ function Scene() {
   return (
     <>
       <DemoWorld
-        omit={['grass', 'water']}
-        flatPad={{ radius: 460, falloff: 260, elevation: -4 }}
-        clearRadius={465}
+        omit={['grass', 'water', 'terrain', 'trees', 'scatter', 'props']}
         sunElevation={SUN[0]}
         sunAzimuth={SUN[1]}
         sky={{ fogDensity: 0.0011 }}
         bloom
       />
+      <FarmVerge />
       <mesh ref={terrain} geometry={geometry} receiveShadow>
         <meshStandardNodeMaterial color="#1c2a10" />
       </mesh>
@@ -80,7 +100,7 @@ function Scene() {
         ref={setGrass}
         terrain={farm}
         grassMap={grassMap}
-        maxDistance={120}
+        maxDistance={165}
         preset="perennialRyegrass"
         bladeHeight={0.35}
         patchiness={0.12}

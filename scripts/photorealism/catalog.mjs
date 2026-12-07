@@ -847,7 +847,7 @@ export const SHOT_CATALOG = [
     subject: 'Flat terrain coastal watershed with drainage-basin carved rivers and highland lakes',
     renderer: 'webgl',
     sourceFiles: PACKAGE_SOURCE_FILES.water,
-    setup: { waitMs: 1400, settleFrames: 12, evalJs: 'window.runHydrology?.();' }
+    setup: { waitMs: 1400, settleFrames: 12, evalJs: 'await window.runHydrology?.();' }
   },
 
   // ---- wave-function-collapse ----

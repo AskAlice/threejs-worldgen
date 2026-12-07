@@ -8,7 +8,7 @@ import { createDemoWorld, createGroundMaterial, createMinimap, keepAboveGround, 
 const embed = new URLSearchParams(location.search).has('embed')
 
 const env = await createDemoWorld({
-  omit: ['grass'],
+  omit: ['grass', 'terrain'],
   embed,
   bloom: true,
   clearRadius: 42
@@ -20,7 +20,7 @@ controls.target.set(2, height(2, -6) + 0.6, -6)
 controls.update()
 
 const terrain = new THREE.Mesh(
-  createGlobePatchGeometry(500, 160, height, { lift: 0.08, edgeDrop: 0.9, taperStart: 0.36 }),
+  createGlobePatchGeometry(1200, 220, height, { lift: 0, edgeDrop: 0.4, taperStart: 0.47 }),
   new THREE.MeshStandardNodeMaterial()
 )
 terrain.receiveShadow = true
@@ -188,7 +188,7 @@ const loop = (t: number) => {
   env.render() // grass updates itself via scene.onBeforeRender
   minimap.update(camera.position)
   frames++
-  if (t - last > 500) {
+  if (firstFrame || t - last > 500) {
     hud.innerHTML = `${backend} · ${Math.round((frames * 1000) / (t - last))} fps · ${grass.stats.tiles} tiles · ${grass.stats.instances.toLocaleString()} blades · <a href="../react/r3f.html">R3F demo →</a>`
     frames = 0
     last = t

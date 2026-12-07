@@ -1,25 +1,50 @@
-import type * as THREE from 'three/webgpu'
+import * as THREE from 'three/webgpu'
+import { float } from 'three/tsl'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
-import { World } from 'threejs-biomes'
 import { cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { applyDamage } from 'threejs-weathering'
 import { createGlobeWorld } from '../../shared/globe'
 import {
   PROP_KIND_IDS,
-  PROP_KINDS,
   Props,
+  ROAD_PART,
   RoadPath,
-  decorateRoads,
-  planPowerLine,
   type DecorateOptions,
   type PropPlacement,
   type PropsImpl,
-  type RoadNetworkLike,
+  type RoadPathImpl,
   type RoadPathProps
 } from 'threejs-props/react'
 import { panels } from '../shared/props.panel'
-import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
+import {
+  BLENDER_PROP_IDS,
+  C,
+  G,
+  avenue,
+  buildPropsScenePlan,
+  createDirtJunctionApron,
+  createJunctionCornerSidewalks,
+  createMaterialStateUniforms,
+  createPropsFoliage,
+  createPropsLandscape,
+  createPropsTerrainMesh,
+  createStreetLampPool,
+  dirtPts,
+  eastCtrl,
+  jx,
+  jz,
+  northPts,
+  rural,
+  setMaterialStateUniforms,
+  setTreeEnvironment,
+  southPts,
+  street,
+  westPts,
+  type PropsFoliageHandle
+} from '../shared/props-scene'
 
 // threejs-props in React Three Fiber: one <Props> (every prop, instanced) and a <RoadPath> per road on a
 // threejs-biomes world: a gallery of every kind and variant, a decorated town junction, a rural gravel
@@ -27,147 +52,58 @@ import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r
 // panel manifest as props.ts (props.panel.ts lists the few options left out, and why).
 const spec = panels['threejs-props']
 const world = createGlobeWorld({ seed: 7 })
-const C: [number, number] = [-3000, 2000]
-const H = (x: number, z: number) => world.height(x, z)
+const landscape = createPropsLandscape(world)
+const { H, urbanH, juncGround } = landscape
+const plan = buildPropsScenePlan(world, landscape)
+const { ruralWell, placementsFor } = plan
 
-// Gallery: every kind (rows) × variants × three seeds (columns), north of the town; then power poles and pylons.
-const G: [number, number] = [C[0] - 130, C[1] - 260]
-const gallery: PropPlacement[] = []
-PROP_KIND_IDS.forEach((kind, row) => {
-  if (kind === 'pylon' || kind === 'power-pole') return
-  const step = kind === 'bus-stop' ? 6 : kind === 'fence' ? 3.5 : 3
-  let col = 0
-  for (const variant of PROP_KINDS[kind].variants)
-    for (let seed = 1; seed <= 3; seed++, col++) {
-      const x = G[0] + col * step,
-        z = G[1] + row * 7
-      gallery.push({ kind, variant, seed: seed * 7919 + row, x, y: H(x, z), z, yaw: 0, length: 3 })
-    }
-})
-for (const [i, variant] of ['wood', 'concrete'].entries())
-  for (let k = 0; k < 3; k++) {
-    const x = G[0] + 70 + i * 8,
-      z = G[1] + k * 30
-    gallery.push({ kind: 'power-pole', variant, seed: k + i * 10, x, y: H(x, z), z, yaw: 0, line: 900 + i })
-  }
-for (let k = 0; k < 2; k++) {
-  const x = G[0] + 100,
-    z = G[1] + k * 90
-  gallery.push({ kind: 'pylon', seed: k, x, y: H(x, z), z, yaw: 0, line: 902 })
-}
-
-// A town junction: primary avenue (x) × minor street (z), plus a gravel road leaving east.
-const R = 140
-const avenue = { width: 10, sidewalk: 3 },
-  street = { width: 7, sidewalk: 2 }
-const rural: [number, number][] = [
-  [C[0] + R, C[1]],
-  [C[0] + 230, C[1] + 25],
-  [C[0] + 330, C[1] + 10],
-  [C[0] + 440, C[1] + 60],
-  [C[0] + 560, C[1] + 40]
-]
-const net: RoadNetworkLike = {
-  nodes: [
-    { x: C[0], z: C[1] },
-    { x: C[0] - R, z: C[1] },
-    { x: C[0] + R, z: C[1] },
-    { x: C[0], z: C[1] - R },
-    { x: C[0], z: C[1] + R },
-    ...rural.slice(1).map(([x, z]) => ({ x, z }))
-  ],
-  edges: [
-    { a: 0, b: 1, type: 'primary', ...avenue, surface: 'asphalt' },
-    { a: 0, b: 2, type: 'primary', ...avenue, surface: 'asphalt' },
-    { a: 0, b: 3, type: 'minor', ...street, surface: 'asphalt' },
-    { a: 0, b: 4, type: 'minor', ...street, surface: 'asphalt' },
-    ...rural.slice(1).map((_, i) => ({
-      a: i === 0 ? 2 : 4 + i,
-      b: 5 + i,
-      type: 'minor' as const,
-      width: 5,
-      sidewalk: 0,
-      surface: 'gravel'
-    }))
-  ]
-}
-const lots = [
-  [200, 30],
-  [300, -25],
-  [380, 52],
-  [470, 75],
-  [520, 20]
-].map(([dx, dz]) => ({
-  district: 'farmland',
-  building: 0,
-  frontage: { x: C[0] + dx, z: C[1] + dz, nx: 0, nz: 1, edge: -1 }
-}))
-const pylons = planPowerLine(
-  [
-    [C[0] - 500, C[1] + 330],
-    [C[0] + 550, C[1] + 420]
-  ],
-  world,
-  { seed: 3, spacing: 260 }
-)
-
-// Road ribbons: the junction square and the four town arms (styled by the avenue folder), the gravel road and the dirt
-// lane (its own folder).
-const jx = street.width / 2 + street.sidewalk,
-  jz = avenue.width / 2 + avenue.sidewalk
 const town: RoadPathProps[] = [
   {
+    offset: 0.059,
+    part: float(ROAD_PART.junction),
     points: [
-      [C[0] - jx, C[1]],
-      [C[0] + jx, C[1]]
+      [C[0] - (jx + 0.08), C[1]],
+      [C[0] + (jx + 0.08), C[1]]
     ],
-    width: jz * 2,
+    width: (jz + 0.08) * 2,
     verge: 0,
     surface: { centreLine: 'none', edgeLines: false, laneLines: false }
   },
   {
-    points: [
-      [C[0] - jx, C[1]],
-      [C[0] - R, C[1]]
-    ],
+    points: westPts,
     ...avenue,
-    surface: { lanes: 2, centreLine: 'double' }
+    surface: { lanes: 2, centreLine: 'double', crosswalk: true, stopBar: true }
   },
   {
-    points: [
-      [C[0] + jx, C[1]],
-      [C[0] + R, C[1]]
-    ],
+    points: eastCtrl,
     ...avenue,
-    surface: { lanes: 2, centreLine: 'double' }
+    surface: { lanes: 2, centreLine: 'double', crosswalk: true, stopBar: true }
   },
   {
-    points: [
-      [C[0], C[1] - jz],
-      [C[0], C[1] - R]
-    ],
+    points: northPts,
     ...street,
-    surface: { centreLine: 'dashed' }
+    surface: { centreLine: 'dashed', crosswalk: true, stopBar: true }
   },
   {
-    points: [
-      [C[0], C[1] + jz],
-      [C[0], C[1] + R]
-    ],
+    points: southPts,
     ...street,
-    surface: { centreLine: 'dashed', wear: 0.8, cracks: 0.7 }
+    surface: { centreLine: 'dashed', wear: 0.8, cracks: 0.7, crosswalk: true, stopBar: true }
   }
 ]
 const country: RoadPathProps[] = [
-  { points: rural, width: 5, surface: { surface: 'gravel', centreLine: 'none', edgeLines: false } },
   {
-    points: [
-      [C[0] + 330, C[1] + 10],
-      [C[0] + 345, C[1] - 60],
-      [C[0] + 330, C[1] - 160]
-    ],
+    offset: 0.09,
+    verge: 1.5,
+    points: rural,
+    width: 5,
+    surface: { surface: 'gravel', centreLine: 'none', edgeLines: false }
+  },
+  {
+    offset: 0.09,
+    verge: 1.4,
+    points: dirtPts,
     width: 3.2,
-    surface: { surface: 'dirt', width: 3.2 }
+    surface: { surface: 'dirt', width: 3.2, centreLine: 'none', edgeLines: false }
   }
 ]
 
@@ -185,37 +121,22 @@ function changed(values: Record<string, any>, base: Record<string, any> = {}): R
 
 const spots: Record<string, [V3, V3]> = {
   street: [
-    [C[0] + 45, H(C[0], C[1]) + 26, C[1] + 55],
-    [C[0] - 5, H(C[0], C[1]) + 2, C[1] - 5]
+    [C[0] + 18, H(C[0], C[1]) + 9.5, C[1] + 22],
+    [C[0] + 2, H(C[0], C[1]) + 2.2, C[1] - 2]
   ],
   gallery: [
-    [G[0] + 30, H(G[0], G[1]) + 28, G[1] - 30],
-    [G[0] + 30, H(G[0], G[1]) + 1, G[1] + 40]
+    [G[0] + 13, H(G[0] + 13, G[1] + 101) + 4.2, G[1] + 101],
+    [G[0] + 8, H(G[0] + 8, G[1] + 85) + 1.4, G[1] + 85]
   ],
   rural: [
-    [C[0] + 300, H(C[0] + 300, C[1]) + 22, C[1] + 70],
-    [C[0] + 360, H(C[0] + 360, C[1]) + 4, C[1] + 10]
+    [C[0] + 300, H(C[0] + 300, C[1] + 34) + 8.5, C[1] + 34],
+    [C[0] + 328, H(C[0] + 328, C[1] + 9) + 1.8, C[1] + 9]
   ],
   pylons: [
-    [C[0], H(C[0], C[1] + 250) + 60, C[1] + 220],
-    [C[0] + 50, H(C[0] + 50, C[1] + 380) + 20, C[1] + 380]
+    [C[0] - 10, H(C[0] - 10, C[1] + 320) + 22, C[1] + 320],
+    [C[0] + 25, H(C[0] + 25, C[1] + 375) + 15, C[1] + 375]
   ]
 }
-
-const BLENDER_PROP_IDS = [
-  'prop-picnic-table',
-  'prop-cart-corral',
-  'clutter-ac',
-  'clutter-vent',
-  'clutter-skylight',
-  'clutter-dish',
-  'farm-concrete-silo',
-  'farm-harvestore-silo',
-  'farm-water-trough',
-  'farm-round-bale',
-  'crop-corn-stalk',
-  'crop-wheat-tuft'
-] as const
 
 /** Front gallery showcase row of the 12 Blender props, clutter, farm structures, and crops. */
 function BlenderPropsRow() {
@@ -244,8 +165,147 @@ function BlenderPropsRow() {
   return <group ref={ref} name="BlenderPropsShowcase" />
 }
 
+/** Weathered terrain mesh, ambient grass, Plains/Utah verge scatter, junction corners, dirt apron, and night lamp pools. */
+function PropsBackdrop({
+  propsImpl,
+  initialPlacements,
+  westRoad,
+  gravelRoad,
+  dirtRoad,
+  states,
+  night,
+  target,
+  onFoliageReady
+}: {
+  propsImpl: PropsImpl | null
+  initialPlacements: PropPlacement[]
+  westRoad: RoadPathImpl | null
+  gravelRoad: RoadPathImpl | null
+  dirtRoad: RoadPathImpl | null
+  states: { wetness: number; snow: number; burn: number; damage: number }
+  night: number
+  target: V3
+  onFoliageReady: () => void
+}) {
+  const { gl, scene, camera } = useThree()
+  const demoWorld = useDemoWorld()
+  const terrainStates = useMemo(() => createMaterialStateUniforms(), [])
+  const terrainMesh = useMemo(() => createPropsTerrainMesh(landscape, terrainStates), [terrainStates])
+  const foliageRef = useRef<PropsFoliageHandle | null>(null)
+  const targetVec = useMemo(() => new THREE.Vector3(), [])
+
+  useEffect(() => {
+    return () => {
+      terrainMesh.geometry.dispose()
+      ;(terrainMesh.material as THREE.Material).dispose()
+    }
+  }, [terrainMesh])
+
+  const cornerMesh = useMemo(
+    () => (westRoad ? createJunctionCornerSidewalks(juncGround, westRoad.surface.material) : null),
+    [westRoad]
+  )
+  useEffect(() => {
+    return () => cornerMesh?.geometry.dispose()
+  }, [cornerMesh])
+
+  const [apronMesh, setApronMesh] = useState<THREE.Mesh | null>(null)
+  const apronReadyRef = useRef(false)
+  useEffect(() => {
+    apronReadyRef.current = false
+    setApronMesh((prev) => {
+      prev?.geometry.dispose()
+      return null
+    })
+  }, [gravelRoad, dirtRoad])
+  useEffect(() => () => apronMesh?.geometry.dispose(), [apronMesh])
+
+  useEffect(() => {
+    const sky = demoWorld?.sky
+    if (!sky) return
+    sky.set({ lighting: { environmentIntensity: 0.06 + 0.34 * (1 - night) } })
+    sky.update(0)
+  }, [demoWorld, night])
+
+  useEffect(() => {
+    setMaterialStateUniforms(terrainStates, states)
+    foliageRef.current?.syncWeather(states, demoWorld?.sky?.sun ?? null)
+  }, [terrainStates, demoWorld, states.wetness, states.snow, states.burn, states.damage])
+
+  useEffect(() => {
+    if (!demoWorld) return
+    let cancelled = false
+    let handle: PropsFoliageHandle | null = null
+    void createPropsFoliage({
+      world,
+      landscape,
+      ruralWell,
+      renderer: gl as unknown as THREE.WebGPURenderer,
+      scene,
+      camera,
+      sun: demoWorld.sky?.sun ?? null,
+      initialPlacements,
+      impostors: false
+    }).then((h) => {
+      if (cancelled) {
+        h.dispose()
+        return
+      }
+      handle = h
+      foliageRef.current = h
+      h.syncWeather(states, demoWorld.sky?.sun ?? null)
+      h.update(true)
+      onFoliageReady()
+    })
+    return () => {
+      cancelled = true
+      foliageRef.current = null
+      handle?.dispose()
+    }
+  }, [demoWorld, gl, scene, camera])
+
+  const lampPool = useMemo(() => createStreetLampPool(scene, []), [scene])
+  useEffect(() => () => lampPool.dispose(), [lampPool])
+  useEffect(() => {
+    if (!propsImpl) return
+    foliageRef.current?.rebuildPropCells(propsImpl.options.placements)
+    lampPool.rebuild(propsImpl.options.placements)
+  }, [lampPool, propsImpl, propsImpl?.options.placements])
+
+  useFrame(() => {
+    if (!apronReadyRef.current && gravelRoad && dirtRoad) {
+      const gCount = gravelRoad.object.geometry.attributes.position?.count ?? 0
+      const dCount = dirtRoad.object.geometry.attributes.position?.count ?? 0
+      if (gCount > 0 && dCount > 0) {
+        apronReadyRef.current = true
+        setApronMesh(createDirtJunctionApron(H, gravelRoad.object, dirtRoad.object, dirtRoad.surface.material))
+      }
+    }
+    const sun = demoWorld?.sky?.sun ?? null
+    setTreeEnvironment({ sun, ...states })
+    foliageRef.current?.update()
+    if (propsImpl) {
+      targetVec.set(target[0], target[1], target[2])
+      const activeNight = Math.max(night, demoWorld?.sky?.night ?? 0)
+      lampPool.update(activeNight, propsImpl.states.attribute, states, camera, targetVec)
+    }
+  })
+
+  return (
+    <>
+      <primitive object={terrainMesh} />
+      {cornerMesh && <primitive object={cornerMesh} />}
+      {apronMesh && <primitive object={apronMesh} />}
+    </>
+  )
+}
+
 function Scene() {
   const [props, setProps] = useState<PropsImpl | null>(null)
+  const [foliageReady, setFoliageReady] = useState(false)
+  const [westRoad, setWestRoad] = useState<RoadPathImpl | null>(null)
+  const [gravelRoad, setGravelRoad] = useState<RoadPathImpl | null>(null)
+  const [dirtRoad, setDirtRoad] = useState<RoadPathImpl | null>(null)
   const { view, night, ...states } = useControls('Weather & view', {
     view: { value: 'street', options: Object.keys(spots) },
     wetness: { value: 0, min: 0, max: 1, step: 0.01 },
@@ -254,7 +314,6 @@ function Scene() {
     damage: { value: 0, min: 0, max: 1, step: 0.01 },
     night: { value: 0, min: 0, max: 1, step: 0.01 }
   })
-  // Per-prop events through threejs-weathering, on the instance behind <Props>.
   const hit = (x: number, z: number, r: number, amount: number, channel?: 'burn' | 'wetness') =>
     props && applyDamage({ instances: props.states, positions: props.positions }, x, z, r, amount, channel)
   useControls(
@@ -268,7 +327,6 @@ function Scene() {
     [props]
   )
   const settings = useSpec('Props', spec.Props)
-  // The avenue folder edits every town road as props.ts's does: only what it changed, over each road's own look.
   const avenueLook = changed(
     useSpec('RoadSurface (avenue)', spec['RoadSurface (avenue)']),
     spec['RoadSurface (avenue)'].target
@@ -276,14 +334,11 @@ function Scene() {
   const dirt = useSpec('RoadSurface (dirt lane)', spec['RoadSurface (dirt lane)'])
   const decorate = useSpec('decorateRoads', spec.decorateRoads) as DecorateOptions
   const decorateKey = JSON.stringify(decorate)
-  const placements = useMemo(
-    () => [...gallery, ...decorateRoads(net, world, decorate, { lots }), ...pylons],
-    [decorateKey]
-  )
+  const placements = useMemo(() => placementsFor(decorate), [decorateKey])
 
-  useEffect(() => void Object.assign(window, { props, world }), [props]) // for the console
+  useEffect(() => void Object.assign(window, { props, world }), [props])
   useHud(() => {
-    if (!props) return ''
+    if (!props || !foliageReady) return 'loading…'
     const counts = new Map<string, number>()
     for (const p of props.options.placements) counts.set(p.kind, (counts.get(p.kind) ?? 0) + 1)
     let instances = 0
@@ -295,26 +350,64 @@ function Scene() {
   return (
     <>
       <DemoWorld
-        omit={['props']}
+        omit={['terrain', 'props', 'water', 'grass', 'trees', 'scatter', 'vehicles']}
         world={world}
         night={night}
+        sunElevation={34}
+        sunAzimuth={140}
         weather={states}
-        clearCenter={C}
-        clearRadius={280}
         target={target}
-        extent={160}
-      />
+        extent={90}
+        exposure={1}
+        sky={{
+          shadowDistance: 220,
+          clock: { date: '2026-06-21T15:30:00Z', paused: true },
+          lighting: {
+            shadows: true,
+            lightDistance: 220,
+            environmentIntensity: 0.4,
+            environmentFacesPerFrame: 6,
+            fogDensity: 0.00045,
+            autoExposure: false
+          },
+          skyFog: true
+        }}
+      >
+        <PropsBackdrop
+          propsImpl={props}
+          initialPlacements={placements}
+          westRoad={westRoad}
+          gravelRoad={gravelRoad}
+          dirtRoad={dirtRoad}
+          states={states}
+          night={night}
+          target={target}
+          onFoliageReady={() => setFoliageReady(true)}
+        />
+      </DemoWorld>
       <Props ref={setProps} placements={placements} {...settings} states={states} night={night} />
       <BlenderPropsRow />
       {town.map((road, i) => (
-        <RoadPath key={i} height={H} {...road} surface={{ ...road.surface, ...avenueLook, states }} />
+        <RoadPath
+          key={i}
+          ref={i === 1 ? setWestRoad : undefined}
+          height={urbanH}
+          {...road}
+          surface={{ ...road.surface, ...avenueLook, states }}
+        />
       ))}
       {country.map((road, i) => (
-        <RoadPath key={i} height={H} {...road} surface={{ ...road.surface, ...(i === 1 ? dirt : {}), states }} />
+        <RoadPath
+          key={i}
+          ref={i === 0 ? setGravelRoad : setDirtRoad}
+          height={H}
+          {...road}
+          surface={{ ...road.surface, ...(i === 1 ? dirt : {}), states }}
+        />
       ))}
       <View position={position} target={target} />
     </>
   )
 }
 
-mount(<Scene />, { fov: 50, near: 0.3, far: 6000 })
+mount(<Scene />, { fov: 50, near: 0.3, far: 6000 }, { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1 })

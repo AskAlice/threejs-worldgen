@@ -4,7 +4,7 @@ import { LAVA_PRESETS, MPMLava, MPMSolver, ParticleLighting, ParticleSystem } fr
 import { createPanel, classOf, specOptions } from '../../shared/panel'
 import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-lava.panel'
-import { resolveDepthBufferMode } from '../../shared/demo-world-config'
+import { PARTICLES_TERRAIN_SYNC, createParticlesRenderer } from '../shared/webgpu-ready'
 import {
   FUME,
   HAZE,
@@ -27,20 +27,10 @@ import {
 // URL: `?preset=aa` (default pahoehoe), `?night`, `?check` (GPU vs CPU reference, recorded as a test fixture).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-const renderer = new THREE.WebGPURenderer({
-  antialias: true,
-  alpha: false,
-  ...resolveDepthBufferMode({ webgpu: hasWebGPU, hasWater: false, hasBloom: true, hasParticles: true }),
-  forceWebGL: params.has('webgl') || !hasWebGPU
+const { renderer } = await createParticlesRenderer(params, {
+  depthBuffer: { hasWater: false, hasBloom: true, hasParticles: true },
+  toneMapping: THREE.AgXToneMapping
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
-renderer.setSize(innerWidth, innerHeight)
-renderer.toneMapping = THREE.AgXToneMapping
-renderer.shadowMap.enabled = true
-document.body.appendChild(renderer.domElement)
-await renderer.init()
 
 if (params.has('check')) hud.textContent = await check(renderer)
 else await sandbox()
@@ -56,7 +46,7 @@ async function sandbox() {
     near: 0.05,
     cameraPosition: view0.position,
     target: view0.target,
-    terrain: { castShadow: true },
+    terrain: { ...PARTICLES_TERRAIN_SYNC, castShadow: true },
     sky: {
       elevation: params.has('night') ? -14 : 32,
       azimuth: 135,
@@ -70,6 +60,7 @@ async function sandbox() {
   const controls = env.controls!
   const sky = env.sky!
   const terrain = env.terrain!
+  terrain.update(250)
   // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
   const glows = Array.from({ length: 4 }, (_, i) => {
     const light = new THREE.PointLight('#ff8a3c', 0, 0, 2)

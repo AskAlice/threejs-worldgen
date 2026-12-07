@@ -2,28 +2,204 @@ import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { createSample } from 'threejs-biomes'
 import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
 import { classOf, createPanel } from '../../shared/panel'
 import { createDemoWorld } from '../../shared/shared'
-import { DEMO_GLOBE_ATMOSPHERE, DEMO_GLOBE_CLOUDS, globeDrop } from '../../shared/globe'
+import { DEMO_GLOBE_ATMOSPHERE, DEMO_GLOBE_CLOUDS, createGlobeWorld, globeDrop } from '../../shared/globe'
 
 // threejs-sky sandbox: day/night, moon phases, stars, meteors, clouds and labelled altitude shells over
 // hills, zoomable from ant scale out past the moon's apogee; plus the same star system from afar.
 // Logarithmic depth preserves ant-to-apogee precision while keeping PassNode's depth24plus buffer aligned with Ocean's viewportDepthTexture on WebGPU.
+const skyWorld = createGlobeWorld({ seed: 7, seaLevel: 0, continents: { landBias: 0.04 } })
+const skySeaAt = (x: number, z: number) => skyWorld.options.seaLevel - globeDrop(x, z)
+const skyHeightAt = (x: number, z: number) => skyWorld.height(x, z)
+const skySurfaceAt = (x: number, z: number) => Math.max(skySeaAt(x, z), skyHeightAt(x, z))
+
+// Find a coastal bluff looking WNW over vegetated rolling slopes into an open ocean bay (daylight & sunset glint).
+const skyProbe = createSample(8)
+let groundCamPos: [number, number, number] = [70, skySurfaceAt(70, 55) + 28, 55]
+let groundTarget: [number, number, number] = [-90, skySurfaceAt(-90, -15) + 6, -15]
+{
+  const dirX = -0.92
+  const dirZ = -0.38
+  let bestScore = -Infinity
+  for (let x = -2400; x <= 2400; x += 120) {
+    for (let z = -2400; z <= 2400; z += 120) {
+      skyWorld.sample(x, z, skyProbe)
+      const rel = skyProbe.elevation - skySeaAt(x, z)
+      if (rel < 14 || rel > 48 || skyProbe.river > 0.02) continue
+      const r50 = skyHeightAt(x + dirX * 50, z + dirZ * 50) - skySeaAt(x + dirX * 50, z + dirZ * 50)
+      const r120 = skyHeightAt(x + dirX * 120, z + dirZ * 120) - skySeaAt(x + dirX * 120, z + dirZ * 120)
+      const r220 = skyHeightAt(x + dirX * 220, z + dirZ * 220) - skySeaAt(x + dirX * 220, z + dirZ * 220)
+      if (r50 < 4 || r50 >= rel - 1 || r120 < 1 || r220 > -2) continue
+      let seaOk = true
+      for (const d of [400, 700, 1100, 1600, 2200]) {
+        if (skyHeightAt(x + dirX * d, z + dirZ * d) - skySeaAt(x + dirX * d, z + dirZ * d) > -4) {
+          seaOk = false
+          break
+        }
+      }
+      if (!seaOk) continue
+      const score = (rel - r120) * 0.25 - Math.hypot(x, z) * 0.005
+      if (score > bestScore) {
+        bestScore = score
+        groundCamPos = [x, skySurfaceAt(x, z) + 15, z]
+        groundTarget = [x + dirX * 260, skySeaAt(x + dirX * 260, z + dirZ * 260) + 6, z + dirZ * 260]
+      }
+    }
+  }
+}
+
 const env = await createDemoWorld({
   omit: ['sky', 'props', 'vehicles'],
   seed: 7,
+  world: skyWorld,
+  cameraPosition: groundCamPos,
+  target: groundTarget,
   depthBuffer: 'logarithmic',
   fov: 55,
   near: 0.5,
   far: 20000,
   minDistance: 0.02, // ant scale
   maxDistance: 2e9, // past the moon's apogee
-  clearRadius: 35,
+  clearCenter: [groundCamPos[0], groundCamPos[2]],
+  clearRadius: 0,
+  exclude: (x, z) => Math.hypot(x - groundCamPos[0], z - groundCamPos[2]) < 18,
   terrain: {
+    buildBudget: 40,
     castShadow: true,
     receiveShadow: true,
     material: { detail: 1.65, detailScale: 1.8, detailDistance: 320, bump: 1.6, brightness: 1.15 }
+  },
+  trees: {
+    maxDistance: 520,
+    impostors: true,
+    species: [
+      {
+        name: 'sagebrush',
+        density: 0.45,
+        group: 'shrub',
+        spacing: 2.9,
+        maxSlope: 0.82,
+        cluster: { scale: 42, threshold: 0.36, strength: 0.72 }
+      },
+      {
+        name: 'rabbitbrush',
+        density: 0.35,
+        group: 'shrub',
+        spacing: 2.9,
+        maxSlope: 0.82,
+        cluster: { scale: 38, threshold: 0.4, strength: 0.7 }
+      },
+      {
+        name: 'creosote',
+        density: 0.24,
+        group: 'shrub',
+        spacing: 3.4,
+        maxSlope: 0.8,
+        cluster: { scale: 46, threshold: 0.44, strength: 0.68 }
+      },
+      {
+        name: 'yucca',
+        density: 0.22,
+        group: 'shrub',
+        spacing: 3.2,
+        maxSlope: 0.8,
+        cluster: { scale: 44, threshold: 0.45, strength: 0.7 }
+      },
+      {
+        name: 'savannahGrass',
+        density: 0.48,
+        group: 'understory',
+        spacing: 2.1,
+        maxSlope: 0.84,
+        cluster: { scale: 28, threshold: 0.36, strength: 0.74 }
+      },
+      {
+        name: 'bunchgrass',
+        density: 0.52,
+        group: 'understory',
+        spacing: 2.0,
+        maxSlope: 0.86,
+        cluster: { scale: 24, threshold: 0.34, strength: 0.72 }
+      },
+      {
+        name: 'juniper',
+        density: 0.28,
+        group: 'aridWoodland',
+        spacing: 7.5,
+        maxSlope: 0.75,
+        cluster: { scale: 72, threshold: 0.44, strength: 0.76 }
+      },
+      {
+        name: 'pinyon',
+        density: 0.25,
+        group: 'aridWoodland',
+        spacing: 8.0,
+        maxSlope: 0.75,
+        cluster: { scale: 78, threshold: 0.46, strength: 0.76 }
+      },
+      {
+        name: 'scrubOak',
+        density: 0.28,
+        group: 'aridWoodland',
+        spacing: 6.5,
+        maxSlope: 0.76,
+        cluster: { scale: 68, threshold: 0.42, strength: 0.74 }
+      },
+      {
+        name: 'cottonwood',
+        density: 0.22,
+        group: 'broadleaf',
+        spacing: 11.0,
+        maxSlope: 0.6,
+        cluster: { scale: 95, threshold: 0.46, strength: 0.78 }
+      },
+      {
+        name: 'oak',
+        density: 0.26,
+        group: 'broadleaf',
+        spacing: 11.0,
+        maxSlope: 0.65,
+        cluster: { scale: 110, threshold: 0.42, strength: 0.8 }
+      },
+      {
+        name: 'olive',
+        density: 0.26,
+        group: 'broadleaf',
+        spacing: 11.0,
+        maxSlope: 0.68,
+        cluster: { scale: 85, threshold: 0.44, strength: 0.75 }
+      },
+      {
+        name: 'spruce',
+        density: 0.28,
+        group: 'conifer',
+        spacing: 10.5,
+        maxSlope: 0.72,
+        cluster: { scale: 120, threshold: 0.45, strength: 0.8 }
+      },
+      { name: 'boulder', density: 0.14 },
+      { name: 'rock', density: 0.18 }
+    ]
+  },
+  grass: {
+    preset: 'utahSteppe',
+    type: 'blades',
+    detail: 'ambient',
+    maxBladeHeight: 0.34,
+    cameraClearance: 2.6,
+    maxDistance: 210,
+    lods: [
+      { distance: 22, density: 1, segments: 3 },
+      { distance: 58, density: 0.48, segments: 2 },
+      { distance: 120, density: 0.2, segments: 1 },
+      { distance: 205, density: 0.06, segments: 1 }
+    ],
+    minAltitude: -Infinity,
+    frame: skyWorld.frame,
+    origin: skyWorld.frame.origin
   },
   water: { ocean: true, rivers: true }
 })
@@ -38,8 +214,6 @@ const rivers = env.rivers
 const heightAt = (x: number, z: number) => world.height(x, z)
 const surfaceAt = (x: number, z: number) => Math.max(world.options.seaLevel - globeDrop(x, z), heightAt(x, z))
 
-const groundCamPos: [number, number, number] = [70, surfaceAt(70, 55) + 28, 55]
-const groundTarget: [number, number, number] = [-90, surfaceAt(-90, -15) + 6, -15]
 camera.position.set(...groundCamPos)
 controls.target.set(...groundTarget)
 controls.update()
@@ -57,9 +231,26 @@ const sky = await Sky.create({
   clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.35 },
   shells: { enabled: true }
 })
+sky.shells.object.visible = false
 sky.follow(controls.target)
 sky.update(0)
 env.syncLighting(sky.sun, sky.state.sunDirection)
+{
+  const deadline = performance.now() + 4500
+  while (env.terrain && env.terrain.stats.queued + env.terrain.stats.building > 0 && performance.now() < deadline) {
+    env.terrain.update(48)
+    await new Promise((r) => setTimeout(r, 80))
+  }
+}
+env.terrain?.update(250)
+if (env.scatter) {
+  env.scatter.setOrigin(world.frame.origin, world.frame)
+  env.scatter.update(80)
+}
+if (env.grass) {
+  env.grass.setOrigin(world.frame.origin, world.frame)
+  env.grass.update(80)
+}
 
 const skyFill = new THREE.HemisphereLight('#c4dcff', '#584e3e', 0.28)
 scene.add(skyFill)
@@ -163,6 +354,7 @@ function setView(view: typeof ui.view) {
   if (rivers) rivers.object.visible = view === 'ground'
   if (env.scatter) env.scatter.object.visible = view === 'ground'
   if (env.grass) env.grass.object.visible = view === 'ground'
+  sky.shells.object.visible = view !== 'ground'
   // From orbit the sky's average is mostly black space: use a fixed exposure there.
   sky.set({ lighting: { autoExposure: view === 'ground' || view === 'tenk' } })
   if (view !== 'ground' && view !== 'tenk') renderer.toneMappingExposure = 0.6
@@ -227,9 +419,14 @@ renderer.setAnimationLoop(() => {
       ui.view === 'ground' ? camera.position.y - surfaceAt(camera.position.x, camera.position.z) : sky.state.altitude
     ;[camera.near, camera.far] = sky.clipPlanes(above)
     camera.updateProjectionMatrix()
+    sky.shells.object.visible = ui.view !== 'ground' || sky.state.altitude > 600
     sky.update()
     env.syncLighting(sky.sun, sky.state.sunDirection)
     env.terrain?.update()
+    if (ui.view === 'ground') {
+      env.scatter?.setOrigin(world.frame.origin, world.frame)
+      env.grass?.setOrigin(world.frame.origin, world.frame)
+    }
     skyFill.intensity = 0.28 * (1 - sky.state.night * 0.9)
     if (ui.view === 'ground' && sky.lighting) {
       const s = sky.state

@@ -167,6 +167,15 @@ test('createWaterMaterial compiles WGSL and GLSL cleanly with bounded physical c
   const waveMat = createWaterMaterial(createWaterUniforms(), 'waves', null, prepass)
   const flowMat = createWaterMaterial(createWaterUniforms(), 'flow', null, prepass)
 
+  assert.equal(waveMat.transparent, true)
+  assert.equal(
+    waveMat.depthWrite,
+    true,
+    'waves material writes depth so sky/atmosphere domes cannot bleed through ocean'
+  )
+  assert.equal(flowMat.transparent, true)
+  assert.equal(flowMat.depthWrite, false, 'flow river material disables depthWrite to blend over ocean mouths')
+
   for (const [mesh, label] of [
     [new Mesh(waveGeo, waveMat), 'waves'],
     [new Mesh(flowGeo, flowMat), 'flow']
@@ -206,6 +215,22 @@ test('createWaterMaterial compiles WGSL and GLSL cleanly with bounded physical c
   assert.ok(src.includes('smoothstep(2.5, 0.45, footprint)'), 'laceVis tightened to close-mid range')
   assert.ok(src.includes('undisturbedDepth.lessThanEqual(0.002)'), 'waves discard dry terrain above seaLevel')
   assert.ok(src.includes('rawDepth.lessThanEqual(0.002)'), 'flow rivers discard dry bank overlap')
+  assert.ok(src.includes('smoothstep(0.002, band, depth)'), 'shoreline alpha feathers smoothly to 0 at discard edge')
+  assert.ok(src.includes('float(0.06)'), 'minimum 6 cm shoreline feather band prevents hard contour rings')
+  assert.ok(
+    src.includes('smoothstep(max(band.mul(0.85), float(0.06)), max(band.mul(1.9), float(0.36)), depth)'),
+    'wetBed darkening starts past shoreline feather band'
+  )
+  assert.ok(!src.includes('smoothstep(0, 0.06, depth)'), 'no 0..6 cm immediate black wetBed contour')
+  assert.ok(
+    src.includes('min(path, depth.div(max(dot(V, U), 0.02)))'),
+    'absorption path tapers with shallow undisturbed depth'
+  )
+  assert.ok(
+    src.indexOf('If(dryDiscard') > src.lastIndexOf('fwidth(') &&
+      src.indexOf('If(dryDiscard') > src.lastIndexOf('dFdx('),
+    'Discard runs after derivative ops so 2x2 shoreline quads keep valid fwidth'
+  )
 
   waveGeo.dispose()
   flowGeo.dispose()
