@@ -12,21 +12,31 @@ import {
 } from 'three/webgpu'
 import { hash01 } from 'threejs-biomes'
 import {
+  AssetLibrary,
   compileConfigSet,
   createSyntheticConfigSet,
   createSyntheticConfigSetAssetLibrary,
+  createSyntheticBuildingAssetLibrary,
+  createSyntheticBuildingTileset,
   detailSolutionToPlacements,
+  InstancedSynthesisView,
+  loadAssetLibrary,
   loadConfigSetAssetLibrary,
   loadConfigSetManifest,
+  loadTilesetManifest,
   resolveDevConfigSetUrl,
+  resolveDevTilesetUrl,
   VolumeDetailSession,
   VolumeGrid,
   VolumeInstancedView,
-  type AssetLibrary,
+  WaveFunctionCollapseSolver,
   type CompiledConfigSet,
   type ConfigSetManifest,
   type DetailRegionRule,
-  type SynthesisPlacement
+  type FootprintGrid,
+  type LoadedAsset,
+  type SynthesisPlacement,
+  type TilesetManifest
 } from 'threejs-wave-function-collapse'
 import type { Building } from './buildings.ts'
 import type { CityPlan } from './plan.ts'
@@ -63,7 +73,31 @@ export interface CityWfcPlan {
   readonly plinths: MeshData
 }
 
+/** Planned socket WFC (`tileset.json`) placements and foundation plinths for a subset of buildings. */
+export interface CitySocketWfcPlan {
+  readonly buildingIds: Set<number>
+  readonly placements: SynthesisPlacement[]
+  readonly plinths: MeshData
+}
+
+/** Loaded classic Socket WFC tileset manifest + cached asset library. */
+export interface LoadedCitySocketWfcBundle {
+  readonly source: CityWfcAssetSource
+  readonly manifestUrl: string | null
+  readonly manifest: TilesetManifest
+  readonly library: AssetLibrary
+}
+
+export interface LoadedSocketManifestRecord {
+  readonly source: CityWfcAssetSource
+  readonly manifestUrl: string | null
+  readonly baseUrl: string
+  readonly manifest: TilesetManifest
+}
+
 const assetCache = new Map<string, Promise<LoadedCityWfcBundle | null>>()
+const socketManifestCache = new Map<string, Promise<LoadedSocketManifestRecord | null>>()
+const socketAssetCache = new Map<string, Promise<LoadedAsset | null>>()
 const _color = new Color()
 let warnedBlenderUnavailable = false
 
@@ -247,7 +281,8 @@ export function planCityWfcBuildings(
   manifest: ConfigSetManifest,
   facade: FacadeOptions,
   weather: WeatherOptions,
-  compiled?: CompiledConfigSet
+  compiled?: CompiledConfigSet,
+  excludeIds?: ReadonlySet<number>
 ): CityWfcPlan {
   const plinthBuilder = new MeshBuilder({ position: 3, normal: 3, uv: 2 })
   const buildingIds = new Set<number>()
@@ -266,7 +301,7 @@ export function planCityWfcBuildings(
   // while keeping selection deterministic via per-building hashes.
   const candidates: { building: Building; box: ReturnType<typeof orientedBox>; score: number }[] = []
   for (const b of plan.buildings) {
-    if (b.use !== null || b.stilts > 0) continue
+    if (b.use !== null || b.stilts > 0 || excludeIds?.has(b.id)) continue
     if (b.district === 'park' || b.district === 'farmland') continue
     const poly = b.parts[0]?.tiers[0]?.polygon
     if (!poly || poly.length < 3) continue
@@ -392,6 +427,139 @@ export function planCityWfcBuildings(
   return { buildingIds, archetypes, placements, plinths: plinthBuilder.build() }
 }
 
+/** Builds a centered `[1..wPts] x [1..dPts]` footprint grid inside a `[wPts+2, dPts+2]` socket-WFC grid. */
+function buildSocketFootprint(wPts: number, dPts: number, levels: number, seedVal: number): FootprintGrid {
+  const nx = wPts + 2
+  const nz = dPts + 2
+  const cells = new Array<boolean | number>(nx * nz).fill(false)
+  const useL = wPts >= 4 && dPts >= 4 && hash01(seedVal, 17, 29, 3) > 0.55
+  const flipX = hash01(seedVal, 5, 11, 7) > 0.5
+  const flipZ = hash01(seedVal, 13, 19, 9) > 0.5
+
+  for (let z = 1; z <= dPts; z++) {
+    const rz = (z - 1) / Math.max(1, dPts - 1)
+    const uz = flipZ ? 1 - rz : rz
+    for (let x = 1; x <= wPts; x++) {
+      const rx = (x - 1) / Math.max(1, wPts - 1)
+      const ux = flipX ? 1 - rx : rx
+      if (useL && ux > 0.52 && uz > 0.52) continue
+      cells[x + z * nx] = levels
+    }
+  }
+  return { width: nx, depth: nz, cells }
+}
+
+/**
+ * Synthesizes pitched/mansard/historic brick, stone and clapboard-siding buildings from
+ * classic socket-based WFC (`assets/wfc/tileset.json`, 64 Blender GLB tiles) without overlapping `excludeIds`.
+ */
+export function planCitySocketWfcBuildings(
+  plan: CityPlan,
+  wfc: WfcBuildingsOptions,
+  manifest: TilesetManifest,
+  _facade: FacadeOptions,
+  _weather: WeatherOptions,
+  excludeIds?: ReadonlySet<number>
+): CitySocketWfcPlan {
+  const plinthBuilder = new MeshBuilder({ position: 3, normal: 3, uv: 2 })
+  const buildingIds = new Set<number>()
+  const placements: SynthesisPlacement[] = []
+
+  if (wfc.mode === 'off' || !wfc.socketWfc || wfc.share <= 0 || wfc.maxBuildings <= 0) {
+    return { buildingIds, placements, plinths: plinthBuilder.build() }
+  }
+
+  const [cellX, cellY, cellZ] = manifest.cellSize
+  const [ox, oz] = plan.center
+
+  const candidates: { building: Building; box: ReturnType<typeof orientedBox>; score: number }[] = []
+  for (const b of plan.buildings) {
+    if (b.use !== null || b.stilts > 0 || excludeIds?.has(b.id)) continue
+    if (b.district === 'park' || b.district === 'farmland' || b.floors > 5) continue
+    const poly = b.parts[0]?.tiers[0]?.polygon
+    if (!poly || poly.length < 3) continue
+    const box = orientedBox(poly)
+    const width = box.halfLength * 2
+    const depth = box.halfWidth * 2
+    if (width < 6 || depth < 6) continue
+    const h = hash01(b.id, Math.round(b.seed * 1e6), 53, 19)
+    if (h > Math.max(0.25, wfc.share)) continue
+    const pitchedBoost = b.district === 'residential' || b.style === 'house' ? 1.6 : 1.0
+    const score = pitchedBoost * Math.max(1, b.area) * (0.6 + h)
+    candidates.push({ building: b, box, score })
+  }
+
+  candidates.sort((a, b) => b.score - a.score || a.building.id - b.building.id)
+  const chosen = candidates.slice(0, wfc.maxBuildings)
+
+  for (const { building: b, box } of chosen) {
+    const lotL = box.halfLength * 2
+    const lotW = box.halfWidth * 2
+    const wPts = clamp(Math.round((lotL * 0.88) / cellX), 2, 6)
+    const dPts = clamp(Math.round((lotW * 0.88) / cellZ), 2, 6)
+    const levels = clamp(Math.round(b.height / cellY) + 1, 3, 5)
+    const nx = wPts + 2
+    const nz = dPts + 2
+
+    const seedInt = Math.max(1, Math.floor(hash01(b.id, Math.round(b.seed * 1e6), 67, 23) * 0x7fffffff))
+    const footprint = buildSocketFootprint(wPts, dPts, levels, seedInt)
+    const solver = new WaveFunctionCollapseSolver(manifest, {
+      seed: seedInt,
+      size: [nx, levels, nz],
+      maxRestarts: 4,
+      maxBacktracks: 200,
+      centerFootprint: true,
+      footprint
+    })
+    const result = solver.solve()
+    if (result.status !== 'solved' || result.placements.length === 0) continue
+
+    buildingIds.add(b.id)
+    const approxSpanX = wPts * cellX
+    const approxSpanZ = dPts * cellZ
+    const fitXZ = clamp(Math.min((lotL * 0.94) / approxSpanX, (lotW * 0.94) / approxSpanZ), 0.7, 1.2)
+    const fitY = clamp(b.height / Math.max(cellY, (levels - 1) * cellY), 0.8, 1.25)
+
+    const [ux, uz] = box.axis
+    const rotLot = Math.atan2(-uz, ux)
+    const vx = -uz
+    const vz = ux
+    const bcx = box.center[0] - ox
+    const bcz = box.center[1] - oz
+
+    for (let i = 0; i < result.placements.length; i++) {
+      const p = result.placements[i]
+      const lx = p.position[0] * fitXZ
+      const ly = p.position[1] * fitY
+      const lz = p.position[2] * fitXZ
+      const wx = bcx + lx * ux + lz * vx
+      const wz = bcz + lx * uz + lz * vz
+      placements.push({
+        assetId: p.assetId,
+        position: [wx, b.base + ly, wz],
+        rotation: [p.rotation[0], rotLot + p.rotation[1], p.rotation[2]],
+        scale: [fitXZ, fitY, fitXZ],
+        tags: p.tags,
+        meta: { ...p.meta, buildingId: b.id }
+      })
+    }
+
+    appendPlinth(
+      plinthBuilder,
+      bcx,
+      bcz,
+      ux,
+      uz,
+      approxSpanX * fitXZ * 0.48,
+      approxSpanZ * fitXZ * 0.48,
+      b.bottom,
+      b.base + 0.14
+    )
+  }
+
+  return { buildingIds, placements, plinths: plinthBuilder.build() }
+}
+
 function directoryOf(url: string): string {
   const clean = url.split('?')[0].split('#')[0]
   const slash = clean.lastIndexOf('/')
@@ -474,6 +642,123 @@ export function getSyntheticCityWfcBundle(): LoadedCityWfcBundle {
   return createSyntheticBundle()
 }
 
+function candidateSocketManifestUrls(mode: WfcBuildingMode, overrideUrl: string): string[] {
+  if (mode === 'off' || mode === 'synthetic') return []
+  const urls: string[] = []
+  if (overrideUrl.trim()) urls.push(overrideUrl.trim())
+  if (typeof location !== 'undefined' && typeof location.href === 'string') {
+    urls.push('/assets/wfc/tileset.json')
+    try {
+      urls.push(new URL('../../assets/wfc/tileset.json', location.href).href)
+      urls.push(new URL('assets/wfc/tileset.json', location.href).href)
+    } catch {
+      // Ignore invalid base hrefs.
+    }
+  }
+  const devUrl = resolveDevTilesetUrl()
+  if (devUrl) urls.push(devUrl)
+  return [...new Set(urls)]
+}
+
+/** Loads (and caches) only the classic Socket WFC `tileset.json` manifest (fast JSON fetch before GLB streaming). */
+export function loadCitySocketWfcManifest(options: WfcBuildingsOptions): Promise<LoadedSocketManifestRecord | null> {
+  if (options.mode === 'off' || !options.socketWfc) return Promise.resolve(null)
+  const canFetchBrowser = typeof window !== 'undefined' && typeof fetch === 'function'
+  if (options.mode === 'synthetic' || !canFetchBrowser) {
+    if (options.mode === 'blender') return Promise.resolve(null)
+    const manifest = createSyntheticBuildingTileset()
+    return Promise.resolve({ source: 'synthetic', manifestUrl: null, baseUrl: '', manifest })
+  }
+
+  const key = `${options.mode}|${options.tilesetUrl.trim()}`
+  const existing = socketManifestCache.get(key)
+  if (existing) return existing
+
+  const promise = (async (): Promise<LoadedSocketManifestRecord | null> => {
+    for (const url of candidateSocketManifestUrls(options.mode, options.tilesetUrl)) {
+      try {
+        const manifest = await loadTilesetManifest(url)
+        return { source: 'blender', manifestUrl: url, baseUrl: directoryOf(url), manifest }
+      } catch {
+        // Try next candidate tileset path.
+      }
+    }
+    if (options.mode === 'blender') return null
+    const manifest = createSyntheticBuildingTileset()
+    return { source: 'synthetic', manifestUrl: null, baseUrl: '', manifest }
+  })()
+
+  socketManifestCache.set(key, promise)
+  return promise
+}
+
+/**
+ * Loads (and caches per tile ID) the socket-WFC tile GLBs referenced by `requiredTileIds`,
+ * avoiding fetching unused tiles across settlements.
+ */
+export async function loadCitySocketWfcBundle(
+  options: WfcBuildingsOptions,
+  requiredTileIds?: ReadonlySet<string>
+): Promise<LoadedCitySocketWfcBundle | null> {
+  const record = await loadCitySocketWfcManifest(options)
+  if (!record) return null
+  if (record.source === 'synthetic') {
+    return {
+      source: 'synthetic',
+      manifestUrl: null,
+      manifest: record.manifest,
+      library: createSyntheticBuildingAssetLibrary(record.manifest)
+    }
+  }
+
+  const wantIds = requiredTileIds
+    ? new Set(requiredTileIds)
+    : new Set(record.manifest.tiles.filter((t) => t.mesh !== null).map((t) => t.id))
+
+  const missingTiles = record.manifest.tiles.filter((t) => {
+    if (t.mesh === null || !wantIds.has(t.id)) return false
+    return !socketAssetCache.has(`${record.baseUrl}|${t.id}`)
+  })
+
+  if (missingTiles.length > 0) {
+    const partialManifest: TilesetManifest = { ...record.manifest, tiles: missingTiles }
+    const batchPromise = loadAssetLibrary(partialManifest, { baseUrl: record.baseUrl })
+    for (const t of missingTiles) {
+      socketAssetCache.set(
+        `${record.baseUrl}|${t.id}`,
+        batchPromise.then((lib) => lib.get(t.id) ?? null).catch(() => null)
+      )
+    }
+    await batchPromise
+  }
+
+  const assets: LoadedAsset[] = []
+  await Promise.all(
+    [...wantIds].map(async (id) => {
+      const p = socketAssetCache.get(`${record.baseUrl}|${id}`)
+      const loaded = p ? await p : null
+      if (loaded) assets.push(loaded)
+    })
+  )
+  return {
+    source: 'blender',
+    manifestUrl: record.manifestUrl,
+    manifest: record.manifest,
+    library: new AssetLibrary(assets)
+  }
+}
+
+/** Returns a synchronous synthetic socket-WFC bundle for headless/Node execution. */
+export function getSyntheticCitySocketWfcBundle(): LoadedCitySocketWfcBundle {
+  const manifest = createSyntheticBuildingTileset()
+  return {
+    source: 'synthetic',
+    manifestUrl: null,
+    manifest,
+    library: createSyntheticBuildingAssetLibrary(manifest)
+  }
+}
+
 function buildBufferGeometry(d: MeshData): BufferGeometry {
   const g = new BufferGeometry()
   for (const [k, a] of Object.entries(d.attributes)) g.setAttribute(k, new Float32BufferAttribute(a, d.itemSizes[k]))
@@ -486,29 +771,48 @@ function buildBufferGeometry(d: MeshData): BufferGeometry {
 }
 
 /**
- * Renderable Three.js view holding WFC modular building batches and their foundation plinths for one `City`.
+ * Renderable Three.js view holding Volume WFC + Socket WFC modular building batches and foundation plinths for one `City`.
  */
 export class CityWfcView {
   readonly object = new Group()
   readonly view = new VolumeInstancedView({ batchMode: 'merged', castShadow: true, receiveShadow: true })
-  private plinthMesh: Mesh | null = null
+  readonly socketView = new InstancedSynthesisView({ castShadow: true, receiveShadow: true })
+  private plinthMeshes: Mesh[] = []
   private plinthMaterial: Material | null = null
   private lastNight = -1
   private disposed = false
 
-  constructor(plan: CityWfcPlan, bundle: LoadedCityWfcBundle, facade: FacadeOptions) {
+  constructor(
+    plan: CityWfcPlan | null,
+    bundle: LoadedCityWfcBundle | null,
+    facade: FacadeOptions,
+    socketPlan?: CitySocketWfcPlan | null,
+    socketBundle?: LoadedCitySocketWfcBundle | null
+  ) {
     this.object.name = 'CityWfcBuildings'
-    this.view.setPlacements(plan.placements, bundle.library)
-    this.object.add(this.view.object)
+    if (plan && bundle && plan.placements.length > 0) {
+      this.view.setPlacements(plan.placements, bundle.library)
+      this.object.add(this.view.object)
+    }
+    if (socketPlan && socketBundle && socketPlan.placements.length > 0) {
+      this.socketView.setPlacements(socketPlan.placements, socketBundle.library)
+      this.object.add(this.socketView.object)
+    }
 
-    if (plan.plinths.count > 0) {
-      const plinthGeo = buildBufferGeometry(plan.plinths)
+    const plinthGeos: MeshData[] = []
+    if (plan && plan.plinths.count > 0) plinthGeos.push(plan.plinths)
+    if (socketPlan && socketPlan.plinths.count > 0) plinthGeos.push(socketPlan.plinths)
+
+    if (plinthGeos.length > 0) {
       this.plinthMaterial = new MeshStandardNodeMaterial({ color: '#706c64', roughness: 0.92, metalness: 0.02 })
-      this.plinthMesh = new Mesh(plinthGeo, this.plinthMaterial)
-      this.plinthMesh.name = 'WfcPlinths'
-      this.plinthMesh.castShadow = true
-      this.plinthMesh.receiveShadow = true
-      this.object.add(this.plinthMesh)
+      for (const data of plinthGeos) {
+        const mesh = new Mesh(buildBufferGeometry(data), this.plinthMaterial)
+        mesh.name = 'WfcPlinths'
+        mesh.castShadow = true
+        mesh.receiveShadow = true
+        this.object.add(mesh)
+        this.plinthMeshes.push(mesh)
+      }
     }
 
     this.setNight(facade.night, facade.lightIntensity)
@@ -541,11 +845,12 @@ export class CityWfcView {
     if (this.disposed) return
     this.disposed = true
     this.view.dispose()
-    if (this.plinthMesh) {
-      this.plinthMesh.geometry.dispose()
-      this.plinthMesh.removeFromParent()
-      this.plinthMesh = null
+    this.socketView.dispose()
+    for (const mesh of this.plinthMeshes) {
+      mesh.geometry.dispose()
+      mesh.removeFromParent()
     }
+    this.plinthMeshes = []
     this.plinthMaterial?.dispose()
     this.plinthMaterial = null
     this.object.removeFromParent()

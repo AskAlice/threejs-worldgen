@@ -11,10 +11,26 @@ import {
   type World,
   type WorldSample
 } from 'threejs-biomes'
+import {
+  BLENDER_ASSET_CATALOG,
+  BLENDER_ASSET_IDS,
+  blenderAssetDefs,
+  loadBlenderAssetObject,
+  loadBlenderAssets,
+  loadBlenderCatalog
+} from 'threejs-city'
 
 // Placement rules and plausibility live in threejs-biomes (every package depends on it, so props and
 // vehicles can share them); re-exported here for existing consumers.
 export { isPlausible, type AssetDef, type AssetParam, type PlacementRule } from 'threejs-biomes'
+export {
+  BLENDER_ASSET_CATALOG,
+  BLENDER_ASSET_IDS,
+  blenderAssetDefs as blenderAssets,
+  loadBlenderAssetObject,
+  loadBlenderAssets,
+  loadBlenderCatalog
+}
 
 /** A search hit. */
 export interface AssetMatch {

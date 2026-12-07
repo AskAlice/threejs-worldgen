@@ -167,8 +167,16 @@ export interface WfcBuildingsOptions {
   enableMultiBlocks: boolean
   /** Enforce cohesive floor window styles, vertical alignment and storefront runs. */
   facadeCoherence: boolean
+  /** Also synthesize classic socket-WFC buildings (pitched roofs, dormers, brick/stone/siding) via `tileset.json`. */
+  socketWfc: boolean
+  /** Also place all standalone Blender buildings, rooftop clutter, RVs, livestock, farm structures, props and crops via `catalog.json`. */
+  blenderCatalog: boolean
   /** Optional explicit URL to a `configset.json` manifest (`''` = auto-detect `/assets/cfg/configset.json`). */
   manifestUrl: string
+  /** Optional explicit URL to a socket WFC `tileset.json` manifest (`''` = auto-detect `/assets/wfc/tileset.json`). */
+  tilesetUrl: string
+  /** Optional explicit URL to Blender `catalog.json` (`''` = auto-detect `/assets/catalog/catalog.json`). */
+  catalogUrl: string
 }
 
 /** Default WFC building integration settings. */
@@ -178,7 +186,11 @@ export const DEFAULT_WFC_BUILDINGS: WfcBuildingsOptions = {
   maxBuildings: 28,
   enableMultiBlocks: true,
   facadeCoherence: true,
-  manifestUrl: ''
+  socketWfc: true,
+  blenderCatalog: true,
+  manifestUrl: '',
+  tilesetUrl: '',
+  catalogUrl: ''
 }
 
 /** Every setting of a {@link City}. All plain data. */

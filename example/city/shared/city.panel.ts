@@ -130,7 +130,10 @@ export const panels: PanelSpec = {
         oldTown: 'null (no old-town core) in every default size class; the panel cannot edit null',
         'farm.road': "a polyline: set from the population's road network for the farm site (`siteInput`)",
         'wfc.manifestUrl':
-          'auto-resolved URL to Blender `configset.json`; blank auto-detects `/assets/cfg/configset.json`'
+          'auto-resolved URL to Blender `configset.json`; blank auto-detects `/assets/cfg/configset.json`',
+        'wfc.tilesetUrl': 'auto-resolved URL to Blender `tileset.json`; blank auto-detects `/assets/wfc/tileset.json`',
+        'wfc.catalogUrl':
+          'auto-resolved URL to Blender `catalog.json`; blank auto-detects `/assets/catalog/catalog.json`'
       },
       choices: {
         size: [...SETTLEMENT_SIZES],

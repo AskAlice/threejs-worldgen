@@ -38,13 +38,21 @@ import { pointInPolygon } from './polygon.ts'
 import { createRoadMaterial, roadSurfaceLook } from './road-material.ts'
 import { roadGeometry } from './road-mesh.ts'
 import { Site } from './site.ts'
+import { loadBlenderAssets, loadBlenderCatalog } from './blender-assets.ts'
+import { CityBlenderView, planCityBlenderAssets, type CityBlenderPlan } from './blender-city.ts'
 import { modifierPoint, padModifier, roadModifiers } from './terrain.ts'
 import {
   CityWfcView,
+  getSyntheticCitySocketWfcBundle,
   getSyntheticCityWfcBundle,
+  loadCitySocketWfcBundle,
+  loadCitySocketWfcManifest,
   loadCityWfcBundle,
+  planCitySocketWfcBuildings,
   planCityWfcBuildings,
+  type CitySocketWfcPlan,
   type CityWfcPlan,
+  type LoadedCitySocketWfcBundle,
   type LoadedCityWfcBundle
 } from './wfc-buildings.ts'
 
@@ -68,6 +76,10 @@ export interface CityStats {
   buildings: number
   /** Buildings synthesized via wave function collapse + Blender modular configset assets. */
   wfcBuildings: number
+  /** Buildings placed from standalone procedural Blender catalog GLBs. */
+  blenderBuildings: number
+  /** Contextual props, rooftop clutter, RVs, livestock, farm structures, and crops placed from Blender catalog GLBs. */
+  blenderProps: number
   /** Estimated residents. */
   population: number
   /** Terrain modifiers registered on the world. */
@@ -136,6 +148,8 @@ export class City {
     lots: 0,
     buildings: 0,
     wfcBuildings: 0,
+    blenderBuildings: 0,
+    blenderProps: 0,
     population: 0,
     modifiers: 0,
     generationMs: 0,
@@ -169,6 +183,8 @@ export class City {
   private detailIds: number[][] = []
   private wfcView: CityWfcView | null = null
   private wfcBuildingIds: Set<number> = new Set()
+  private blenderView: CityBlenderView | null = null
+  private blenderBuildingIds: Set<number> = new Set()
   private roads: Mesh | null = null
   private road: RoadSurface | null = null
   private props: Props | null = null
@@ -443,7 +459,12 @@ export class City {
     this.wfcView?.dispose()
     this.wfcView = null
     this.wfcBuildingIds = new Set()
+    this.blenderView?.dispose()
+    this.blenderView = null
+    this.blenderBuildingIds = new Set()
     this.stats.wfcBuildings = 0
+    this.stats.blenderBuildings = 0
+    this.stats.blenderProps = 0
     this.walls = this.roofs = null
     this.roads = null
     this.road = null
@@ -545,18 +566,91 @@ export class City {
     }
   }
 
-  private applyWfcPlan(plan: CityPlan, wfcPlan: CityWfcPlan, bundle: LoadedCityWfcBundle) {
+  private applyModularViews(
+    plan: CityPlan,
+    volPlan: CityWfcPlan | null,
+    volBundle: LoadedCityWfcBundle | null,
+    socketPlan: CitySocketWfcPlan | null,
+    socketBundle: LoadedCitySocketWfcBundle | null,
+    blenderPlan: CityBlenderPlan | null,
+    blenderTemplates: ReadonlyMap<string, Object3D> | null
+  ) {
     this.wfcView?.dispose()
     this.wfcView = null
-    this.wfcBuildingIds = wfcPlan.buildingIds
-    this.stats.wfcBuildings = wfcPlan.buildingIds.size
-    this.buildBuildingBatches(plan, wfcPlan.buildingIds)
-    if (wfcPlan.placements.length > 0) {
-      this.wfcView = new CityWfcView(wfcPlan, bundle, this.options.facade)
+    this.blenderView?.dispose()
+    this.blenderView = null
+
+    const wfcIds = new Set<number>([...(volPlan?.buildingIds ?? []), ...(socketPlan?.buildingIds ?? [])])
+    const blenderIds = new Set<number>(blenderPlan?.buildingIds ?? [])
+    const allExcluded = new Set<number>([...wfcIds, ...blenderIds])
+
+    this.wfcBuildingIds = wfcIds
+    this.blenderBuildingIds = blenderIds
+    this.stats.wfcBuildings = wfcIds.size
+    this.stats.blenderBuildings = blenderIds.size
+    this.stats.blenderProps = blenderPlan?.propPlacements.length ?? 0
+
+    this.buildBuildingBatches(plan, allExcluded)
+
+    const hasVol = Boolean(volPlan && volBundle && volPlan.placements.length > 0)
+    const hasSocket = Boolean(socketPlan && socketBundle && socketPlan.placements.length > 0)
+    if (hasVol || hasSocket) {
+      this.wfcView = new CityWfcView(
+        hasVol ? volPlan : null,
+        hasVol ? volBundle : null,
+        this.options.facade,
+        hasSocket ? socketPlan : null,
+        hasSocket ? socketBundle : null
+      )
       this.object.add(this.wfcView.object)
     }
+
+    if (
+      blenderPlan &&
+      blenderTemplates &&
+      blenderTemplates.size > 0 &&
+      (blenderPlan.buildingPlacements.length > 0 || blenderPlan.propPlacements.length > 0)
+    ) {
+      this.blenderView = new CityBlenderView(blenderPlan, blenderTemplates)
+      this.object.add(this.blenderView.object)
+    }
+
     this.lodState = new Uint8Array(plan.buildings.length)
     this.lastCam.set(Infinity, 0, 0)
+  }
+
+  private planSyntheticWfc(plan: CityPlan): {
+    volPlan: CityWfcPlan
+    volBundle: LoadedCityWfcBundle
+    socketPlan: CitySocketWfcPlan | null
+    socketBundle: LoadedCitySocketWfcBundle | null
+  } {
+    const o = this.options
+    const volCap = o.wfc.socketWfc ? Math.ceil(o.wfc.maxBuildings * 0.55) : o.wfc.maxBuildings
+    const volBundle = getSyntheticCityWfcBundle()
+    const volPlan = planCityWfcBuildings(
+      plan,
+      { ...o.wfc, maxBuildings: volCap },
+      volBundle.manifest,
+      o.facade,
+      o.weather,
+      volBundle.compiled
+    )
+    const socketCap = Math.max(0, o.wfc.maxBuildings - volPlan.buildingIds.size)
+    let socketPlan: CitySocketWfcPlan | null = null
+    let socketBundle: LoadedCitySocketWfcBundle | null = null
+    if (o.wfc.socketWfc && socketCap > 0) {
+      socketBundle = getSyntheticCitySocketWfcBundle()
+      socketPlan = planCitySocketWfcBuildings(
+        plan,
+        { ...o.wfc, maxBuildings: socketCap },
+        socketBundle.manifest,
+        o.facade,
+        o.weather,
+        volPlan.buildingIds
+      )
+    }
+    return { volPlan, volBundle, socketPlan, socketBundle }
   }
 
   private buildMeshes(plan: CityPlan) {
@@ -575,39 +669,121 @@ export class City {
     const detail = createRoofMaterial(this.uniforms, null, hash(batchIndirectIndex).mul(0.25).add(0.85))
     this.materials = [facade, roof, road.material, detail]
 
-    // Mount WFC modular buildings immediately using synthetic fallback (or synchronously cached bundle)
-    // and upgrade asynchronously in the browser once Blender `configset.json` GLBs finish loading.
-    if (o.wfc.mode === 'synthetic' || (o.wfc.mode === 'auto' && typeof window === 'undefined')) {
-      const bundle = getSyntheticCityWfcBundle()
-      const wfcPlan = planCityWfcBuildings(plan, o.wfc, bundle.manifest, o.facade, o.weather, bundle.compiled)
-      this.applyWfcPlan(plan, wfcPlan, bundle)
-    } else if (o.wfc.mode === 'off') {
-      this.wfcBuildingIds = new Set()
-      this.stats.wfcBuildings = 0
-      this.buildBuildingBatches(plan, this.wfcBuildingIds)
+    // Mount WFC modular buildings immediately using synthetic fallback in synthetic/Node mode,
+    // and upgrade asynchronously in the browser once Blender `configset.json`, `tileset.json`, and `catalog.json` GLBs load.
+    if (o.wfc.mode === 'off') {
+      this.applyModularViews(plan, null, null, null, null, null, null)
+    } else if (o.wfc.mode === 'synthetic' || (o.wfc.mode === 'auto' && typeof window === 'undefined')) {
+      const { volPlan, volBundle, socketPlan, socketBundle } = this.planSyntheticWfc(plan)
+      this.applyModularViews(plan, volPlan, volBundle, socketPlan, socketBundle, null, null)
     } else {
-      const synth = o.wfc.mode === 'auto' ? getSyntheticCityWfcBundle() : null
-      if (synth) {
-        const wfcPlan = planCityWfcBuildings(plan, o.wfc, synth.manifest, o.facade, o.weather, synth.compiled)
-        this.applyWfcPlan(plan, wfcPlan, synth)
+      const hasSynthPreview = o.wfc.mode === 'auto'
+      if (hasSynthPreview) {
+        const { volPlan, volBundle, socketPlan, socketBundle } = this.planSyntheticWfc(plan)
+        this.applyModularViews(plan, volPlan, volBundle, socketPlan, socketBundle, null, null)
       } else {
-        this.wfcBuildingIds = new Set()
-        this.stats.wfcBuildings = 0
-        this.buildBuildingBatches(plan, this.wfcBuildingIds)
+        this.applyModularViews(plan, null, null, null, null, null, null)
       }
-      void loadCityWfcBundle(o.wfc).then((bundle) => {
-        if (seq !== this.wfcLoadSeq || this.plan !== plan || !bundle) return
-        if (synth && bundle.source === 'synthetic') return
-        const wfcPlan = planCityWfcBuildings(
-          plan,
-          this.options.wfc,
-          bundle.manifest,
-          this.options.facade,
-          this.options.weather,
-          bundle.compiled
+
+      void (async () => {
+        const [volBundle, socketRecord, catalog] = await Promise.all([
+          loadCityWfcBundle(o.wfc),
+          o.wfc.socketWfc ? loadCitySocketWfcManifest(o.wfc) : Promise.resolve(null),
+          o.wfc.blenderCatalog ? loadBlenderCatalog(o.wfc.catalogUrl) : Promise.resolve(null)
+        ])
+        if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+        const opts = this.options
+
+        let blenderPlan: CityBlenderPlan | null = null
+        let blenderTemplates: Map<string, Object3D> | null = null
+        if (catalog && opts.wfc.blenderCatalog) {
+          blenderPlan = planCityBlenderAssets(plan, opts.wfc, catalog.manifest.assets, new Set(), (fx, fz) =>
+            this.frame.height(fx, fz)
+          )
+          const neededIds = [
+            ...new Set([
+              ...blenderPlan.buildingPlacements.map((p) => p.id),
+              ...blenderPlan.propPlacements.map((p) => p.id)
+            ])
+          ]
+          if (neededIds.length > 0) {
+            blenderTemplates = await loadBlenderAssets(neededIds, {
+              catalogUrl: opts.wfc.catalogUrl,
+              baseUrl: catalog.baseUrl,
+              fallback: false
+            })
+            if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+            if (neededIds.some((id) => !blenderTemplates!.has(id))) {
+              const availableAssets = catalog.manifest.assets.filter((a) => blenderTemplates!.has(a.id))
+              blenderPlan = planCityBlenderAssets(plan, opts.wfc, availableAssets, new Set(), (fx, fz) =>
+                this.frame.height(fx, fz)
+              )
+            }
+          }
+        }
+
+        const blenderBIds = blenderPlan?.buildingIds ?? new Set<number>()
+        const volCap = opts.wfc.socketWfc ? Math.ceil(opts.wfc.maxBuildings * 0.55) : opts.wfc.maxBuildings
+        const volPlan = volBundle
+          ? planCityWfcBuildings(
+              plan,
+              { ...opts.wfc, maxBuildings: volCap },
+              volBundle.manifest,
+              opts.facade,
+              opts.weather,
+              volBundle.compiled,
+              blenderBIds
+            )
+          : null
+
+        const socketCap = Math.max(0, opts.wfc.maxBuildings - (volPlan?.buildingIds.size ?? 0))
+        const socketExclude = new Set<number>([...blenderBIds, ...(volPlan?.buildingIds ?? [])])
+        let socketPlan =
+          socketRecord && socketCap > 0
+            ? planCitySocketWfcBuildings(
+                plan,
+                { ...opts.wfc, maxBuildings: socketCap },
+                socketRecord.manifest,
+                opts.facade,
+                opts.weather,
+                socketExclude
+              )
+            : null
+
+        let socketBundle: LoadedCitySocketWfcBundle | null = null
+        if (socketPlan && socketPlan.placements.length > 0) {
+          const usedTileIds = new Set(socketPlan.placements.map((p) => p.assetId))
+          socketBundle = await loadCitySocketWfcBundle(opts.wfc, usedTileIds).catch(() => null)
+          if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+          if (!socketBundle || [...usedTileIds].some((id) => !socketBundle!.library.has(id))) {
+            socketPlan = null
+            socketBundle = null
+          }
+        }
+
+        if (blenderPlan && blenderPlan.propPlacements.length > 0 && (volPlan || socketPlan)) {
+          const wfcReplaced = new Set<number>([...(volPlan?.buildingIds ?? []), ...(socketPlan?.buildingIds ?? [])])
+          const filteredProps = blenderPlan.propPlacements.filter(
+            (p) => p.buildingId === undefined || !wfcReplaced.has(p.buildingId)
+          )
+          if (filteredProps.length !== blenderPlan.propPlacements.length) {
+            blenderPlan = { ...blenderPlan, propPlacements: filteredProps }
+          }
+        }
+
+        const hasBlenderContent = Boolean(
+          blenderPlan &&
+            blenderTemplates &&
+            blenderTemplates.size > 0 &&
+            (blenderPlan.buildingPlacements.length > 0 || blenderPlan.propPlacements.length > 0)
         )
-        this.applyWfcPlan(plan, wfcPlan, bundle)
-      })
+        const hasRealWfc =
+          Boolean(volBundle && volBundle.source !== 'synthetic') ||
+          Boolean(socketBundle && socketBundle.source !== 'synthetic')
+        if (hasSynthPreview && !hasRealWfc && !hasBlenderContent) return
+
+        this.applyModularViews(plan, volPlan, volBundle, socketPlan, socketBundle, blenderPlan, blenderTemplates)
+      })()
     }
 
     const site = plan.site
