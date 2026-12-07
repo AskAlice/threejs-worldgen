@@ -146,10 +146,10 @@ export function getTreePBRMaterialData(
       doubleSided: true,
       roughnessFactor: 1.0,
       metallicFactor: 0.0,
-      normalScale: 0.85,
+      normalScale: 0.75,
       occlusionStrength: 1.0,
       ior: 1.45,
-      specularFactor: 0.45,
+      specularFactor: 0.28,
       sheen: {
         colorFactor: [backlit[0] * 0.55, backlit[1] * 0.65, backlit[2] * 0.5],
         roughnessFactor: 0.65

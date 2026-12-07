@@ -126,6 +126,10 @@ function buildTrees() {
       specularFactor: number
       normalScale: number
       alphaCutoff: number
+      sheen: {
+        colorFactor: [number, number, number]
+        roughnessFactor: number
+      }
       diffuseTransmission: {
         diffuseTransmissionFactor: number
         diffuseTransmissionColorFactor: [number, number, number]
@@ -157,21 +161,62 @@ function buildTrees() {
       [g.fruit, 'fruit']
     ] as const) {
       if (!part) continue
+      const posArr = part.getAttribute('position').array
       const c = part.getAttribute('color').array
       const uv = part.getAttribute('uv').array
       const nor = part.getAttribute('normal').array
-      acc.add(
-        part.getAttribute('position').array,
-        part.index?.array ?? null,
-        identity,
-        (i) => [c[i * 3], c[i * 3 + 1], c[i * 3 + 2]],
-        () => key,
-        uv,
-        nor
-      )
+      if (key === 'bark') {
+        // Strip the subterranean slope-burial skirt (y < 0) so the flared root collar sits flush on z = 0 in Blender/GLB
+        // without leaving loose sub-zero vertices that would lift the grounded GLB off its flare.
+        const rawIdx = part.index?.array ?? Array.from({ length: posArr.length / 3 }, (_, i) => i)
+        const remap = new Int32Array(posArr.length / 3).fill(-1)
+        const fPos: number[] = []
+        const fCol: number[] = []
+        const fUv: number[] = []
+        const fNor: number[] = []
+        const fIdx: number[] = []
+        let nextV = 0
+        for (let t = 0; t < rawIdx.length; t += 3) {
+          const a = rawIdx[t],
+            b = rawIdx[t + 1],
+            d = rawIdx[t + 2]
+          if (posArr[a * 3 + 1] < -1e-4 || posArr[b * 3 + 1] < -1e-4 || posArr[d * 3 + 1] < -1e-4) continue
+          for (const vi of [a, b, d]) {
+            let nv = remap[vi]
+            if (nv < 0) {
+              nv = nextV++
+              remap[vi] = nv
+              fPos.push(posArr[vi * 3], Math.max(0, posArr[vi * 3 + 1]), posArr[vi * 3 + 2])
+              fCol.push(c[vi * 3], c[vi * 3 + 1], c[vi * 3 + 2])
+              fUv.push(uv[vi * 2], uv[vi * 2 + 1])
+              fNor.push(nor[vi * 3], nor[vi * 3 + 1], nor[vi * 3 + 2])
+            }
+            fIdx.push(nv)
+          }
+        }
+        acc.add(
+          fPos,
+          fIdx,
+          identity,
+          (i) => [fCol[i * 3], fCol[i * 3 + 1], fCol[i * 3 + 2]],
+          () => key,
+          fUv,
+          fNor
+        )
+      } else {
+        acc.add(
+          posArr,
+          part.index?.array ?? null,
+          identity,
+          (i) => [c[i * 3], c[i * 3 + 1], c[i * 3 + 2]],
+          () => key,
+          uv,
+          nor
+        )
+      }
     }
 
-    const pbr = getTreePBRMaterialData(params, { leafSize: 512, barkSize: 512 })
+    const pbr = getTreePBRMaterialData(params, { leafSize: 1024, barkSize: 1024 })
     const leafShape = pbr.leaves.leafShape
     const barkKey = sp
 
@@ -187,6 +232,7 @@ function buildTrees() {
         specularFactor: pbr.leaves.specularFactor,
         normalScale: pbr.leaves.normalScale,
         alphaCutoff: pbr.leaves.alphaCutoff,
+        sheen: pbr.leaves.sheen,
         diffuseTransmission: pbr.leaves.diffuseTransmission
       }
     }

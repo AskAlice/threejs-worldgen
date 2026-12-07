@@ -1024,6 +1024,7 @@ def material(key, leaf_shape=None, bark_key=None):
         img_alb = _packed_image(f"TS Leaf {leaf_shape} Alb", size, leaf["rgba"], "sRGB")
         tex_alb = nt.nodes.new("ShaderNodeTexImage")
         tex_alb.image = img_alb
+        tex_alb.extension = "EXTEND"
         base = _mul_vertex_albedo(nt, base, tex_alb.outputs["Color"])
 
         clip = nt.nodes.new("ShaderNodeMath")
@@ -1035,7 +1036,25 @@ def material(key, leaf_shape=None, bark_key=None):
         if "orm" in leaf and "normal" in leaf:
             img_orm = _packed_image(f"TS Leaf {leaf_shape} ORM", size, leaf["orm"], "Non-Color")
             img_nrm = _packed_image(f"TS Leaf {leaf_shape} Nrm", size, leaf["normal"], "Non-Color")
-            _wire_orm_and_normal(nt, bsdf, img_orm, img_nrm, leaf.get("normalScale", 0.85))
+            tex_orm = nt.nodes.new("ShaderNodeTexImage")
+            tex_orm.image = img_orm
+            tex_orm.extension = "EXTEND"
+            sep = nt.nodes.new("ShaderNodeSeparateColor")
+            nt.links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
+            nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+            nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+            gltf_out = nt.nodes.new("ShaderNodeGroup")
+            gltf_out.node_tree = _gltf_output_group()
+            nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+            tex_nrm = nt.nodes.new("ShaderNodeTexImage")
+            tex_nrm.image = img_nrm
+            tex_nrm.extension = "EXTEND"
+            nmap = nt.nodes.new("ShaderNodeNormalMap")
+            nmap.inputs["Strength"].default_value = float(leaf.get("normalScale", 0.75))
+            nt.links.new(tex_nrm.outputs["Color"], nmap.inputs["Color"])
+            nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
         else:
             bsdf.inputs["Roughness"].default_value = look["rough"]
             bsdf.inputs["Metallic"].default_value = look["metal"]
@@ -1044,15 +1063,37 @@ def material(key, leaf_shape=None, bark_key=None):
             img_trn = _packed_image(f"TS Leaf {leaf_shape} Trn", size, leaf["transmission"], "Non-Color")
             tex_trn = nt.nodes.new("ShaderNodeTexImage")
             tex_trn.image = img_trn
+            tex_trn.extension = "EXTEND"
             tmul = nt.nodes.new("ShaderNodeMath")
             tmul.operation = "MULTIPLY"
-            tmul.inputs[1].default_value = float(leaf.get("transmissionFactor", 0.25))
+            # Subtle glTF KHR_materials_transmission weight so foliage keeps warm leaf translucency without
+            # frosted-glass sky refraction in EEVEE or Three.js.
+            tmul.inputs[1].default_value = min(0.12, float(leaf.get("transmissionFactor", 0.25)) * 0.35)
             nt.links.new(tex_trn.outputs["Color"], tmul.inputs[0])
             nt.links.new(tmul.outputs[0], bsdf.inputs["Transmission Weight"])
+            if hasattr(m, "use_raytrace_refraction"):
+                m.use_raytrace_refraction = True
 
         bsdf.inputs["IOR"].default_value = float(leaf.get("ior", 1.45))
         if "Specular IOR Level" in bsdf.inputs and "specularFactor" in leaf:
             bsdf.inputs["Specular IOR Level"].default_value = float(leaf["specularFactor"])
+        if "Sheen Weight" in bsdf.inputs:
+            # Blender's glTF exporter writes Sheen Tint directly as sheenColorFactor (assuming Sheen Weight = 1.0),
+            # so fold the 0.28 intensity directly into Sheen Tint for 1:1 GLB round-trip parity.
+            bsdf.inputs["Sheen Weight"].default_value = 1.0
+        if "Sheen Roughness" in bsdf.inputs:
+            sh_r = leaf.get("sheen", {}).get("roughnessFactor", 0.68)
+            bsdf.inputs["Sheen Roughness"].default_value = float(sh_r)
+        if "Sheen Tint" in bsdf.inputs:
+            sh_c = leaf.get("sheen", {}).get("colorFactor") or leaf.get("diffuseTransmission", {}).get(
+                "diffuseTransmissionColorFactor", (0.28, 0.42, 0.12)
+            )
+            bsdf.inputs["Sheen Tint"].default_value = (
+                float(sh_c[0]) * 0.28,
+                float(sh_c[1]) * 0.28,
+                float(sh_c[2]) * 0.28,
+                1.0,
+            )
         m.surface_render_method = "DITHERED"
         m.use_backface_culling = False
         nt.links.new(base, bsdf.inputs["Base Color"])
@@ -1067,6 +1108,8 @@ def material(key, leaf_shape=None, bark_key=None):
         img_orm = _packed_image(f"TS Bark {bark_key} ORM", size, bark["orm"], "Non-Color")
         img_nrm = _packed_image(f"TS Bark {bark_key} Nrm", size, bark["normal"], "Non-Color")
         _wire_orm_and_normal(nt, bsdf, img_orm, img_nrm, bark.get("normalScale", 1.0))
+        if "Specular IOR Level" in bsdf.inputs:
+            bsdf.inputs["Specular IOR Level"].default_value = 0.25
         m.use_backface_culling = True
         nt.links.new(base, bsdf.inputs["Base Color"])
 

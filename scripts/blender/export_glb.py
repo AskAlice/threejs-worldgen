@@ -4,7 +4,7 @@ Exports every completed Blender procedural asset individually as a metric, +Y-up
 ground-origin GLB under `<out>/` (default: `scripts/blender/assets/glb/`) with:
   - Shared, SHA-256 content-hashed external WebP textures in `<out>/textures/`
     (zero texture duplication across GLBs, `EXT_texture_webp`, max 1K for props/vehicles/
-    clutter/farm/crops and max 2K for buildings/modules/roads/RVs).
+    trees/clutter/farm/crops and max 2K for buildings/modules/roads/RVs).
   - First-class entries for all `gd_building` modules (`ground`, `garage`, `entrance`,
     `wall`, `wall_alt`, `feature`, `attic`, `corner`, `cornice`, `roof`, `roof_corner`,
     `landmark`, plus `clutter`) indexed per building type in `manifest.json` for the
@@ -12,7 +12,7 @@ ground-origin GLB under `<out>/` (default: `scripts/blender/assets/glb/`) with:
   - Instanced glTF node hierarchies for full buildings so repeated modules share mesh
     buffers and stay well under the 4 MB per-building budget.
   - Seeded, deterministic, re-runnable output with explicit tracking of skipped assets
-    (livestock pending ticket 36 licence, trees ticket 01).
+    (livestock pending ticket 36 licence).
 
 Usage:
     blender -b --factory-startup --python scripts/blender/export_glb.py -- \\
@@ -67,6 +67,7 @@ CATEGORY_MAX_TEX_DIM = {
     "rv": 2048,
     "clutter": 1024,
     "prop": 1024,
+    "tree": 1024,
     "vehicle": 1024,
     "farm": 1024,
     "crop": 1024,
@@ -84,19 +85,6 @@ SKIPPED_SUMMARY = [
             "Pig",
             "Chicken White",
             "Chicken Brown",
-        ],
-    },
-    {
-        "category": "tree",
-        "ticket": ".scratch/trees/no-milestone/issues/01-photoreal-tree-materials-and-scale.md",
-        "reason": "Trees ticket 01 is not done yet (ready-for-agent)",
-        "assets": [
-            "Tree Oak",
-            "Tree Pine",
-            "Tree Birch",
-            "Tree Maple",
-            "Tree Willow",
-            "Tree Palm",
         ],
     },
 ]
@@ -156,7 +144,7 @@ def _write_readme(out_dir, manifest):
         "- **Facing:** Buildings, building modules, and street props face `+Z` in glTF (`-Y` in Blender); vehicles and RVs face `+X`.",
         "- **Shared textures:** All PBR image textures are externalized and SHA-256 deduplicated as WebP (`EXT_texture_webp`)",
         "  under `textures/` — zero embedded image duplication across GLBs.",
-        "- **Texture caps:** Max `1024 px` for props, vehicles, clutter, farm structures, and crops; max `2048 px` for buildings,",
+        "- **Texture caps:** Max `1024 px` for props, trees, vehicles, clutter, farm structures, and crops; max `2048 px` for buildings,",
         "  building modules, roads, and RVs.",
         "- **Vite / TS mounting:** Follow `example/vite.config.ts` (`'/assets/cfg'`, `'/assets/wfc'`) by serving this",
         "  directory at `'/assets/glb'` and loading `manifest.json`.",
@@ -210,9 +198,11 @@ def build_asset_scene(seed):
     suburban_mods = B.build_modules(P, _make_collection("Suburban Modules", lib, hidden=True), types=S.ALL)
     rural_mods = B.build_modules(P, _make_collection("Rural Modules", lib, hidden=True), types=R.TYPES)
 
+    trees_coll = _make_collection("TS Trees", lib, hidden=True)
     cars_coll = _make_collection("TS Cars", lib, hidden=True)
     tractors_coll = _make_collection("TS Tractors", lib, hidden=True)
     props_coll = _make_collection("TS Props", lib, hidden=True)
+    ts_trees = TS.load_trees(trees_coll)
     ts_cars = TS.load_cars(cars_coll)
     ts_tractors = TS.load_tractors(tractors_coll)
     ts_props = TS.load_props(props_coll)
@@ -409,6 +399,30 @@ def build_asset_scene(seed):
             rel_path=f"props/{slug}.glb",
             source_script="scripts/blender/ts_assets.py (packages/props)",
             seed=ts_prop_seeds.get(pname, 1),
+            obj=ob,
+            cell_scale=None,
+            extra={},
+        ))
+
+    # 5b. Street trees via ts_assets (trees ticket 01)
+    ts_tree_seeds = {
+        "Tree Maple": 11,
+        "Tree Oak": 4,
+        "Tree Beech": 9,
+        "Tree Birch": 2,
+        "Tree Apple": 5,
+        "Tree Cypress": 3,
+    }
+    for ob in ts_trees:
+        slug = slugify(ob.name.removeprefix("Tree "))
+        jobs.append(dict(
+            id=f"tree-{slug}",
+            name=ob.name,
+            category="tree",
+            subcategory="street",
+            rel_path=f"trees/{slug}.glb",
+            source_script="scripts/blender/ts_assets.py (packages/trees)",
+            seed=ts_tree_seeds.get(ob.name, 1),
             obj=ob,
             cell_scale=None,
             extra={},

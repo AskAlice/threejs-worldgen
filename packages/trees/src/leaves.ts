@@ -171,8 +171,8 @@ export function addLeafCards(
 
       const vary = 1 + (rand() * 2 - 1) * params.leafColorVariation
       const warm = (rand() * 2 - 1) * params.leafColorVariation * 0.6
-      // Richer canopy AO: deep shaded pockets around scaffold limbs, sunlit bright outer lobe crests.
-      const ao = Math.min(1.06, 0.42 + 0.42 * depth ** 1.35 + 0.2 * vertGrad)
+      // Richer canopy AO: deep shaded pockets around scaffold limbs without crushing interiors black.
+      const ao = Math.min(1.06, 0.52 + 0.34 * depth ** 1.25 + 0.16 * vertGrad)
       const card = rand()
       const color: Vec3 = [base[0] * vary * ao * (1 + warm), base[1] * vary * ao, base[2] * vary * ao * (1 - warm)]
 

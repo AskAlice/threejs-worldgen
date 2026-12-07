@@ -254,8 +254,8 @@ function evalBlade(u: number, v: number, l: Blade, currentBestD: number): BladeE
     const r = tone * (1 + l.warmth * 0.08 + vein * 0.12 + subVein * 0.03)
     const g = tone * (1 + vein * 0.14 + subVein * 0.04)
     const b = tone * (0.94 - l.warmth * 0.08 + vein * 0.02)
-    const rough = 0.4 + 0.08 * bestEdge + 0.12 * vein + (cell - 0.5) * 0.06
-    const trans = clamp01(0.92 - vein * 0.62 - subVein * 0.18 - bestT * 0.08)
+    const rough = 0.56 + 0.08 * bestEdge + 0.1 * vein + (cell - 0.5) * 0.06
+    const trans = clamp01(0.9 - vein * 0.62 - subVein * 0.18 - bestT * 0.08)
     return { d, height, r, g, b, rough, trans }
   }
 
@@ -364,8 +364,19 @@ function evalBlade(u: number, v: number, l: Blade, currentBestD: number): BladeE
   const r = tone * (1 + l.warmth * 0.09 + vein * 0.13 + subVein * 0.04)
   const g = tone * (1 + vein * 0.15 + subVein * 0.05)
   const b = tone * (0.93 - l.warmth * 0.09 + vein * 0.02)
-  const baseRough = l.kind === 'oak' ? 0.38 : l.kind === 'apple' ? 0.46 : l.kind === 'cypressScale' ? 0.52 : 0.42
-  const rough = clamp01(baseRough + 0.08 * edge + 0.12 * vein + (cell - 0.5) * 0.08)
+  const baseRough =
+    l.kind === 'oak'
+      ? 0.54
+      : l.kind === 'beech'
+        ? 0.55
+        : l.kind === 'birch'
+          ? 0.58
+          : l.kind === 'apple'
+            ? 0.6
+            : l.kind === 'cypressScale'
+              ? 0.64
+              : 0.56
+  const rough = clamp01(baseRough + 0.08 * edge + 0.1 * vein + (cell - 0.5) * 0.08)
   const baseTrans = l.kind === 'cypressScale' ? 0.65 : l.kind === 'oak' ? 0.8 : 0.92
   const trans = clamp01(baseTrans - vein * 0.65 - subVein * 0.18 - (1 - tc) * 0.08)
   return { d, height, r, g, b, rough, trans }
@@ -378,140 +389,192 @@ function buildLayout(shape: LeafShape): { blades: Blade[]; strokes: Stroke[] } {
   const strokes: Stroke[] = []
 
   if (shape === 'maple') {
-    // Branched woody maple twig with 6 overlapping 5-lobed palmate maple leaves (all petioles anchored to branches).
-    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.58, 0.011, 0.006, 0.5, true))
-    strokes.push(makeStroke(0.5, 0.24, 0.29, 0.44, 0.006, 0.004, 0.48, true))
-    strokes.push(makeStroke(0.5, 0.26, 0.71, 0.46, 0.006, 0.004, 0.48, true))
+    // Multi-branched woody maple spray with 15 realistic-scale 5-lobed palmate maple leaves.
+    strokes.push(makeStroke(0.5, 0.02, 0.5, 0.72, 0.0085, 0.004, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.22, 0.24, 0.48, 0.0055, 0.003, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.26, 0.76, 0.52, 0.0055, 0.003, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.46, 0.29, 0.72, 0.0045, 0.0025, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.48, 0.71, 0.74, 0.0045, 0.0025, 0.48, true))
     const specs: readonly [number, number, number, number, number][] = [
-      [0.39, 0.34, -1.02, 0.32, 0.84],
-      [0.61, 0.36, 0.98, 0.32, 0.86],
-      [0.29, 0.44, -0.58, 0.34, 0.88],
-      [0.71, 0.46, 0.54, 0.34, 0.9],
-      [0.5, 0.57, 0.04, 0.36, 0.92],
-      [0.5, 0.38, -0.15, 0.3, 0.85]
+      [0.42, 0.18, -1.18, 0.19, 0.78],
+      [0.58, 0.2, 1.15, 0.19, 0.8],
+      [0.34, 0.34, -1.25, 0.2, 0.83],
+      [0.66, 0.36, 1.22, 0.2, 0.84],
+      [0.24, 0.46, -0.72, 0.21, 0.88],
+      [0.76, 0.5, 0.74, 0.21, 0.89],
+      [0.46, 0.35, -0.22, 0.19, 0.85],
+      [0.54, 0.42, 0.3, 0.2, 0.87],
+      [0.36, 0.58, -0.95, 0.2, 0.9],
+      [0.64, 0.6, 0.92, 0.2, 0.91],
+      [0.29, 0.7, -0.45, 0.19, 0.94],
+      [0.71, 0.72, 0.46, 0.19, 0.95],
+      [0.45, 0.64, -0.18, 0.21, 0.96],
+      [0.56, 0.67, 0.22, 0.2, 0.97],
+      [0.5, 0.72, 0.03, 0.21, 1.02]
     ]
     for (let k = 0; k < specs.length; k++) {
       const [ox, oy, ang, len, sh] = specs[k]
-      const a = ang + (rand() - 0.5) * 0.12
-      const px = ox + Math.sin(a) * 0.045
-      const py = oy + Math.cos(a) * 0.045
-      strokes.push(makeStroke(ox, oy, px, py, 0.005, 0.0035, 0.52, true))
-      blades.push(makeBlade('maple', px, py, a, len, len * 0.98, sh + (rand() - 0.5) * 0.06, rand() * 2 - 1, k * 19 + 7))
+      const a = ang + (rand() - 0.5) * 0.16
+      const px = ox + Math.sin(a) * 0.03
+      const py = oy + Math.cos(a) * 0.03
+      strokes.push(makeStroke(ox, oy, px, py, 0.0038, 0.0024, 0.5, true))
+      blades.push(makeBlade('maple', px, py, a, len, len * 0.98, sh + (rand() - 0.5) * 0.08, rand() * 2 - 1, k * 19 + 7))
     }
   } else if (shape === 'oak') {
-    // Gnarled oak shoot with 7 overlapping deeply pinnately-lobed oak leaves.
-    strokes.push(makeStroke(0.5, 0.0, 0.49, 0.4, 0.013, 0.009, 0.5, true))
-    strokes.push(makeStroke(0.49, 0.4, 0.51, 0.74, 0.009, 0.005, 0.5, true))
+    // Multi-forked oak twig spray with 19 realistic-scale deeply pinnately-lobed oak leaves.
+    strokes.push(makeStroke(0.5, 0.02, 0.49, 0.42, 0.01, 0.0065, 0.48, true))
+    strokes.push(makeStroke(0.49, 0.42, 0.51, 0.78, 0.0065, 0.0038, 0.48, true))
+    strokes.push(makeStroke(0.49, 0.24, 0.25, 0.5, 0.006, 0.0032, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.3, 0.75, 0.56, 0.006, 0.0032, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.52, 0.3, 0.74, 0.0045, 0.0028, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.56, 0.7, 0.76, 0.0045, 0.0028, 0.48, true))
     const specs: readonly [number, number, number, number, number][] = [
-      [0.49, 0.14, -1.08, 0.36, 0.84],
-      [0.5, 0.19, 1.02, 0.36, 0.88],
-      [0.49, 0.33, -0.78, 0.4, 0.92],
-      [0.5, 0.4, 0.74, 0.39, 0.96],
-      [0.5, 0.54, -0.48, 0.38, 0.98],
-      [0.51, 0.6, 0.45, 0.36, 1.0],
-      [0.51, 0.68, -0.04, 0.34, 1.05]
+      [0.49, 0.14, -1.16, 0.21, 0.78],
+      [0.5, 0.17, 1.12, 0.21, 0.8],
+      [0.37, 0.34, -1.24, 0.22, 0.83],
+      [0.63, 0.38, 1.2, 0.22, 0.85],
+      [0.29, 0.44, -0.84, 0.22, 0.87],
+      [0.25, 0.5, -0.32, 0.2, 0.9],
+      [0.71, 0.48, 0.86, 0.22, 0.88],
+      [0.75, 0.55, 0.34, 0.2, 0.91],
+      [0.48, 0.34, -0.38, 0.22, 0.86],
+      [0.52, 0.4, 0.44, 0.22, 0.89],
+      [0.4, 0.58, -1.04, 0.21, 0.91],
+      [0.6, 0.62, 1.0, 0.21, 0.92],
+      [0.33, 0.68, -0.62, 0.21, 0.94],
+      [0.3, 0.73, -0.14, 0.19, 0.96],
+      [0.67, 0.7, 0.64, 0.21, 0.95],
+      [0.7, 0.75, 0.16, 0.19, 0.97],
+      [0.49, 0.6, -0.26, 0.22, 0.96],
+      [0.52, 0.68, 0.28, 0.21, 0.99],
+      [0.51, 0.75, -0.04, 0.2, 1.04]
     ]
     for (let k = 0; k < specs.length; k++) {
       const [ox, oy, ang, len, sh] = specs[k]
-      const a = ang + (rand() - 0.5) * 0.12
-      strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.04, oy + Math.cos(a) * 0.04, 0.005, 0.0035, 0.54, true))
-      blades.push(makeBlade('oak', ox + Math.sin(a) * 0.03, oy + Math.cos(a) * 0.03, a, len, len * 0.6, sh + (rand() - 0.5) * 0.08, rand() * 2 - 1, k * 23 + 3))
+      const a = ang + (rand() - 0.5) * 0.16
+      strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.028, oy + Math.cos(a) * 0.028, 0.0038, 0.0024, 0.52, true))
+      blades.push(makeBlade('oak', ox + Math.sin(a) * 0.02, oy + Math.cos(a) * 0.02, a, len, len * 0.62, sh + (rand() - 0.5) * 0.09, rand() * 2 - 1, k * 23 + 3))
     }
   } else if (shape === 'beech') {
-    // Slender zig-zagging beech twig with 10 alternating pleated oval leaves.
-    strokes.push(makeStroke(0.5, 0.0, 0.48, 0.28, 0.01, 0.007, 0.52, true))
-    strokes.push(makeStroke(0.48, 0.28, 0.52, 0.56, 0.007, 0.005, 0.52, true))
-    strokes.push(makeStroke(0.52, 0.56, 0.49, 0.78, 0.005, 0.0035, 0.52, true))
-    for (let k = 0; k < 9; k++) {
-      const side = k % 2 ? 1 : -1
-      const y = 0.08 + k * 0.082
-      const ox = 0.5 + (k < 4 ? -0.015 : 0.015) * (k % 2 ? -1 : 1)
-      const a = side * (1.02 - k * 0.072) + (rand() - 0.5) * 0.14
-      const len = 0.35 - k * 0.014 + (rand() - 0.5) * 0.03
-      strokes.push(makeStroke(ox, y, ox + Math.sin(a) * 0.035, y + Math.cos(a) * 0.035, 0.004, 0.003, 0.55, true))
-      blades.push(makeBlade('beech', ox + Math.sin(a) * 0.025, y + Math.cos(a) * 0.025, a, len, len * 0.54, 0.86 + k * 0.018 + (rand() - 0.5) * 0.08, rand() * 2 - 1, k * 17 + 11))
-    }
-    blades.push(makeBlade('beech', 0.49, 0.75, 0.03, 0.24, 0.13, 1.04, 0.2, 199))
-  } else if (shape === 'birch') {
-    // Graceful forked dark-brown birch shoot with 14 dense deltoid doubly-serrated birch leaves.
-    strokes.push(makeStroke(0.5, 0.0, 0.49, 0.45, 0.008, 0.005, 0.44, true))
-    strokes.push(makeStroke(0.49, 0.45, 0.51, 0.84, 0.005, 0.003, 0.44, true))
-    strokes.push(makeStroke(0.49, 0.22, 0.24, 0.54, 0.005, 0.0028, 0.44, true))
-    strokes.push(makeStroke(0.5, 0.3, 0.76, 0.62, 0.005, 0.0028, 0.44, true))
+    // Forked zig-zag beech branchlet with 22 realistic-scale alternating pleated oval leaves.
     const twigs: readonly [number, number, number, number, number][] = [
-      // [x0, y0, x1, y1, count]
-      [0.5, 0.1, 0.51, 0.82, 6],
-      [0.49, 0.24, 0.24, 0.54, 4],
-      [0.5, 0.32, 0.76, 0.62, 4]
+      [0.5, 0.04, 0.5, 0.84, 9],
+      [0.49, 0.22, 0.23, 0.58, 5],
+      [0.51, 0.28, 0.77, 0.62, 5],
+      [0.49, 0.5, 0.32, 0.78, 3]
+    ]
+    strokes.push(makeStroke(0.5, 0.02, 0.49, 0.44, 0.008, 0.005, 0.5, true))
+    strokes.push(makeStroke(0.49, 0.44, 0.51, 0.84, 0.005, 0.0028, 0.5, true))
+    strokes.push(makeStroke(0.49, 0.22, 0.23, 0.58, 0.0048, 0.0025, 0.5, true))
+    strokes.push(makeStroke(0.51, 0.28, 0.77, 0.62, 0.0048, 0.0025, 0.5, true))
+    strokes.push(makeStroke(0.49, 0.5, 0.32, 0.78, 0.0038, 0.0022, 0.5, true))
+    let idxB = 0
+    for (const [x0, y0, x1, y1, n] of twigs) {
+      const baseA = Math.atan2(x1 - x0, y1 - y0)
+      for (let k = 0; k < n; k++) {
+        const t = (k + 0.3) / n
+        const ox = x0 + (x1 - x0) * t
+        const oy = y0 + (y1 - y0) * t
+        const side = k % 2 ? 1 : -1
+        const a = baseA + side * (0.88 - t * 0.36) + (rand() - 0.5) * 0.16
+        const len = (0.19 - t * 0.03) * (0.9 + rand() * 0.18)
+        strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.022, oy + Math.cos(a) * 0.022, 0.003, 0.002, 0.52, true))
+        blades.push(makeBlade('beech', ox + Math.sin(a) * 0.016, oy + Math.cos(a) * 0.016, a, len, len * 0.58, 0.82 + t * 0.2 + (rand() - 0.5) * 0.09, rand() * 2 - 1, ++idxB * 17 + 11))
+      }
+    }
+    blades.push(makeBlade('beech', 0.51, 0.8, 0.04, 0.16, 0.095, 1.04, 0.2, 199))
+  } else if (shape === 'birch') {
+    // Graceful multi-forked dark-brown birch spray with 29 fine small deltoid doubly-serrated leaves.
+    strokes.push(makeStroke(0.5, 0.02, 0.49, 0.46, 0.0068, 0.0042, 0.42, true))
+    strokes.push(makeStroke(0.49, 0.46, 0.51, 0.86, 0.0042, 0.0024, 0.42, true))
+    strokes.push(makeStroke(0.49, 0.18, 0.22, 0.52, 0.0042, 0.0022, 0.42, true))
+    strokes.push(makeStroke(0.5, 0.24, 0.78, 0.58, 0.0042, 0.0022, 0.42, true))
+    strokes.push(makeStroke(0.49, 0.48, 0.26, 0.76, 0.0036, 0.002, 0.42, true))
+    strokes.push(makeStroke(0.5, 0.52, 0.74, 0.78, 0.0036, 0.002, 0.42, true))
+    const twigs: readonly [number, number, number, number, number][] = [
+      [0.5, 0.08, 0.51, 0.84, 8],
+      [0.49, 0.2, 0.22, 0.52, 6],
+      [0.5, 0.26, 0.78, 0.58, 6],
+      [0.49, 0.48, 0.26, 0.76, 4],
+      [0.5, 0.52, 0.74, 0.78, 4]
     ]
     let seedIdx = 0
     for (const [x0, y0, x1, y1, n] of twigs) {
       const baseAngle = Math.atan2(x1 - x0, y1 - y0)
       for (let k = 0; k < n; k++) {
-        const t = (k + 0.35) / n
+        const t = (k + 0.3) / n
         const ox = x0 + (x1 - x0) * t
         const oy = y0 + (y1 - y0) * t
         const side = k % 2 ? 1 : -1
-        const a = baseAngle + side * (0.78 - t * 0.32) + (rand() - 0.5) * 0.22
-        const len = (0.25 - t * 0.05) * (0.88 + rand() * 0.24)
-        strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.032, oy + Math.cos(a) * 0.032, 0.0032, 0.0022, 0.48, true))
-        blades.push(makeBlade('birch', ox + Math.sin(a) * 0.024, oy + Math.cos(a) * 0.024, a, len, len * 0.78, 0.84 + t * 0.16 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 29))
+        const a = baseAngle + side * (0.82 - t * 0.34) + (rand() - 0.5) * 0.24
+        const len = (0.165 - t * 0.03) * (0.86 + rand() * 0.24)
+        strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.022, oy + Math.cos(a) * 0.022, 0.0025, 0.0017, 0.46, true))
+        blades.push(makeBlade('birch', ox + Math.sin(a) * 0.016, oy + Math.cos(a) * 0.016, a, len, len * 0.82, 0.82 + t * 0.18 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 29))
       }
     }
-    blades.push(makeBlade('birch', 0.51, 0.78, 0.04, 0.2, 0.15, 1.04, 0.3, 401))
+    blades.push(makeBlade('birch', 0.51, 0.81, 0.04, 0.145, 0.115, 1.04, 0.3, 401))
   } else if (shape === 'apple') {
-    // Orchard apple fruiting spur with dense rosettes of 11 broad elliptic-ovate serrated leaves.
-    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.72, 0.011, 0.006, 0.48, true))
-    strokes.push(makeStroke(0.5, 0.22, 0.32, 0.44, 0.006, 0.004, 0.48, true))
-    strokes.push(makeStroke(0.5, 0.34, 0.68, 0.56, 0.006, 0.004, 0.48, true))
+    // Forked orchard apple fruiting spur with 20 realistic-scale elliptic-ovate serrated leaves.
+    strokes.push(makeStroke(0.5, 0.02, 0.5, 0.78, 0.0085, 0.0042, 0.46, true))
+    strokes.push(makeStroke(0.5, 0.2, 0.24, 0.48, 0.0052, 0.0028, 0.46, true))
+    strokes.push(makeStroke(0.5, 0.26, 0.76, 0.54, 0.0052, 0.0028, 0.46, true))
+    strokes.push(makeStroke(0.5, 0.48, 0.29, 0.72, 0.0044, 0.0025, 0.46, true))
+    strokes.push(makeStroke(0.5, 0.52, 0.71, 0.74, 0.0044, 0.0025, 0.46, true))
     const spurs: readonly [number, number, number, number, number][] = [
-      [0.49, 0.12, -1.05, 0.31, 0.84],
-      [0.51, 0.16, 1.0, 0.31, 0.88],
-      [0.34, 0.36, -0.92, 0.3, 0.9],
-      [0.32, 0.44, -0.42, 0.3, 0.96],
-      [0.5, 0.32, -0.55, 0.32, 0.92],
-      [0.5, 0.38, 0.52, 0.32, 0.94],
-      [0.66, 0.5, 0.88, 0.29, 0.95],
-      [0.68, 0.56, 0.36, 0.29, 1.0],
-      [0.5, 0.54, -0.62, 0.31, 0.96],
-      [0.5, 0.64, 0.42, 0.29, 1.0],
-      [0.5, 0.7, -0.05, 0.27, 1.04]
+      [0.49, 0.12, -1.12, 0.19, 0.78],
+      [0.51, 0.15, 1.08, 0.19, 0.81],
+      [0.37, 0.32, -1.16, 0.2, 0.84],
+      [0.63, 0.36, 1.14, 0.2, 0.86],
+      [0.28, 0.42, -0.78, 0.2, 0.88],
+      [0.24, 0.48, -0.26, 0.19, 0.91],
+      [0.72, 0.48, 0.78, 0.2, 0.89],
+      [0.76, 0.54, 0.28, 0.19, 0.92],
+      [0.47, 0.32, -0.45, 0.21, 0.87],
+      [0.53, 0.38, 0.48, 0.21, 0.9],
+      [0.39, 0.58, -0.96, 0.2, 0.92],
+      [0.61, 0.6, 0.94, 0.2, 0.93],
+      [0.32, 0.68, -0.58, 0.19, 0.95],
+      [0.29, 0.72, -0.1, 0.18, 0.97],
+      [0.68, 0.7, 0.6, 0.19, 0.96],
+      [0.71, 0.74, 0.14, 0.18, 0.98],
+      [0.48, 0.54, -0.28, 0.21, 0.95],
+      [0.52, 0.62, 0.34, 0.2, 0.98],
+      [0.49, 0.72, -0.22, 0.19, 1.0],
+      [0.5, 0.76, 0.12, 0.18, 1.04]
     ]
     for (let k = 0; k < spurs.length; k++) {
       const [ox, oy, ang, len, sh] = spurs[k]
-      const a = ang + (rand() - 0.5) * 0.14
-      strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.032, oy + Math.cos(a) * 0.032, 0.0045, 0.003, 0.52, true))
-      blades.push(makeBlade('apple', ox + Math.sin(a) * 0.022, oy + Math.cos(a) * 0.022, a, len, len * 0.62, sh + (rand() - 0.5) * 0.08, rand() * 2 - 1, k * 31 + 5))
+      const a = ang + (rand() - 0.5) * 0.16
+      strokes.push(makeStroke(ox, oy, ox + Math.sin(a) * 0.024, oy + Math.cos(a) * 0.024, 0.0036, 0.0022, 0.5, true))
+      blades.push(makeBlade('apple', ox + Math.sin(a) * 0.017, oy + Math.cos(a) * 0.017, a, len, len * 0.64, sh + (rand() - 0.5) * 0.09, rand() * 2 - 1, k * 31 + 5))
     }
   } else if (shape === 'cypress') {
-    // Flattened feathery scale-leaf cypress foliage spray: branching imbricated scale fronds.
-    strokes.push(makeStroke(0.5, 0.0, 0.5, 0.92, 0.013, 0.005, 0.46, true))
-    const pairs = 10
+    // Fine feathery scale-leaf cypress foliage spray: dense branching imbricated scale fronds.
+    strokes.push(makeStroke(0.5, 0.02, 0.5, 0.92, 0.01, 0.004, 0.46, true))
+    const pairs = 13
     let seedIdx = 0
     for (let k = 0; k < pairs; k++) {
       const t = k / (pairs - 1)
       const y = 0.06 + t * 0.78
-      const env = Math.sin(Math.PI * Math.min(1, 0.15 + t * 0.82)) ** 0.55
+      const env = Math.sin(Math.PI * Math.min(1, 0.14 + t * 0.82)) ** 0.55
       for (const side of [-1, 1]) {
-        const ang = side * (0.48 + (1 - t) * 0.36) + (rand() - 0.5) * 0.1
-        const len = (0.38 * env + 0.07) * (0.9 + rand() * 0.18)
+        const ang = side * (0.44 + (1 - t) * 0.34) + (rand() - 0.5) * 0.1
+        const len = (0.34 * env + 0.06) * (0.9 + rand() * 0.18)
         const ex = 0.5 + Math.sin(ang) * len
         const ey = y + Math.cos(ang) * len
-        strokes.push(makeStroke(0.5, y, ex, ey, 0.0065, 0.003, 0.52, true))
-        // Primary feathery scale-frond along the branchlet.
-        blades.push(makeBlade('cypressScale', 0.5, y, ang, len * 1.05, 0.075 + 0.03 * env, 0.8 + t * 0.18 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 17))
-        // Secondary sub-branchlets fanning off each side.
+        strokes.push(makeStroke(0.5, y, ex, ey, 0.005, 0.0024, 0.5, true))
+        blades.push(makeBlade('cypressScale', 0.5, y, ang, len * 1.04, 0.056 + 0.022 * env, 0.84 + t * 0.2 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 17))
         for (let sub = 0; sub < 2; sub++) {
-          const st = 0.28 + sub * 0.34
+          const st = 0.25 + sub * 0.34
           const sx = 0.5 + (ex - 0.5) * st
           const sy = y + (ey - y) * st
-          const subAng = ang + side * (sub === 0 ? 0.32 : -0.28)
-          const subLen = len * (0.58 - sub * 0.14)
-          blades.push(makeBlade('cypressScale', sx, sy, subAng, subLen, 0.062, 0.85 + t * 0.16 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 23))
+          const subAng = ang + side * (sub === 0 ? 0.3 : -0.26)
+          const subLen = len * (0.56 - sub * 0.12)
+          blades.push(makeBlade('cypressScale', sx, sy, subAng, subLen, 0.046, 0.88 + t * 0.18 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 23))
         }
       }
     }
-    blades.push(makeBlade('cypressScale', 0.5, 0.76, 0, 0.22, 0.085, 1.02, 0.2, 701))
+    blades.push(makeBlade('cypressScale', 0.5, 0.78, 0, 0.19, 0.064, 1.06, 0.22, 701))
   } else if (shape === 'broad') {
     strokes.push(makeStroke(0.5, 0.0, 0.5, 0.76, 0.011, 0.005, 0.5, true))
     for (let k = 0; k < 8; k++) {
@@ -729,7 +792,7 @@ export function drawLeafPBRTextures(shape: LeafShape, size = 512): LeafPBRTextur
   }
 
   // Tangent-space OpenGL normal map from the leaf heightfield (clamped at card borders).
-  const nStrength = 2.4 * (size / 256)
+  const nStrength = 1.8 * (size / 256)
   for (let j = 0; j < size; j++) {
     const jm = Math.max(0, j - 1) * size
     const j0 = j * size
