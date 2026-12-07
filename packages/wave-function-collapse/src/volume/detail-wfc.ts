@@ -309,6 +309,8 @@ export interface CompiledConfigSet {
   readonly wallGroundPlainAllProtoMask: Uint32Array
   /** Prototype bitmask of unconstrained ground-floor plain/plinth fallback prototypes (used only if no feature is placeable). */
   readonly wallGroundPlainFreeProtoMask: Uint32Array
+  /** Prototype bitmask of ground-floor storefront prototypes (kept off rear service/loading-dock facade runs). */
+  readonly wallStorefrontProtoMask: Uint32Array
   /** Whether this compiled configset includes architectural facade coherence sockets and roles. */
   readonly coherenceCompiled: boolean
   /** Max adjacent plain-wall column run length compiled into this configset (`0` if disabled). */
@@ -615,6 +617,7 @@ interface SubtypeEmitVariant {
   readonly isUpperPlainFree?: boolean
   readonly isGroundPlain?: boolean
   readonly isGroundPlainFree?: boolean
+  readonly isStorefront?: boolean
   readonly plainRunStep?: number
 }
 
@@ -791,6 +794,7 @@ export function compileConfigSet(
   const wallUpperPlainFreeProtoIndices: number[] = []
   const wallGroundPlainAllProtoIndices: number[] = []
   const wallGroundPlainFreeProtoIndices: number[] = []
+  const wallStorefrontProtoIndices: number[] = []
 
   // Per-subtype variant emitters (handles wall coherence roles, corner vertical stacking, and roof/deck level roles).
   const buildEmitVariants = (canonical: number, subIdx: number, siblings: readonly number[]): SubtypeEmitVariant[] => {
@@ -1008,7 +1012,8 @@ export function compileConfigSet(
             allowCosmetic: false,
             rotationsOnlyCosmetic: false,
             isUpperWindow: false,
-            isMechanical: false
+            isMechanical: false,
+            isStorefront: true
           }
         ]
       }
@@ -1385,6 +1390,9 @@ export function compileConfigSet(
           if (variant.isGroundPlainFree) {
             for (let i = 0; i < created.length; i++) wallGroundPlainFreeProtoIndices.push(created[i])
           }
+          if (variant.isStorefront) {
+            for (let i = 0; i < created.length; i++) wallStorefrontProtoIndices.push(created[i])
+          }
         } else {
           // Emit prototypes for every reachable world TransformId h for bytes in this canonical orbit.
           const protoByWorldT = new Map<TransformId, number>()
@@ -1434,6 +1442,9 @@ export function compileConfigSet(
             }
             if (variant.isGroundPlainFree) {
               wallGroundPlainFreeProtoIndices.push(p)
+            }
+            if (variant.isStorefront) {
+              wallStorefrontProtoIndices.push(p)
             }
             return p
           }
@@ -1603,6 +1614,11 @@ export function compileConfigSet(
     const p = wallGroundPlainFreeProtoIndices[i]
     wallGroundPlainFreeProtoMask[p >>> 5] |= 1 << (p & 31)
   }
+  const wallStorefrontProtoMask = new Uint32Array(wordCount)
+  for (let i = 0; i < wallStorefrontProtoIndices.length; i++) {
+    const p = wallStorefrontProtoIndices[i]
+    wallStorefrontProtoMask[p >>> 5] |= 1 << (p & 31)
+  }
 
   const solver = new WaveFunctionCollapseSolver(wfcTileset, {
     boundary: {},
@@ -1632,6 +1648,7 @@ export function compileConfigSet(
     wallUpperPlainFreeProtoMask,
     wallGroundPlainAllProtoMask,
     wallGroundPlainFreeProtoMask,
+    wallStorefrontProtoMask,
     coherenceCompiled: coherence.enabled,
     maxPlainRunCompiled: coherence.maxPlainRun
   }
@@ -1944,6 +1961,41 @@ function chooseFacadeFloorWindowSubtype(
  * Reads bytes from `spotBytes` and `reservedSpots`, reads pinned neighbors from `subtypeIndices`/`transformIds`,
  * and writes solved spots inside `solveBounds` back into `subtypeIndices`/`transformIds`.
  */
+function isLoadingDockMultiBlock(def: { readonly id: string; readonly tags?: readonly string[] }): boolean {
+  const tags = def.tags ?? []
+  return tags.includes('industrial') || tags.includes('loading') || def.id.toLowerCase().includes('loading_dock')
+}
+
+function collectLoadingDockFacadeKeys(
+  placements: readonly MultiBlockPlacement[],
+  spotDims: Vec3,
+  spotBytes: Uint8Array
+): Set<string> {
+  const keys = new Set<string>()
+  const [sx, , sz] = spotDims
+  for (let i = 0; i < placements.length; i++) {
+    const mb = placements[i]
+    if (!isLoadingDockMultiBlock(mb)) continue
+    for (let dy = 0; dy < mb.spotSize[1]; dy++) {
+      const y = mb.anchor[1] + dy
+      if (y !== 0) continue
+      for (let dz = 0; dz < mb.spotSize[2]; dz++) {
+        const z = mb.anchor[2] + dz
+        for (let dx = 0; dx < mb.spotSize[0]; dx++) {
+          const x = mb.anchor[0] + dx
+          const byte = spotBytes[x + sx * (z + sz * y)]
+          if (byte === 0x33 || byte === 0xcc) {
+            keys.add(`${byte}:${z}`)
+          } else if (byte === 0x55 || byte === 0xaa) {
+            keys.add(`${byte}:${x}`)
+          }
+        }
+      }
+    }
+  }
+  return keys
+}
+
 function solveDetailRegion(
   compiled: CompiledConfigSet,
   spotDims: Vec3,
@@ -1960,7 +2012,8 @@ function solveDetailRegion(
   seed: number,
   maxBacktracks: number,
   maxRestarts: number,
-  pinSolvedHalo: boolean
+  pinSolvedHalo: boolean,
+  loadingDockFacadeKeys?: ReadonlySet<string>
 ): SubgridSolveOutcome {
   const [sx, sy, sz] = spotDims
   const W = compiled.wfcTileset.wordCount
@@ -2203,21 +2256,38 @@ function solveDetailRegion(
                 }
               }
             }
-          } else if (coherence.maxPlainRun > 0) {
-            let hasNonPlain = 0
-            for (let w = 0; w < W; w++) {
-              hasNonPlain |= cellMasks[off + w] & ~compiled.wallGroundPlainAllProtoMask[w]
-            }
-            if (hasNonPlain !== 0) {
-              let nextAny = 0
-              for (let w = 0; w < W; w++) {
-                const m = cellMasks[off + w] & ~compiled.wallGroundPlainFreeProtoMask[w]
-                scratch[w] = m
-                nextAny |= m
+          } else {
+            if (coherence.continuousStorefronts && loadingDockFacadeKeys && loadingDockFacadeKeys.size > 0) {
+              const plane = byte === 0x33 || byte === 0xcc ? gz : gx
+              if (loadingDockFacadeKeys.has(`${byte}:${plane}`)) {
+                let nextAny = 0
+                for (let w = 0; w < W; w++) {
+                  const m = cellMasks[off + w] & ~compiled.wallStorefrontProtoMask[w]
+                  scratch[w] = m
+                  nextAny |= m
+                }
+                if (nextAny !== 0) {
+                  for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+                  any = nextAny
+                }
               }
-              if (nextAny !== 0) {
-                for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
-                any = nextAny
+            }
+            if (coherence.maxPlainRun > 0) {
+              let hasNonPlain = 0
+              for (let w = 0; w < W; w++) {
+                hasNonPlain |= cellMasks[off + w] & ~compiled.wallGroundPlainAllProtoMask[w]
+              }
+              if (hasNonPlain !== 0) {
+                let nextAny = 0
+                for (let w = 0; w < W; w++) {
+                  const m = cellMasks[off + w] & ~compiled.wallGroundPlainFreeProtoMask[w]
+                  scratch[w] = m
+                  nextAny |= m
+                }
+                if (nextAny !== 0) {
+                  for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+                  any = nextAny
+                }
               }
             }
           }
@@ -2241,6 +2311,87 @@ function solveDetailRegion(
           preCollapsedCount++
         } else {
           choiceCount++
+        }
+      }
+    }
+  }
+
+  // Guarantee every unreserved straight-wall exterior facade run (including 1-bay and 2-bay runs)
+  // gets at least one genuine window, storefront, or entrance per floor, picking the same coordinate-invariant
+  // column across upper floors so vertical column stacking stays aligned without contradictions.
+  if (coherence.enabled && coherence.maxPlainRun > 0) {
+    const wallBytes: readonly number[] = [0x33, 0xcc, 0x55, 0xaa]
+    for (let gy = sMinY; gy <= sMaxY; gy++) {
+      const ly = gy - hMinY
+      const plainAllMask = gy >= 1 ? compiled.wallUpperPlainAllProtoMask : compiled.wallGroundPlainAllProtoMask
+      const mechMask = compiled.wallMechanicalProtoMask
+      for (let bi = 0; bi < wallBytes.length; bi++) {
+        const byte = wallBytes[bi]
+        const alongX = byte === 0x33 || byte === 0xcc
+        const oMin = alongX ? sMinZ : sMinX
+        const oMax = alongX ? sMaxZ : sMaxX
+        const innerMax = alongX ? sx : sz
+
+        for (let plane = oMin; plane <= oMax; plane++) {
+          let i = 0
+          while (i < innerMax) {
+            const x0 = alongX ? i : plane
+            const z0 = alongX ? plane : i
+            if (spotBytes[x0 + sx * (z0 + sz * gy)] !== byte) {
+              i++
+              continue
+            }
+            const runStart = i
+            let hasReserved = false
+            while (i < innerMax) {
+              const cx = alongX ? i : plane
+              const cz = alongX ? plane : i
+              const gIdx = cx + sx * (cz + sz * gy)
+              if (spotBytes[gIdx] !== byte) break
+              if (reservedSpots[gIdx] !== 0) hasReserved = true
+              i++
+            }
+            const runEnd = i - 1
+            if (hasReserved || runEnd < runStart) continue
+
+            // Pick the column with minimum deterministic hash (independent of gy for upper vertical stacking).
+            let bestCol = runStart
+            let bestHash = 0xffffffff
+            for (let col = runStart; col <= runEnd; col++) {
+              const h = hashSeed(globalSeed, byte, plane, col, gy === 0 ? 0x474f5045 : 0x554f5045)
+              if (h < bestHash) {
+                bestHash = h
+                bestCol = col
+              }
+            }
+
+            const gx = alongX ? bestCol : plane
+            const gz = alongX ? plane : bestCol
+            if (gx < sMinX || gx > sMaxX || gz < sMinZ || gz > sMaxZ) continue
+            const lx = gx - hMinX
+            const lz = gz - hMinZ
+            const lIdx = lx + lxSize * (lz + lzSize * ly)
+            const off = lIdx * W
+            const wasSingle = cellSingleProto[lIdx] >= 0
+
+            let nextAny = 0
+            for (let w = 0; w < W; w++) {
+              const m = cellMasks[off + w] & ~(plainAllMask[w] | mechMask[w])
+              scratch[w] = m
+              nextAny |= m
+            }
+            if (nextAny !== 0) {
+              for (let w = 0; w < W; w++) cellMasks[off + w] = scratch[w]
+              const c = countBits(cellMasks.subarray(off, off + W))
+              if (c === 1 && !wasSingle) {
+                cellSingleProto[lIdx] = firstBitIndex(cellMasks.subarray(off, off + W))
+                choiceCount--
+                preCollapsedCount++
+              } else if (c === 1 && wasSingle) {
+                cellSingleProto[lIdx] = firstBitIndex(cellMasks.subarray(off, off + W))
+              }
+            }
+          }
         }
       }
     }
@@ -2647,25 +2798,41 @@ export class VolumeDetailSession {
     this.preparedRules = prepareRules(this.compiled, this.configLayer.spotDims, this.currentOptions)
   }
 
-  /** Build a candidate filter keeping industrial multi-blocks (e.g. loading docks) off street-facing storefront bands. */
+  /**
+   * Build a candidate filter keeping industrial / loading-dock multi-blocks (`mb_loading_dock`)
+   * strictly on rear/service facades (`-Z` / `-X`), never on primary street facades (`+Z` / `+X`)
+   * and never on any facade plane targeted by a storefront rule.
+   */
   private buildMultiBlockFilter():
     | ((def: NonNullable<ConfigSetManifest['multiBlocks']>[number], anchor: Vec3, spotSize: Vec3) => boolean)
     | undefined {
-    if (!this.resolvedCoherence.continuousStorefronts) return undefined
+    if (!this.resolvedCoherence.enabled) return undefined
+    if (!this.resolvedCoherence.continuousStorefronts && !this.resolvedCoherence.suppressMixedLouvers) {
+      return undefined
+    }
     const storefrontRules = (this.currentOptions.regionRules ?? []).filter(
       (r) =>
         (r.requireTags?.includes('storefront') || r.requireAnyTag?.includes('storefront')) &&
         r.facing &&
         r.facing.length > 0
     )
-    if (storefrontRules.length === 0) return undefined
     const [sx, , sz] = this.configLayer.spotDims
     const spots = this.configLayer.spots
 
+    const spotMatchesStorefrontRule = (x: number, y: number, z: number, byte: number): boolean => {
+      for (let ri = 0; ri < storefrontRules.length; ri++) {
+        const r = storefrontRules[ri]
+        if (r.min && (x < r.min[0] || y < r.min[1] || z < r.min[2])) continue
+        if (r.max && (x > r.max[0] || y > r.max[1] || z > r.max[2])) continue
+        if (r.facing?.some((f) => spotByteFacesDirection(byte, f))) {
+          return true
+        }
+      }
+      return false
+    }
+
     return (def, anchor, spotSize) => {
-      const tags = def.tags ?? []
-      const isIndustrial = tags.includes('industrial') || tags.includes('loading')
-      if (!isIndustrial) return true
+      if (!isLoadingDockMultiBlock(def)) return true
       for (let dy = 0; dy < spotSize[1]; dy++) {
         const y = anchor[1] + dy
         for (let dz = 0; dz < spotSize[2]; dz++) {
@@ -2673,12 +2840,27 @@ export class VolumeDetailSession {
           for (let dx = 0; dx < spotSize[0]; dx++) {
             const x = anchor[0] + dx
             const byte = spots[x + sx * (z + sz * y)]
-            for (let ri = 0; ri < storefrontRules.length; ri++) {
-              const r = storefrontRules[ri]
-              if (r.min && (x < r.min[0] || y < r.min[1] || z < r.min[2])) continue
-              if (r.max && (x > r.max[0] || y > r.max[1] || z > r.max[2])) continue
-              if (r.facing?.some((f) => spotByteFacesDirection(byte, f))) {
-                return false
+            // Keep loading docks strictly on rear/service facades (-Z / -X), never on +Z / +X primary fronts.
+            if (spotByteFacesDirection(byte, 'pz') || spotByteFacesDirection(byte, 'px')) {
+              return false
+            }
+            if (storefrontRules.length > 0 && spotMatchesStorefrontRule(x, y, z, byte)) {
+              return false
+            }
+            // Reject if any spot on the same contiguous straight-wall run matches a storefront rule.
+            if (storefrontRules.length > 0 && (byte === 0xcc || byte === 0xaa)) {
+              const alongX = byte === 0xcc
+              const stepMax = alongX ? sx : sz
+              for (const dir of [-1, 1]) {
+                let c = (alongX ? x : z) + dir
+                while (c >= 0 && c < stepMax) {
+                  const nx = alongX ? c : x
+                  const nz = alongX ? z : c
+                  const nb = spots[nx + sx * (nz + sz * y)]
+                  if (nb !== byte) break
+                  if (spotMatchesStorefrontRule(nx, y, nz, nb)) return false
+                  c += dir
+                }
               }
             }
           }
@@ -2737,6 +2919,12 @@ export class VolumeDetailSession {
       this.multiBlockPlacements = []
     }
 
+    const loadingDockFacadeKeys = collectLoadingDockFacadeKeys(
+      this.multiBlockPlacements,
+      spotDims,
+      this.configLayer.spots
+    )
+
     const chunkSize = this.currentOptions.chunkSize ?? DEFAULT_CHUNK_SIZE
     const [cw, ch, cd] = chunkSize
     const chunksX = Math.ceil(sx / cw)
@@ -2781,7 +2969,8 @@ export class VolumeDetailSession {
             chunkSeed,
             maxBacktracks,
             maxRestarts,
-            true
+            true,
+            loadingDockFacadeKeys
           )
 
           // If pinned neighbor border caused a contradiction on a chunk edge, retry unpinned on this chunk.
@@ -2802,7 +2991,8 @@ export class VolumeDetailSession {
               hashSeed(chunkSeed, 1),
               maxBacktracks,
               maxRestarts,
-              false
+              false,
+              loadingDockFacadeKeys
             )
           }
 
@@ -2965,6 +3155,11 @@ export class VolumeDetailSession {
 
     const maxBacktracks = this.currentOptions.maxBacktracks ?? 128
     const maxRestarts = this.currentOptions.maxRestarts ?? 8
+    const loadingDockFacadeKeys = collectLoadingDockFacadeKeys(
+      this.multiBlockPlacements,
+      spotDims,
+      this.configLayer.spots
+    )
 
     // Try widening local margins (1 -> 2 -> 4 -> 8) with outer neighbors fixed; fall back to full solve if needed.
     const margins = [1, 2, 4, 8]
@@ -3004,7 +3199,8 @@ export class VolumeDetailSession {
         localSeed,
         maxBacktracks,
         maxRestarts,
-        true
+        true,
+        loadingDockFacadeKeys
       )
       if (outcome.status === 'solved') break
     }

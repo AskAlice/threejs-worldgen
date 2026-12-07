@@ -6,6 +6,7 @@ import {
   DEFAULT_SPOT_SIZE,
   VolumeBuildingModel,
   VolumeGrid,
+  applyTextureFilteringToLibrary,
   createSyntheticConfigSet,
   type DetailRegionRule,
   type Vec3
@@ -46,11 +47,19 @@ const pmrem = new THREE.PMREMGenerator(renderer)
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
 scene.environmentIntensity = 0.45
 
+const parseVec3Param = (raw: string | null): [number, number, number] | null => {
+  if (!raw) return null
+  const parts = raw.split(',').map(Number)
+  return parts.length === 3 && parts.every(Number.isFinite) ? [parts[0], parts[1], parts[2]] : null
+}
+const camParam = parseVec3Param(params.get('cam'))
+const targetParam = parseVec3Param(params.get('target'))
+
 const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 500)
-camera.position.set(36, 28, 38)
+camera.position.set(...(camParam ?? [36, 28, 38]))
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
-controls.target.set(0, 7.5, 0)
+controls.target.set(...(targetParam ?? [0, 7.5, 0]))
 controls.update()
 
 const sun = new THREE.DirectionalLight('#fff5e6', 2.8)
@@ -58,6 +67,7 @@ sun.position.set(38, 56, 30)
 sun.castShadow = true
 sun.shadow.mapSize.set(2048, 2048)
 sun.shadow.bias = -0.0005
+sun.shadow.normalBias = 0.04
 Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 2, far: 160 })
 const hemi = new THREE.HemisphereLight('#dce7f2', '#706d67', 1.15)
 scene.add(sun, hemi)
@@ -162,6 +172,7 @@ const { model, usedFallback } = await VolumeBuildingModel.createWithFallback(gri
   facadeCoherence: editorState.facadeCoherence,
   regionRules: buildRegionRules()
 })
+applyTextureFilteringToLibrary(model.library, renderer)
 scene.add(model.object)
 
 // Optional wireframe overlay for greedy box colliders.

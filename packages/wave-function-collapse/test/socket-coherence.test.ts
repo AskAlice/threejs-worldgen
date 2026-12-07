@@ -130,7 +130,44 @@ describe('Ticket 58: Socket-tile facade coherence (WaveFunctionCollapseSolver)',
       const coh = verifyGridCoherence(solver.compiled, res.payload)
       assert.equal(coh.coherent, true, `courtyard seed=${seed} incoherent: ${coh.plainRunViolations.join(';')}`)
       assert.deepEqual(coh.plainRunViolations, [])
+      assert.deepEqual(coh.blankFacades, [])
     }
+
+    // Ticket 62: U-shape with 3-cell wings (seeds 5 and 10 previously had blank wing ends) gets >= 1 window/entrance per floor on every 2+ bay exterior facade.
+    const uShapeFp = (x: number, z: number) => {
+      const inBox = x >= 1 && x < 9 && z >= 1 && z < 9
+      if (!inBox) return false
+      const relX = (x - 1) / 7
+      const relZ = (z - 1) / 7
+      return !(relX > 0.34 && relX < 0.66 && relZ > 0.45) ? 5 : false
+    }
+    for (const seed of [1, 2, 5, 7, 10]) {
+      const solver = new WaveFunctionCollapseSolver(manifest, { seed, size, footprint: uShapeFp })
+      const res = solver.solve()
+      assert.equal(res.status, 'solved', `u-shape seed=${seed} failed`)
+      assert.deepEqual(verifyGridAdjacency(solver.compiled, res.payload, solver.options.boundary), [])
+      const coh = verifyGridCoherence(solver.compiled, res.payload)
+      assert.equal(
+        coh.coherent,
+        true,
+        `u-shape seed=${seed} incoherent: blank=${coh.blankFacades.join(';')} plainRuns=${coh.plainRunViolations.join(';')}`
+      )
+      assert.deepEqual(coh.blankFacades, [], `u-shape seed=${seed} had blank exterior facades`)
+    }
+
+    // Negative check: verifyGridCoherence flags a 2-cell-wide wing [corner_outer, corner_outer] as blank.
+    const narrowWingFp = (x: number, z: number) => {
+      const inBox = x >= 1 && x < 9 && z >= 1 && z < 9
+      if (!inBox) return false
+      const relX = (x - 1) / 7
+      const relZ = (z - 1) / 7
+      return !(relX > 0.28 && relX < 0.72 && relZ > 0.45) ? 5 : false
+    }
+    const narrowSolver = new WaveFunctionCollapseSolver(manifest, { seed: 5, size, footprint: narrowWingFp })
+    const narrowRes = narrowSolver.solve()
+    assert.equal(narrowRes.status, 'solved')
+    const narrowCoh = verifyGridCoherence(narrowSolver.compiled, narrowRes.payload)
+    assert.ok(narrowCoh.blankFacades.length > 0, 'Expected verifyGridCoherence to flag blank 2-corner wing ends')
   })
 
   it('enforces vertical stacking and ground coherence on synthetic building tileset', () => {

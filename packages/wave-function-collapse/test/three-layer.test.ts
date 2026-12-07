@@ -1,10 +1,22 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { BoxGeometry, Group, InstancedMesh, Mesh, MeshStandardNodeMaterial } from 'three/webgpu'
+import {
+  BoxGeometry,
+  DataTexture,
+  Group,
+  InstancedMesh,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  Mesh,
+  MeshStandardNodeMaterial,
+  NearestFilter
+} from 'three/webgpu'
 import {
   type AssetLibrary,
+  DEFAULT_TEXTURE_ANISOTROPY,
   InstancedSynthesisView,
   WFCModel,
+  applyTextureFilteringToLibrary,
   createSyntheticBuildingAssetLibrary,
   createSyntheticBuildingTileset,
   loadAssetLibrary,
@@ -284,5 +296,96 @@ describe('Three.js layer: instancing, GLB loading & disposal', () => {
     assert.equal(res.loadedUrl, null)
     assert.equal(res.model.result()?.status, 'solved')
     res.model.dispose()
+  })
+
+  it('sets max anisotropy and mipmapped linear filtering on all loaded GLB textures (default + variants)', async () => {
+    const manifest: TilesetManifest = {
+      name: 'anisotropy-test',
+      version: 1,
+      cellSize: [3, 3.2, 3],
+      tiles: [
+        {
+          id: 'air',
+          mesh: null,
+          rotations: [0],
+          sockets: { px: '-1', nx: '-1', pz: '-1', nz: '-1', py: '-1', ny: '-1' },
+          tags: ['air']
+        },
+        {
+          id: 'textured_roof',
+          mesh: 'roof.glb',
+          rotations: [0],
+          sockets: { px: 's', nx: 's', pz: 's', nz: 's', py: 'v_i', ny: 'v_i' },
+          tags: ['solid']
+        }
+      ]
+    }
+
+    const makeUnfilteredTex = () => {
+      const t = new DataTexture(new Uint8Array([200, 190, 180, 255]), 1, 1)
+      t.generateMipmaps = false
+      t.minFilter = NearestFilter
+      t.magFilter = NearestFilter
+      t.anisotropy = 1
+      return t
+    }
+
+    const createdTextures: DataTexture[] = []
+    const loader: GLTFLoaderLike = {
+      async loadAsync() {
+        const albedo = makeUnfilteredTex()
+        const normal = makeUnfilteredTex()
+        const rough = makeUnfilteredTex()
+        const variantAlbedo = makeUnfilteredTex()
+        createdTextures.push(albedo, normal, rough, variantAlbedo)
+
+        const baseMat = new MeshStandardNodeMaterial({ color: '#ffffff' })
+        baseMat.name = 'RoofBallast'
+        baseMat.map = albedo
+        baseMat.normalMap = normal
+        baseMat.roughnessMap = rough
+
+        const varMat = new MeshStandardNodeMaterial({ color: '#eeeeee' })
+        varMat.name = 'RoofBallast [limestone]'
+        varMat.map = variantAlbedo
+
+        const mesh = new Mesh(new BoxGeometry(3, 0.4, 3), baseMat)
+        mesh.userData.variantMaterials = { limestone: varMat }
+        const root = new Group()
+        root.add(mesh)
+        return { scene: root }
+      }
+    }
+
+    // 1. Renderer option (WebGPURenderer-style getMaxAnisotropy()).
+    const lib = await loadAssetLibrary(manifest, {
+      loader,
+      renderer: { getMaxAnisotropy: () => 16 }
+    })
+    assert.equal(createdTextures.length, 4)
+    for (const tex of createdTextures) {
+      assert.equal(tex.generateMipmaps, true)
+      assert.equal(tex.minFilter, LinearMipmapLinearFilter)
+      assert.equal(tex.magFilter, LinearFilter)
+      assert.equal(tex.anisotropy, 16)
+    }
+
+    // 2. Re-applying with a WebGLRenderer-style capabilities.getMaxAnisotropy() updates every texture.
+    const updated = applyTextureFilteringToLibrary(lib, { capabilities: { getMaxAnisotropy: () => 8 } })
+    assert.equal(updated, 4)
+    for (const tex of createdTextures) {
+      assert.equal(tex.anisotropy, 8)
+    }
+    lib.dispose()
+
+    // 3. Default when no renderer/anisotropy option is provided uses DEFAULT_TEXTURE_ANISOTROPY.
+    createdTextures.length = 0
+    const libDefault = await loadAssetLibrary(manifest, { loader })
+    for (const tex of createdTextures) {
+      assert.equal(tex.anisotropy, DEFAULT_TEXTURE_ANISOTROPY)
+      assert.equal(tex.generateMipmaps, true)
+      assert.equal(tex.minFilter, LinearMipmapLinearFilter)
+    }
+    libDefault.dispose()
   })
 })

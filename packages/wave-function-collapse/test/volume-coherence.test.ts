@@ -14,6 +14,7 @@ import {
   normalizeConfigSetManifest,
   rotateSockets,
   solveVolumeDetail,
+  spotByteFacesDirection,
   symmetryMaskToIds,
   transformDetailSockets,
   transformToEulerAndScale,
@@ -642,6 +643,151 @@ describe('Detail WFC facade coherence (ticket 50 acceptance)', () => {
       forcedPlain.status,
       'solved',
       'Expected forced-plain regionRule to fall back cleanly without contradiction'
+    )
+    if (!raw) t.diagnostic('Tested with synthetic configset (real configset.json not present)')
+  })
+
+  it('ticket 62: guarantees >= 1 window/entrance per floor on short 1-2 bay exterior facades and keeps loading docks strictly on rear/service facades away from storefronts', (t) => {
+    const raw = loadRealConfigSetIfPresent()
+    const manifest = raw ? normalizeConfigSetManifest(raw) : createSyntheticConfigSet()
+    const compiled = compileConfigSet(manifest)
+
+    // 1. Short 1-bay and 2-bay straight-wall wings: every unreserved straight-wall facade run gets >= 1 window/entrance per floor.
+    const narrowGrid = new VolumeGrid([12, 6, 12])
+    // 4×4 point block -> 3×3 outer footprint -> 1 straight-wall bay per side; plus 5×4 wing -> 2 straight-wall bays.
+    narrowGrid.fillBox([2, 0, 2], [5, 4, 5])
+    narrowGrid.fillBox([6, 0, 2], [9, 3, 4])
+    for (let seed = 1; seed <= 10; seed++) {
+      const sol = solveVolumeDetail(narrowGrid, compiled, { seed, enableMultiBlocks: false })
+      assert.equal(sol.status, 'solved', `narrow wing seed=${seed} failed`)
+      const [sx, sy, sz] = sol.spotDims
+      for (let y = 0; y < sy; y++) {
+        for (const byte of [0x33, 0xcc, 0x55, 0xaa]) {
+          const alongX = byte === 0x33 || byte === 0xcc
+          const outerMax = alongX ? sz : sx
+          const innerMax = alongX ? sx : sz
+          for (let o = 0; o < outerMax; o++) {
+            let runLen = 0
+            let hasOpening = false
+            const flush = () => {
+              if (runLen >= 1) {
+                assert.equal(
+                  hasOpening,
+                  true,
+                  `seed=${seed} y=${y} byte=0x${byte.toString(16)} plane=${o}: ${runLen}-bay facade had 0 windows/entrances`
+                )
+              }
+              runLen = 0
+              hasOpening = false
+            }
+            for (let i = 0; i < innerMax; i++) {
+              const x = alongX ? i : o
+              const z = alongX ? o : i
+              const idx = x + sx * (z + sz * y)
+              if (sol.spotBytes[idx] === byte && sol.reservedSpots[idx] === 0 && sol.subtypeIndices[idx] >= 0) {
+                runLen++
+                const sub = compiled.subtypes[sol.subtypeIndices[idx]]
+                const tags = sub.tagSet
+                const cat = sub.def.category.toLowerCase()
+                const isOpening =
+                  tags.has('window') ||
+                  tags.has('balcony') ||
+                  tags.has('bay') ||
+                  tags.has('fire_escape') ||
+                  tags.has('storefront') ||
+                  tags.has('entrance') ||
+                  tags.has('door') ||
+                  cat.includes('window') ||
+                  cat.includes('storefront') ||
+                  cat.includes('door')
+                if (isOpening) hasOpening = true
+              } else {
+                flush()
+              }
+            }
+            flush()
+          }
+        }
+      }
+    }
+
+    // 2. Loading docks (mb_loading_dock) only on rear/service facades (-Z / -X), never on +Z / +X or next to a storefront run.
+    const grid = buildCourtyardTestGrid()
+    let totalLoadingDocks = 0
+    for (let seed = 1; seed <= 10; seed++) {
+      const sol = solveVolumeDetail(grid, compiled, {
+        seed,
+        enableMultiBlocks: true,
+        regionRules: [
+          {
+            min: [0, 0, 0],
+            max: [14, 0, 14],
+            facing: ['pz'],
+            requireTags: ['storefront'],
+            filterMode: 'matching-only'
+          }
+        ]
+      })
+      assert.equal(sol.status, 'solved', `courtyard seed=${seed} failed`)
+      const [sx, , sz] = sol.spotDims
+      const docks = sol.multiBlockPlacements.filter(
+        (m) => m.id.includes('loading_dock') || m.tags?.includes('loading') || m.tags?.includes('industrial')
+      )
+      totalLoadingDocks += docks.length
+      for (const dock of docks) {
+        const dockFacadePlanes = new Set<string>()
+        for (let dy = 0; dy < dock.spotSize[1]; dy++) {
+          const y = dock.anchor[1] + dy
+          for (let dz = 0; dz < dock.spotSize[2]; dz++) {
+            const z = dock.anchor[2] + dz
+            for (let dx = 0; dx < dock.spotSize[0]; dx++) {
+              const x = dock.anchor[0] + dx
+              const byte = sol.spotBytes[x + sx * (z + sz * y)]
+              assert.equal(
+                spotByteFacesDirection(byte, 'pz'),
+                false,
+                `seed=${seed}: loading dock ${dock.id} placed on primary +Z street facade at (${x},${y},${z})`
+              )
+              assert.equal(
+                spotByteFacesDirection(byte, 'px'),
+                false,
+                `seed=${seed}: loading dock ${dock.id} placed on primary +X street facade at (${x},${y},${z})`
+              )
+              assert.ok(
+                spotByteFacesDirection(byte, 'nz') || spotByteFacesDirection(byte, 'nx'),
+                `seed=${seed}: loading dock ${dock.id} must face rear/service -Z or -X at (${x},${y},${z})`
+              )
+              if (y === 0 && (byte === 0xcc || byte === 0xaa)) {
+                dockFacadePlanes.add(`${byte}:${byte === 0xcc ? z : x}`)
+              }
+            }
+          }
+        }
+        // Verify zero storefront tiles exist on the same ground facade plane as any loading dock.
+        for (const key of dockFacadePlanes) {
+          const [bStr, pStr] = key.split(':')
+          const byte = Number(bStr)
+          const plane = Number(pStr)
+          const alongX = byte === 0xcc
+          const innerMax = alongX ? sx : sz
+          for (let i = 0; i < innerMax; i++) {
+            const x = alongX ? i : plane
+            const z = alongX ? plane : i
+            const idx = x + sx * z
+            if (sol.spotBytes[idx] !== byte || sol.reservedSpots[idx] !== 0 || sol.subtypeIndices[idx] < 0) continue
+            const sub = compiled.subtypes[sol.subtypeIndices[idx]]
+            assert.equal(
+              sub.tagSet.has('storefront'),
+              false,
+              `seed=${seed}: storefront ${sub.def.id} placed on same ground facade plane as ${dock.id} at (${x},0,${z})`
+            )
+          }
+        }
+      }
+    }
+    assert.ok(
+      totalLoadingDocks > 0,
+      'Expected at least one loading dock placed on rear/service facades across 10 seeds'
     )
     if (!raw) t.diagnostic('Tested with synthetic configset (real configset.json not present)')
   })

@@ -33,18 +33,28 @@ const pmrem = new THREE.PMREMGenerator(renderer)
 scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
 scene.environmentIntensity = 0.5
 
+const parseVec3Param = (raw: string | null): [number, number, number] | null => {
+  if (!raw) return null
+  const parts = raw.split(',').map(Number)
+  return parts.length === 3 && parts.every(Number.isFinite) ? [parts[0], parts[1], parts[2]] : null
+}
+const camParam = parseVec3Param(params.get('cam'))
+const targetParam = parseVec3Param(params.get('target'))
+
 const camera = new THREE.PerspectiveCamera(48, innerWidth / innerHeight, 0.2, 600)
-camera.position.set(28, 22, 30)
+camera.position.set(...(camParam ?? [28, 22, 30]))
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
-controls.target.set(0, 6, 0)
+controls.target.set(...(targetParam ?? [0, 6, 0]))
 controls.update()
 
 const sun = new THREE.DirectionalLight('#fff2dc', 3.0)
 sun.position.set(35, 52, 28)
 sun.castShadow = true
 sun.shadow.mapSize.set(2048, 2048)
-Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 1, far: 160 })
+sun.shadow.bias = -0.0005
+sun.shadow.normalBias = 0.04
+Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 5, far: 150 })
 const hemi = new THREE.HemisphereLight('#d4e6ff', '#6a6156', 1.1)
 scene.add(sun, hemi)
 
@@ -79,13 +89,41 @@ const initialCoherence = params.get('coherence') !== '0'
 const initialVariant = params.get('variant') || 'auto'
 const initialSize: Vec3 = [10, 5, 10]
 
-const { model, usedFallback } = await WFCModel.createWithFallback(tilesetUrls, fallbackManifest, {
-  seed: initialSeed,
-  size: initialSize,
-  facadeCoherence: initialCoherence,
-  materialVariant: initialVariant,
-  footprint: buildFootprintPreset(activePreset, initialSize)
-})
+/**
+ * Build the sandbox footprint mask, ensuring `u-shape` wings are at least 3 cells wide when the grid
+ * allows (`nx >= 9`) so every wing-end facade has a straight-wall bay for windows and entrances rather
+ * than two adjacent blank outer corners.
+ */
+const buildSandboxFootprint = (preset: FootprintPreset, size: Vec3) => {
+  if (preset !== 'u-shape' || size[0] < 9) return buildFootprintPreset(preset, size)
+  const [nx, ny, nz] = size
+  const padX = nx >= 5 ? 1 : 0
+  const padZ = nz >= 5 ? 1 : 0
+  const cells: (boolean | number)[] = new Array(nx * nz).fill(false)
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) {
+      if (x < padX || x >= nx - padX || z < padZ || z >= nz - padZ) continue
+      const relX = (x - padX) / Math.max(1, nx - 2 * padX - 1)
+      const relZ = (z - padZ) / Math.max(1, nz - 2 * padZ - 1)
+      const inNotch = relX > 0.34 && relX < 0.66 && relZ > 0.45
+      if (!inNotch) cells[x + z * nx] = ny
+    }
+  }
+  return { width: nx, depth: nz, cells }
+}
+
+const { model, usedFallback } = await WFCModel.createWithFallback(
+  tilesetUrls,
+  fallbackManifest,
+  {
+    seed: initialSeed,
+    size: initialSize,
+    facadeCoherence: initialCoherence,
+    materialVariant: initialVariant,
+    footprint: buildSandboxFootprint(activePreset, initialSize)
+  },
+  { renderer }
+)
 scene.add(model.object)
 
 const manifest = model.solver.compiled.manifest
@@ -107,7 +145,7 @@ refreshHud()
 
 const applyPreset = (preset: FootprintPreset) => {
   activePreset = preset
-  model.set({ footprint: buildFootprintPreset(preset, model.options.size) })
+  model.set({ footprint: buildSandboxFootprint(preset, model.options.size) })
   refreshHud()
 }
 
@@ -125,7 +163,7 @@ const wfcClass = classOf(
       model.set({
         ...partial,
         size: clampSize,
-        footprint: buildFootprintPreset(activePreset, clampSize)
+        footprint: buildSandboxFootprint(activePreset, clampSize)
       })
       refreshHud()
     }

@@ -11,6 +11,8 @@ import {
   BufferAttribute,
   BufferGeometry,
   Cache,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Matrix3,
   Matrix4,
   type Mesh,
@@ -225,6 +227,19 @@ export interface GLTFLoaderLike {
   loadAsync(url: string): Promise<GLTFResultLike>
 }
 
+/** Default anisotropic filtering level applied to loaded GLB textures when no renderer cap is provided. */
+export const DEFAULT_TEXTURE_ANISOTROPY = 16
+
+/** Minimal renderer shape accepted by texture filtering helpers and {@link loadAssetLibrary}. */
+export interface AnisotropyRendererLike {
+  /** `WebGPURenderer` / `Renderer` method returning max supported anisotropic filtering level. */
+  getMaxAnisotropy?(): number
+  /** Classic `WebGLRenderer` capabilities object exposing `getMaxAnisotropy()`. */
+  readonly capabilities?: {
+    getMaxAnisotropy?(): number
+  }
+}
+
 /** Options for {@link loadAssetLibrary}. */
 export interface LoadAssetLibraryOptions {
   /** Base URL used to resolve relative `asset.mesh` paths (e.g. directory containing `tileset.json`). */
@@ -237,6 +252,10 @@ export interface LoadAssetLibraryOptions {
   readonly maxConcurrent?: number
   /** Deduplicate identical named PBR materials (matching name, color, and texture identities) across loaded GLBs (default `true`). */
   readonly dedupeMaterials?: boolean
+  /** Optional renderer whose max anisotropy (`getMaxAnisotropy()`) is applied to every loaded GLB texture. */
+  readonly renderer?: AnisotropyRendererLike
+  /** Optional explicit anisotropy level for loaded GLB textures (overrides `renderer`; defaults to `16`). */
+  readonly anisotropy?: number
 }
 
 /**
@@ -914,9 +933,124 @@ export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
 }
 
 /**
+ * Resolve the effective anisotropic filtering level (`>= 1`) from an explicit number, a three.js
+ * renderer (`WebGPURenderer` / `WebGLRenderer`), or {@link DEFAULT_TEXTURE_ANISOTROPY}.
+ */
+export function resolveMaxAnisotropy(
+  rendererOrAnisotropy?: number | AnisotropyRendererLike,
+  fallback = DEFAULT_TEXTURE_ANISOTROPY
+): number {
+  const safeFallback = Number.isFinite(fallback) ? Math.max(1, fallback) : DEFAULT_TEXTURE_ANISOTROPY
+  if (typeof rendererOrAnisotropy === 'number') {
+    return Number.isFinite(rendererOrAnisotropy) ? Math.max(1, rendererOrAnisotropy) : safeFallback
+  }
+  if (rendererOrAnisotropy && typeof rendererOrAnisotropy === 'object') {
+    const raw =
+      typeof rendererOrAnisotropy.getMaxAnisotropy === 'function'
+        ? rendererOrAnisotropy.getMaxAnisotropy()
+        : typeof rendererOrAnisotropy.capabilities?.getMaxAnisotropy === 'function'
+          ? rendererOrAnisotropy.capabilities.getMaxAnisotropy()
+          : undefined
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+      return Math.max(1, raw)
+    }
+  }
+  return safeFallback
+}
+
+function isFilterable2DTexture(value: unknown): value is Texture {
+  if (!value || typeof value !== 'object') return false
+  const t = value as Texture & {
+    readonly isTexture?: boolean
+    readonly isCubeTexture?: boolean
+    readonly isRenderTargetTexture?: boolean
+    readonly isDepthTexture?: boolean
+    readonly isData3DTexture?: boolean
+  }
+  return t.isTexture === true && !t.isCubeTexture && !t.isRenderTargetTexture && !t.isDepthTexture && !t.isData3DTexture
+}
+
+/**
+ * Enable mipmaps (`generateMipmaps = true`, `LinearMipmapLinearFilter`, `LinearFilter`) and set
+ * anisotropic filtering on every 2D texture attached to `material`. Returns the number of textures updated.
+ */
+export function applyTextureFilteringToMaterial(
+  material: Material,
+  rendererOrAnisotropy?: number | AnisotropyRendererLike,
+  visitedTextures?: Set<Texture>
+): number {
+  const anisotropy = resolveMaxAnisotropy(rendererOrAnisotropy)
+  const record = material as unknown as Record<string, unknown>
+  const seen = visitedTextures ?? new Set<Texture>()
+  let updated = 0
+
+  const configure = (candidate: unknown): void => {
+    if (!isFilterable2DTexture(candidate) || seen.has(candidate)) return
+    seen.add(candidate)
+    const compressed = (candidate as { readonly isCompressedTexture?: boolean }).isCompressedTexture === true
+    if (!compressed) {
+      candidate.generateMipmaps = true
+    }
+    candidate.minFilter = LinearMipmapLinearFilter
+    candidate.magFilter = LinearFilter
+    candidate.anisotropy = anisotropy
+    candidate.needsUpdate = true
+    updated++
+  }
+
+  for (let i = 0; i < TEXTURE_SLOTS.length; i++) {
+    configure(record[TEXTURE_SLOTS[i]])
+  }
+  for (const key of Object.keys(record)) {
+    if (key === 'envMap') continue
+    configure(record[key])
+  }
+  return updated
+}
+
+/**
+ * Enable mipmaps and anisotropic filtering on every 2D texture across all materials (default and
+ * `KHR_materials_variants`) in `library`. Returns the number of unique textures updated.
+ */
+export function applyTextureFilteringToLibrary(
+  library: AssetLibrary,
+  rendererOrAnisotropy?: number | AnisotropyRendererLike
+): number {
+  const anisotropy = resolveMaxAnisotropy(rendererOrAnisotropy)
+  const visitedMaterials = new Set<Material>()
+  const visitedTextures = new Set<Texture>()
+  let updated = 0
+
+  const visitMaterial = (mat: Material | undefined): void => {
+    if (!mat || visitedMaterials.has(mat)) return
+    visitedMaterials.add(mat)
+    updated += applyTextureFilteringToMaterial(mat, anisotropy, visitedTextures)
+  }
+
+  for (const id of library.ids()) {
+    const asset = library.get(id)
+    if (!asset) continue
+    for (let i = 0; i < asset.parts.length; i++) {
+      const part = asset.parts[i]
+      visitMaterial(part.material)
+      if (part.variantMaterials) {
+        for (const vm of Object.values(part.variantMaterials)) {
+          visitMaterial(vm)
+        }
+      }
+    }
+    for (let i = 0; i < asset.ownedMaterials.length; i++) {
+      visitMaterial(asset.ownedMaterials[i])
+    }
+  }
+  return updated
+}
+
+/**
  * Load all non-null GLB/glTF assets from an {@link AssetCatalog} (or a {@link TilesetManifest} via
  * {@link tilesetToCatalog}) into an {@link AssetLibrary}, using bounded concurrency, temporary
- * in-flight `THREE.Cache`, `KHR_materials_variants` extraction, and optional shared PBR material deduplication.
+ * in-flight `THREE.Cache`, `KHR_materials_variants` extraction, optional shared PBR material deduplication,
+ * and automatic mipmap + anisotropic texture filtering.
  */
 export async function loadAssetLibrary(
   catalogOrManifest: AssetCatalog | TilesetManifest,
@@ -973,6 +1107,9 @@ export async function loadAssetLibrary(
   if (dedupeMaterials) {
     deduplicateLibraryMaterials(library)
   }
+  const maxAnisotropy =
+    options.anisotropy !== undefined ? resolveMaxAnisotropy(options.anisotropy) : resolveMaxAnisotropy(options.renderer)
+  applyTextureFilteringToLibrary(library, maxAnisotropy)
   return library
 }
 
