@@ -30,7 +30,7 @@ import gd_building as G  # noqa: E402
 import toon_kit as K  # noqa: E402
 
 GROUP = "GD Road"
-ROAD_BAKE_VERSION = 2
+ROAD_BAKE_VERSION = 4
 
 _road_mats_cache = {}
 
@@ -166,126 +166,298 @@ def _bake_paths(kind, spec):
     }
 
 
+def _transform_cc0_patch(patch, rot_k, flip_x):
+    """Apply 90-deg CCW rotation `rot_k` and optional horizontal flip to a CC0 patch dict, rotating normals properly."""
+    out = {}
+    for k in ("color", "ao", "rough"):
+        arr = patch.get(k)
+        if arr is None:
+            out[k] = None
+            continue
+        a = np.rot90(arr, rot_k) if rot_k else arr
+        if flip_x:
+            a = a[:, ::-1]
+        out[k] = np.ascontiguousarray(a)
+    nor = patch.get("normal")
+    if nor is None:
+        out["normal"] = None
+    else:
+        n = np.rot90(nor, rot_k).copy() if rot_k else nor.copy()
+        nx, ny = n[:, :, 0].copy(), n[:, :, 1].copy()
+        if rot_k == 1:
+            n[:, :, 0], n[:, :, 1] = -ny, nx
+        elif rot_k == 2:
+            n[:, :, 0], n[:, :, 1] = -nx, -ny
+        elif rot_k == 3:
+            n[:, :, 0], n[:, :, 1] = ny, -nx
+        if flip_x:
+            n = n[:, ::-1, :].copy()
+            n[:, :, 0] *= -1.0
+        out["normal"] = np.ascontiguousarray(n)
+    return out
+
+
+def _flatten_lowfreq_strip(arr, radius=24):
+    """Remove broad low-frequency brightness drift from a source crop while preserving mean and fine grain."""
+    if arr is None:
+        return None
+    # Separable box blur via cumulative sum (edge-padded) to estimate slow illumination drift.
+    k = 2 * radius + 1
+    if arr.ndim == 3:
+        pad = np.pad(arr, ((radius, radius), (radius, radius), (0, 0)), mode="reflect")
+        cs = np.cumsum(np.pad(pad, ((1, 0), (0, 0), (0, 0)), mode="constant"), axis=0)
+        vblur = (cs[k:] - cs[:-k]) / k
+        cs2 = np.cumsum(np.pad(vblur, ((0, 0), (1, 0), (0, 0)), mode="constant"), axis=1)
+        blur = (cs2[:, k:] - cs2[:, :-k]) / k
+        mean = arr.mean(axis=(0, 1), keepdims=True)
+        return np.clip(arr - (blur - mean) * 0.80, 0.0, 1.0).astype(np.float32)
+    pad = np.pad(arr, ((radius, radius), (radius, radius)), mode="reflect")
+    cs = np.cumsum(np.pad(pad, ((1, 0), (0, 0)), mode="constant"), axis=0)
+    vblur = (cs[k:] - cs[:-k]) / k
+    cs2 = np.cumsum(np.pad(vblur, ((0, 0), (1, 0)), mode="constant"), axis=1)
+    blur = (cs2[:, k:] - cs2[:, :-k]) / k
+    mean = float(arr.mean())
+    return np.clip(arr - (blur - mean) * 0.80, 0.0, 1.0).astype(np.float32)
+
+
+def _downsample_array(arr, out_h, out_w):
+    """Anti-aliased bilinear/box resize for 2D or 3D float32 arrays."""
+    if arr is None:
+        return None
+    is_2d = arr.ndim == 2
+    a = arr[:, :, None] if is_2d else arr
+    h, w, c = a.shape
+    if h == out_h and w == out_w:
+        return arr.copy()
+    # Integer box pre-filter when shrinking by >= 2x to avoid aliasing sparkle
+    fy = max(1, h // out_h)
+    fx = max(1, w // out_w)
+    if fy > 1 or fx > 1:
+        ch = (h // fy) * fy
+        cw = (w // fx) * fx
+        a = a[:ch, :cw].reshape(ch // fy, fy, cw // fx, fx, c).mean(axis=(1, 3))
+        h, w, c = a.shape
+    ys = np.linspace(0, h - 1, out_h, dtype=np.float32)
+    xs = np.linspace(0, w - 1, out_w, dtype=np.float32)
+    y0 = np.floor(ys).astype(np.int32)
+    x0 = np.floor(xs).astype(np.int32)
+    y1 = np.minimum(y0 + 1, h - 1)
+    x1 = np.minimum(x0 + 1, w - 1)
+    wy = (ys - y0)[:, None, None]
+    wx = (xs - x0)[None, :, None]
+    top = a[y0][:, x0] * (1.0 - wx) + a[y0][:, x1] * wx
+    bot = a[y1][:, x0] * (1.0 - wx) + a[y1][:, x1] * wx
+    res = (top * (1.0 - wy) + bot * wy).astype(np.float32)
+    return res[:, :, 0] if is_2d else res
+
+
+def _synthesize_seamless_cc0(src_crop, out_h, out_w, patch_px, seed=42):
+    """Variance-preserving stochastic patch synthesis on an (out_h, out_w) toroidal canvas.
+
+    Produces a 100% seamless, non-periodic texture from a crack-free CC0 crop without overlap blur
+    (Heitz & Neyret variance-preserving normalization: mean + sum(w * (x - mean)) / sqrt(sum(w^2))).
+    """
+    rng = np.random.default_rng(seed)
+    base = {
+        "color": _flatten_lowfreq_strip(src_crop["color"], radius=max(8, patch_px // 4)),
+        "ao": _flatten_lowfreq_strip(src_crop["ao"], radius=max(8, patch_px // 4)),
+        "rough": _flatten_lowfreq_strip(src_crop["rough"], radius=max(8, patch_px // 4)),
+        "normal": src_crop["normal"],
+    }
+    variants = [_transform_cc0_patch(base, rk, fx) for rk in range(4) for fx in (False, True)]
+
+    mean_col = base["color"].mean(axis=(0, 1), keepdims=True).astype(np.float32) if base["color"] is not None else None
+    mean_ao = float(base["ao"].mean()) if base["ao"] is not None else 1.0
+    mean_rough = float(base["rough"].mean()) if base["rough"] is not None else 0.85
+
+    t_lin = (np.arange(patch_px, dtype=np.float32) + 0.5) / patch_px
+    win1d = np.sin(math.pi * t_lin) ** 2
+    win = np.outer(win1d, win1d).astype(np.float32)
+    win2 = (win * win).astype(np.float32)
+    win3 = win[:, :, None]
+
+    acc_col = np.zeros((out_h, out_w, 3), dtype=np.float32) if mean_col is not None else None
+    acc_ao = np.zeros((out_h, out_w), dtype=np.float32) if base["ao"] is not None else None
+    acc_rough = np.zeros((out_h, out_w), dtype=np.float32) if base["rough"] is not None else None
+    acc_nxy = np.zeros((out_h, out_w, 2), dtype=np.float32) if base["normal"] is not None else None
+    sum_w2 = np.zeros((out_h, out_w), dtype=np.float32)
+
+    step = max(16, patch_px // 2)
+    ny_grid = max(2, int(round(out_h / step)))
+    nx_grid = max(2, int(round(out_w / step)))
+    sy_step = out_h / ny_grid
+    sx_step = out_w / nx_grid
+    jit = int(round(step * 0.28))
+
+    for gy in range(ny_grid):
+        for gx in range(nx_grid):
+            v = variants[int(rng.integers(0, len(variants)))]
+            sh, sw = v["color"].shape[:2] if v["color"] is not None else v["normal"].shape[:2]
+            py = int(rng.integers(0, max(1, sh - patch_px + 1)))
+            px = int(rng.integers(0, max(1, sw - patch_px + 1)))
+
+            dy = (int(round(gy * sy_step)) + int(rng.integers(-jit, jit + 1))) % out_h
+            dx = (int(round(gx * sx_step)) + int(rng.integers(-jit, jit + 1))) % out_w
+
+            # Split toroidal wrap into 1-4 contiguous rectangular blits (fast, no fancy-index copy)
+            y_spans = [(dy, out_h, 0, out_h - dy), (0, dy + patch_px - out_h, out_h - dy, patch_px)] if dy + patch_px > out_h else [(dy, dy + patch_px, 0, patch_px)]
+            x_spans = [(dx, out_w, 0, out_w - dx), (0, dx + patch_px - out_w, out_w - dx, patch_px)] if dx + patch_px > out_w else [(dx, dx + patch_px, 0, patch_px)]
+
+            for oy0, oy1, wy0, wy1 in y_spans:
+                for ox0, ox1, wx0, wx1 in x_spans:
+                    w_sub = win[wy0:wy1, wx0:wx1]
+                    w3_sub = win3[wy0:wy1, wx0:wx1]
+                    sum_w2[oy0:oy1, ox0:ox1] += win2[wy0:wy1, wx0:wx1]
+                    if acc_col is not None:
+                        c_sub = v["color"][py + wy0:py + wy1, px + wx0:px + wx1]
+                        acc_col[oy0:oy1, ox0:ox1] += (c_sub - mean_col) * w3_sub
+                    if acc_ao is not None:
+                        a_sub = v["ao"][py + wy0:py + wy1, px + wx0:px + wx1]
+                        acc_ao[oy0:oy1, ox0:ox1] += (a_sub - mean_ao) * w_sub
+                    if acc_rough is not None:
+                        r_sub = v["rough"][py + wy0:py + wy1, px + wx0:px + wx1]
+                        acc_rough[oy0:oy1, ox0:ox1] += (r_sub - mean_rough) * w_sub
+                    if acc_nxy is not None:
+                        n_sub = v["normal"][py + wy0:py + wy1, px + wx0:px + wx1, :2]
+                        acc_nxy[oy0:oy1, ox0:ox1] += n_sub * w3_sub
+
+    inv_rms = 1.0 / np.sqrt(np.maximum(sum_w2, 1e-6))
+    out = {}
+    out["color"] = np.clip(mean_col + acc_col * inv_rms[:, :, None], 0.0, 1.0).astype(np.float32) if acc_col is not None else None
+    out["ao"] = np.clip(mean_ao + acc_ao * inv_rms, 0.0, 1.0).astype(np.float32) if acc_ao is not None else None
+    out["rough"] = np.clip(mean_rough + acc_rough * inv_rms, 0.0, 1.0).astype(np.float32) if acc_rough is not None else None
+    if acc_nxy is not None:
+        nxy = np.clip(acc_nxy * inv_rms[:, :, None], -0.92, 0.92)
+        nz = np.sqrt(np.clip(1.0 - nxy[:, :, 0] ** 2 - nxy[:, :, 1] ** 2, 0.06, 1.0))
+        n = np.stack([nxy[:, :, 0], nxy[:, :, 1], nz], axis=-1)
+        out["normal"] = (n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-5)).astype(np.float32)
+    else:
+        out["normal"] = None
+    return out
+
+
 def _bake_road_asphalt():
-    """Bake 12m x 12m worn road asphalt: CC0 aggregate, subtle patches, tar-sealed cracks, macro wear."""
-    h = w = 1024
-    tile_u = tile_v = 12.0
-    spec = {"v": ROAD_BAKE_VERSION, "kind": "asphalt", "h": h, "w": w, "tile": [tile_u, tile_v]}
+    """Bake 28m x 28m non-repeating worn road asphalt: crack-free CC0 aggregate, macro weathering, sparse tar cracks.
+
+    Synthesizes aggregate stochastically from the crack-free band of CC0 `asphalt_02` so zero scan-seam
+    gridlines or repeating rectangular patches ever appear at 5-50 m; lane-aligned wheel paths and
+    world-space macro variation are added on top via glTF vertex colors (`COLOR_0`) in Geometry Nodes.
+    """
+    h = w = 2048
+    tile_u = tile_v = 28.0
+    spec = {"v": ROAD_BAKE_VERSION, "kind": "asphalt_stoch", "h": h, "w": w, "tile": [tile_u, tile_v]}
     paths = _bake_paths("asphalt", spec)
     if all(os.path.exists(p) for p in paths.values()):
         return paths, (tile_u, tile_v)
 
-    # Tile 256px CC0 asphalt_02 scan 4x4 across 12m x 12m (exact 3.0m physical aggregate scale)
-    cc0 = _tile_cc0("asphalt", 256, 4, 4)
+    # Extract 100% crack-free vertical band x in [205, 585] from 1024px CC0 asphalt_02, resize to true aggregate scale
+    raw_cc0 = BAKE._load_cc0_set("asphalt", 1024)
+    cc0 = None
+    if raw_cc0 is not None:
+        crop = {}
+        for k in ("color", "normal", "ao", "rough"):
+            arr = raw_cc0.get(k)
+            if arr is None:
+                crop[k] = None
+            else:
+                band = arr[:, 205:585]
+                # 380x1024 (~1.11m x 3.0m) -> 98x264 (~1.2x physical aggregate scale at 73 px/m, crisp 1-2cm stones)
+                crop[k] = _downsample_array(band, 264, 98)
+        if crop["normal"] is not None:
+            crop["normal"] /= np.maximum(np.linalg.norm(crop["normal"], axis=-1, keepdims=True), 1e-5)
+        cc0 = _synthesize_seamless_cc0(crop, h, w, patch_px=88, seed=103)
+
     u = (np.arange(w, dtype=np.float32) + 0.5) / w
     v = 1.0 - (np.arange(h, dtype=np.float32) + 0.5) / h
     U, V = np.meshgrid(u, v)
 
-    base_rgb = np.array((0.062, 0.065, 0.071), dtype=np.float32).reshape(1, 1, 3)
+    # Calibrated weathered road asphalt reflectance (slightly lifted so vertex-color multiply ~0.90 lands at ~0.072)
+    base_rgb = np.array((0.076, 0.079, 0.085), dtype=np.float32).reshape(1, 1, 3)
     if cc0 is not None and cc0["color"] is not None:
         scan = cc0["color"]
         lum = 0.2126 * scan[:, :, 0] + 0.7152 * scan[:, :, 1] + 0.0722 * scan[:, :, 2]
         mean_lum = float(np.maximum(np.mean(lum), 1e-4))
-        val_ratio = np.clip(1.0 + (lum / mean_lum - 1.0) * 0.85, 0.54, 1.46)[:, :, None]
+        val_ratio = np.clip(1.0 + (lum / mean_lum - 1.0) * 0.96, 0.50, 1.50)[:, :, None]
         base_lin = base_rgb * val_ratio
     else:
-        g = _tileable_fbm_rect(h, w, 40, 40, 4, seed=101)
-        base_lin = base_rgb * (0.84 + 0.32 * g)[:, :, None]
+        g = _tileable_fbm_rect(h, w, 240, 240, 3, seed=101)
+        base_lin = base_rgb * (0.82 + 0.36 * g)[:, :, None]
 
-    # Fine mineral aggregate speckle + subtle non-repetitive macro weathering + soft longitudinal wear
-    fine_grain = _tileable_fbm_rect(h, w, 64, 64, 3, seed=107)
-    macro = _tileable_fbm_rect(h, w, 2, 2, 3, seed=109)
-    wear_noise = _tileable_fbm_rect(h, w, 2, 4, 3, seed=113)
-    wheel_track = (0.5 + 0.5 * np.cos((V * 6.0 + 0.12 * (wear_noise - 0.5)) * 2.0 * math.pi)) * (0.5 + 0.5 * wear_noise)
-    base_lin = base_lin * (1.0 - 0.06 * wheel_track + 0.09 * (macro - 0.5) + 0.07 * (fine_grain - 0.5))[:, :, None]
+    # Crisp micro-aggregate grain (~2-7cm stones) + subtle pixel-scale quartz flecks + broad low-freq weathering
+    fine_grain = _tileable_fbm_rect(h, w, 380, 380, 2, seed=107)
+    mid_grain = _tileable_fbm_rect(h, w, 40, 40, 2, seed=111)
+    macro_a = _tileable_fbm_rect(h, w, 1, 1, 3, seed=109)
+    macro_b = _tileable_fbm_rect(h, w, 2, 3, 2, seed=113)
+    rng_chip = np.random.default_rng(119)
+    chip_u = rng_chip.random((h, w), dtype=np.float32)
+    quartz = _smoothstep(0.93, 0.995, chip_u) * 0.22 + _smoothstep(0.84, 0.96, fine_grain) * 0.09
+    pit = _smoothstep(0.08, 0.01, chip_u) * 0.14
+    mineral_tint = (macro_b - 0.5) * 0.045
+    tone = 1.0 + 0.070 * (macro_a - 0.5) + 0.025 * (mid_grain - 0.5) + 0.065 * (fine_grain - 0.5) + quartz - pit
+    base_lin = base_lin * tone[:, :, None]
+    base_lin[:, :, 0] *= (1.0 + mineral_tint)
+    base_lin[:, :, 2] *= (1.0 - mineral_tint)
 
-    height = (fine_grain - 0.5) * 0.0014
+    height = (fine_grain - 0.5) * 0.0014 + (quartz - pit) * 0.0009 + (mid_grain - 0.5) * 0.0004
     ao = cc0["ao"].copy() if (cc0 is not None and cc0["ao"] is not None) else np.ones((h, w), dtype=np.float32)
-    ao = np.clip(ao, 0.35, 1.0)
+    ao = np.clip(ao * (0.94 + 0.12 * fine_grain - pit * 0.45), 0.36, 1.0)
     if cc0 is not None and cc0["rough"] is not None:
         sr = cc0["rough"]
-        rough = 0.85 + (sr - float(np.mean(sr))) * 0.55
+        rough = 0.86 + (sr - float(np.mean(sr))) * 0.58
     else:
-        rough = 0.85 + (fine_grain - 0.5) * 0.12
-    rough = rough - 0.07 * wheel_track + (macro - 0.5) * 0.08
+        rough = 0.86 + (fine_grain - 0.5) * 0.12
+    rough = rough + (macro_a - 0.5) * 0.07 + (mid_grain - 0.5) * 0.03 - quartz * 0.12
 
-    # Subtle irregular asphalt repair patches (low contrast so they never tile like a grid from aerial views)
-    wobble_u = (_tileable_fbm_rect(h, w, 5, 5, 2, seed=127) - 0.5) * 0.018
-    wobble_v = (_tileable_fbm_rect(h, w, 5, 5, 2, seed=131) - 0.5) * 0.018
-    patch_specs = (
-        # Elongated utility trench patch
-        (0.14, 0.42, 0.22, 0.31, 0.90, -0.06),
-        # Soft weathered resurfaced patch
-        (0.62, 0.82, 0.66, 0.78, 0.92, -0.05),
-    )
-    tar_mask = np.zeros((h, w), dtype=np.float32)
-    for u0, u1, v0, v1, darken, dr in patch_specs:
-        uw = U + wobble_u
-        vw = V + wobble_v
-        du = np.maximum(u0 - uw, uw - u1)
-        dv = np.maximum(v0 - vw, vw - v1)
-        sdf = np.maximum(du, dv)
-        inside = _smoothstep(0.007, -0.009, sdf)
-        seam = np.exp(-((sdf / 0.0024) ** 2))
-        base_lin = base_lin * (1.0 - inside[:, :, None] * (1.0 - darken))
-        rough = rough + inside * dr
-        height = height + inside * 0.0014
-        tar_mask = np.maximum(tar_mask, seam * 0.72)
-
-    # Organic meandering tar-sealed cracks & fine hairline fissures (wrapped seamlessly across 12m)
-    warp1 = (_tileable_fbm_rect(h, w, 3, 3, 3, seed=137) - 0.5) * 0.11
-    warp2 = (_tileable_fbm_rect(h, w, 6, 6, 3, seed=149) - 0.5) * 0.07
-    w_mod = 0.65 + 0.55 * _tileable_fbm_rect(h, w, 7, 7, 2, seed=157)
+    # Sparse, organic tar-sealed thermal cracks (3 short asymmetric meandering cracks across 28m x 28m, no rectangles)
+    warp1 = (_tileable_fbm_rect(h, w, 5, 5, 3, seed=137) - 0.5) * 0.065
+    warp2 = (_tileable_fbm_rect(h, w, 12, 12, 3, seed=149) - 0.5) * 0.028
+    w_mod = 0.65 + 0.55 * _tileable_fbm_rect(h, w, 16, 16, 2, seed=157)
     crack_mask = np.zeros((h, w), dtype=np.float32)
     crack_halo = np.zeros((h, w), dtype=np.float32)
 
-    def add_crack(dist_field, half_w, strength=1.0, active_mask=1.0):
+    def add_segment_crack(u0, v0, u1, v1, half_w, strength, warp_field):
         nonlocal crack_mask, crack_halo
+        du_seg, dv_seg = u1 - u0, v1 - v0
+        seg_len = math.hypot(du_seg, dv_seg) or 1e-6
+        tx, ty = du_seg / seg_len, dv_seg / seg_len
+        nx, ny = -ty, tx
+        # Wrapped displacement relative to midpoint so cracks never clip abruptly at tile borders
+        um, vm = 0.5 * (u0 + u1), 0.5 * (v0 + v1)
+        du = ((U - um) + 0.5) % 1.0 - 0.5
+        dv = ((V - vm) + 0.5) % 1.0 - 0.5
+        along = du * tx + dv * ty
+        perp = np.abs(du * nx + dv * ny + warp_field)
+        end_fade = _smoothstep(seg_len * 0.52, seg_len * 0.36, np.abs(along))
         hw_var = half_w * w_mod
-        c = _smoothstep(hw_var, hw_var * 0.22, dist_field) * strength * active_mask
-        hl = _smoothstep(hw_var * 3.5, hw_var * 1.1, dist_field) * 0.42 * strength * active_mask
+        c = _smoothstep(hw_var, hw_var * 0.25, perp) * end_fade * strength
+        hl = _smoothstep(hw_var * 3.8, hw_var * 1.1, perp) * 0.35 * end_fade * strength
         crack_mask = np.maximum(crack_mask, c)
         crack_halo = np.maximum(crack_halo, hl)
 
-    # Meandering partial longitudinal cracks
-    c1 = np.abs(((V - (0.28 + 0.05 * np.sin(U * 2.0 * math.pi) + warp1)) + 0.5) % 1.0 - 0.5)
-    c1_act = _smoothstep(0.06, 0.18, U) * _smoothstep(0.82, 0.68, U)
-    add_crack(c1, 0.0021, 0.88, c1_act)
+    # 3 organic sealed thermal cracks + 2 delicate short branches across the 28m x 28m canvas
+    add_segment_crack(0.14, 0.26, 0.36, 0.33, 0.00088, 0.84, warp1 * 0.75 + warp2 * 0.65)
+    add_segment_crack(0.24, 0.29, 0.31, 0.41, 0.00058, 0.66, warp2 * 0.85)
+    add_segment_crack(0.61, 0.66, 0.83, 0.59, 0.00084, 0.80, -warp1 * 0.70 + warp2 * 0.60)
+    add_segment_crack(0.71, 0.63, 0.77, 0.74, 0.00055, 0.62, warp2 * 0.80)
+    add_segment_crack(0.42, 0.80, 0.53, 0.93, 0.00072, 0.72, warp1 * 0.55 - warp2 * 0.75)
 
-    c2 = np.abs(((V - (0.76 + 0.04 * np.cos(U * 4.0 * math.pi + 0.9) + warp2)) + 0.5) % 1.0 - 0.5)
-    c2_act = _smoothstep(0.32, 0.44, U) * _smoothstep(0.95, 0.84, U)
-    add_crack(c2, 0.0019, 0.82, c2_act)
+    # Glossy dark bitumen crack sealant with subtle dusty halo and slight raised bead
+    tar_col = np.array((0.032, 0.033, 0.036), dtype=np.float32).reshape(1, 1, 3)
+    base_lin = base_lin * (1.0 + crack_halo[:, :, None] * 0.05)
+    base_lin = base_lin * (1.0 - crack_mask[:, :, None] * 0.88) + tar_col * (crack_mask[:, :, None] * 0.88)
+    ao = np.clip(ao * (1.0 - crack_mask * 0.36), 0.28, 1.0)
+    height = height + crack_mask * 0.0016 - crack_halo * 0.0005
+    rough = rough * (1.0 - crack_mask * 0.88) + 0.30 * (crack_mask * 0.88)
 
-    # Transverse thermal shrinkage cracks
-    for u_pos, v_lo, v_hi in ((0.22, 0.42, 0.84), (0.58, 0.10, 0.52), (0.86, 0.34, 0.72)):
-        dt = np.abs(((U - (u_pos + 0.03 * np.sin(V * 2.0 * math.pi + u_pos * 9.0) + warp2 * 0.65)) + 0.5) % 1.0 - 0.5)
-        act = _smoothstep(v_lo - 0.05, v_lo + 0.04, V) * _smoothstep(v_hi + 0.05, v_hi - 0.04, V)
-        add_crack(dt, 0.0018, 0.80, act)
-
-    # Diagonal branch cracks
-    cd1 = np.abs(((U + V * 0.80 - (0.74 + warp1 * 0.60)) + 0.5) % 1.0 - 0.5)
-    add_crack(cd1, 0.0016, 0.72, _smoothstep(0.28, 0.38, U) * _smoothstep(0.62, 0.52, U))
-    cd2 = np.abs(((U - V * 0.70 - (0.18 + warp2 * 0.55)) + 0.5) % 1.0 - 0.5)
-    add_crack(cd2, 0.0015, 0.68, _smoothstep(0.45, 0.55, U) * _smoothstep(0.84, 0.74, U))
-
-    # Apply dusty crack edges, recessed cracks, and glossy dark bitumen tar seals
-    seal = np.maximum(tar_mask, crack_mask * 0.82)
-    tar_col = np.array((0.034, 0.035, 0.037), dtype=np.float32).reshape(1, 1, 3)
-    base_lin = base_lin * (1.0 + crack_halo[:, :, None] * 0.07)
-    base_lin = base_lin * (1.0 - seal[:, :, None]) + tar_col * seal[:, :, None]
-    ao = np.clip(ao * (1.0 - crack_mask * 0.42 - tar_mask * 0.22), 0.25, 1.0)
-    height = height - crack_mask * 0.0040 + tar_mask * 0.0015
-    rough = rough * (1.0 - seal) + 0.42 * seal + crack_mask * 0.14
-
-    base_lin = np.clip(base_lin * (0.74 + 0.26 * ao[:, :, None]), 0.032, 0.87)
-    rough = np.clip(rough, 0.30, 0.96)
+    base_lin = np.clip(base_lin * (0.76 + 0.24 * ao[:, :, None]), 0.032, 0.87)
+    rough = np.clip(rough, 0.28, 0.96)
     metal = np.zeros((h, w), dtype=np.float32)
 
-    proc_n = BAKE._height_to_normal(height, tile_u, tile_v, strength=1.15)
+    proc_n = BAKE._height_to_normal(height, tile_u, tile_v, strength=1.10)
     if cc0 is not None and cc0["normal"] is not None:
         sn = cc0["normal"].copy()
-        sn[:, :, 0] *= 0.92
-        sn[:, :, 1] *= 0.92
+        sn[:, :, 0] *= 0.95
+        sn[:, :, 1] *= 0.95
         sn /= np.maximum(np.linalg.norm(sn, axis=-1, keepdims=True), 1e-5)
         normal = BAKE._blend_normals_rnm(sn, proc_n)
     else:
@@ -463,6 +635,126 @@ def _bake_road_shoulder():
     return paths, (tile_u, tile_v)
 
 
+def _bake_road_median():
+    """Bake 24m x full-width landscaped avenue median: crisp CC0 grass turf, curb-edge soil/mulch, bare patches."""
+    h, w = 1024, 2048
+    tile_u, tile_v = 24.0, 1.0
+    spec = {"v": ROAD_BAKE_VERSION, "kind": "median_grass_soil", "h": h, "w": w, "tile": [tile_u, tile_v]}
+    paths = _bake_paths("median", spec)
+    if all(os.path.exists(p) for p in paths.values()):
+        return paths, (tile_u, tile_v)
+
+    u = (np.arange(w, dtype=np.float32) + 0.5) / w
+    v = 1.0 - (np.arange(h, dtype=np.float32) + 0.5) / h
+    U, V = np.meshgrid(u, v)
+
+    # Load full-resolution 1024px CC0 grass_ground & brown_mud_dry so blades/pebbles stay crisp at 1.7m eye height
+    raw_grass = BAKE._load_cc0_set("grass", 1024)
+    grass_cc0 = None
+    if raw_grass is not None:
+        g_crop = {k: _downsample_array(raw_grass[k], 512, 320) if raw_grass.get(k) is not None else None
+                  for k in ("color", "normal", "ao", "rough")}
+        if g_crop["normal"] is not None:
+            g_crop["normal"] /= np.maximum(np.linalg.norm(g_crop["normal"], axis=-1, keepdims=True), 1e-5)
+        grass_cc0 = _synthesize_seamless_cc0(g_crop, h, w, patch_px=192, seed=503)
+
+    raw_soil = BAKE._load_cc0_set("soil", 1024)
+    soil_cc0 = None
+    if raw_soil is not None:
+        s_crop = {k: _downsample_array(raw_soil[k], 448, 280) if raw_soil.get(k) is not None else None
+                  for k in ("color", "normal", "ao", "rough")}
+        if s_crop["normal"] is not None:
+            s_crop["normal"] /= np.maximum(np.linalg.norm(s_crop["normal"], axis=-1, keepdims=True), 1e-5)
+        soil_cc0 = _synthesize_seamless_cc0(s_crop, h, w, patch_px=160, seed=509)
+
+    # Natural multi-tone grass colour (olive-green turf + sunlit dry straw thatch + shaded clump hollows)
+    lush_rgb = np.array((0.064, 0.120, 0.036), dtype=np.float32).reshape(1, 1, 3)
+    mid_rgb = np.array((0.104, 0.140, 0.050), dtype=np.float32).reshape(1, 1, 3)
+    dry_rgb = np.array((0.185, 0.155, 0.072), dtype=np.float32).reshape(1, 1, 3)
+
+    macro_dry = _tileable_fbm_rect(h, w, 4, 2, 3, seed=521)
+    clumps = _tileable_fbm_rect(h, w, 36, 12, 3, seed=523)
+    blades = _tileable_fbm_rect(h, w, 280, 96, 3, seed=541)
+
+    # Curb-edge dryness (road heat/salt stresses grass closer to the concrete curb)
+    ed = np.minimum(V, 1.0 - V)  # 0 at curb inner wall, 0.5 at median centerline
+    edge_stress = _smoothstep(0.28, 0.06, ed)
+    dry_mix = np.clip(0.36 * macro_dry + 0.30 * clumps + 0.34 * edge_stress, 0.0, 1.0)
+    lush_mix = _smoothstep(0.28, 0.70, (1.0 - macro_dry) * 0.65 + (1.0 - edge_stress) * 0.35)
+
+    grass_tint = mid_rgb * (1.0 - lush_mix[:, :, None] * 0.58) + lush_rgb * (lush_mix[:, :, None] * 0.58)
+    grass_tint = grass_tint * (1.0 - dry_mix[:, :, None] * 0.58) + dry_rgb * (dry_mix[:, :, None] * 0.58)
+
+    if grass_cc0 is not None and grass_cc0["color"] is not None:
+        gs = grass_cc0["color"]
+        glum = 0.2126 * gs[:, :, 0] + 0.7152 * gs[:, :, 1] + 0.0722 * gs[:, :, 2]
+        gmean = float(np.maximum(np.mean(glum), 1e-4))
+        gval = np.clip(1.0 + (glum / gmean - 1.0) * 1.15, 0.38, 1.68)[:, :, None]
+        gnorm = gs / np.maximum(glum[:, :, None], 1e-4)
+        gchroma = np.clip(1.0 + (gnorm - np.mean(gnorm, axis=(0, 1), keepdims=True)) * 0.85, 0.62, 1.48)
+        grass_lin = grass_tint * gval * gchroma
+        grass_dark_spots = _smoothstep(0.86, 0.62, glum / gmean)
+    else:
+        grass_lin = grass_tint * (0.74 + 0.52 * blades)[:, :, None]
+        grass_dark_spots = _smoothstep(0.30, 0.12, clumps)
+    grass_lin = grass_lin * (0.82 + 0.36 * blades)[:, :, None]
+
+    # Rich dark topsoil / mulch layer from CC0 brown_mud_dry
+    soil_rgb = np.array((0.112, 0.079, 0.050), dtype=np.float32).reshape(1, 1, 3)
+    if soil_cc0 is not None and soil_cc0["color"] is not None:
+        ss = soil_cc0["color"]
+        slum = 0.2126 * ss[:, :, 0] + 0.7152 * ss[:, :, 1] + 0.0722 * ss[:, :, 2]
+        smean = float(np.maximum(np.mean(slum), 1e-4))
+        sval = np.clip(1.0 + (slum / smean - 1.0) * 0.98, 0.44, 1.60)[:, :, None]
+        snorm = ss / np.maximum(slum[:, :, None], 1e-4)
+        schroma = np.clip(1.0 + (snorm - np.mean(snorm, axis=(0, 1), keepdims=True)) * 0.60, 0.70, 1.35)
+        soil_lin = soil_rgb * sval * schroma
+    else:
+        soil_lin = soil_rgb * (0.75 + 0.50 * clumps)[:, :, None]
+    # Damp slightly darker topsoil/mulch right in the recessed trough next to the curb
+    soil_lin = soil_lin * (1.0 - 0.18 * _smoothstep(0.11, 0.02, ed))[:, :, None]
+
+    # Organic ragged soil/mulch border along both curbs + occasional worn/bare soil patches inside median
+    edge_warp = (_tileable_fbm_rect(h, w, 7, 2, 3, seed=547) - 0.5) * 0.088 + (clumps - 0.5) * 0.048
+    soil_edge = _smoothstep(0.160 + edge_warp, 0.068 + edge_warp * 0.5, ed)
+    patch_field = _tileable_fbm_rect(h, w, 6, 3, 3, seed=557) * 0.62 + clumps * 0.23 + grass_dark_spots * 0.15
+    soil_patch = _smoothstep(0.62, 0.76, patch_field) * _smoothstep(0.05, 0.14, ed)
+    soil_mask = np.clip(np.maximum(soil_edge, soil_patch * 0.92), 0.0, 1.0)
+
+    # Subtle fringe of dry straw/root edge where turf meets soil
+    turf_fringe = np.clip(soil_mask * (1.0 - soil_mask) * 4.0, 0.0, 1.0)
+    grass_lin = grass_lin * (1.0 - turf_fringe[:, :, None] * 0.38) + dry_rgb * (turf_fringe[:, :, None] * 0.38)
+    base_lin = grass_lin * (1.0 - soil_mask[:, :, None]) + soil_lin * soil_mask[:, :, None]
+
+    # Curb-crevice AO + accumulated road grit right against inner curb walls
+    curb_ao = _smoothstep(0.005, 0.065, ed)
+    g_ao = grass_cc0["ao"] if (grass_cc0 is not None and grass_cc0["ao"] is not None) else np.ones((h, w), dtype=np.float32)
+    s_ao = soil_cc0["ao"] if (soil_cc0 is not None and soil_cc0["ao"] is not None) else np.ones((h, w), dtype=np.float32)
+    ao = (g_ao * (1.0 - soil_mask) + s_ao * soil_mask) * (0.58 + 0.42 * curb_ao)
+    ao = np.clip(ao * (0.82 + 0.18 * blades), 0.28, 1.0)
+
+    g_r = 0.88 + ((grass_cc0["rough"] - float(np.mean(grass_cc0["rough"]))) * 0.50 if (grass_cc0 is not None and grass_cc0["rough"] is not None) else (blades - 0.5) * 0.10)
+    s_r = 0.95 + ((soil_cc0["rough"] - float(np.mean(soil_cc0["rough"]))) * 0.40 if (soil_cc0 is not None and soil_cc0["rough"] is not None) else (clumps - 0.5) * 0.06)
+    rough = np.clip(g_r * (1.0 - soil_mask) + s_r * soil_mask + dry_mix * 0.04, 0.74, 0.98)
+    metal = np.zeros((h, w), dtype=np.float32)
+
+    base_lin = np.clip(base_lin * (0.74 + 0.26 * ao[:, :, None]), 0.032, 0.87)
+
+    # Turf-to-soil relief height + sharp grass tuft micro-relief blended with CC0 normals
+    turf_h = (1.0 - soil_mask) * (0.018 + 0.008 * (clumps - 0.5) + 0.0045 * (blades - 0.5))
+    proc_n = BAKE._height_to_normal(turf_h, tile_u, 3.6, strength=1.20)
+    g_n = grass_cc0["normal"] if (grass_cc0 is not None and grass_cc0["normal"] is not None) else np.dstack([np.zeros((h, w)), np.zeros((h, w)), np.ones((h, w))]).astype(np.float32)
+    s_n = soil_cc0["normal"] if (soil_cc0 is not None and soil_cc0["normal"] is not None) else g_n
+    scan_n = g_n * (1.0 - soil_mask[:, :, None]) + s_n * soil_mask[:, :, None]
+    scan_n /= np.maximum(np.linalg.norm(scan_n, axis=-1, keepdims=True), 1e-5)
+    normal = BAKE._blend_normals_rnm(scan_n, proc_n)
+
+    BAKE._write_png_rgb(paths["basecolor"], np.clip(np.round(BAKE._linear_to_srgb(base_lin) * 255.0), 0, 255).astype(np.uint8))
+    BAKE._write_png_rgb(paths["orm"], np.clip(np.round(np.stack([ao, rough, metal], axis=-1) * 255.0), 0, 255).astype(np.uint8))
+    BAKE._write_png_rgb(paths["normal"], np.clip(np.round((normal * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8))
+    return paths, (tile_u, tile_v)
+
+
 def _bake_road_paint(kind, rgb, seed):
     """Bake 3m x 0.4m weathered thermoplastic road paint over asphalt aggregate."""
     h, w = 256, 512
@@ -509,7 +801,7 @@ def _bake_road_paint(kind, rgb, seed):
     return paths, (tile_u, tile_v)
 
 
-def _build_road_pbr_mat(mat_name, paths, tile, normal_strength=0.80, alpha_blend=False):
+def _build_road_pbr_mat(mat_name, paths, tile, normal_strength=0.80, alpha_blend=False, use_vertex_color=False):
     """Build a 1:1 glTF-exportable Principled BSDF material from baked PNG maps."""
     cached = _road_mats_cache.get(mat_name)
     if cached is not None:
@@ -549,7 +841,20 @@ def _build_road_pbr_mat(mat_name, paths, tile, normal_strength=0.80, alpha_blend
     tex_col.location = (-240, 260)
     tex_col.image = K._load_baked_image(paths["basecolor"], "sRGB")
     nt.links.new(mp.outputs["Vector"], tex_col.inputs["Vector"])
-    nt.links.new(tex_col.outputs["Color"], bsdf.inputs["Base Color"])
+    if use_vertex_color:
+        vc = nt.nodes.new("ShaderNodeVertexColor")
+        vc.layer_name = "Color"
+        vc.location = (-240, 460)
+        mix = nt.nodes.new("ShaderNodeMix")
+        mix.data_type = "RGBA"
+        mix.blend_type = "MULTIPLY"
+        mix.inputs["Factor"].default_value = 1.0
+        mix.location = (40, 260)
+        nt.links.new(tex_col.outputs["Color"], mix.inputs[6])
+        nt.links.new(vc.outputs["Color"], mix.inputs[7])
+        nt.links.new(mix.outputs[2], bsdf.inputs["Base Color"])
+    else:
+        nt.links.new(tex_col.outputs["Color"], bsdf.inputs["Base Color"])
     if alpha_blend:
         nt.links.new(tex_col.outputs["Alpha"], bsdf.inputs["Alpha"])
         if hasattr(m, "surface_render_method"):
@@ -595,15 +900,36 @@ def _build_road_pbr_mat(mat_name, paths, tile, normal_strength=0.80, alpha_blend
     return m
 
 
+def road_materials():
+    """Return specialized GLB-safe baked PBR road materials (safe on non-VC meshes such as parking lots)."""
+    p_asph, t_asph = _bake_road_asphalt()
+    p_sw, t_sw = _bake_road_sidewalk()
+    p_med, t_med = _bake_road_median()
+    p_sh, t_sh = _bake_road_shoulder()
+    p_w, t_w = _bake_road_paint("white", (0.68, 0.67, 0.63), seed=401)
+    p_y, t_y = _bake_road_paint("yellow", (0.60, 0.43, 0.08), seed=409)
+    return {
+        "asphalt": _build_road_pbr_mat("GD Road Asphalt Base", p_asph, t_asph, normal_strength=0.85, use_vertex_color=False),
+        "sidewalk": _build_road_pbr_mat("GD Road Sidewalk", p_sw, t_sw, normal_strength=0.80),
+        "median": _build_road_pbr_mat("GD Road Median Base", p_med, t_med, normal_strength=0.95, use_vertex_color=False),
+        "shoulder": _build_road_pbr_mat("GD Road Shoulder Gravel", p_sh, t_sh, normal_strength=0.95, alpha_blend=True),
+        "white": _build_road_pbr_mat("GD Road Paint White", p_w, t_w, normal_strength=0.45),
+        "yellow": _build_road_pbr_mat("GD Road Paint Yellow", p_y, t_y, normal_strength=0.45),
+    }
+
+
 def _upgrade_road_materials(mats):
-    """Upgrade standard road materials to specialized baked PBR road surfaces while preserving custom overrides."""
+    """Upgrade standard road materials to specialized baked PBR road surfaces (with VC wear on GN road meshes)."""
     out = dict(mats)
-    if out.get("asphalt") is not None and out["asphalt"].name == "Asphalt":
+    if out.get("asphalt") is not None and out["asphalt"].name in ("Asphalt", "GD Road Asphalt Base"):
         p, tile = _bake_road_asphalt()
-        out["asphalt"] = _build_road_pbr_mat("GD Road Asphalt", p, tile, normal_strength=0.85)
+        out["asphalt"] = _build_road_pbr_mat("GD Road Asphalt", p, tile, normal_strength=0.85, use_vertex_color=True)
     if out.get("sidewalk") is not None and out["sidewalk"].name == "Sidewalk":
         p, tile = _bake_road_sidewalk()
         out["sidewalk"] = _build_road_pbr_mat("GD Road Sidewalk", p, tile, normal_strength=0.80)
+    if out.get("median") is not None and out["median"].name in ("Median Grass", "GD Road Median Base"):
+        p, tile = _bake_road_median()
+        out["median"] = _build_road_pbr_mat("GD Road Median", p, tile, normal_strength=0.95, use_vertex_color=True)
     if out.get("shoulder") is not None and out["shoulder"].name == "Road Shoulder Gravel":
         p, tile = _bake_road_shoulder()
         out["shoulder"] = _build_road_pbr_mat("GD Road Shoulder Gravel", p, tile, normal_strength=0.95, alpha_blend=True)
@@ -673,6 +999,8 @@ def _build_sweep_group():
     u_fixed = t.add(t.mix(is_wrap, t.add(u_pt, crv_len), u_pt), g["U Offset"])
     v_attr = t.attr("_v", "FLOAT")
     mesh = t.store(mesh, "UVMap", t.xyz(u_fixed, v_attr, 0.0), kind="FLOAT2", domain="CORNER")
+    # Store neutral white vertex color by default so joined GLB primitives never receive zeroed COLOR_0
+    mesh = t.store(mesh, "Color", (1.0, 1.0, 1.0, 1.0), kind="BYTE_COLOR", domain="CORNER")
     mesh = t.node("GeometryNodeRemoveAttribute", {"Geometry": mesh, "Name": "_u"}).outputs[0]
     mesh = t.node("GeometryNodeRemoveAttribute", {"Geometry": mesh, "Name": "_v"}).outputs[0]
 
@@ -728,7 +1056,7 @@ def _build_sidewalk_profile_group():
 
 
 def _build_median_curb_profile_group():
-    """Sub-group: 9-point rounded concrete curb header for raised medians with `_v` UV."""
+    """Sub-group: 12-point municipal concrete median curb & gutter with wide top header and inner soil-retaining lip."""
     ng = _fresh_group(f"{GROUP} Median Curb Profile")
     F, B = "NodeSocketFloat", "NodeSocketBool"
     G.add_inputs(ng, [("Half Median", F, 2.0), ("Curb Height", F, 0.15), ("Left Side", B, False)])
@@ -738,27 +1066,131 @@ def _build_median_curb_profile_group():
     hm, ch = g["Half Median"], g["Curb Height"]
 
     raw = [
-        (0.10, 0.003),
-        (0.018, 0.002),
-        (0.004, t.mul(ch, 0.08)),
-        (-0.005, t.mul(ch, 0.22)),
-        (-0.016, t.mul(ch, 0.74)),
-        (-0.026, t.mul(ch, 0.90)),
-        (-0.042, t.mul(ch, 0.98)),
-        (-0.062, ch),
-        (-0.16, ch),
+        (0.16, 0.002),
+        (0.020, 0.002),
+        (0.005, t.mul(ch, 0.08)),
+        (-0.005, t.mul(ch, 0.24)),
+        (-0.016, t.mul(ch, 0.72)),
+        (-0.028, t.mul(ch, 0.90)),
+        (-0.044, t.mul(ch, 0.98)),
+        (-0.064, ch),
+        (-0.235, t.add(ch, 0.005)),
+        (-0.248, t.sub(ch, 0.006)),
+        (-0.252, t.sub(ch, 0.055)),
     ]
     right_pts = [(t.add(hm, dx), z) for dx, z in reversed(raw)]
     left_pts = [(t.mul(t.add(hm, dx), -1.0), z) for dx, z in raw]
     pr = _profile_curve_nodes(t, right_pts)
     pl = _profile_curve_nodes(t, left_pts)
     sp = t.node("GeometryNodeSplineParameter").outputs["Length"]
-    pr = t.store(pr, "_v", sp, kind="FLOAT", domain="POINT")
+    # Offset V by +0.35m so the curb header sits cleanly between longitudinal joints while keeping 1.5m transverse joints
+    pr = t.store(pr, "_v", t.add(sp, 0.35), kind="FLOAT", domain="POINT")
     pl_len = t.node("GeometryNodeCurveLength", {"Curve": pl}).outputs[0]
-    pl = t.store(pl, "_v", t.sub(pl_len, sp), kind="FLOAT", domain="POINT")
+    pl = t.store(pl, "_v", t.add(t.sub(pl_len, sp), 0.35), kind="FLOAT", domain="POINT")
     prof = t.node("GeometryNodeSwitch", {"Switch": g["Left Side"], "False": pr, "True": pl},
                   input_type="GEOMETRY").outputs[0]
     t.links.new(prof, t.node("NodeGroupOutput").inputs["Profile"])
+    return ng
+
+
+def _build_asphalt_wear_group():
+    """Sub-group: store lane-aligned wheel-path darkening, gutter grime, and non-repeating world macro into `Color`."""
+    ng = _fresh_group(f"{GROUP} Asphalt Wear")
+    F, I, B = "NodeSocketFloat", "NodeSocketInt", "NodeSocketBool"
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    G.add_inputs(ng, [
+        ("Half Width", F, 3.8), ("Half Median", F, 0.0), ("Lanes Per Side", I, 1, 1, 6),
+        ("Has Median", B, False), ("Has Bulb", B, False), ("Mouth Dist", F, 20.0),
+    ])
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    t = G.Tree(ng)
+    g = t.node("NodeGroupInput").outputs
+
+    uv = t.attr("UVMap", "FLOAT_VECTOR")
+    u_coord, v_coord, _ = t.sep(uv)
+    ax = t.abs(v_coord)
+    hw, hm = g["Half Width"], g["Half Median"]
+
+    # Lane-normalized coordinate u_lane in [0, 1] inside each travel lane
+    cw = t.mx(t.sub(hw, hm), 0.5)
+    lw = t.div(cw, t.mx(g["Lanes Per Side"], 1.0))
+    d_inner = t.mx(t.sub(ax, hm), 0.0)
+    u_lane = t.div(t.math("FLOORED_MODULO", d_inner, lw), lw)
+    in_road = t.mul(t.gt(ax, t.add(hm, 0.08)), t.lt(ax, t.sub(hw, 0.08)))
+
+    def gauss(x, center, sigma):
+        z = t.div(t.sub(x, center), sigma)
+        return t.math("EXPONENT", t.mul(-1.0, t.mul(z, z)))
+
+    # Dual tire tracks (~27% and ~73% across each lane) + subtle center-lane oil shadow
+    t_left = gauss(u_lane, 0.27, 0.115)
+    t_right = gauss(u_lane, 0.73, 0.115)
+    oil_c = t.mul(0.28, gauss(u_lane, 0.50, 0.14))
+    w_tire = t.mul(in_road, t.mx(t.mx(t_left, t_right), oil_c))
+
+    # Organic along-road variation + smooth fade into cul-de-sac bulb mouth
+    pos = t.pos()
+    n_track = t.node("ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.045, "Detail": 2.0, "Roughness": 0.5}).outputs["Fac"]
+    w_tire = t.mul(w_tire, t.fma(n_track, 0.30, 0.72))
+    mouth_fac = t.math("DIVIDE", t.sub(g["Mouth Dist"], u_coord), 4.0, clamp=True)
+    mouth_mult = t.mix(g["Has Bulb"], t.fma(mouth_fac, 0.70, 0.30), 1.0)
+    w_tire = t.mul(w_tire, mouth_mult)
+
+    # Curb/gutter edge grime within ~0.45 m of outer edge or median curb
+    outer_grime = t.math("DIVIDE", t.sub(0.45, t.sub(hw, ax)), 0.45, clamp=True)
+    med_grime = t.mul(g["Has Median"], t.math("DIVIDE", t.sub(0.45, d_inner), 0.45, clamp=True))
+    grime = t.mx(outer_grime, med_grime)
+
+    # Non-repeating world-space macro tonal variation (breaks all tiling across 5-500 m)
+    n_mac1 = t.node("ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.030, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    n_mac2 = t.node("ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.090, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    macro = t.add(t.fma(t.sub(n_mac1, 0.5), 0.16, 0.92), t.mul(t.sub(n_mac2, 0.5), 0.08))
+
+    val = t.math("MINIMUM", t.math("MAXIMUM", t.sub(t.sub(macro, t.mul(w_tire, 0.17)), t.mul(grime, 0.065)), 0.64), 1.0)
+    tint = t.mul(t.sub(n_mac2, 0.5), 0.035)
+    r_c = t.math("MINIMUM", t.mul(val, t.add(1.0, tint)), 1.0)
+    g_c = val
+    b_c = t.math("MINIMUM", t.mul(val, t.sub(1.0, tint)), 1.0)
+    col = t.node("FunctionNodeCombineColor", {"Red": r_c, "Green": g_c, "Blue": b_c, "Alpha": 1.0}, mode="RGB").outputs["Color"]
+
+    out = t.store(g["Geometry"], "Color", col, kind="BYTE_COLOR", domain="CORNER")
+    t.links.new(out, t.node("NodeGroupOutput").inputs["Geometry"])
+    return ng
+
+
+def _build_median_detail_group():
+    """Sub-group: add subtle organic turf undulation and non-repeating world-space lush/dry macro color to median."""
+    ng = _fresh_group(f"{GROUP} Median Detail")
+    ng.interface.new_socket("Geometry", in_out="INPUT", socket_type="NodeSocketGeometry")
+    ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
+    t = G.Tree(ng)
+    g = t.node("NodeGroupInput").outputs
+
+    uv = t.attr("UVMap", "FLOAT_VECTOR")
+    _, v_coord, _ = t.sep(uv)
+    pos = t.pos()
+    px, py, pz = t.sep(pos)
+
+    # Gentle organic ground undulation (attenuated to 0 right against both curbs)
+    ed = t.mn(v_coord, t.sub(1.0, v_coord))
+    inner_mask = t.math("DIVIDE", t.sub(ed, 0.05), 0.18, clamp=True)
+    n_und = t.node("ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.42, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    dz = t.mul(t.mul(t.sub(n_und, 0.5), 0.028), inner_mask)
+    geo = t.node("GeometryNodeSetPosition", {"Geometry": g["Geometry"], "Position": t.xyz(px, py, t.add(pz, dz))}).outputs[0]
+
+    # Non-repeating world-space lush/dry colour variation (breaks any 24m repeat along long avenues)
+    n_mac1 = t.node("ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.042, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    n_mac2 = t.node("ShaderNodeTexNoise", {"Vector": pos, "Scale": 0.13, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    val = t.math("MINIMUM", t.math("MAXIMUM", t.add(t.fma(t.sub(n_mac1, 0.5), 0.20, 0.92), t.mul(t.sub(n_mac2, 0.5), 0.10)), 0.72), 1.0)
+    # Warm dry shift where n_mac1 is high, cool lush green where low
+    dry_shift = t.mul(t.sub(n_mac1, 0.5), 0.14)
+    r_c = t.math("MINIMUM", t.math("MAXIMUM", t.mul(val, t.add(1.0, dry_shift)), 0.65), 1.0)
+    g_c = t.math("MINIMUM", t.math("MAXIMUM", t.mul(val, t.sub(1.0, t.mul(dry_shift, 0.25))), 0.65), 1.0)
+    b_c = t.math("MINIMUM", t.math("MAXIMUM", t.mul(val, t.sub(1.0, t.mul(dry_shift, 0.60))), 0.65), 1.0)
+    col = t.node("FunctionNodeCombineColor", {"Red": r_c, "Green": g_c, "Blue": b_c, "Alpha": 1.0}, mode="RGB").outputs["Color"]
+
+    out = t.store(geo, "Color", col, kind="BYTE_COLOR", domain="CORNER")
+    t.links.new(out, t.node("NodeGroupOutput").inputs["Geometry"])
     return ng
 
 
@@ -803,6 +1235,7 @@ def _build_dashes_group():
     dash = t.node("GeometryNodeMeshCube", {"Size": (3.0, 0.13, 0.008)}).outputs[0]
     dp = t.sep(t.pos())
     dash = t.store(dash, "UVMap", t.xyz(t.add(dp["X"], 1.5), t.add(dp["Y"], 0.065), 0.0), kind="FLOAT2", domain="CORNER")
+    dash = t.store(dash, "Color", (1.0, 1.0, 1.0, 1.0), kind="BYTE_COLOR", domain="CORNER")
     dash = t.node("GeometryNodeSetShadeSmooth", {"Mesh": dash, "Shade Smooth": False}).outputs[0]
     dash = t.node("GeometryNodeSetMaterial", {"Geometry": dash, "Material": g["Material"]}).outputs[0]
     inst = t.node("GeometryNodeInstanceOnPoints", {"Points": moved, "Instance": dash, "Rotation": g["Rotation"]}).outputs[0]
@@ -899,12 +1332,36 @@ def _build_culdesac_group(sweep_ng, sw_prof_ng):
 
     bulb_closed = t.node("GeometryNodeSetSplineCyclic", {"Curve": bulb_crv, "Cyclic": True}).outputs[0]
     bulb_asph = t.node("GeometryNodeFillCurve", {"Curve": bulb_closed, "Mode": "Triangles"}).outputs["Mesh"]
+    # Subdivide bulb mesh so turnaround tire-wear ring and world-space macro weathering interpolate smoothly
+    bulb_asph = t.node("GeometryNodeSubdivideMesh", {"Mesh": bulb_asph, "Level": 2}).outputs["Mesh"]
     # Lift bulb asphalt by 1 mm over the 20 cm mouth underlap so the seam is watertight with zero z-fighting
     bulb_asph = t.node("GeometryNodeTransform", {"Geometry": bulb_asph, "Translation": (0.0, 0.0, 0.001)}).outputs[0]
     dp_b = t.vmath("SUBTRACT", t.pos(), pm_xy)
     u_bulb = t.add(d_mouth, t.vmath("DOT_PRODUCT", dp_b, tm_xy))
     v_bulb = t.vmath("DOT_PRODUCT", dp_b, rm_xy)
     bulb_asph = t.store(bulb_asph, "UVMap", t.xyz(u_bulb, v_bulb, 0.0), kind="FLOAT2", domain="CORNER")
+
+    # Curved turnaround tire-wear arc + curb-edge grime + world-space non-repeating macro weathering on bulb
+    pos_b = t.pos()
+    bx, by, _ = t.sep(pos_b)
+    r_bulb = t.vmath("DISTANCE", t.xyz(bx, by, 0.0), end_xy)
+    z_ring = t.div(t.sub(r_bulb, t.mul(R, 0.64)), t.mx(t.mul(R, 0.16), 0.5))
+    turn_wear = t.math("EXPONENT", t.mul(-1.0, t.mul(z_ring, z_ring)))
+    n_b_tr = t.node("ShaderNodeTexNoise", {"Vector": pos_b, "Scale": 0.05, "Detail": 2.0, "Roughness": 0.5}).outputs["Fac"]
+    turn_wear = t.mul(turn_wear, t.fma(n_b_tr, 0.30, 0.70))
+    curb_grime = t.math("DIVIDE", t.sub(r_bulb, t.sub(R, 0.55)), 0.55, clamp=True)
+    n_bm1 = t.node("ShaderNodeTexNoise", {"Vector": pos_b, "Scale": 0.030, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    n_bm2 = t.node("ShaderNodeTexNoise", {"Vector": pos_b, "Scale": 0.090, "Detail": 2.0, "Roughness": 0.55}).outputs["Fac"]
+    b_macro = t.add(t.fma(t.sub(n_bm1, 0.5), 0.16, 0.92), t.mul(t.sub(n_bm2, 0.5), 0.08))
+    b_val = t.math("MINIMUM", t.math("MAXIMUM", t.sub(t.sub(b_macro, t.mul(turn_wear, 0.13)), t.mul(curb_grime, 0.065)), 0.66), 1.0)
+    b_tint = t.mul(t.sub(n_bm2, 0.5), 0.035)
+    b_col = t.node("FunctionNodeCombineColor", {
+        "Red": t.math("MINIMUM", t.mul(b_val, t.add(1.0, b_tint)), 1.0),
+        "Green": b_val,
+        "Blue": t.math("MINIMUM", t.mul(b_val, t.sub(1.0, b_tint)), 1.0),
+        "Alpha": 1.0,
+    }, mode="RGB").outputs["Color"]
+    bulb_asph = t.store(bulb_asph, "Color", b_col, kind="BYTE_COLOR", domain="CORNER")
     bulb_asph = t.node("GeometryNodeSetShadeSmooth", {"Mesh": bulb_asph, "Shade Smooth": False}).outputs[0]
     bulb_asph = t.node("GeometryNodeSetMaterial", {"Geometry": bulb_asph, "Material": g["Asphalt Material"]}).outputs[0]
 
@@ -947,6 +1404,8 @@ def build_group(mats):
     sweep_ng = _build_sweep_group()
     sw_prof_ng = _build_sidewalk_profile_group()
     med_curb_ng = _build_median_curb_profile_group()
+    asph_wear_ng = _build_asphalt_wear_group()
+    med_detail_ng = _build_median_detail_group()
     line_ng = _build_line_group(sweep_ng)
     dashes_ng = _build_dashes_group()
     culdesac_ng = _build_culdesac_group(sweep_ng, sw_prof_ng)
@@ -1002,28 +1461,52 @@ def build_group(mats):
         "Switch": has_bulb, "False": curve, "True": trim_len(curve, 0.0, asph_end),
     }, input_type="GEOMETRY").outputs[0]
 
-    # 1. Crowned asphalt strip with grounded bevel edge
-    hw_sk, hw_mid = t.add(hw, 0.035), t.mul(hw, 0.5)
-    z_mid, z_ctr = crown_z_at(hw_mid), crown_z_at(0.0)
-    asph_prof = _profile_curve_nodes(t, [
-        (t.mul(hw_sk, -1.0), -0.032), (t.mul(hw, -1.0), 0.0), (t.mul(hw_mid, -1.0), z_mid),
-        (0.0, z_ctr), (hw_mid, z_mid), (hw, 0.0), (hw_sk, -0.032),
-    ])
-    asph_prof = t.store(asph_prof, "_v", t.sep(t.pos())["X"], kind="FLOAT", domain="POINT")
-    parts = [switch(g["Asphalt"], sweep(
+    # 1. Crowned asphalt strip with grounded bevel edge and fine lateral profile (31 pts for crisp wheel tracks)
+    hw_sk = t.add(hw, 0.035)
+    n_asph_pts = 31
+    asph_line = t.node("GeometryNodeCurvePrimitiveLine", {"Start": (-1.0, 0.0, 0.0), "End": (1.0, 0.0, 0.0)}).outputs[0]
+    asph_line = t.node("GeometryNodeResampleCurve", {"Curve": asph_line, "Mode": "Count", "Count": n_asph_pts}).outputs[0]
+    p_idx = t.node("GeometryNodeInputIndex").outputs[0]
+    is_l_sk = t.lt(p_idx, 0.5)
+    is_r_sk = t.gt(p_idx, n_asph_pts - 1.5)
+    is_sk = t.mx(is_l_sk, is_r_sk)
+    t_surf = t.math("DIVIDE", t.sub(p_idx, 1.0), float(n_asph_pts - 3), clamp=True)
+    x_surf = t.fma(t_surf, t.mul(hw, 2.0), t.mul(hw, -1.0))
+    x_pt = t.mix(is_l_sk, t.mul(hw_sk, -1.0), t.mix(is_r_sk, hw_sk, x_surf))
+    z_pt = t.mix(is_sk, -0.032, crown_z_at(x_surf))
+    asph_prof = t.node("GeometryNodeSetPosition", {"Geometry": asph_line, "Position": t.xyz(x_pt, t.mul(z_pt, -1.0), 0.0)}).outputs[0]
+    asph_prof = t.store(asph_prof, "_v", x_pt, kind="FLOAT", domain="POINT")
+    asph_geo = sweep(
         asph_curve, asph_prof, g["Asphalt Material"],
         smooth=True, smooth_ang=math.radians(32.0), taper_len=t.mix(has_bulb, 6.0, 0.0),
-    ))]
+    )
+    asph_geo = t.node("GeometryNodeGroup", {
+        "Geometry": asph_geo, "Half Width": hw, "Half Median": hm, "Lanes Per Side": g["Lanes Per Side"],
+        "Has Median": has_med, "Has Bulb": has_bulb, "Mouth Dist": d_mouth,
+    }, node_tree=asph_wear_ng).outputs["Geometry"]
+    parts = [switch(g["Asphalt"], asph_geo)]
 
-    # 2. Raised median: crowned grass strip framed by rounded concrete curbs
-    med_gh = t.mx(t.sub(hm, 0.16), 0.05)
+    # 2. Raised median: recessed curb-edge soil/mulch trough rising to mounded grass turf + concrete curbs
+    med_gh = t.mx(t.sub(hm, 0.235), 0.05)
     med_prof = _profile_curve_nodes(t, [
-        (t.mul(med_gh, -1.0), CH), (t.mul(med_gh, -0.5), t.add(CH, 0.028)),
-        (0.0, t.add(CH, 0.040)), (t.mul(med_gh, 0.5), t.add(CH, 0.028)), (med_gh, CH),
+        (t.mul(med_gh, -1.00), t.sub(CH, 0.032)),
+        (t.mul(med_gh, -0.92), t.sub(CH, 0.018)),
+        (t.mul(med_gh, -0.80), t.add(CH, 0.012)),
+        (t.mul(med_gh, -0.58), t.add(CH, 0.052)),
+        (t.mul(med_gh, -0.30), t.add(CH, 0.078)),
+        (0.0, t.add(CH, 0.088)),
+        (t.mul(med_gh, 0.30), t.add(CH, 0.078)),
+        (t.mul(med_gh, 0.58), t.add(CH, 0.052)),
+        (t.mul(med_gh, 0.80), t.add(CH, 0.012)),
+        (t.mul(med_gh, 0.92), t.sub(CH, 0.018)),
+        (t.mul(med_gh, 1.00), t.sub(CH, 0.032)),
     ])
-    med_prof = t.store(med_prof, "_v", t.sep(t.pos())["X"], kind="FLOAT", domain="POINT")
+    med_fac = t.node("GeometryNodeSplineParameter").outputs["Factor"]
+    med_prof = t.store(med_prof, "_v", t.fma(med_fac, 0.96, 0.02), kind="FLOAT", domain="POINT")
     med_on = t.mul(g["Asphalt"], has_med)
-    parts.append(switch(med_on, sweep(asph_curve, med_prof, g["Median Material"], smooth=True, smooth_ang=math.radians(40.0))))
+    med_geo = sweep(asph_curve, med_prof, g["Median Material"], smooth=True, smooth_ang=math.radians(40.0))
+    med_geo = t.node("GeometryNodeGroup", {"Geometry": med_geo}, node_tree=med_detail_ng).outputs["Geometry"]
+    parts.append(switch(med_on, med_geo))
     for left_flag in (False, True):
         mc_prof = t.node("GeometryNodeGroup", {
             "Half Median": hm, "Curb Height": CH, "Left Side": left_flag,
