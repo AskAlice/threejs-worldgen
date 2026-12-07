@@ -94,3 +94,4 @@ GLB-retainable asset changes.
   - Roof gravel (`H-03`, `rflat_s`) is very high-frequency speckle: will shimmer/sparkle at distance; needs a larger aggregate scale and darker, lower-contrast membrane.
   - `cfg-variants-4-palettes`: default, brownstone and industrial are near-identical; only limestone differs. Brownstone needs brown sandstone, industrial needs darker brick, steel lintels and grey trim.
   Round 2 (43a-r2) runs after tickets 54 and 57 change the shared kit materials, so the re-export picks them up.
+- 2026-12-06 (from 58): volume editor seed 2 places plain brick columns across one whole facade plane; ticket 50's detail solver doesn't forbid runs of adjacent plain wall columns. Add a max-run constraint when touching `detail-wfc.ts` next.

@@ -24,15 +24,43 @@ import {
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import type { AssetCatalog } from '../core/base.ts'
 import { tilesetToCatalog, type TilesetManifest } from '../core/contract.ts'
+import { hashSeed } from '../core/rng.ts'
+
+/** Canonical `KHR_materials_variants` palette order shared by Blender CFG and WFC tilesets. */
+export const DEFAULT_MATERIAL_VARIANTS = ['default', 'brownstone', 'limestone', 'industrial'] as const
 
 /** One `(geometry, material)` renderable sub-part of a loaded primitive asset. */
 export interface AssetMeshPart {
   /** Merged or standalone geometry in asset-local space. */
   readonly geometry: BufferGeometry
-  /** Shared three.js material. */
+  /** Default shared three.js material. */
   readonly material: Material
   /** Optional local transform relative to the asset root (identity when already baked). */
   readonly localMatrix: Matrix4
+  /** Optional `KHR_materials_variants` material overrides keyed by variant name (e.g. `'brownstone'`, `'limestone'`, `'industrial'`). */
+  readonly variantMaterials?: Readonly<Record<string, Material>>
+}
+
+/**
+ * Resolve the active `Material` for an {@link AssetMeshPart} given an optional `KHR_materials_variants` name.
+ * Falls back to `part.material` when `variant` is omitted, `'default'`, or absent on this part.
+ */
+export function resolvePartMaterial(part: AssetMeshPart, variant?: string): Material {
+  if (variant && part.variantMaterials) {
+    const override = part.variantMaterials[variant]
+    if (override) return override
+  }
+  return part.material
+}
+
+/**
+ * Deterministically pick one `KHR_materials_variants` palette name for a building from `seed`.
+ * Uses `availableVariants` when non-empty, otherwise {@link DEFAULT_MATERIAL_VARIANTS}.
+ */
+export function pickMaterialVariantForSeed(seed: number, availableVariants?: readonly string[]): string {
+  const pool = availableVariants && availableVariants.length > 0 ? availableVariants : DEFAULT_MATERIAL_VARIANTS
+  const h = hashSeed(Math.trunc(seed), 0x56415249, 0x50414c45)
+  return pool[h % pool.length]
 }
 
 /** Loaded renderable representation of a single primitive asset (`id` matches `PrimitiveAsset.id`). */
@@ -54,16 +82,49 @@ export interface LoadedAsset {
 export class AssetLibrary {
   private readonly assets = new Map<string, LoadedAsset>()
   private readonly sharedMaterials = new Set<Material>()
+  private variantNames: string[] = []
   private isDisposed = false
 
-  /** Create an asset library optionally pre-populated with assets and shared owned materials. */
-  constructor(initialAssets?: readonly LoadedAsset[], sharedOwnedMaterials?: readonly Material[]) {
+  /** Create an asset library optionally pre-populated with assets, shared owned materials, and `KHR_materials_variants` names. */
+  constructor(
+    initialAssets?: readonly LoadedAsset[],
+    sharedOwnedMaterials?: readonly Material[],
+    materialVariants?: readonly string[]
+  ) {
     if (initialAssets) {
       for (const asset of initialAssets) this.assets.set(asset.id, asset)
     }
     if (sharedOwnedMaterials) {
       for (const mat of sharedOwnedMaterials) this.sharedMaterials.add(mat)
     }
+    if (materialVariants && materialVariants.length > 0) {
+      this.setMaterialVariants(materialVariants)
+    }
+  }
+
+  /** `KHR_materials_variants` palette names discovered across loaded GLBs (e.g. `['default', 'brownstone', 'limestone', 'industrial']`). */
+  get materialVariants(): readonly string[] {
+    return this.variantNames
+  }
+
+  /** Set or replace the ordered list of `KHR_materials_variants` palette names exposed by this library. */
+  setMaterialVariants(names: readonly string[]): this {
+    const ordered: string[] = []
+    const seen = new Set<string>()
+    for (const n of DEFAULT_MATERIAL_VARIANTS) {
+      if (names.includes(n) && !seen.has(n)) {
+        seen.add(n)
+        ordered.push(n)
+      }
+    }
+    for (const n of names) {
+      if (n && !seen.has(n)) {
+        seen.add(n)
+        ordered.push(n)
+      }
+    }
+    this.variantNames = ordered
+    return this
   }
 
   /** Whether {@link dispose} has been called on this library. */
@@ -116,6 +177,16 @@ export class AssetLibrary {
           m.dispose()
         }
       }
+      for (const part of asset.parts) {
+        if (part.variantMaterials) {
+          for (const vm of Object.values(part.variantMaterials)) {
+            if (!disposedMat.has(vm)) {
+              disposedMat.add(vm)
+              vm.dispose()
+            }
+          }
+        }
+      }
     }
     for (const m of this.sharedMaterials) {
       if (!disposedMat.has(m)) {
@@ -125,16 +196,33 @@ export class AssetLibrary {
     }
     this.assets.clear()
     this.sharedMaterials.clear()
+    this.variantNames = []
+  }
+}
+
+/** Minimal glTF loader result shape accepted by {@link loadAssetLibrary} and {@link extractGltfMeshPartsWithVariants}. */
+export interface GLTFResultLike {
+  /** Root `Object3D` scene extracted from the glTF / GLB asset. */
+  readonly scene: Object3D
+  /** Optional loader `userData` (e.g. `gltfExtensions.KHR_materials_variants` or `variants`). */
+  readonly userData?: Record<string, unknown>
+  /** Optional glTF parser exposing `json` extension metadata and `getDependency('material', idx)`. */
+  readonly parser?: {
+    readonly json?: {
+      readonly extensions?: {
+        readonly KHR_materials_variants?: {
+          readonly variants?: readonly { readonly name?: string }[]
+        }
+      }
+    }
+    readonly getDependency?: (type: string, index: number) => Promise<unknown>
   }
 }
 
 /** Minimal loader contract accepted by {@link loadAssetLibrary} (satisfied by three.js `GLTFLoader`). */
 export interface GLTFLoaderLike {
   /** Load a glTF / GLB resource from `url` and resolve with an object containing a `scene` `Object3D`. */
-  loadAsync(url: string): Promise<{
-    /** Root `Object3D` scene extracted from the glTF / GLB asset. */
-    readonly scene: Object3D
-  }>
+  loadAsync(url: string): Promise<GLTFResultLike>
 }
 
 /** Options for {@link loadAssetLibrary}. */
@@ -152,15 +240,10 @@ export interface LoadAssetLibraryOptions {
 }
 
 /**
- * Resolve the local Vite dev-server `/@fs/` URL for Blender ticket 41's exported socket `tileset.json`
- * when running demos from source in the monorepo; returns `null` outside Vite dev mode.
+ * Return the dev/hosted tileset URL (`/assets/wfc/tileset.json`) served directly by Vite dev middleware.
  */
 export function resolveDevTilesetUrl(): string | null {
-  const url = typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' ? import.meta.url : ''
-  const marker = '/packages/wave-function-collapse/'
-  const idx = url.indexOf(marker)
-  if (idx < 0 || !url.includes('/@fs/')) return null
-  return `${url.slice(0, idx)}/scripts/blender/assets/wfc/tileset.json`
+  return '/assets/wfc/tileset.json'
 }
 
 /** Fetch and parse a `tileset.json` manifest from `url`. */
@@ -379,6 +462,246 @@ export function extractMeshParts(
   }
 }
 
+interface PrimitiveVariantMapping {
+  readonly material?: number
+  readonly variants?: readonly number[]
+}
+
+/** Read top-level `KHR_materials_variants` variant names from a `GLTFLoader` result. */
+function readGltfVariantNames(gltf: GLTFResultLike): string[] {
+  const parserVariants = gltf.parser?.json?.extensions?.KHR_materials_variants?.variants
+  const udExt = gltf.userData as
+    | {
+        readonly variants?: readonly (string | { readonly name?: string })[]
+        readonly gltfExtensions?: {
+          readonly KHR_materials_variants?: { readonly variants?: readonly { readonly name?: string }[] }
+        }
+      }
+    | undefined
+  const raw = parserVariants ?? udExt?.gltfExtensions?.KHR_materials_variants?.variants ?? udExt?.variants
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  return raw.map((entry, idx) => {
+    if (typeof entry === 'string' && entry.length > 0) return entry
+    if (entry && typeof entry === 'object' && typeof entry.name === 'string' && entry.name.length > 0) {
+      return entry.name
+    }
+    return `variant_${idx}`
+  })
+}
+
+/**
+ * Extract renderable `(geometry, material, variantMaterials)` parts from a loaded glTF result,
+ * resolving all `KHR_materials_variants` material dependencies via `gltf.parser.getDependency('material', idx)`.
+ * Primitives sharing both default material and resolved variant mappings are merged into one indexed geometry.
+ */
+export async function extractGltfMeshPartsWithVariants(
+  gltf: GLTFResultLike,
+  mergeByMaterial = true
+): Promise<{
+  readonly parts: AssetMeshPart[]
+  readonly ownedGeometries: BufferGeometry[]
+  readonly ownedMaterials: Material[]
+  readonly variantNames: readonly string[]
+}> {
+  const variantNames = readGltfVariantNames(gltf)
+  const root = gltf.scene
+  root.updateMatrixWorld(true)
+
+  // Collect and resolve every glTF material index referenced by KHR_materials_variants across all meshes.
+  const neededMatIndices = new Set<number>()
+  const meshVariantMappings = new Map<Mesh, readonly PrimitiveVariantMapping[]>()
+  const directVariantMaterials = new Map<Mesh, Readonly<Record<string, Material>>>()
+  const extraVariantNames = new Set<string>(variantNames)
+
+  root.traverse((obj) => {
+    const mesh = obj as Mesh
+    if (!mesh.isMesh) return
+    const ud = mesh.userData as {
+      readonly variantMaterials?: Readonly<Record<string, Material>>
+      readonly gltfExtensions?: {
+        readonly KHR_materials_variants?: { readonly mappings?: readonly PrimitiveVariantMapping[] }
+      }
+    }
+    if (ud?.variantMaterials && typeof ud.variantMaterials === 'object') {
+      directVariantMaterials.set(mesh, ud.variantMaterials)
+      for (const k of Object.keys(ud.variantMaterials)) extraVariantNames.add(k)
+    }
+    const mappings = ud?.gltfExtensions?.KHR_materials_variants?.mappings
+    if (Array.isArray(mappings) && mappings.length > 0) {
+      meshVariantMappings.set(mesh, mappings)
+      for (let i = 0; i < mappings.length; i++) {
+        const m = mappings[i]
+        if (typeof m.material === 'number') neededMatIndices.add(m.material)
+      }
+    }
+  })
+
+  if (meshVariantMappings.size === 0 && directVariantMaterials.size === 0) {
+    const extracted = extractMeshParts(root, mergeByMaterial)
+    return { ...extracted, variantNames: [...extraVariantNames] }
+  }
+
+  const resolvedByMatIdx = new Map<number, Material>()
+  if (neededMatIndices.size > 0 && gltf.parser?.getDependency) {
+    await Promise.all(
+      [...neededMatIndices].map(async (matIdx) => {
+        try {
+          const mat = (await gltf.parser!.getDependency!('material', matIdx)) as Material | undefined
+          if (mat) resolvedByMatIdx.set(matIdx, mat)
+        } catch {
+          // Ignore unavailable optional variant material dependencies.
+        }
+      })
+    )
+  }
+
+  const invRoot = new Matrix4().copy(root.matrixWorld).invert()
+  const buckets = new Map<
+    string,
+    {
+      readonly material: Material
+      readonly variantMaterials?: Record<string, Material>
+      readonly entries: { geometry: BufferGeometry; matrix: Matrix4 }[]
+    }
+  >()
+  const matIds = new WeakMap<Material, number>()
+  let nextMatId = 1
+  const getMatId = (m: Material): number => {
+    let id = matIds.get(m)
+    if (id === undefined) {
+      id = nextMatId++
+      matIds.set(m, id)
+    }
+    return id
+  }
+
+  const sourceGeometries = new Set<BufferGeometry>()
+  const materials = new Set<Material>()
+
+  const resolveMeshVariants = (mesh: Mesh): Record<string, Material> | undefined => {
+    const out: Record<string, Material> = {}
+    let hasAny = false
+    const direct = directVariantMaterials.get(mesh)
+    if (direct) {
+      for (const [k, v] of Object.entries(direct)) {
+        if (v) {
+          out[k] = v
+          materials.add(v)
+          hasAny = true
+        }
+      }
+    }
+    const mappings = meshVariantMappings.get(mesh)
+    if (mappings) {
+      for (let i = 0; i < mappings.length; i++) {
+        const entry = mappings[i]
+        if (typeof entry.material !== 'number' || !Array.isArray(entry.variants)) continue
+        const mat = resolvedByMatIdx.get(entry.material)
+        if (!mat) continue
+        for (let j = 0; j < entry.variants.length; j++) {
+          const vName = variantNames[entry.variants[j]]
+          if (!vName) continue
+          out[vName] = mat
+          materials.add(mat)
+          hasAny = true
+        }
+      }
+    }
+    return hasAny ? out : undefined
+  }
+
+  const pushEntry = (
+    mat: Material,
+    vMats: Record<string, Material> | undefined,
+    geometry: BufferGeometry,
+    matrix: Matrix4
+  ): void => {
+    materials.add(mat)
+    let key = String(getMatId(mat))
+    if (vMats) {
+      const pairs = Object.keys(vMats)
+        .sort()
+        .map((k) => `${k}=${getMatId(vMats[k])}`)
+      key += `|${pairs.join(',')}`
+    }
+    let bucket = buckets.get(key)
+    if (!bucket) {
+      bucket = { material: mat, variantMaterials: vMats, entries: [] }
+      buckets.set(key, bucket)
+    }
+    bucket.entries.push({ geometry, matrix })
+  }
+
+  root.traverse((obj) => {
+    const mesh = obj as Mesh
+    if (!mesh.isMesh || !mesh.geometry || !mesh.material) return
+    const relMatrix = new Matrix4().multiplyMatrices(invRoot, mesh.matrixWorld)
+    const geo = mesh.geometry
+    sourceGeometries.add(geo)
+    const vMats = resolveMeshVariants(mesh)
+
+    if (Array.isArray(mesh.material)) {
+      const groups = geo.groups.length > 0 ? geo.groups : [{ start: 0, count: Infinity, materialIndex: 0 }]
+      for (const group of groups) {
+        const mat = mesh.material[group.materialIndex ?? 0]
+        if (!mat) continue
+        const slice = sliceGeometryGroup(geo, group.start, group.count)
+        pushEntry(mat, vMats, slice, relMatrix)
+      }
+    } else {
+      pushEntry(mesh.material, vMats, geo, relMatrix)
+    }
+  })
+
+  const parts: AssetMeshPart[] = []
+  const ownedGeometries: BufferGeometry[] = []
+  const identity = new Matrix4()
+
+  for (const bucket of buckets.values()) {
+    if (mergeByMaterial) {
+      const merged = mergeBakedGeometries(bucket.entries)
+      if (merged) {
+        ownedGeometries.push(merged)
+        parts.push({
+          geometry: merged,
+          material: bucket.material,
+          localMatrix: identity.clone(),
+          ...(bucket.variantMaterials ? { variantMaterials: bucket.variantMaterials } : {})
+        })
+        continue
+      }
+    }
+    for (const entry of bucket.entries) {
+      const cloned = entry.geometry.clone()
+      if (!cloned.boundingSphere) cloned.computeBoundingSphere()
+      if (!cloned.boundingBox) cloned.computeBoundingBox()
+      ownedGeometries.push(cloned)
+      parts.push({
+        geometry: cloned,
+        material: bucket.material,
+        localMatrix: entry.matrix.clone(),
+        ...(bucket.variantMaterials ? { variantMaterials: bucket.variantMaterials } : {})
+      })
+    }
+  }
+
+  for (const bucket of buckets.values()) {
+    for (const entry of bucket.entries) {
+      if (!sourceGeometries.has(entry.geometry)) entry.geometry.dispose()
+    }
+  }
+  for (const g of sourceGeometries) {
+    if (!ownedGeometries.includes(g)) g.dispose()
+  }
+
+  return {
+    parts,
+    ownedGeometries,
+    ownedMaterials: [...materials],
+    variantNames: [...extraVariantNames]
+  }
+}
+
 function sliceGeometryGroup(geo: BufferGeometry, start: number, count: number): BufferGeometry {
   const index = geo.getIndex()
   const pos = geo.getAttribute('position')
@@ -517,6 +840,27 @@ export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
   const replacedMaterials = new Set<Material>()
   const uniqueMaterials = new Set<Material>()
 
+  const dedupeMat = (mat: Material): { readonly canonical: Material; readonly replaced: boolean } => {
+    const key = getMaterialDedupeKey(mat)
+    if (!key) {
+      uniqueMaterials.add(mat)
+      return { canonical: mat, replaced: false }
+    }
+    let canonical = canonicalByKey.get(key)
+    if (!canonical) {
+      canonical = mat
+      canonicalByKey.set(key, canonical)
+      uniqueMaterials.add(canonical)
+      return { canonical, replaced: false }
+    }
+    uniqueMaterials.add(canonical)
+    if (canonical !== mat) {
+      replacedMaterials.add(mat)
+      return { canonical, replaced: true }
+    }
+    return { canonical, replaced: false }
+  }
+
   for (const id of library.ids()) {
     const asset = library.get(id)
     if (!asset) continue
@@ -525,23 +869,30 @@ export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
     const nextOwnedMats = new Set<Material>()
 
     for (const part of asset.parts) {
-      const key = getMaterialDedupeKey(part.material)
-      if (key) {
-        let canonical = canonicalByKey.get(key)
-        if (!canonical) {
-          canonical = part.material
-          canonicalByKey.set(key, canonical)
-        } else if (canonical !== part.material) {
-          replacedMaterials.add(part.material)
-          assetChanged = true
+      const baseRes = dedupeMat(part.material)
+      nextOwnedMats.add(baseRes.canonical)
+      let partChanged = baseRes.replaced
+
+      let nextVariants: Record<string, Material> | undefined
+      if (part.variantMaterials) {
+        nextVariants = {}
+        for (const [vName, vMat] of Object.entries(part.variantMaterials)) {
+          const vRes = dedupeMat(vMat)
+          nextVariants[vName] = vRes.canonical
+          nextOwnedMats.add(vRes.canonical)
+          if (vRes.replaced) partChanged = true
         }
-        nextParts.push(canonical === part.material ? part : { ...part, material: canonical })
-        nextOwnedMats.add(canonical)
-        uniqueMaterials.add(canonical)
+      }
+
+      if (partChanged) {
+        assetChanged = true
+        nextParts.push({
+          ...part,
+          material: baseRes.canonical,
+          ...(nextVariants ? { variantMaterials: nextVariants } : {})
+        })
       } else {
         nextParts.push(part)
-        nextOwnedMats.add(part.material)
-        uniqueMaterials.add(part.material)
       }
     }
 
@@ -556,7 +907,7 @@ export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
   }
 
   for (const dup of replacedMaterials) {
-    dup.dispose()
+    if (!uniqueMaterials.has(dup)) dup.dispose()
   }
 
   return [...uniqueMaterials]
@@ -565,7 +916,7 @@ export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
 /**
  * Load all non-null GLB/glTF assets from an {@link AssetCatalog} (or a {@link TilesetManifest} via
  * {@link tilesetToCatalog}) into an {@link AssetLibrary}, using bounded concurrency, temporary
- * in-flight `THREE.Cache`, and optional shared PBR material deduplication.
+ * in-flight `THREE.Cache`, `KHR_materials_variants` extraction, and optional shared PBR material deduplication.
  */
 export async function loadAssetLibrary(
   catalogOrManifest: AssetCatalog | TilesetManifest,
@@ -582,13 +933,14 @@ export async function loadAssetLibrary(
   const dedupeMaterials = options.dedupeMaterials ?? true
 
   // Cache loaded scenes by resolved URL so tiles sharing a GLB do not fetch twice.
-  const urlCache = new Map<string, Promise<ReturnType<typeof extractMeshParts>>>()
+  const urlCache = new Map<string, Promise<Awaited<ReturnType<typeof extractGltfMeshPartsWithVariants>>>>()
   const loadedAssets: LoadedAsset[] = []
+  const discoveredVariants = new Set<string>()
 
   const loadUrl = (url: string) => {
     let promise = urlCache.get(url)
     if (!promise) {
-      promise = loader.loadAsync(url).then((gltf) => extractMeshParts(gltf.scene, mergeByMaterial))
+      promise = loader.loadAsync(url).then((gltf) => extractGltfMeshPartsWithVariants(gltf, mergeByMaterial))
       urlCache.set(url, promise)
     }
     return promise
@@ -602,6 +954,9 @@ export async function loadAssetLibrary(
         if (asset.mesh === null) return
         const url = resolveAssetUrl(asset.mesh, options.baseUrl)
         const extracted = await loadUrl(url)
+        for (let i = 0; i < extracted.variantNames.length; i++) {
+          discoveredVariants.add(extracted.variantNames[i])
+        }
         loadedAssets.push({
           id: asset.id,
           parts: extracted.parts,
@@ -614,7 +969,7 @@ export async function loadAssetLibrary(
     Cache.enabled = prevCacheEnabled
   }
 
-  const library = new AssetLibrary(loadedAssets)
+  const library = new AssetLibrary(loadedAssets, undefined, [...discoveredVariants])
   if (dedupeMaterials) {
     deduplicateLibraryMaterials(library)
   }

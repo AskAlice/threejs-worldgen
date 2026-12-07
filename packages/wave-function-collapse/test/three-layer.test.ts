@@ -14,7 +14,7 @@ import {
 } from '../src/index.ts'
 
 describe('Three.js layer: instancing, GLB loading & disposal', () => {
-  it('builds one InstancedMesh per (tile, material) with explicit bounding spheres and disposes cleanly', () => {
+  it('merges sub-parts per material per chunk by default (with picking + legacy instanced mode) and disposes cleanly', () => {
     const manifest = createSyntheticBuildingTileset()
     const library = createSyntheticBuildingAssetLibrary(manifest)
     const model = new WFCModel(manifest, library, {
@@ -29,27 +29,52 @@ describe('Three.js layer: instancing, GLB loading & disposal', () => {
 
     const meshes = model.view.meshes
     assert.ok(meshes.length > 0)
+    assert.equal(model.view.batchMode, 'merged')
 
-    // Verify strictly one InstancedMesh per (tileId, material) across placed tiles.
+    // Verify draw calls equal distinct materials used across placed tiles in 1 chunk.
+    const usedMaterials = new Set<unknown>()
     const placedAssetIds = new Set(res.placements.map((p) => p.assetId))
-    let expectedDrawCalls = 0
+    let legacyDrawCalls = 0
     for (const id of placedAssetIds) {
-      expectedDrawCalls += library.get(id)?.parts.length ?? 0
+      const asset = library.get(id)
+      if (!asset) continue
+      legacyDrawCalls += asset.parts.length
+      for (const part of asset.parts) usedMaterials.add(part.material)
     }
-    assert.equal(meshes.length, expectedDrawCalls)
-    assert.equal(model.object.children.length, expectedDrawCalls)
+    assert.equal(meshes.length, usedMaterials.size)
+    assert.ok(
+      meshes.length < legacyDrawCalls,
+      `Expected merged draw calls (${meshes.length}) < legacy per-(tile,mat) (${legacyDrawCalls})`
+    )
 
     for (const mesh of meshes) {
+      assert.ok(mesh instanceof Mesh)
+      assert.ok(mesh.geometry.boundingSphere !== null && mesh.geometry.boundingSphere.radius > 0)
+      assert.ok(mesh.geometry.boundingBox !== null && !mesh.geometry.boundingBox.isEmpty())
+      assert.equal(mesh.castShadow, true)
+      assert.equal(mesh.receiveShadow, true)
+      // Picking works in O(log N) via faceIndex on every merged chunk mesh.
+      const hit = model.view.getPlacementForFace(mesh, 0)
+      assert.ok(hit && hit.placement !== undefined)
+      assert.equal(hit.instanceId, 0)
+      const resolved = model.view.resolveHit({ object: mesh, faceIndex: 0 })
+      assert.equal(resolved?.placement, hit.placement)
+    }
+
+    // Opt-in legacy instanced mode emits one InstancedMesh per (tile, material) and supports instanceId picking.
+    const prevResult = model.result()
+    model.set({ batchMode: 'instanced' })
+    assert.equal(model.result(), prevResult, 'batchMode switch should rebuild view without re-solving')
+    assert.equal(model.view.drawCallCount, legacyDrawCalls)
+    for (const mesh of model.view.meshes) {
       assert.ok(mesh instanceof InstancedMesh)
       assert.ok(mesh.boundingSphere !== null && mesh.boundingSphere.radius > 0)
       assert.ok(mesh.boundingBox !== null && !mesh.boundingBox.isEmpty())
-      assert.equal(mesh.castShadow, true)
-      assert.equal(mesh.receiveShadow, true)
+      assert.ok(model.view.getPlacementForInstance(mesh, 0) !== undefined)
     }
 
-    // Render-only set() updates flags without re-solving.
-    const prevResult = model.result()
-    model.set({ castShadow: false, receiveShadow: false })
+    // Switch back to merged mode and check render-only flag updates without re-solving.
+    model.set({ batchMode: 'merged', castShadow: false, receiveShadow: false })
     assert.equal(model.result(), prevResult)
     for (const mesh of model.view.meshes) {
       assert.equal(mesh.castShadow, false)
@@ -187,7 +212,7 @@ describe('Three.js layer: instancing, GLB loading & disposal', () => {
     view.setPlacements(placements, lib)
     assert.equal(view.drawCallCount, 1)
     assert.equal(view.instanceCount, 2)
-    assert.ok(view.meshes[0].boundingSphere !== null && view.meshes[0].boundingSphere.radius > 1)
+    assert.ok(view.meshes[0].geometry.boundingSphere !== null && view.meshes[0].geometry.boundingSphere.radius > 1)
 
     view.dispose()
     lib.dispose()

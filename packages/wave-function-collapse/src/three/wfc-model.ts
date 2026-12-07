@@ -18,19 +18,27 @@ import {
   createSyntheticBuildingAssetLibrary,
   loadAssetLibrary,
   loadTilesetManifest,
+  pickMaterialVariantForSeed,
   type AssetLibrary,
   type LoadAssetLibraryOptions
 } from './assets.ts'
-import { InstancedSynthesisView } from './instancing.ts'
+import { InstancedSynthesisView, type SynthesisBatchMode } from './instancing.ts'
 
 /** Options for {@link WFCModel}. Plain JSON (except optional function footprints / custom constraints). */
 export interface WFCModelOptions extends WFCSolverOptions {
-  /** Whether instanced tile meshes cast shadows (default `true`). */
+  /** Whether tile meshes cast shadows (default `true`). */
   castShadow: boolean
-  /** Whether instanced tile meshes receive shadows (default `true`). */
+  /** Whether tile meshes receive shadows (default `true`). */
   receiveShadow: boolean
-  /** Whether frustum culling is enabled on instanced meshes (default `true`). */
+  /** Whether frustum culling is enabled on chunk meshes (default `true`). */
   frustumCulled: boolean
+  /** Draw-call batching strategy (`'merged'` per material per chunk by default, or `'instanced'`). */
+  batchMode: SynthesisBatchMode
+  /**
+   * `KHR_materials_variants` building palette (`'auto'` selects deterministically per `seed`
+   * from the loaded library's variants, or pass `'default' | 'brownstone' | 'limestone' | 'industrial'`).
+   */
+  materialVariant: string
 }
 
 /** Default plain-JSON options for {@link WFCModel}. */
@@ -38,7 +46,9 @@ export const DEFAULT_WFC_MODEL_OPTIONS: WFCModelOptions = {
   ...DEFAULT_WFC_OPTIONS,
   castShadow: true,
   receiveShadow: true,
-  frustumCulled: true
+  frustumCulled: true,
+  batchMode: 'merged',
+  materialVariant: 'auto'
 }
 
 /** Summary statistics reported by {@link WFCModel.stats}. */
@@ -55,13 +65,16 @@ export interface WFCModelStats {
   readonly restarts: number
   /** Number of non-air tile placements generated. */
   readonly placements: number
-  /** Number of `InstancedMesh` draw calls currently built. */
+  /** Number of draw calls currently built. */
   readonly drawCalls: number
-  /** Total instances across all `InstancedMesh` draw calls. */
+  /** Total instances across all batched draw calls. */
   readonly instances: number
+  /** Resolved `KHR_materials_variants` palette applied to this building. */
+  readonly materialVariant: string
 }
 
 const RENDER_ONLY_KEYS = new Set(['castShadow', 'receiveShadow', 'frustumCulled'])
+const VIEW_REBUILD_ONLY_KEYS = new Set(['castShadow', 'receiveShadow', 'frustumCulled', 'batchMode', 'materialVariant'])
 
 /**
  * Imperative three.js 3D Wave Function Collapse building / structure generator.
@@ -98,10 +111,26 @@ export class WFCModel {
     this.view = new InstancedSynthesisView({
       castShadow: this.currentOptions.castShadow,
       receiveShadow: this.currentOptions.receiveShadow,
-      frustumCulled: this.currentOptions.frustumCulled
+      frustumCulled: this.currentOptions.frustumCulled,
+      batchMode: this.currentOptions.batchMode,
+      materialVariant: this.resolveMaterialVariant()
     })
     this.view.object.name = `WFCModel(${manifest.name})`
     this.solve()
+  }
+
+  /** Resolved `KHR_materials_variants` palette currently applied to this building. */
+  get activeMaterialVariant(): string {
+    return this.resolveMaterialVariant()
+  }
+
+  private resolveMaterialVariant(): string {
+    const req = this.currentOptions.materialVariant
+    if (req && req !== 'auto') return req
+    if (this.library.materialVariants.length > 0) {
+      return pickMaterialVariantForSeed(this.currentOptions.seed, this.library.materialVariants)
+    }
+    return 'default'
   }
 
   /**
@@ -182,15 +211,21 @@ export class WFCModel {
     const keys = Object.keys(partial)
     if (keys.length === 0) return this
     this.currentOptions = { ...this.currentOptions, ...partial }
+    const resolvedVariant = this.resolveMaterialVariant()
     this.view.setRenderOptions({
       castShadow: this.currentOptions.castShadow,
       receiveShadow: this.currentOptions.receiveShadow,
-      frustumCulled: this.currentOptions.frustumCulled
+      frustumCulled: this.currentOptions.frustumCulled,
+      batchMode: this.currentOptions.batchMode,
+      materialVariant: resolvedVariant
     })
-    const needsSolve = keys.some((k) => !RENDER_ONLY_KEYS.has(k))
+    const needsSolve = keys.some((k) => !VIEW_REBUILD_ONLY_KEYS.has(k))
+    const needsViewRebuild = keys.some((k) => !RENDER_ONLY_KEYS.has(k))
     if (needsSolve) {
       this.solver.set(this.currentOptions)
       this.solve()
+    } else if (needsViewRebuild && this.lastResult) {
+      this.view.setPlacements(this.lastResult.placements, this.library, { materialVariant: resolvedVariant })
     }
     return this
   }
@@ -202,18 +237,20 @@ export class WFCModel {
     this.view.setRenderOptions({
       castShadow: this.currentOptions.castShadow,
       receiveShadow: this.currentOptions.receiveShadow,
-      frustumCulled: this.currentOptions.frustumCulled
+      frustumCulled: this.currentOptions.frustumCulled,
+      batchMode: this.currentOptions.batchMode,
+      materialVariant: this.resolveMaterialVariant()
     })
     this.solver.reset(this.currentOptions)
     this.solve()
     return this
   }
 
-  /** Run the WFC solver with current options and rebuild the instanced meshes. */
+  /** Run the WFC solver with current options and rebuild the batched meshes. */
   solve(): SynthesisResult<WFCGridResult> {
     const res = this.solver.solve(this.currentOptions)
     this.lastResult = res
-    this.view.setPlacements(res.placements, this.library)
+    this.view.setPlacements(res.placements, this.library, { materialVariant: this.resolveMaterialVariant() })
     return res
   }
 
@@ -233,7 +270,8 @@ export class WFCModel {
       restarts: r?.stats.restarts ?? 0,
       placements: r?.placements.length ?? 0,
       drawCalls: this.view.drawCallCount,
-      instances: this.view.instanceCount
+      instances: this.view.instanceCount,
+      materialVariant: this.resolveMaterialVariant()
     }
   }
 

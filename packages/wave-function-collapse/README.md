@@ -12,12 +12,13 @@ graph-grammar generators.
     incremental `ConfigurationLayer`, `configset.json` validation & synthetic configset, multi-block pattern stamping,
     detail WFC domain-builder adapter over subtypes + cosmetic transforms, incremental local re-solve, `16×8×16`
     chunking, greedy 3D box colliders, and a transferable Web Worker protocol with sync fallback.
-- **three.js layer (`threejs-wave-function-collapse`):** `GLTFLoader`-backed `AssetLibrary` (bounded concurrency +
-  shared named/textured material deduplication), `InstancedSynthesisView`, imperative `WFCModel` (with
-  `createWithFallback()`), plus `VolumeInstancedView` (per-material merged chunk batching so draw calls scale strictly
-  with material count, per-placement `aTint`/`aWear`/`aEmission` attributes via TSL / `onBeforeCompile` with zero
-  material branching, mirrored-winding safety, and `faceIndex`/`instanceId` picking), `VolumeBuildingModel`, and
-  plain-grey architectural synthetic meshes.
+- **three.js layer (`threejs-wave-function-collapse`):** `GLTFLoader`-backed `AssetLibrary` (bounded concurrency,
+  `KHR_materials_variants` extraction, and shared named/textured material deduplication), per-material chunk-merged
+  `InstancedSynthesisView` (with `O(log N)` `faceIndex` / `instanceId` picking and optional `'instanced'` mode),
+  imperative `WFCModel` (with `createWithFallback()`, socket facade coherence, and deterministic per-seed palette
+  selection), plus `VolumeInstancedView` (per-material merged chunk batching so draw calls scale strictly with material
+  count, per-placement `aTint`/`aWear`/`aEmission` attributes via TSL / `onBeforeCompile`, `KHR_materials_variants`
+  selection, mirrored-winding safety, and picking), `VolumeBuildingModel`, and plain-grey architectural synthetic meshes.
 - **React Three Fiber (`threejs-wave-function-collapse/react`):** StrictMode-safe `<WFCBuilding />` and
   generator-agnostic `<SynthesisView />`. `react` and `@react-three/fiber` are optional peer dependencies.
 
@@ -53,6 +54,14 @@ The detail WFC layer applies architectural coherence constraints (`facadeCoheren
   vertical sockets that start cleanly above the ground floor/setbacks and terminate at parapets/air.
 - **Continuous street storefronts:** horizontal `storefront_s` sockets keep ground-floor storefront bands unbroken
   between building corners and civic entrances while keeping industrial loading docks off street-facing storefront rules.
+- **Socket-tile facade coherence & per-building `KHR_materials_variants`:** `WaveFunctionCollapseSolver` enables
+  `facadeCoherence` by default (one upper wall material family per building, no blank windowless cornice bands between
+  windowed floors, unified per-floor window style with piano-nobile / shaft tiering, vertical column stacking for
+  windows/piers/balconies/bays/fire escapes, coherent ground floors, and solid footprint envelopes; audited by
+  `verifyGridCoherence()`). Both `WFCModel` and `VolumeBuildingModel` deterministically select one
+  `KHR_materials_variants` palette (`default`, `brownstone`, `limestone`, `industrial`) per seed via
+  `pickMaterialVariantForSeed()` when `materialVariant: 'auto'`, while `InstancedSynthesisView` merges sub-parts per
+  material per spatial chunk with `O(log N)` `getPlacementForFace()` / `resolveHit()` picking.
 - **Architectural plausibility:** socket WFC (`preventFloating`, `enforceGroundTag`, `enforceClosedRoofs`,
   `verifyGridPlausibility()`) and dual-grid volume (`VolumeGrid.pruneFloatingPoints()`, `ensureClosedRoof()`,
   `verifyVolumePlausibility()`) prevent floating pieces, keep ground floors grounded with consistent plinths, and close

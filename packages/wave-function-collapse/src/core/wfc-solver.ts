@@ -29,6 +29,13 @@ import {
   type TilesetManifest
 } from './contract.ts'
 import type { SeededRng } from './rng.ts'
+import {
+  analyzeSocketTileset,
+  applySocketFacadeCoherenceConstraints,
+  getCoherentCompatBits,
+  resolveSocketFacadeCoherence,
+  type SocketFacadeCoherenceOptions
+} from './socket-coherence.ts'
 
 /** Contradiction recovery strategy used by {@link WaveFunctionCollapseSolver}. */
 export type RecoveryMode = 'hybrid' | 'backtrack' | 'restart'
@@ -118,6 +125,8 @@ export interface WFCSolverOptions extends BaseSynthesisOptions {
   preventFloating: boolean
   /** When `true` (default) and the tileset defines `"roof"`-tagged tiles, forbids non-roof tiles with open top sockets (`py === "-1"`) so every roof closes cleanly. */
   enforceClosedRoofs: boolean
+  /** Architectural facade coherence constraints (single wall material per building, per-floor window style, vertical column stacking, no blank windowless bands; default `true`). */
+  facadeCoherence: boolean | SocketFacadeCoherenceOptions
   /** When `true`, forbids `"air"` at `y = 0` inside the active footprint so generation does not collapse to empty air. */
   requireSolidGround: boolean
   /** Explicit fixed-cell pins. */
@@ -157,6 +166,7 @@ export const DEFAULT_WFC_OPTIONS: WFCSolverOptions = {
   enforceGroundTag: true,
   preventFloating: true,
   enforceClosedRoofs: true,
+  facadeCoherence: true,
   requireSolidGround: true,
   fixedCells: [],
   levelRules: [],
@@ -510,9 +520,13 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
     const numCells = nx * ny * nz
     const W = compiled.wordCount
     const P = compiled.protoCount
-    const compatBits = compiled.compatBits
-    const weights = compiled.weights
-    const weightLogWeights = compiled.weightLogWeights
+    const coherence = resolveSocketFacadeCoherence(options.facadeCoherence)
+    const analysis = coherence.enabled ? analyzeSocketTileset(compiled) : null
+    const useCoherence = Boolean(analysis && analysis.isBuildingTileset && coherence.enabled)
+    const compatBits = useCoherence ? getCoherentCompatBits(compiled, analysis!, coherence) : compiled.compatBits
+    const weights = useCoherence && coherence.rebalanceWeights ? analysis!.rebalancedWeights : compiled.weights
+    const weightLogWeights =
+      useCoherence && coherence.rebalanceWeights ? analysis!.rebalancedWeightLogWeights : compiled.weightLogWeights
 
     if (P === 0) {
       return {
@@ -1391,7 +1405,9 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
     const nonAirMask = new Uint32Array(W)
     for (let w = 0; w < W; w++) nonAirMask[w] = compiled.fullMask[w] & ~compiled.airMask[w]
 
+    let footprintHeights: Int16Array | null = null
     if (options.footprint) {
+      footprintHeights = new Int16Array(nx * nz)
       const evalFootprint =
         typeof options.footprint === 'function'
           ? options.footprint
@@ -1405,6 +1421,7 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
         for (let x = 0; x < nx; x++) {
           const val = evalFootprint(x, z)
           const maxH = typeof val === 'boolean' ? (val ? ny : 0) : Math.max(0, Math.floor(val))
+          footprintHeights[x + z * nx] = maxH
           if (maxH <= 0) {
             for (let y = 0; y < ny; y++) {
               if (!ops.restrictCell(idx(x, y, z), compiled.airMask)) return false
@@ -1427,9 +1444,20 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
     }
 
     // 5. Fixed cells.
+    const fixedCellSet = new Set<number>()
+    const fixedTileIds: string[] = []
+    const fixedGroundPlanes = new Set<string>()
     for (const fc of options.fixedCells) {
       if (!inBounds(fc.x, fc.y, fc.z)) continue
       const c = idx(fc.x, fc.y, fc.z)
+      fixedCellSet.add(c)
+      fixedTileIds.push(fc.tileId)
+      if (fc.y === 0) {
+        fixedGroundPlanes.add(`0:${fc.z}`)
+        fixedGroundPlanes.add(`2:${fc.z}`)
+        fixedGroundPlanes.add(`1:${fc.x}`)
+        fixedGroundPlanes.add(`3:${fc.x}`)
+      }
       if (fc.rotation !== undefined) {
         const p = compiled.protoIndex(fc.tileId, fc.rotation)
         if (p < 0) return false
@@ -1438,6 +1466,30 @@ export class WaveFunctionCollapseSolver extends BaseSynthesisGenerator<WFCSolver
         const mask = compiled.tileMasks.get(fc.tileId)
         if (!mask) return false
         if (!ops.restrictCell(c, mask)) return false
+      }
+    }
+
+    // 5b. Architectural facade coherence constraints (single wall material, floor window alignment,
+    // no windowless cornice bands, solid footprint envelope, coherent ground floor).
+    const coherence = resolveSocketFacadeCoherence(options.facadeCoherence)
+    if (coherence.enabled) {
+      const analysis = analyzeSocketTileset(compiled)
+      if (
+        analysis.isBuildingTileset &&
+        !applySocketFacadeCoherenceConstraints({
+          compiled,
+          analysis,
+          coherence,
+          size,
+          seed: options.seed,
+          footprintHeights,
+          fixedCellSet,
+          fixedTileIds,
+          fixedGroundPlanes,
+          restrictCell: ops.restrictCell
+        })
+      ) {
+        return false
       }
     }
 

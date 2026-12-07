@@ -95,14 +95,13 @@ async function fetchConfigSetBundle(url: string, options: ConfigSetLoadOptions =
       loader: variantAwareLoader
     })
     const compiled = compileConfigSet(manifest)
-    const variants = discoveredGltfVariants
-      ? [
-          ...new Set([
-            ...(discoveredGltfVariants as GltfMaterialVariants).names,
-            ...Object.keys(ARCHITECTURAL_VARIANTS)
-          ])
-        ]
-      : Object.keys(ARCHITECTURAL_VARIANTS)
+    const variants = [
+      ...new Set([
+        ...library.materialVariants,
+        ...(discoveredGltfVariants ? (discoveredGltfVariants as GltfMaterialVariants).names : []),
+        ...Object.keys(ARCHITECTURAL_VARIANTS)
+      ])
+    ]
 
     return {
       manifest,
