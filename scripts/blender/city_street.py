@@ -21,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import building_types as B  # noqa: E402
 import gd_building as G  # noqa: E402
+import roads as R  # noqa: E402
 import ts_assets as TS  # noqa: E402
 import toon_kit as K  # noqa: E402
 from toon_kit import Part, mat  # noqa: E402
@@ -344,6 +345,8 @@ def build_street_group(mats):
         t.links.new(c, boolean.inputs["Mesh 2"])
     sidewalk = t.node("GeometryNodeSetMaterial", {"Geometry": boolean.outputs["Mesh"], "Material": mats["sidewalk"]}).outputs[0]
     asphalt = cube(t.xyz(L, t.mul(E, 2.0), 0.2), t.xyz(z=-0.1), mats["asphalt"])
+    asph_sep = t.node("ShaderNodeSeparateXYZ", {0: t.node("GeometryNodeInputPosition").outputs[0]}).outputs
+    asphalt = t.store(asphalt, "UVMap", t.xyz(asph_sep["X"], asph_sep["Y"], 0.0), kind="FLOAT2", domain="CORNER")
 
     def line(count, start, offset):
         return t.node("GeometryNodeMeshLine", {"Count": count, "Start Location": start, "Offset": offset}).outputs[0]
@@ -489,7 +492,7 @@ def build_city(seed):
     TS.load_cars(cars)
     TS.load_props(props)
 
-    mats = {"asphalt": mat("Asphalt", (0.17, 0.18, 0.21), rough=0.85),
+    mats = {"asphalt": R.road_materials()["asphalt"],
             "sidewalk": mat("Sidewalk", (0.78, 0.76, 0.72), rough=0.8, paving=((0.62, 0.6, 0.57), 0.6)),
             "white": mat("Paint White", (0.95, 0.95, 0.92), rough=0.6), "yellow": mat("Paint Yellow", (0.98, 0.78, 0.15), rough=0.6)}
     street = bpy.data.objects.new("Street", bpy.data.meshes.new("Street"))
