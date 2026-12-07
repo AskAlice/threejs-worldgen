@@ -252,7 +252,7 @@ export class WeatherAtmosphere {
       this.skyDome.position.copy(this.uniforms.planetCenter.value)
       this.skyDome.scale.setScalar(R + H)
       this.aerialVeil.position.copy(this.uniforms.planetCenter.value)
-      this.aerialVeil.scale.setScalar(R + H * 0.55)
+      this.aerialVeil.scale.setScalar(R + H * 0.42)
       this.aerialVeil.visible = this.options.enabled
     } else {
       this.uniforms.planetCenter.value.set(_cam.x, -R - this.origin[1], _cam.z)
@@ -484,8 +484,8 @@ export class WeatherAtmosphere {
       const rd = normalize(positionWorld.sub(cameraPosition))
       const camAlt = length(ro).sub(R)
 
-      // Fade out aerial shell below top of clouds so ground fog takes over smoothly without seams.
-      const altFade = smoothstep(H.mul(0.55), H.mul(1.35), camAlt)
+      // Fade out aerial shell below mid-cloud altitude so low-altitude horizon haze remains active until ground fog takes over.
+      const altFade = smoothstep(H.mul(0.42), H.mul(1.05), camAlt)
 
       // Analytic solid-globe crossfade: keep `aerialVeil` full across the entire solid disc `<= R`
       // and taper smoothly to zero by `rSolid` just outside `R` where `skyDome` carries the outer limb.

@@ -57,6 +57,7 @@ import {
   vertexColor
 } from 'three/tsl'
 import { scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
+import { backlitSSSNode, contactAONode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { drawLeafImage } from './leaf-texture.ts'
 import { DEFAULT_TREE_PARAMS, type LeafShape, type LeafStyle, type TreeParams } from './species.ts'
 
@@ -324,9 +325,10 @@ const CHAR = vec3(0.025, 0.022, 0.02)
 
 /**
  * Bark (and the solid parts of cacti, succulents, bamboo and lily pads): vertex colours from the generator, sharp
- * multi-scale cylindrical fissures with crevice bump, basal moss near root flares, optional dark birch marks,
- * per-instance colour variation and wind sway. Weather: wet bark darkens and shines, snow settles on top, burn
- * chars it black along the fissures first, damage breaks off side branches.
+ * multi-scale cylindrical fissures with world-space micro-relief, crevice bump and trunk-base contact AO, basal moss
+ * near root flares, optional dark birch marks, per-instance colour variation, anti-aliased specular roughness, and wind
+ * sway. Weather: wet bark darkens and shines, snow settles on top, burn chars it black along the fissures first, damage
+ * breaks off side branches.
  */
 export function createBarkMaterial(
   params: Partial<TreeParams> = {},
@@ -336,6 +338,7 @@ export function createBarkMaterial(
   const w = weatherOf(options)
   const m = new MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0 })
   m.name = 'bark'
+  const contrast = Math.min(1, Math.max(0, p.barkContrast))
   // Noise on the tube's cylinder (cos/sin of u) has no seam where u wraps from 1 to 0.
   const a = uv().x.mul(Math.PI * 2)
   const ring = vec2(cos(a), sin(a))
@@ -386,11 +389,32 @@ export function createBarkMaterial(
     color = mix(color, mossColor, mossCover)
     rough = mix(rough, float(0.88), mossCover)
   }
+  const relief = worldMicroReliefNode({
+    macroScale: 0.75,
+    grainScale: 14,
+    albedoContrast: 0.08 + contrast * 0.08,
+    roughnessContrast: 0.06,
+    fadeStart: 14,
+    fadeEnd: 95
+  })
+  color = color.mul(relief.albedoMod)
+  rough = rough.add(relief.roughnessMod).clamp(0.4, 0.98)
   color = mix(color, CHAR, smoothstep(ridges.sub(0.3), ridges.add(0.1), w.burn.mul(1.4)))
   const look = weathered(color, rough, w)
   m.colorNode = look.color
-  m.roughnessNode = look.roughness
-  m.normalNode = bumpedNormal(ridges, 0.78 * p.barkContrast + 0.08)
+  m.roughnessNode = specularAARoughnessNode(look.roughness, 0.38)
+  const barkHeight = ridges.add(relief.bumpHeight.sub(0.5).mul(0.35))
+  m.normalNode = bumpedNormal(barkHeight, 0.85 * contrast + 0.12)
+  const contactAO = contactAONode({
+    height: p.kind === 'lilyPad' ? 0.02 : Math.min(1.35, Math.max(0.25, p.height * 0.085)),
+    strength: p.kind === 'lilyPad' ? 0.1 : 0.48,
+    creviceStrength: p.kind === 'lilyPad' ? 0.1 : 0.28,
+    baseY: 0,
+    heightNode: positionGeometry.y,
+    floor: 0.34
+  })
+  const furrowAO = mix(float(1 - contrast * 0.34), float(1), ridges)
+  m.aoNode = clamp(contactAO.mul(furrowAO), 0.28, 1)
   const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0))
   m.positionNode = dropped(swaying, w.damage.mul(0.45))
   return m
@@ -450,9 +474,9 @@ export function getLeafTexture(shape: LeafShape | LeafStyle, style?: LeafStyle):
 /**
  * Leaves: alpha-to-coverage cards (species-specific 512px sprays with RGB border dilation + companion normal and
  * thickness/roughness maps), vertex colours with per-card variation, per-instance hue/saturation shift and crown
- * thinning, per-leaf normal relief blended with spherical crown normals, warm yellow-green chlorophyll SSS, and wind
- * sway plus flutter. Weather: wet leaves darken, sparkly snow clumps along upper ridges, burn scorches brown then
- * black and drops cards, damage drops leaf mass.
+ * thinning, per-leaf normal relief blended with spherical crown normals, anti-aliased leaf roughness, backlit
+ * chlorophyll SSS, and wind sway plus flutter. Weather: wet leaves darken, sparkly snow clumps along upper ridges,
+ * burn scorches brown then black and drops cards, damage drops leaf mass.
  */
 export function createLeafMaterial(
   params: Partial<TreeParams> = {},
@@ -482,21 +506,21 @@ export function createLeafMaterial(
     .add(ridgeWorld)
   const look = weathered(scorched(tinted(base), w), leafRough, w, normalWorld, leafGrain)
   m.colorNode = vec4(look.color, mipAlpha)
-  m.roughnessNode = look.roughness
+  m.roughnessNode = specularAARoughnessNode(look.roughness, 0.45)
   m.normalNode = leafNormalNode(texSet.normal, 0.5)
 
-  const viewDir = normalize(cameraPosition.sub(positionWorld))
-  const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 2.5)
-  const wrap = max(dot(normalWorldGeometry, u.sunDirection).mul(-0.35).add(0.42), 0)
   const thinness = float(1).sub(surf.g).clamp(0.05, 1)
   const sssTint = mix(albedo, albedo.mul(vec3(1.38, 1.48, 0.52)), float(0.65))
-  m.emissiveNode = sssTint
-    .mul(u.sunColor)
-    .mul(back.mul(0.55).add(wrap.mul(0.22)))
-    .mul(options.translucency ?? 0.5)
+  const sssStrength = float((options.translucency ?? 0.5) * 0.72)
     .mul(thinness)
     .mul(float(1).sub(w.burn))
     .mul(float(1).sub(look.cover.mul(0.9)))
+  m.emissiveNode = backlitSSSNode({
+    sunDir: u.sunDirection,
+    power: 2.8,
+    tint: sssTint,
+    strength: sssStrength
+  }).mul(u.sunColor)
   const thin = min(instanceRandoms().b.mul(p.densityVariation).add(leafLoss(w)), 1.01)
   m.positionNode = dropped(
     positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06))),
@@ -506,8 +530,8 @@ export function createLeafMaterial(
 }
 
 /**
- * Fruit, berries and flower heads: vertex colours with per-instance hue variation, glossy skin, wind sway. Weather:
- * wet, snow, burn darkens, damage (and burn) drop fruit.
+ * Fruit, berries and flower heads: vertex colours with per-instance hue variation, anti-aliased glossy skin, wind
+ * sway. Weather: wet, snow, burn darkens, damage (and burn) drop fruit.
  */
 export function createFruitMaterial(
   params: Partial<TreeParams> = {},
@@ -519,25 +543,47 @@ export function createFruitMaterial(
   m.name = 'fruit'
   const look = weathered(mix(tinted(varied(vertexColor().rgb, p)), vec3(0.03, 0.025, 0.02), w.burn), 0.45, w)
   m.colorNode = look.color
-  m.roughnessNode = look.roughness
+  m.roughnessNode = specularAARoughnessNode(look.roughness, 0.4)
   m.positionNode = dropped(positionLocal.add(windOffset(p.height, 0.01)), w.damage.add(w.burn.mul(0.5)))
   return m
 }
 
 /**
- * Rocks: vertex colours with fine noise detail and bump in object space (stable under instancing). Weather: wet,
- * snow on top, burn leaves soot; `damage` has no effect on rock.
+ * Rocks: vertex colours with object-space detail, world-space mineral micro-relief, specular AA roughness, bump, and
+ * ground-contact/crevice AO. Weather: wet, snow on top, burn leaves soot; `damage` has no effect on rock.
  */
 export function createRockMaterial(options: MaterialOptions = {}): MeshStandardNodeMaterial {
   const w = weatherOf(options)
   const m = new MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0 })
   m.name = 'rock'
   const grain = mx_fractal_noise_float(positionGeometry.mul(3.5), 4, 2, 0.5).mul(0.5).add(0.5)
-  const color = tinted(vertexColor().rgb.mul(mix(float(0.8), float(1.12), grain))).mul(float(1).sub(w.burn.mul(0.75)))
-  const look = weathered(color, 0.95, w)
+  const relief = worldMicroReliefNode({
+    macroScale: 0.55,
+    grainScale: 10,
+    albedoContrast: 0.14,
+    roughnessContrast: 0.08,
+    fadeStart: 16,
+    fadeEnd: 120
+  })
+  const color = tinted(
+    vertexColor()
+      .rgb.mul(mix(float(0.8), float(1.12), grain))
+      .mul(relief.albedoMod)
+  ).mul(float(1).sub(w.burn.mul(0.75)))
+  const rough = float(0.92).add(relief.roughnessMod).clamp(0.55, 0.98)
+  const look = weathered(color, rough, w)
   m.colorNode = look.color
-  m.roughnessNode = look.roughness
-  m.normalNode = bumpedNormal(grain, 0.25)
+  m.roughnessNode = specularAARoughnessNode(look.roughness, 0.4)
+  const rockHeight = grain.add(relief.bumpHeight.sub(0.5).mul(0.45))
+  m.normalNode = bumpedNormal(rockHeight, 0.34)
+  m.aoNode = contactAONode({
+    height: 0.45,
+    strength: 0.46,
+    creviceStrength: 0.3,
+    baseY: 0,
+    heightNode: positionGeometry.y,
+    floor: 0.36
+  })
   return m
 }
 
@@ -583,12 +629,12 @@ export function applyImpostorWeather(
   const r = instanceRandoms()
   let color: any
   let glow: any = float(0)
-  let foliage: any = float(0)
+  let foliage: Node<'float'> = float(0)
   let alpha: any = s.alpha
   if (options.rock) color = s.color.mul(float(1).sub(w.burn.mul(0.75)))
   else {
     material.alphaToCoverage = true
-    foliage = smoothstep(0.45, 0.56, s.mask)
+    foliage = smoothstep(0.45, 0.56, surface.mask)
     const branch = smoothstep(0.01, 0.08, s.mask)
       .mul(float(1).sub(foliage))
       .mul(smoothstep(0.65, 0.9, s.alpha))
@@ -615,14 +661,17 @@ export function applyImpostorWeather(
   // The quad is camera-facing, so world-position noise would paint the snow line onto the quad instead of the tree.
   const look = weathered(color, 0.85, w, s.normal, r.b.sub(0.5).mul(0.5), float(0))
   material.colorNode = vec4(look.color, alpha)
-  material.roughnessNode = look.roughness
+  material.roughnessNode = specularAARoughnessNode(look.roughness, 0.35)
   if (!options.rock) {
-    const back = pow(max(dot(normalize(cameraPosition.sub(positionWorld)), treeUniforms.sunDirection.negate()), 0), 2.5)
-    material.emissiveNode = glow
-      .mul(treeUniforms.sunColor)
-      .mul(back.mul(options.translucency ?? 0.5).mul(0.55))
+    const sssStrength = float((options.translucency ?? 0.5) * 0.72)
       .mul(float(1).sub(w.burn))
       .mul(float(1).sub(look.cover.mul(0.9)))
       .mul(foliage)
+    material.emissiveNode = backlitSSSNode({
+      sunDir: treeUniforms.sunDirection,
+      power: 2.8,
+      tint: glow,
+      strength: sssStrength
+    }).mul(treeUniforms.sunColor)
   }
 }

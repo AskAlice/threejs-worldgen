@@ -24,7 +24,8 @@ import {
   Vector3,
   type Material
 } from 'three/webgpu'
-import { attribute, clamp, float, mx_noise_float, positionWorld, texture, vec3 } from 'three/tsl'
+import { attribute, clamp, float, max, mix, texture, uniform, uv, vec3 } from 'three/tsl'
+import { applyContactAO, glassFresnelColorNode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import type { SynthesisPlacement, Vec3 } from '../core/base.ts'
 import { pickMaterialVariantForSeed, resolvePartMaterial, type AssetLibrary } from '../three/assets.ts'
 import { DEFAULT_INSTANCED_VIEW_OPTIONS, type InstancedSynthesisOptions } from '../three/instancing.ts'
@@ -70,13 +71,18 @@ export interface InstanceAttributeMaterialOptions {
 type TslNode = any
 
 const INSTANCE_ATTR_TAG = '__wfcVolumeInstanceAttrsApplied'
+const SKY_COLOR_TAG = '__wfcSkyColorApplied'
+const SKY_ROUGH_TAG = '__wfcSkyRoughApplied'
+const SKY_AO_TAG = '__wfcSkyAoApplied'
+const VERTEX_AO_ATTR = 'aAo'
 
 /**
- * Wire per-instance `aTint` (vec3), `aWear` (float), and `aEmission` (float) attributes into a shared
- * material without cloning or branching materials per building.
+ * Wire per-instance `aTint` (vec3), `aWear` (float), `aEmission` (float), and baked `aAo` (float)
+ * attributes onto a shared material without cloning or branching materials per building.
  *
- * Supports both `MeshStandardNodeMaterial` (TSL nodes for WebGPU/WebGL node backend) and classic
- * `MeshStandardMaterial` (`onBeforeCompile` shader injection). Idempotent.
+ * Delegates micro-relief, specular AA, glazing Fresnel, and contact AO to `threejs-sky`, samples
+ * `roughnessMap`/`aoMap`/`metalnessMap` explicitly in TSL, enforces dark-variant linear albedo floor,
+ * and exposes `material.userData.uEmissionGain` for sun-driven window emission control. Idempotent.
  */
 export function applyInstanceAttributesToMaterial<T extends Material>(
   material: T,
@@ -86,37 +92,117 @@ export function applyInstanceAttributesToMaterial<T extends Material>(
   if (ud[INSTANCE_ATTR_TAG]) return material
   ud[INSTANCE_ATTR_TAG] = true
 
-  const enableEmission = options.enableEmission ?? false
+  const isGlass = /glass|glaz|window|pane|vitrine/i.test(material.name || '') || Boolean(options.enableEmission)
+  const enableEmission = options.enableEmission ?? isGlass
   const emissiveColor = options.emissiveColor ?? [1.0, 0.85, 0.6]
-  const emissiveStrength = options.emissiveStrength ?? 1.2
-  const wearRoughnessBoost = options.wearRoughnessBoost ?? 0.15
+  const emissiveStrength = options.emissiveStrength ?? (isGlass ? 0.42 : 1.2)
+  const wearRoughnessBoost = options.wearRoughnessBoost ?? (isGlass ? 0.05 : 0.15)
+  const uEmissionGain = uniform(1) as TslNode
+  ud.uEmissionGain = uEmissionGain
 
   if (material instanceof MeshStandardNodeMaterial) {
     const aTint = attribute(VOLUME_INSTANCE_ATTRIBUTES.tint, 'vec3') as TslNode
     const aWear = attribute(VOLUME_INSTANCE_ATTRIBUTES.wear, 'float') as TslNode
     const aEmission = attribute(VOLUME_INSTANCE_ATTRIBUTES.emission, 'float') as TslNode
+    const aAo = attribute(VERTEX_AO_ATTR, 'float') as TslNode
 
-    // Smooth low-frequency world-space architectural weathering driven by per-instance wear (no sparkle/camo noise).
-    const macroNoise = mx_noise_float((positionWorld as TslNode).mul(0.55))
-      .mul(0.5)
-      .add(0.5) as TslNode
-    const wearDarken = float(1).sub(aWear.mul(macroNoise.mul(0.14).add(0.06))) as TslNode
+    const hasSkyColor = Boolean(ud[SKY_COLOR_TAG])
+    const hasSkyRough = Boolean(ud[SKY_ROUGH_TAG])
+    const hasSkyAo = Boolean(ud[SKY_AO_TAG])
 
+    const relief =
+      !isGlass && (!hasSkyColor || !hasSkyRough)
+        ? worldMicroReliefNode({
+            macroScale: 0.48,
+            grainScale: 8.0,
+            albedoContrast: material.map ? 0.06 : 0.12,
+            roughnessContrast: material.roughnessMap ? 0.04 : 0.08,
+            fadeStart: 18,
+            fadeEnd: 130
+          })
+        : null
+
+    const wearDarken = float(1).sub(aWear.mul(isGlass ? 0.05 : 0.14)) as TslNode
     const baseColor = vec3(material.color.r, material.color.g, material.color.b) as TslNode
     const prevColorNode = material.colorNode as TslNode | null
     const mapColor = material.map ? (texture(material.map).rgb as TslNode).mul(baseColor) : baseColor
-    material.colorNode = (prevColorNode ? prevColorNode : mapColor).mul(aTint).mul(wearDarken)
 
-    const baseRough = float(typeof material.roughness === 'number' ? material.roughness : 0.85) as TslNode
+    let baseAlbedo: TslNode
+    if (prevColorNode) {
+      baseAlbedo = prevColorNode
+    } else if (isGlass) {
+      const lum = material.color.r * 0.2126 + material.color.g * 0.7152 + material.color.b * 0.0722
+      const interiorColor = material.map || lum > 0.32 ? '#0e1924' : material.color.getHex()
+      const fresnelCol = glassFresnelColorNode({
+        interiorColor,
+        skyReflectColor: '#8fb4d8',
+        f0: 0.06,
+        reflectStrength: 1.05
+      }) as TslNode
+      baseAlbedo = material.map ? (mix(mapColor, fresnelCol, 0.45) as TslNode) : fresnelCol
+    } else {
+      baseAlbedo = relief ? (mapColor.mul(relief.albedoMod as TslNode) as TslNode) : mapColor
+    }
+
+    const minAlbedo = isGlass ? 0.015 : 0.04
+    const shadedCol = baseAlbedo.mul(aTint).mul(wearDarken) as TslNode
+    material.colorNode = max(shadedCol, vec3(minAlbedo))
+    ud[SKY_COLOR_TAG] = true
+
+    const prevAoNode = material.aoNode as TslNode | null
+    if (hasSkyAo) {
+      const combinedAo = (prevAoNode ?? float(1)).mul(mix(float(1), aAo, 0.5)) as TslNode
+      material.aoNode = clamp(combinedAo, 0.36, 1.0)
+    } else {
+      const aoTex = material.aoMap
+        ? mix(
+            float(1),
+            texture(material.aoMap, material.aoMap.channel === 1 ? uv(1) : uv()).r as TslNode,
+            material.aoMapIntensity ?? 1
+          )
+        : float(1)
+      const combinedAo = (aoTex as TslNode).mul(mix(float(1), aAo, 0.55)) as TslNode
+      material.aoNode = prevAoNode ? prevAoNode.mul(combinedAo) : combinedAo
+      applyContactAO(material, {
+        space: 'local',
+        height: 1.0,
+        strength: isGlass ? 0.12 : 0.28,
+        creviceStrength: isGlass ? 0.1 : 0.22,
+        floor: 0.42
+      })
+      material.aoNode = clamp(material.aoNode as TslNode, 0.36, 1.0)
+      ud[SKY_AO_TAG] = true
+    }
+
+    const minRough = isGlass ? 0.05 : material.metalness > 0.5 ? 0.12 : 0.25
     const prevRoughNode = material.roughnessNode as TslNode | null
-    material.roughnessNode = clamp(
-      (prevRoughNode ? prevRoughNode : baseRough).add(aWear.mul(wearRoughnessBoost)),
-      0.06,
-      0.98
-    )
+    if (hasSkyRough && prevRoughNode) {
+      material.roughnessNode = clamp(prevRoughNode.add(aWear.mul(wearRoughnessBoost)), minRough, 0.98)
+    } else {
+      const baseRough = float(typeof material.roughness === 'number' ? material.roughness : 0.85) as TslNode
+      const sampledRough = material.roughnessMap
+        ? ((texture(material.roughnessMap).g as TslNode).mul(baseRough) as TslNode)
+        : baseRough
+      let roughInput = (prevRoughNode ?? sampledRough).add(aWear.mul(wearRoughnessBoost)) as TslNode
+      if (relief) {
+        roughInput = roughInput.add(relief.roughnessMod as TslNode) as TslNode
+      }
+      const clampedInput = clamp(roughInput, 0.04, 0.98) as TslNode
+      const aaRough = specularAARoughnessNode(clampedInput, isGlass ? 0.35 : 0.42) as TslNode
+      material.roughnessNode = clamp(max(aaRough, float(minRough)), minRough, 0.98)
+      ud[SKY_ROUGH_TAG] = true
+    }
+
+    if (material.metalnessMap && !material.metalnessNode) {
+      const baseMetal = float(typeof material.metalness === 'number' ? material.metalness : 1)
+      material.metalnessNode = (texture(material.metalnessMap).b as TslNode).mul(baseMetal)
+    }
 
     if (enableEmission) {
-      const glow = vec3(emissiveColor[0], emissiveColor[1], emissiveColor[2]).mul(aEmission.mul(emissiveStrength))
+      material.envMapIntensity = Math.max(material.envMapIntensity ?? 1, 1.35)
+      const glow = vec3(emissiveColor[0], emissiveColor[1], emissiveColor[2]).mul(
+        aEmission.mul(emissiveStrength).mul(uEmissionGain)
+      )
       const prevEmissive = material.emissiveNode as TslNode | null
       material.emissiveNode = prevEmissive ? prevEmissive.add(glow) : glow
     }
@@ -135,16 +221,19 @@ export function applyInstanceAttributesToMaterial<T extends Material>(
 attribute vec3 aTint;
 attribute float aWear;
 attribute float aEmission;
+attribute float aAo;
 varying vec3 vInstanceTint;
 varying float vInstanceWear;
-varying float vInstanceEmission;`
+varying float vInstanceEmission;
+varying float vInstanceAo;`
       )
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
 vInstanceTint = aTint;
 vInstanceWear = aWear;
-vInstanceEmission = aEmission;`
+vInstanceEmission = aEmission;
+vInstanceAo = aAo;`
       )
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -152,17 +241,18 @@ vInstanceEmission = aEmission;`
         `#include <common>
 varying vec3 vInstanceTint;
 varying float vInstanceWear;
-varying float vInstanceEmission;`
+varying float vInstanceEmission;
+varying float vInstanceAo;`
       )
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-diffuseColor.rgb *= vInstanceTint * (1.0 - vInstanceWear * 0.14);`
+diffuseColor.rgb = max(diffuseColor.rgb * vInstanceTint * (1.0 - vInstanceWear * 0.14), vec3(${isGlass ? '0.015' : '0.04'}));`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-roughnessFactor = clamp(roughnessFactor + vInstanceWear * ${wearRoughnessBoost.toFixed(3)}, 0.06, 0.98);`
+roughnessFactor = clamp(roughnessFactor + vInstanceWear * ${wearRoughnessBoost.toFixed(3)}, ${isGlass ? '0.10' : '0.25'}, 0.98);`
       )
     if (enableEmission) {
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -204,6 +294,8 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
   const posAttr = source.getAttribute('position')
   const normAttr = source.getAttribute('normal')
   const uvAttr = source.getAttribute('uv')
+  const uv1Attr = source.getAttribute('uv1')
+  const tanAttr = source.getAttribute('tangent')
   const index = source.getIndex()
   const out = new BufferGeometry()
 
@@ -225,6 +317,17 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
       out.setAttribute('normal', new BufferAttribute(normArr, 3))
     }
     if (uvAttr) out.setAttribute('uv', uvAttr)
+    if (uv1Attr) out.setAttribute('uv1', uv1Attr)
+    if (tanAttr) {
+      const tanArr = new Float32Array(tanAttr.count * 4)
+      for (let i = 0; i < tanAttr.count; i++) {
+        tanArr[i * 4] = -tanAttr.getX(i)
+        tanArr[i * 4 + 1] = tanAttr.getY(i)
+        tanArr[i * 4 + 2] = tanAttr.getZ(i)
+        tanArr[i * 4 + 3] = -tanAttr.getW(i)
+      }
+      out.setAttribute('tangent', new BufferAttribute(tanArr, 4))
+    }
 
     const idxCount = index.count
     const nextIdx = posAttr.count > 65535 ? new Uint32Array(idxCount) : new Uint16Array(idxCount)
@@ -239,6 +342,8 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
     const posArr = new Float32Array(count * 3)
     const normArr = normAttr ? new Float32Array(count * 3) : null
     const uvArr = uvAttr ? new Float32Array(count * 2) : null
+    const uv1Arr = uv1Attr ? new Float32Array(count * 2) : null
+    const tanArr = tanAttr ? new Float32Array(count * 4) : null
 
     for (let i = 0; i + 2 < count; i += 3) {
       const order = [i, i + 2, i + 1]
@@ -257,11 +362,23 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
           uvArr[dst * 2] = uvAttr.getX(src)
           uvArr[dst * 2 + 1] = uvAttr.getY(src)
         }
+        if (uv1Arr && uv1Attr) {
+          uv1Arr[dst * 2] = uv1Attr.getX(src)
+          uv1Arr[dst * 2 + 1] = uv1Attr.getY(src)
+        }
+        if (tanArr && tanAttr) {
+          tanArr[dst * 4] = -tanAttr.getX(src)
+          tanArr[dst * 4 + 1] = tanAttr.getY(src)
+          tanArr[dst * 4 + 2] = tanAttr.getZ(src)
+          tanArr[dst * 4 + 3] = -tanAttr.getW(src)
+        }
       }
     }
     out.setAttribute('position', new BufferAttribute(posArr, 3))
     if (normArr) out.setAttribute('normal', new BufferAttribute(normArr, 3))
     if (uvArr) out.setAttribute('uv', new BufferAttribute(uvArr, 2))
+    if (uv1Arr) out.setAttribute('uv1', new BufferAttribute(uv1Arr, 2))
+    if (tanArr) out.setAttribute('tangent', new BufferAttribute(tanArr, 4))
   }
 
   out.computeBoundingBox()
@@ -604,6 +721,8 @@ export class VolumeInstancedView {
       let totalVerts = 0
       let totalIndices = 0
       let anyUv = false
+      let anyUv1 = false
+      let anyTan = false
 
       for (let i = 0; i < entryCount; i++) {
         const geo = entries[i].geometry
@@ -612,15 +731,20 @@ export class VolumeInstancedView {
         totalVerts += posAttr.count
         totalIndices += idxAttr ? idxAttr.count : posAttr.count
         if (geo.getAttribute('uv')) anyUv = true
+        if (geo.getAttribute('uv1')) anyUv1 = true
+        if (geo.getAttribute('tangent')) anyTan = true
       }
       if (totalVerts === 0 || totalIndices === 0) continue
 
       const positions = new Float32Array(totalVerts * 3)
       const normals = new Float32Array(totalVerts * 3)
       const uvs = anyUv ? new Float32Array(totalVerts * 2) : null
+      const uv1s = anyUv1 ? new Float32Array(totalVerts * 2) : null
+      const tangents = anyTan ? new Float32Array(totalVerts * 4) : null
       const tintArr = new Float32Array(totalVerts * 3)
       const wearArr = new Float32Array(totalVerts)
       const emissionArr = new Float32Array(totalVerts)
+      const aoArr = new Float32Array(totalVerts)
       const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices)
 
       const batchPlacements: SynthesisPlacement[] = new Array(entryCount)
@@ -644,6 +768,8 @@ export class VolumeInstancedView {
         const posAttr = geo.getAttribute('position')
         const normAttr = geo.getAttribute('normal')
         const uvAttr = geo.getAttribute('uv')
+        const uv1Attr = geo.getAttribute('uv1')
+        const tanAttr = geo.getAttribute('tangent')
         const idxAttr = geo.getIndex()
         const vCount = posAttr.count
         const iCount = idxAttr ? idxAttr.count : vCount
@@ -691,6 +817,9 @@ export class VolumeInstancedView {
         const posArr = posAttr.array
         const normArr = normAttr?.array
         const uvSrcArr = uvAttr?.array
+        const uv1SrcArr = uv1Attr?.array
+        const tanSrcArr = tanAttr?.array
+        const flipTangentW = tmpMat4.determinant() < 0 ? -1 : 1
 
         for (let i = 0; i < vCount; i++) {
           const s3 = i * 3
@@ -749,6 +878,43 @@ export class VolumeInstancedView {
               uvs[d2 + 1] = 0
             }
           }
+          if (uv1s) {
+            const d2 = vertCursor * 2
+            const s2 = i * 2
+            if (uv1SrcArr) {
+              uv1s[d2] = uv1SrcArr[s2]
+              uv1s[d2 + 1] = uv1SrcArr[s2 + 1]
+            } else if (uvSrcArr) {
+              uv1s[d2] = uvSrcArr[s2]
+              uv1s[d2 + 1] = uvSrcArr[s2 + 1]
+            } else {
+              uv1s[d2] = 0
+              uv1s[d2 + 1] = 0
+            }
+          }
+          if (tangents) {
+            const d4 = vertCursor * 4
+            if (tanSrcArr) {
+              const s4 = i * 4
+              const tx = tanSrcArr[s4]
+              const ty = tanSrcArr[s4 + 1]
+              const tz = tanSrcArr[s4 + 2]
+              const rtx = m0 * tx + m4 * ty + m8 * tz
+              const rty = m1 * tx + m5 * ty + m9 * tz
+              const rtz = m2 * tx + m6 * ty + m10 * tz
+              const tlen = Math.hypot(rtx, rty, rtz)
+              const tinv = tlen > 1e-8 ? 1 / tlen : 1
+              tangents[d4] = rtx * tinv
+              tangents[d4 + 1] = rty * tinv
+              tangents[d4 + 2] = rtz * tinv
+              tangents[d4 + 3] = tanSrcArr[s4 + 3] * flipTangentW
+            } else {
+              tangents[d4] = 1
+              tangents[d4 + 1] = 0
+              tangents[d4 + 2] = 0
+              tangents[d4 + 3] = flipTangentW
+            }
+          }
 
           tintArr[d3] = tR
           tintArr[d3 + 1] = tG
@@ -773,13 +939,27 @@ export class VolumeInstancedView {
       vertStarts[entryCount] = vertCursor
       triStarts[entryCount] = (idxCursor / 3) | 0
 
+      // Ground-contact plinth + hemisphere overhang AO per vertex.
+      const baseY = Number.isFinite(minY) ? minY : 0
+      for (let vIdx = 0; vIdx < vertCursor; vIdx++) {
+        const wy = positions[vIdx * 3 + 1]
+        const ny = normals[vIdx * 3 + 1]
+        const hRel = Math.max(0, Math.min(1, (wy - baseY) / 1.25))
+        const plinth = 0.62 + 0.38 * (hRel * hRel * (3 - 2 * hRel))
+        const hemi = Math.max(0.68, Math.min(1, 0.86 + 0.14 * ny))
+        aoArr[vIdx] = plinth * hemi
+      }
+
       const mergedGeo = new BufferGeometry()
       mergedGeo.setAttribute('position', new BufferAttribute(positions, 3))
       mergedGeo.setAttribute('normal', new BufferAttribute(normals, 3))
       if (uvs) mergedGeo.setAttribute('uv', new BufferAttribute(uvs, 2))
+      if (uv1s) mergedGeo.setAttribute('uv1', new BufferAttribute(uv1s, 2))
+      if (tangents) mergedGeo.setAttribute('tangent', new BufferAttribute(tangents, 4))
       mergedGeo.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint, new BufferAttribute(tintArr, 3))
       mergedGeo.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.wear, new BufferAttribute(wearArr, 1))
       mergedGeo.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission, new BufferAttribute(emissionArr, 1))
+      mergedGeo.setAttribute(VERTEX_AO_ATTR, new BufferAttribute(aoArr, 1))
       mergedGeo.setIndex(new BufferAttribute(indices, 1))
 
       const box = new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ))
@@ -883,6 +1063,7 @@ export class VolumeInstancedView {
       const tintArr = new Float32Array(count * 3)
       const wearArr = new Float32Array(count)
       const emissionArr = new Float32Array(count)
+      const aoArr = new Float32Array(count)
       for (let i = 0; i < count; i++) {
         const meta = list[i].meta
         tintArr[i * 3] = typeof meta?.tintR === 'number' ? meta.tintR : 1
@@ -890,6 +1071,7 @@ export class VolumeInstancedView {
         tintArr[i * 3 + 2] = typeof meta?.tintB === 'number' ? meta.tintB : 1
         wearArr[i] = typeof meta?.wear === 'number' ? meta.wear : 0
         emissionArr[i] = typeof meta?.emission === 'number' ? meta.emission : 0
+        aoArr[i] = list[i].position[1] < 0.5 ? 0.85 : 1.0
       }
 
       for (let partIdx = 0; partIdx < loaded.parts.length; partIdx++) {
@@ -899,6 +1081,7 @@ export class VolumeInstancedView {
         shell.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint, new InstancedBufferAttribute(tintArr, 3))
         shell.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.wear, new InstancedBufferAttribute(wearArr, 1))
         shell.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission, new InstancedBufferAttribute(emissionArr, 1))
+        shell.setAttribute(VERTEX_AO_ATTR, new InstancedBufferAttribute(aoArr, 1))
         ownedShells.push(shell)
 
         const mat = resolvePartMaterial(part, bucket.variant)
@@ -975,6 +1158,7 @@ export class VolumeInstancedView {
       shell.deleteAttribute(VOLUME_INSTANCE_ATTRIBUTES.tint)
       shell.deleteAttribute(VOLUME_INSTANCE_ATTRIBUTES.wear)
       shell.deleteAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission)
+      shell.deleteAttribute(VERTEX_AO_ATTR)
       shell.dispose()
     }
     this.chunks.delete(key)

@@ -1,7 +1,22 @@
 import * as THREE from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
-import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
+import { clamp, float, vec3 } from 'three/tsl'
+import {
+  Sky,
+  applyContactAO,
+  configureDirectionalShadow,
+  createContactShadowDecal,
+  specularAARoughnessNode,
+  worldMicroReliefNode
+} from 'threejs-sky'
+import {
+  EQUINOX_DATE,
+  applyCleanChromeFromSearch,
+  createPlazaGroundMaterial,
+  equinoxSunLongitude,
+  installDemoShot,
+  setSkySunAngles
+} from '../../shared/shared'
 import {
   ARCHITECTURAL_EXAMPLE_PRESETS,
   GraphGrammarModel,
@@ -22,7 +37,7 @@ import {
  */
 
 const params = new URLSearchParams(location.search)
-applyCleanChromeFromSearch()
+const isClean = applyCleanChromeFromSearch()
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   forceWebGL: params.has('webgl')
@@ -30,50 +45,130 @@ const renderer = new THREE.WebGPURenderer({
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.ACESFilmicToneMapping
-renderer.toneMappingExposure = 1.04
+renderer.toneMappingExposure = 0.96
 renderer.shadowMap.enabled = true
+renderer.shadowMap.type = THREE.PCFShadowMap
 document.body.appendChild(renderer.domElement)
 await renderer.init()
 
 const scene = new THREE.Scene()
-scene.background = new THREE.Color('#bfd2e4')
-scene.fog = new THREE.Fog('#bfd2e4', 95, 280)
 
-const pmrem = new THREE.PMREMGenerator(renderer)
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture
-scene.environmentIntensity = 0.48
-
-const camera = new THREE.PerspectiveCamera(44, innerWidth / innerHeight, 0.2, 500)
-camera.position.set(34, 26, 36)
+const camera = new THREE.PerspectiveCamera(42, innerWidth / innerHeight, 0.25, 2500)
+camera.position.set(34, 24, 36)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enableDamping = true
-controls.target.set(0, 7, 0)
+controls.target.set(0, 6, 0)
 controls.update()
 
-const sun = new THREE.DirectionalLight('#fff3df', 3.25)
-sun.position.set(34, 44, 24)
-sun.castShadow = true
-sun.shadow.mapSize.set(2048, 2048)
-sun.shadow.bias = -0.0005
-Object.assign(sun.shadow.camera, { left: -45, right: 45, top: 45, bottom: -45, near: 2, far: 165 })
-const hemi = new THREE.HemisphereLight('#d6e5f5', '#68635c', 0.85)
-scene.add(sun, hemi)
+const sky = await Sky.create({
+  renderer,
+  scene,
+  camera,
+  clock: { date: EQUINOX_DATE, paused: true },
+  observer: { latitude: 0, longitude: 0 },
+  clouds: { enabled: true, coverage: 0.34, density: 0.78 },
+  lighting: {
+    shadows: true,
+    lightDistance: 120,
+    sunIntensity: 3.35,
+    environmentIntensity: 0.56,
+    environmentFacesPerFrame: 6,
+    fog: true,
+    fogDensity: 0.0026,
+    autoExposure: false
+  }
+})
+const sunLon = equinoxSunLongitude(sky)
+const setSun = (elevationDeg: number, azimuthDeg: number) => {
+  setSkySunAngles(sky, elevationDeg, azimuthDeg, sunLon)
+  sky.update(0)
+}
+setSun(27, 122)
+configureDirectionalShadow(sky.sun, { range: 38, mapSize: 2048, near: 2, far: 260, radius: 2 })
 
-// Architectural plaza ground plane (no strict grid lines—this generator is grid-free!).
-const groundGeo = new THREE.PlaneGeometry(240, 240)
-const groundMat = new THREE.MeshStandardNodeMaterial({ color: '#8f928f', roughness: 0.94, metalness: 0.02 })
+// Textured ashlar travertine/limestone plaza ground plane blending into atmospheric horizon haze.
+const groundGeo = new THREE.PlaneGeometry(360, 360)
+const groundMat = createPlazaGroundMaterial({ tileScale: 1.3 })
 const ground = new THREE.Mesh(groundGeo, groundMat)
 ground.rotation.x = -Math.PI / 2
 ground.receiveShadow = true
 scene.add(ground)
 
-// Subtle radial compass ring on the plaza to highlight continuous non-orthogonal building angles.
-const ringGeo = new THREE.RingGeometry(24.0, 24.18, 72)
+function createSiteNodeMaterial(
+  baseHex: string,
+  roughness: number,
+  metalness: number,
+  options: {
+    macroScale: number
+    grainScale: number
+    albedoContrast: number
+    roughnessContrast: number
+    aoHeight: number
+    aoStrength: number
+  }
+): THREE.MeshStandardNodeMaterial {
+  const mat = new THREE.MeshStandardNodeMaterial({ color: baseHex, roughness, metalness })
+  const base = vec3(mat.color.r, mat.color.g, mat.color.b)
+  const relief = worldMicroReliefNode({
+    macroScale: options.macroScale,
+    grainScale: options.grainScale,
+    albedoContrast: options.albedoContrast,
+    roughnessContrast: options.roughnessContrast,
+    fadeStart: 16,
+    fadeEnd: 120
+  })
+  mat.colorNode = base.mul(relief.albedoMod) as unknown as THREE.Node<'color'>
+  mat.roughnessNode = specularAARoughnessNode(clamp(float(roughness).add(relief.roughnessMod), 0.25, 0.98), 0.4)
+  applyContactAO(mat, {
+    space: 'world',
+    baseY: 0,
+    height: options.aoHeight,
+    strength: options.aoStrength,
+    creviceStrength: 0.22,
+    floor: 0.42
+  })
+  return mat
+}
+
+const curbMat = createSiteNodeMaterial('#8a857c', 0.84, 0.04, {
+  macroScale: 0.5,
+  grainScale: 9.0,
+  albedoContrast: 0.12,
+  roughnessContrast: 0.08,
+  aoHeight: 0.4,
+  aoStrength: 0.35
+})
+const soilMat = createSiteNodeMaterial('#36291e', 0.95, 0.0, {
+  macroScale: 0.9,
+  grainScale: 16.0,
+  albedoContrast: 0.16,
+  roughnessContrast: 0.06,
+  aoHeight: 0.25,
+  aoStrength: 0.3
+})
+const foliageMat = createSiteNodeMaterial('#3f5832', 0.86, 0.0, {
+  macroScale: 1.1,
+  grainScale: 14.0,
+  albedoContrast: 0.18,
+  roughnessContrast: 0.08,
+  aoHeight: 0.65,
+  aoStrength: 0.32
+})
+
+const siteGroup = new THREE.Group()
+siteGroup.name = 'PlazaGrounding'
+scene.add(siteGroup)
+let siteGeometries: THREE.BufferGeometry[] = []
+let siteMaterials: THREE.Material[] = []
+
+// Subtle radial compass ring on the plaza to highlight continuous non-orthogonal building angles (hidden in `?clean`).
+const ringGeo = new THREE.RingGeometry(24.0, 24.16, 72)
 ringGeo.rotateX(-Math.PI / 2)
-const ringMat = new THREE.MeshStandardNodeMaterial({ color: '#71767a', roughness: 0.95 })
+const ringMat = new THREE.MeshStandardNodeMaterial({ color: '#6b7075', roughness: 0.92 })
 const ringMesh = new THREE.Mesh(ringGeo, ringMat)
 ringMesh.position.y = 0.015
 ringMesh.receiveShadow = true
+ringMesh.visible = !isClean
 scene.add(ringMesh)
 
 // Parse initial URL query parameters.
@@ -140,16 +235,130 @@ let { model, usedFallback } = await GraphGrammarModel.createWithFallback(
 )
 scene.add(model.object)
 
+const clearSiteGrounding = () => {
+  siteGroup.clear()
+  for (const g of siteGeometries) g.dispose()
+  for (const m of siteMaterials) m.dispose()
+  siteGeometries = []
+  siteMaterials = []
+}
+
+const rebuildSiteGrounding = () => {
+  clearSiteGrounding()
+  const res = model.result
+  if (!res) return
+  const [minX, minY, maxX, maxY] = res.payload.embedded.bounds2D
+  // `toWorld3D` maps 2D `(x, y)` -> `(x, h, -y)`, so 3D Z center negates the 2D Y center.
+  const cx = (minX + maxX) * 0.5
+  const cz = -(minY + maxY) * 0.5
+  const spanX = Math.max(6, maxX - minX)
+  const spanZ = Math.max(6, maxY - minY)
+  const maxH = res.payload.building.volumes.reduce((m, v) => Math.max(m, v.height), 9)
+
+  // Soft contact shadow decal anchoring the building base into the stone plaza.
+  const decal = createContactShadowDecal({
+    width: spanX * 1.18 + 1.8,
+    depth: spanZ * 1.18 + 1.8,
+    opacity: 0.46,
+    softness: 0.54,
+    yOffset: 0.014,
+    shadowColor: '#0d121a'
+  })
+  decal.position.set(cx, 0.014, cz)
+  siteGroup.add(decal)
+  siteGeometries.push(decal.geometry)
+  if (!Array.isArray(decal.material)) siteMaterials.push(decal.material)
+
+  // Dressed granite perimeter curb apron with an open civic front entrance gap on +Z.
+  const margin = 2.6
+  const halfW = spanX * 0.5 + margin
+  const halfD = spanZ * 0.5 + margin
+  const curbH = 0.22
+  const curbT = 0.42
+  const entryGap = Math.min(spanX * 0.45, 4.4)
+  const frontRun = Math.max(0.8, halfW - entryGap * 0.5)
+
+  const addCurb = (w: number, h: number, d: number, x: number, y: number, z: number) => {
+    const geo = new THREE.BoxGeometry(w, h, d)
+    siteGeometries.push(geo)
+    const mesh = new THREE.Mesh(geo, curbMat)
+    mesh.position.set(x, y, z)
+    mesh.castShadow = true
+    mesh.receiveShadow = true
+    siteGroup.add(mesh)
+  }
+
+  // North, West, and East perimeter curbs.
+  addCurb(halfW * 2 + curbT, curbH, curbT, cx, curbH * 0.5, cz - halfD)
+  addCurb(curbT, curbH, halfD * 2 - curbT, cx - halfW, curbH * 0.5, cz)
+  addCurb(curbT, curbH, halfD * 2 - curbT, cx + halfW, curbH * 0.5, cz)
+  // Front (+Z) split apron flanking the civic entry opening + low entry bollards.
+  addCurb(frontRun, curbH, curbT, cx - (halfW - frontRun * 0.5 + curbT * 0.5), curbH * 0.5, cz + halfD)
+  addCurb(frontRun, curbH, curbT, cx + (halfW - frontRun * 0.5 + curbT * 0.5), curbH * 0.5, cz + halfD)
+  for (const side of [-1, 1]) {
+    addCurb(0.36, 0.72, 0.36, cx + side * (entryGap * 0.5 + 0.35), 0.36, cz + halfD)
+  }
+
+  // Four carved corner stone planters with dark garden soil and sculpted multi-lobe boxwood shrubs.
+  const planterGeo = new THREE.BoxGeometry(1.45, 0.48, 1.45)
+  const soilGeo = new THREE.BoxGeometry(1.16, 0.08, 1.16)
+  const bushGeo = new THREE.IcosahedronGeometry(0.46, 2)
+  siteGeometries.push(planterGeo, soilGeo, bushGeo)
+
+  const insetX = Math.max(2.2, halfW - 1.15)
+  const insetZ = Math.max(2.2, halfD - 1.15)
+  const lobes: readonly (readonly [number, number, number, number])[] = [
+    [0, 0.76, 0, 1.0],
+    [-0.24, 0.66, 0.16, 0.72],
+    [0.24, 0.68, -0.14, 0.74]
+  ]
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const px = cx + sx * insetX
+      const pz = cz + sz * insetZ
+      const box = new THREE.Mesh(planterGeo, curbMat)
+      box.position.set(px, 0.24, pz)
+      box.castShadow = true
+      box.receiveShadow = true
+      const soil = new THREE.Mesh(soilGeo, soilMat)
+      soil.position.set(px, 0.46, pz)
+      soil.receiveShadow = true
+      siteGroup.add(box, soil)
+      for (const [ox, oy, oz, sc] of lobes) {
+        const bush = new THREE.Mesh(bushGeo, foliageMat)
+        bush.position.set(px + ox, oy, pz + oz)
+        bush.scale.set(sc, sc * 0.88, sc)
+        bush.castShadow = true
+        bush.receiveShadow = true
+        siteGroup.add(bush)
+      }
+    }
+  }
+
+  const ringRadius = Math.max(22, Math.hypot(halfW, halfD) + 5.5)
+  ringMesh.position.set(cx, 0.015, cz)
+  ringMesh.scale.setScalar(ringRadius / 24)
+  ringMesh.visible = !isClean
+
+  const shadowRange = Math.max(26, Math.max(spanX, spanZ) * 0.78 + maxH * 0.7 + 6)
+  configureDirectionalShadow(sky.sun, { range: shadowRange, mapSize: 2048, near: 2, far: 280, radius: 2 })
+}
+
 const frameCameraToModel = () => {
   const res = model.result
   if (!res) return
   const [minX, minY, maxX, maxY] = res.payload.embedded.bounds2D
+  const cx = (minX + maxX) * 0.5
+  const cz = -(minY + maxY) * 0.5
   const span = Math.max(14, Math.hypot(maxX - minX, maxY - minY))
   const maxH = res.payload.building.volumes.reduce((m, v) => Math.max(m, v.height), 9)
   const dist = Math.max(26, span * 1.18 + maxH * 0.65)
-  camera.position.set(dist * 0.72, Math.max(18, maxH * 1.15 + dist * 0.36), dist * 0.76)
-  controls.target.set(0, maxH * 0.42, 0)
+  camera.position.set(cx + dist * 0.72, Math.max(18, maxH * 1.15 + dist * 0.36), cz + dist * 0.76)
+  controls.target.set(cx, maxH * 0.42, cz)
   controls.update()
+  rebuildSiteGrounding()
+  sky.follow(controls.target)
+  sky.update(0)
 }
 frameCameraToModel()
 
@@ -211,6 +420,7 @@ curvedSelect.addEventListener('change', () => {
       directionBias: 1
     }
   })
+  rebuildSiteGrounding()
   refreshHud()
 })
 
@@ -219,6 +429,7 @@ morphSlider.value = String(activeMorph)
 morphSlider.addEventListener('input', () => {
   activeMorph = Number(morphSlider.value)
   model.set({ parallelMorph: activeMorph })
+  rebuildSiteGrounding()
   refreshHud()
 })
 
@@ -264,17 +475,35 @@ addEventListener('resize', () => {
 })
 
 addEventListener('beforeunload', () => {
+  clearSiteGrounding()
   model.dispose()
+  sky.dispose()
   groundGeo.dispose()
   groundMat.dispose()
+  curbMat.dispose()
+  soilMat.dispose()
+  foliageMat.dispose()
   ringGeo.dispose()
   ringMat.dispose()
 })
 
-installDemoShot(() => ({ camera, controls, scene, renderer, extras: { model } }))
+installDemoShot(() => ({
+  camera,
+  controls,
+  scene,
+  renderer,
+  setSun,
+  follow: (target) => {
+    if (target) sky.follow(target)
+    sky.update(0)
+  },
+  extras: { model, sky }
+}))
 
 renderer.setAnimationLoop(() => {
   controls.update()
   model.update()
+  sky.follow(controls.target)
+  sky.update(0)
   renderer.render(scene, camera)
 })

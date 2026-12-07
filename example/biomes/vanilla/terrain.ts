@@ -227,7 +227,8 @@ const terrain = await WorldTerrain.create({
   lodFactor: 2.5,
   buildBudget: 16,
   jobsPerWorker: 4,
-  castShadow: true
+  castShadow: true,
+  material: { detail: 1.6, detailScale: 1.8, detailDistance: 420, bump: 1.5 }
 })
 
 const buildPlanetSurfaceMaps = () => {

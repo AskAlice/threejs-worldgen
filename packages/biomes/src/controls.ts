@@ -93,13 +93,23 @@ export class SurfaceControls {
     camera: PerspectiveCamera,
     dom: HTMLElement,
     world: World,
-    input: Partial<SurfaceControlsOptions> & { focus?: Vec3; distance?: number } = {}
+    input: Partial<SurfaceControlsOptions> & {
+      focus?: Vec3
+      distance?: number
+      azimuth?: number
+      elevation?: number
+    } = {}
   ) {
     this.camera = camera
     this.dom = dom
     this.world = world
-    const { focus, distance, ...rest } = input
+    const { focus, distance, azimuth, elevation, ...rest } = input
     this.options = { ...DEFAULT_SURFACE_CONTROLS, ...rest }
+    if (azimuth !== undefined) this.azimuth = this.target.azimuth = azimuth
+    if (elevation !== undefined) {
+      const clamped = Math.min(this.options.maxElevation, Math.max(this.options.minElevation, elevation))
+      this.elevation = this.target.elevation = clamped
+    }
     const R = world.options.surface === 'sphere' ? world.options.radius : 0
     this.focus = focus ? [...focus] : R ? [...world.frame.origin] : [0, 0, 0]
     this.distance = distance ?? (R ? R * 0.02 : 400)
@@ -121,12 +131,23 @@ export class SurfaceControls {
     return this.focus
   }
 
-  /** Jumps to look at `focus` from `distance` metres. */
-  lookAt(focus: Vec3, distance = this.distance): this {
+  /** Sets horizontal `azimuth` and horizon-pitch `elevation` (radians) immediately without damping lag. */
+  setAngles(azimuth?: number, elevation?: number): this {
+    if (azimuth !== undefined) this.azimuth = this.target.azimuth = azimuth
+    if (elevation !== undefined) {
+      const clamped = Math.min(this.options.maxElevation, Math.max(this.options.minElevation, elevation))
+      this.elevation = this.target.elevation = clamped
+    }
+    return this
+  }
+
+  /** Jumps to look at `focus` from `distance` metres, optionally snapping view `azimuth`/`elevation` (radians). */
+  lookAt(focus: Vec3, distance = this.distance, view?: { azimuth?: number; elevation?: number }): this {
     this.target.focus = [...focus]
     this.snapFocus(this.target.focus)
     this.focus = [...this.target.focus]
     this.target.distance = this.distance = distance
+    if (view) this.setAngles(view.azimuth, view.elevation)
     return this
   }
 

@@ -50,6 +50,10 @@ test('earthLike creates balanced ocean/land ratios, Hadley climate belts, and sy
   world.sampleAt(0, -60_000, 0, s)
   const southTemp = s.temperature
   assert.ok(northTemp < -5 && southTemp < -5, `expected cold poles, got N=${northTemp}, S=${southTemp}`)
+
+  const opts = world.options.hills
+  assert.ok((opts.ridgeHeight ?? 0) >= 70 && (opts.ridgeHeight ?? 0) <= 150, 'meso ridge amplitude in 70-150 m')
+  assert.ok((opts.ridgeScale ?? 0) >= 450 && (opts.ridgeScale ?? 0) <= 1200, 'meso ridge scale in 450-1200 m')
 })
 
 test('bakePlanetMaps is deterministic and encodes ocean specular, land roughness, and polar ice masks', () => {

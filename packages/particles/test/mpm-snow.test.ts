@@ -545,3 +545,70 @@ test('spindrift sources: extracts fast-moving avalanche particles with world pos
     Array.from({ length: n }, (_, i) => arr[i * SOURCE_STRIDE + 3]).reduce((a, b) => a + b, 0)
   assert.ok(Math.abs(sumW(full.sources, full.count) - sumW(thinned.sources, thinned.count)) < 1e-4)
 })
+
+test('MPMSnowSurface fallback snow cover stays above ground and carves collider tracks when WebGPU is unavailable', () => {
+  const ground = (x: number, _z: number) => 0.1 + 0.05 * x
+  const solver = new MPMSolver({} as Renderer, {
+    capacity: 2048,
+    resolution: [10, 8, 10],
+    cellSize: 0.2,
+    origin: [0, 0, 0],
+    height: ground,
+    materials: { snow: { ...SNOW_PRESETS.powder } }
+  })
+  const surface = new MPMSnowSurface({} as Renderer, solver, { edgeDepth: 0.35, minDepth: 0.03 })
+  const [cx, cz] = surface.columns
+  const hs = 0.2 / surface.options.detail
+  const pos = surface.object.geometry.getAttribute('position').array as Float32Array
+  const surf = surface.surface.value.array as Float32Array
+
+  // 1. Empty solver still renders visible non-sinking snow seeded from edgeDepth.
+  assert.equal(surface.prepare().length, 0)
+  assert.equal(surface.object.visible, true)
+  for (let k = 0; k < cz; k++) {
+    for (let i = 0; i < cx; i++) {
+      const n = k * cx + i
+      const g = ground(i * hs, k * hs)
+      assert.ok(pos[n * 3 + 1] >= g - 1e-6, `column (${i},${k}) sank below ground: ${pos[n * 3 + 1]} < ${g}`)
+      assert.ok(Math.abs(surf[n * 4 + 1] - 0.35) < 1e-4, `expected fallback depth 0.35, got ${surf[n * 4 + 1]}`)
+    }
+  }
+
+  // 2. Emitting snow particles seeds particle-backed cover without sinking below ground.
+  const pts: number[] = []
+  for (let x = 0.45; x < 1.4; x += 0.1)
+    for (let z = 0.45; z < 1.4; z += 0.1) for (let y = 0.05; y < 0.35; y += 0.1) pts.push(x, ground(x, z) + y, z)
+  solver.emit({ positions: pts, material: 'snow' })
+  surface.prepare()
+  const centerIdx = Math.round(0.9 / hs) * cx + Math.round(0.9 / hs)
+  const undisturbedDepth = surf[centerIdx * 4 + 1]
+  assert.ok(undisturbedDepth > 0.25, `expected seeded snow depth > 0.25, got ${undisturbedDepth}`)
+  assert.ok(pos[centerIdx * 3 + 1] >= ground(0.9, 0.9) - 1e-6)
+
+  // 3. Pressing a boot capsule carves a compressed depression with compacted Jp and positive cavity AO, never below ground.
+  solver.setColliders([
+    { a: [0.9, ground(0.9, 0.9) + 0.22, 0.85], b: [0.9, ground(0.9, 0.9) + 0.22, 0.95], radius: 0.12 }
+  ])
+  surface.prepare()
+  const carvedDepth = surf[centerIdx * 4 + 1]
+  const jpAttr = surface.object.geometry.getAttribute('snowJp').array as Float32Array
+  const cavAttr = surface.object.geometry.getAttribute('snowCavity').array as Float32Array
+  assert.ok(
+    carvedDepth < undisturbedDepth - 0.08,
+    `expected carved depression, got ${carvedDepth} vs ${undisturbedDepth}`
+  )
+  assert.ok(pos[centerIdx * 3 + 1] >= ground(0.9, 0.9) - 1e-6)
+  assert.ok(jpAttr[centerIdx] < 0.9, `expected compacted Jp < 0.9, got ${jpAttr[centerIdx]}`)
+  assert.ok(cavAttr[centerIdx] > 0, `expected positive cavity AO, got ${cavAttr[centerIdx]}`)
+
+  // 4. Clearing the solver restores fallback cover cleanly without sinking.
+  solver.clear()
+  solver.setColliders([])
+  surface.prepare()
+  assert.equal(surface.object.visible, true)
+  assert.ok(Math.abs(surf[centerIdx * 4 + 1] - 0.35) < 1e-4)
+  assert.ok(pos[centerIdx * 3 + 1] >= ground(0.9, 0.9) - 1e-6)
+
+  surface.dispose()
+  solver.dispose()
+})

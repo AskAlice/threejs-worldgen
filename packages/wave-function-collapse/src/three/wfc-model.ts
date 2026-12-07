@@ -5,7 +5,7 @@
  * Follows repo conventions: parametric JSON options, `set`/`reset`, `.object`,
  * `update()`, `dispose()`, and `static create()` for async GLB loading.
  */
-import type { Group } from 'three/webgpu'
+import type { Group, Material } from 'three/webgpu'
 import type { SynthesisResult, SynthesisStatus } from '../core/base.ts'
 import type { TilesetManifest } from '../core/contract.ts'
 import {
@@ -22,6 +22,7 @@ import {
   type AssetLibrary,
   type LoadAssetLibraryOptions
 } from './assets.ts'
+import { applyInstanceAttributesToMaterial } from '../volume/rendering.ts'
 import { InstancedSynthesisView, type SynthesisBatchMode } from './instancing.ts'
 
 /** Options for {@link WFCModel}. Plain JSON (except optional function footprints / custom constraints). */
@@ -106,6 +107,18 @@ export class WFCModel {
   ) {
     this.library = library
     this.ownsLibrary = ownsLibrary
+    for (const id of library.ids()) {
+      const asset = library.get(id)
+      if (!asset) continue
+      for (const part of asset.parts) {
+        const mats: Material[] = [part.material]
+        if (part.variantMaterials) mats.push(...Object.values(part.variantMaterials))
+        for (const mat of mats) {
+          const isGlass = /glass|glaz|window|pane|vitrine/i.test(mat.name || '')
+          applyInstanceAttributesToMaterial(mat, { enableEmission: isGlass })
+        }
+      }
+    }
     this.currentOptions = { ...DEFAULT_WFC_MODEL_OPTIONS, ...options }
     this.solver = new WaveFunctionCollapseSolver(manifest, this.currentOptions)
     this.view = new InstancedSynthesisView({

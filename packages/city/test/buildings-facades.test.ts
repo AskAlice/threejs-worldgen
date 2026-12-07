@@ -218,14 +218,17 @@ test('facade and roof TSL materials construct with procedural normalNode bumps a
   const weather = new BuildingWeather(4)
   const facadeMat = createFacadeMaterial(uniforms, weather)
   const roofMat = createRoofMaterial(uniforms, weather)
-  for (const mat of [facadeMat, roofMat]) {
+  const detailMat = createRoofMaterial(uniforms, null)
+  for (const mat of [facadeMat, roofMat, detailMat]) {
     assert.ok(mat.colorNode, 'colorNode present')
     assert.ok(mat.roughnessNode, 'roughnessNode present')
     assert.ok(mat.metalnessNode, 'metalnessNode present')
     assert.ok(mat.emissiveNode, 'emissiveNode present')
     assert.ok(mat.normalNode, 'normalNode present for bump relief')
+    assert.ok(mat.aoNode, 'aoNode present for contact and crevice AO')
   }
   weather.dispose()
   facadeMat.dispose()
   roofMat.dispose()
+  detailMat.dispose()
 })

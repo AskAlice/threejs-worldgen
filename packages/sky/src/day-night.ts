@@ -18,6 +18,7 @@ import {
   type Object3D,
   type WebGPURenderer
 } from 'three/webgpu'
+import { configureDirectionalShadow } from './shadows.ts'
 import { createSkyDome, type SkyUniforms } from './atmosphere.ts'
 import {
   CLOUD_NOISE_SIZE,
@@ -268,10 +269,8 @@ export class DayNight {
     this.scene = scene
     this.sun.name = 'Sun'
     this.moon.name = 'Moon light'
-    this.sun.shadow.mapSize.set(2048, 2048)
-    this.sun.shadow.bias = -0.0004
-    this.sun.shadow.normalBias = 0.03
-    Object.assign(this.sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 400 })
+    configureDirectionalShadow(this.sun, { range: 60, mapSize: 2048, near: 1, far: 400 })
+    configureDirectionalShadow(this.moon, { range: 60, mapSize: 1024, near: 1, far: 400 })
     this.envScene.add(createSkyDome(uniforms, { discs: false, steps: 10, lightSteps: 4 }))
     this.envCloudDome = createCloudDome(this.envCloudUniforms, this.envCloudTexture, {
       steps: 8,

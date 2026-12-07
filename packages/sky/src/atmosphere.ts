@@ -8,24 +8,29 @@
  */
 import { BackSide, Color, Matrix3, Mesh, NodeMaterial, SphereGeometry, Vector3 } from 'three/webgpu'
 import {
+  Discard,
   Fn,
   If,
   Loop,
   abs,
   cameraFar,
+  cameraNear,
   cameraPosition,
   cameraProjectionMatrix,
   cameraViewMatrix,
+  clamp,
   dot,
   exp,
   float,
   fwidth,
   interleavedGradientNoise,
   length,
+  logarithmicDepthToViewZ,
   max,
   min,
   mix,
   normalize,
+  perspectiveDepthToViewZ,
   positionLocal,
   screenCoordinate,
   sign,
@@ -33,7 +38,8 @@ import {
   sqrt,
   uniform,
   vec3,
-  vec4
+  vec4,
+  viewportDepthTexture
 } from 'three/tsl'
 import { moonCoverage, moonRadiance } from './moon.ts'
 import { createNightLightUniforms, nightLightsNode } from './night-lights.ts'
@@ -181,8 +187,12 @@ export interface SkyMaterialOptions {
   lightSteps: number
 }
 
-/** Builds the sky colour node for view direction `d` from the shared uniforms. */
-export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps }: SkyMaterialOptions): any {
+function buildAtmosphereNode(
+  u: SkyUniforms,
+  d: any,
+  { discs, steps, lightSteps }: SkyMaterialOptions,
+  orbitalOverlay: boolean
+): any {
   return Fn(() => {
     const R = u.planetRadius,
       Ra = R.add(u.atmosphereHeight)
@@ -198,16 +208,37 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
     const groundT = b.negate().sub(sqrt(max(hG2, 0)))
     const hitsGround = hG2.greaterThan(0).and(groundT.greaterThan(0))
 
+    let altBlend: any = null
+    let tSceneNode: any = null
+    if (orbitalOverlay) {
+      const alt = length(o).sub(R)
+      altBlend = smoothstep(u.atmosphereHeight.mul(0.22), u.atmosphereHeight.mul(0.6), alt)
+      const sceneZ = Fn((builder: any) => {
+        const dSample = viewportDepthTexture().x
+        return builder.renderer?.logarithmicDepthBuffer
+          ? logarithmicDepthToViewZ(dSample, cameraNear, cameraFar).negate()
+          : perspectiveDepthToViewZ(dSample, cameraNear, cameraFar).negate()
+      })().toVar()
+      const dView = normalize(cameraViewMatrix.mul(vec4(d, 0)).xyz)
+      const tScene = sceneZ.div(max(dView.z.negate(), float(1e-4)))
+      const hasTerrain = sceneZ.lessThan(cameraFar.mul(0.92)).and(tScene.greaterThan(0))
+      If(hasTerrain.not().or(altBlend.lessThanEqual(0.001)).or(u.density.lessThanEqual(0)), () => {
+        Discard()
+      })
+      tSceneNode = tScene
+    }
+
     // Disc edges need derivatives, which WGSL only allows outside per-pixel branches.
     const sunAng = length(d.sub(s)) // chord ≈ angle, precise for tiny discs
-    const sunCover = discs
-      ? smoothstep(
-          u.sunAngularRadius.add(max(fwidth(sunAng), 1e-6)),
-          u.sunAngularRadius.sub(max(fwidth(sunAng), 1e-6)),
-          sunAng
-        )
-      : float(0)
-    const moon = discs ? moonCoverage(u, d) : null
+    const sunCover =
+      discs && !orbitalOverlay
+        ? smoothstep(
+            u.sunAngularRadius.add(max(fwidth(sunAng), 1e-6)),
+            u.sunAngularRadius.sub(max(fwidth(sunAng), 1e-6)),
+            sunAng
+          )
+        : float(0)
+    const moon = discs && !orbitalOverlay ? moonCoverage(u, d) : null
 
     const color = vec3(0).toVar()
     const viewT = vec3(1).toVar()
@@ -257,8 +288,9 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
       () => {
         const hA = sqrt(hA2)
         const t0 = max(b.negate().sub(hA), 0)
-        const t1 = hitsGround.select(groundT, b.negate().add(hA))
-        const ds = t1.sub(t0).div(steps)
+        const tExit = hitsGround.select(groundT, b.negate().add(hA))
+        const t1 = orbitalOverlay ? min(b.negate().add(hA), tSceneNode) : tExit
+        const ds = max(t1.sub(t0), 0).div(steps)
         const odR = float(0).toVar(),
           odM = float(0).toVar(),
           odO = float(0).toVar()
@@ -370,7 +402,7 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
     // Airglow: a thin emitting shell at the mesopause, brightest where the ray grazes it (a green line on
     // the limb at night, seen from orbit), dark on the day side.
     If(u.airglowBand.greaterThan(0), () => {
-      const tEnd = hitsGround.select(groundT, float(1e30))
+      const tEnd = orbitalOverlay ? tSceneNode : hitsGround.select(groundT, float(1e30))
       const chord = (r: any) => {
         const h = sqrt(max(r.mul(r).sub(p2), 0))
         return max(min(b.negate().add(h), tEnd).sub(max(b.negate().sub(h), 0)), 0)
@@ -382,6 +414,13 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
       const dark = smoothstep(0.1, -0.15, dot(mid, s))
       color.addAssign(u.airglowBandColor.mul(path.div(r1.sub(r0)).mul(dark).mul(u.airglowBand).mul(0.0006)))
     })
+
+    if (orbitalOverlay) {
+      const avgExt = dot(viewT, vec3(0.2126, 0.7152, 0.0722)).clamp(0, 1)
+      const alpha = float(1).sub(avgExt).mul(float(altBlend))
+      const rgb = vec3(max(color.x, 0), max(color.y, 0), max(color.z, 0)).mul(float(altBlend))
+      return vec4(rgb, alpha)
+    }
 
     If(hitsGround, () => {
       // Ground seen from altitude where no terrain is drawn: Lambert albedo lit through the atmosphere,
@@ -426,6 +465,11 @@ export function skyColorNode(u: SkyUniforms, d: any, { discs, steps, lightSteps 
   })()
 }
 
+/** Builds the sky colour node for view direction `d` from the shared uniforms. */
+export function skyColorNode(u: SkyUniforms, d: any, options: SkyMaterialOptions): any {
+  return buildAtmosphereNode(u, d, options, false)
+}
+
 /** Creates the far-dome sphere mesh with a sky material. */
 export function createSkyDome(u: SkyUniforms, options: SkyMaterialOptions): Mesh<SphereGeometry, NodeMaterial> {
   const material = new NodeMaterial()
@@ -434,9 +478,27 @@ export function createSkyDome(u: SkyUniforms, options: SkyMaterialOptions): Mesh
   material.fog = false
   material.vertexNode = farDomePosition()
   material.colorNode = vec4(skyColorNode(u, domeDirection(), options), 1)
-  const mesh = new Mesh(new SphereGeometry(1, 48, 24), material)
+  const geometry = new SphereGeometry(1, 48, 24)
+  const mesh = new Mesh(geometry, material)
   mesh.name = 'SkyDome'
   mesh.frustumCulled = false
   mesh.renderOrder = -1000
+  if (options.discs) {
+    const orbitalMat = new NodeMaterial()
+    orbitalMat.side = BackSide
+    orbitalMat.transparent = true
+    orbitalMat.premultipliedAlpha = true
+    orbitalMat.depthTest = false
+    orbitalMat.depthWrite = false
+    orbitalMat.fog = false
+    orbitalMat.vertexNode = farDomePosition()
+    orbitalMat.colorNode = buildAtmosphereNode(u, domeDirection(), options, true)
+    const orbitalMesh = new Mesh(geometry, orbitalMat)
+    orbitalMesh.name = 'OrbitalAtmosphere'
+    orbitalMesh.frustumCulled = false
+    orbitalMesh.renderOrder = 1
+    mesh.add(orbitalMesh)
+    material.addEventListener('dispose', () => orbitalMat.dispose())
+  }
   return mesh
 }

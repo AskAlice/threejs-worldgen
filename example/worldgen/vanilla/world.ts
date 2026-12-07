@@ -499,10 +499,11 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     camera,
     altitude: 1450,
     coverage: 0.14,
-    opacity: 0.85,
+    opacity: 0,
     mapWidth: 512,
     mapHeight: 256
   })
+  clouds.object.visible = false
   scene.add(clouds.object)
 
   const field = new StateField({ center: [controls.target.x, controls.target.z], size: 1024, resolution: 128 })
@@ -1244,7 +1245,14 @@ const loop = () => {
   const s = surface
   s.controls.update()
   keepAboveGround(s.camera, s.world.height, 1.5)
-  updateGlobeClipPlanes(s.camera, DEMO_GLOBE_PLANET_CENTER, DEMO_GLOBE_RADIUS, 0.5)
+  updateGlobeClipPlanes(
+    s.camera,
+    DEMO_GLOBE_PLANET_CENTER,
+    DEMO_GLOBE_RADIUS,
+    0.5,
+    undefined,
+    s.world.height(s.camera.position.x, s.camera.position.z)
+  )
   s.shaderTime.value = weatherTime % 3600
 
   // Keep the 1 km StateField centred near the active camera focus.

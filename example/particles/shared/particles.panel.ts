@@ -44,36 +44,36 @@ import type { PanelClassSpec, PanelSpec } from '../../shared/panel'
 /** Flames: blackbody tongues with premultiplied blending so bright cores emit HDR light and occlude behind. */
 export const FLAMES: ParticleInput = {
   capacity: 1500,
-  rate: 160,
-  life: [0.6, 1.2],
+  rate: 140,
+  life: [0.5, 0.9],
   emitter: {
     shape: 'disc',
     position: [0, 0.18, 0],
-    size: [0.95, 0, 0],
-    velocity: [0, 1.6, 0],
-    spread: 0.5,
+    size: [0.75, 0, 0],
+    velocity: [0, 1.35, 0],
+    spread: 0.45,
     temperature: [1750, 2100]
   },
   forces: {
-    buoyancy: 0.3,
+    buoyancy: 0.18,
     ambientTemperature: 300,
-    cooling: 1.2,
-    wind: [2, 0, 0],
+    cooling: 0.45,
+    wind: [1.4, 0, 0],
     drag: 2.5,
-    turbulence: 6,
-    turbulenceScale: 1.2,
+    turbulence: 5.5,
+    turbulenceScale: 1.15,
     turbulenceSpeed: 1.5
   },
-  curves: { size: [0.55, 1, 0.85, 0.5], opacity: [0, 1, 0.85, 0], color: ['#ffffff'] },
+  curves: { size: [0.55, 1, 0.85, 0.48], opacity: [0, 1, 0.85, 0], color: ['#ffffff'] },
   render: {
     shading: 'flame',
     blending: 'premultiplied',
-    size: 1.05,
+    size: 0.74,
     sizeRandom: [0.65, 1.35],
-    aspect: 2.5,
-    stretch: 0.12,
-    intensity: 1.15,
-    opacity: 0.88,
+    aspect: 2.2,
+    stretch: 0.1,
+    intensity: 1.35,
+    opacity: 0.82,
     blackbody: true,
     softness: 0.45
   }
@@ -82,39 +82,39 @@ export const FLAMES: ParticleInput = {
 /** Smoke: lit, sorted, lifted by the grid's heat and shadowed by its density. */
 export const SMOKE: ParticleInput = {
   capacity: 2500,
-  rate: 45,
-  life: [12, 20],
+  rate: 55,
+  life: [8, 13],
   emitter: {
     shape: 'disc',
-    position: [0, 2, 0],
-    size: [1, 0, 0],
-    velocity: [0, 1.5, 0],
-    spread: 0.4,
-    temperature: [490, 580]
+    position: [0, 1.45, 0],
+    size: [0.85, 0, 0],
+    velocity: [0, 1.05, 0],
+    spread: 0.38,
+    temperature: [470, 560]
   },
   forces: {
-    buoyancy: 0.25,
+    buoyancy: 0.14,
     ambientTemperature: 290,
-    cooling: 0.08,
-    wind: [2, 0, 0],
-    windShear: 0.8,
-    drag: 0.4,
-    turbulence: 0.8,
-    turbulenceScale: 6,
-    turbulenceSpeed: 0.1,
-    gridLift: 1.5
+    cooling: 0.16,
+    wind: [1.4, 0, 0],
+    windShear: 0.7,
+    drag: 0.45,
+    turbulence: 1.0,
+    turbulenceScale: 4.5,
+    turbulenceSpeed: 0.12,
+    gridLift: 0.9
   },
-  curves: { size: [0.4, 1, 1.8, 2.6, 3.2], opacity: [0, 0.8, 0.7, 0.4, 0], color: ['#ffffff'] },
+  curves: { size: [0.45, 0.95, 1.5, 2.1, 2.7], opacity: [0, 0.72, 0.85, 0.65, 0.35, 0], color: ['#ffffff'] },
   render: {
     shading: 'smoke',
     blending: 'alpha',
     sort: true,
-    size: 3.5,
-    opacity: 0.72,
+    size: 2.4,
+    opacity: 0.76,
     softness: 1.5,
-    albedo: ['#d6d3ce', '#3b322b'],
+    albedo: ['#d6d3ce', '#483e36'],
     glow: '#ff7a30',
-    glowStrength: 3.8
+    glowStrength: 2.4
   }
 }
 
@@ -122,28 +122,28 @@ export const SMOKE: ParticleInput = {
 export const SPARKS: ParticleInput = {
   capacity: 1500,
   rate: 120,
-  life: [1.5, 4],
+  life: [1.4, 3.4],
   emitter: {
     shape: 'disc',
     position: [0, 0.2, 0],
-    size: [0.9, 0, 0],
-    velocity: [0, 4, 0],
-    spread: 2.8,
-    temperature: [1350, 1650]
+    size: [0.85, 0, 0],
+    velocity: [0, 3.4, 0],
+    spread: 1.9,
+    temperature: [1550, 1900]
   },
   forces: {
-    gravity: 3,
-    buoyancy: 0.04,
-    cooling: 0.4,
-    wind: [2, 0, 0],
-    drag: 0.8,
-    turbulence: 8,
+    gravity: 2.4,
+    buoyancy: 0.05,
+    cooling: 0.3,
+    wind: [1.4, 0, 0],
+    drag: 0.75,
+    turbulence: 7.5,
     turbulenceScale: 2,
     turbulenceSpeed: 0.8,
-    gridLift: 1
+    gridLift: 1.2
   },
   curves: { size: [1], opacity: [0, 1, 1, 0], color: ['#ffffff'] },
-  render: { shading: 'spark', blending: 'additive', size: 0.028, stretch: 0.06, intensity: 4.5, blackbody: true }
+  render: { shading: 'spark', blending: 'additive', size: 0.03, stretch: 0.07, intensity: 4.8, blackbody: true }
 }
 
 /** Heat haze: rising refractive air shimmer above the flames. */
@@ -186,8 +186,8 @@ export const GRID: Partial<GridOptions> = {
   resolution: [24, 32, 24],
   min: [-30, 0, -30],
   size: [90, 120, 60],
-  wind: [2, 0, 0],
-  rise: 3
+  wind: [1.4, 0, 0],
+  rise: 2.2
 }
 
 const fixed = 'fixed at construction (rebuilds the GPU buffers, passes or material); this fire is built around it'
@@ -245,7 +245,6 @@ export const BONFIRE_FLAT_PAD = { radius: 18, falloff: 55, elevation: -0.1 } as 
 /** Golden-hour / dusk sky settings shared between vanilla and R3F sandboxes. */
 export const BONFIRE_SKY: SkyInput = {
   clock: { date: '2026-07-20T12:00:00Z', paused: true },
-  observer: { latitude: 45, longitude: 0 },
   clouds: { enabled: true, coverage: 0.38 },
   lighting: {
     autoExposure: true,

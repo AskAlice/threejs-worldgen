@@ -774,9 +774,10 @@ export function createCornGeometry(detail: number): BufferGeometry {
   // Leaf attachment heights along the stalk (plus flag leaf collar near STALK_TOP for close/mid LODs).
   const leaves = [12, 9, 6][d]
   const segs = [10, 5, 2][d]
+  const topReach = d === 2 ? 0.89 : 0.85
   const leafNodes = Array.from({ length: leaves }, (_, i) => {
     const f = i / (leaves - 1)
-    return STALK_TOP * (0.04 + 0.85 * f ** 1.12)
+    return STALK_TOP * (0.04 + topReach * f ** 1.12)
   })
   const flagCollarY = STALK_TOP - 0.02
 
@@ -1202,9 +1203,11 @@ export function createCanopyGeometry(
         for (const [a, b, c] of ShapeUtils.triangulateShape(contour, [])) index.push(first + a, first + b, first + c)
       }
     }
-    // Wall skirt along the outline, facing out, set in a little so the outer row of real plants stands in front
-    // of it; the shader raises its (ragged) top edge with the canopy.
+    // Softly battered foliage skirt along the outline, tucked under the outer corn leaves with upward-tilted
+    // skylight normals so shaded field perimeters blend naturally instead of reading as a dark vertical curb.
     const inset = Math.min(0.35, field.rowSpacing * 0.45)
+    const insetBot = inset * 0.85
+    const insetTop = inset * 0.35
     let area = 0
     poly.forEach(([ax, az], i) => {
       const [cx, cz] = poly[(i + 1) % poly.length]
@@ -1218,17 +1221,26 @@ export function createCanopyGeometry(
       if (len < 1e-6) return
       const nxo = (sign * (cz - az)) / len,
         nzo = (-sign * (cx - ax)) / len
+      const nBotLen = Math.hypot(nxo * 0.72, 0.694, nzo * 0.72)
+      const nTopLen = Math.hypot(nxo * 0.45, 0.893, nzo * 0.45)
       const steps = Math.max(1, Math.ceil((len / res) * 2))
       let prev = -1
       for (let k = 0; k <= steps; k++) {
-        const x = ax + ((cx - ax) * k) / steps - nxo * inset,
-          z = az + ((cz - az) * k) / steps - nzo * inset
-        const y = h(x, z)
+        const bx = ax + ((cx - ax) * k) / steps,
+          bz = az + ((cz - az) * k) / steps
         const dAlong = edgeLength + (len * k) / steps
         const first = pos.length / 3
         for (const w of [0, 1]) {
+          const off = w === 0 ? insetBot : insetTop
+          const x = bx - nxo * off,
+            z = bz - nzo * off
+          const y = h(x, z)
+          const [nx, ny, nz] =
+            w === 0
+              ? [(nxo * 0.72) / nBotLen, 0.694 / nBotLen, (nzo * 0.72) / nBotLen]
+              : [(nxo * 0.45) / nTopLen, 0.893 / nTopLen, (nzo * 0.45) / nTopLen]
           pos.push(x, y, z)
-          nrm.push(nxo, 0, nzo)
+          nrm.push(nx, ny, nz)
           attr.push(rows(x, z), dAlong, 1, w)
           fieldAttr.push(...fieldInfo)
         }

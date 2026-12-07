@@ -30,6 +30,7 @@ import {
   uv,
   vec3
 } from 'three/tsl'
+import { applyContactAO, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { applyMaterialStates, type MaterialStateNodes, type MaterialStates, type StateLook } from 'threejs-weathering'
 import type { MeshData } from './geometry.ts'
 import { bump, eq, type N } from './materials.ts'
@@ -331,6 +332,22 @@ export class RoadSurface {
     const midFade = smoothstep(0.85, 0.05, pxFootprint)
     const fine = (mx_noise_float(p.mul(4)) as N).mul(0.05)
     const coarse = (mx_noise_float(p.mul(0.12)) as N).mul(0.07)
+    const pavementRelief = worldMicroReliefNode({
+      macroScale: 0.38,
+      grainScale: 11,
+      albedoContrast: 0.1,
+      roughnessContrast: 0.08,
+      fadeStart: 16,
+      fadeEnd: 125
+    })
+    const looseRelief = worldMicroReliefNode({
+      macroScale: 0.55,
+      grainScale: 15.5,
+      albedoContrast: 0.14,
+      roughnessContrast: 0.1,
+      fadeStart: 14,
+      fadeEnd: 105
+    })
     const onRoad = eq(part, 0).add(eq(part, 4))
 
     // Tyre tracks, two per lane.
@@ -364,7 +381,7 @@ export class RoadSurface {
       u.patch.mul(float(1).add(fine)),
       patch
     )
-    asphalt = asphalt.mul(float(1).sub(crack.mul(0.65)))
+    asphalt = asphalt.mul(float(1).sub(crack.mul(0.65))).mul(pavementRelief.albedoMod)
     // Markings.
     const dashes = (period: number, duty: number) => step(fract(along.div(period)), duty)
     const clearZone = mix(float(1), smoothstep(4.3, 4.6, along), max(crosswalkOn, stopBarOn))
@@ -399,11 +416,17 @@ export class RoadSurface {
     const white = max(max(laneLine, edge), max(crosswalk, stopBar)).mul(paint),
       yellow = centre.mul(paint)
     asphalt = mix(mix(asphalt, u.marking, white), u.centreLine, yellow)
-    const asphaltRough = mix(mix(float(0.92), float(0.72), track), float(0.6), max(white, yellow))
+    const asphaltRough = clamp(
+      mix(mix(float(0.92), float(0.72), track), float(0.6), max(white, yellow)).add(pavementRelief.roughnessMod),
+      0.35,
+      0.99
+    )
 
     // Cobblestones: domed setts in offset rows.
     const sett = bond(lat, along, float(0.14), float(0.12), float(0.012))
-    const cobble = u.cobblestone.mul(float(1).add(sett.cell.sub(0.5).mul(0.35)).sub(sett.joint.mul(0.45)).add(fine))
+    const cobble = u.cobblestone
+      .mul(float(1).add(sett.cell.sub(0.5).mul(0.35)).sub(sett.joint.mul(0.45)).add(fine))
+      .mul(mix(float(1), pavementRelief.albedoMod, 0.85))
 
     // Gravel: crushed stone aggregate, compacted wheel tracks, earthy shoulder blend; dirt: two wheel ruts, a grassy crown, potholes.
     const speck = hash(
@@ -428,7 +451,9 @@ export class RoadSurface {
         .add(gravelCells.y.sub(gravelCells.x).sub(0.35).mul(0.28).mul(midFade))
         .sub(gravelTrack.mul(0.16))
     )
-    gravel = mix(gravel, u.dirt, clamp(gravelTrack.mul(0.2).add(gravelEdge.mul(0.28)), 0, 0.45))
+    gravel = mix(gravel, u.dirt, clamp(gravelTrack.mul(0.2).add(gravelEdge.mul(0.28)), 0, 0.45)).mul(
+      looseRelief.albedoMod
+    )
     const rut = exp(abs(alat.sub(0.9)).div(0.28).pow(2).negate())
       .mul(u.ruts)
       .mul(step(alat, hw))
@@ -446,7 +471,7 @@ export class RoadSurface {
       u.dirt.mul(float(1).add(coarse.mul(2)).add(fine.mul(2)).sub(rut.mul(0.25)).sub(pothole.mul(0.2))),
       u.grass.mul(float(1).add(fine.mul(3))),
       crown.mul(0.7)
-    )
+    ).mul(mix(float(1), looseRelief.albedoMod, 0.85))
 
     let color: N = asphalt
       .mul(eq(surf, 0))
@@ -455,32 +480,54 @@ export class RoadSurface {
       .add(dirt.mul(eq(surf, 3)))
     let rough: N = asphaltRough
       .mul(eq(surf, 0))
-      .add(eq(surf, 1).mul(0.8))
-      .add(eq(surf, 2).mul(clamp(float(0.94).sub(gravelTrack.mul(0.1)).sub(gravelFine.mul(0.06)), 0.78, 0.99)))
-      .add(eq(surf, 3).mul(0.97))
+      .add(eq(surf, 1).mul(clamp(float(0.8).add(pavementRelief.roughnessMod), 0.45, 0.99)))
+      .add(
+        eq(surf, 2).mul(
+          clamp(
+            float(0.94).sub(gravelTrack.mul(0.1)).sub(gravelFine.mul(0.06)).add(looseRelief.roughnessMod),
+            0.72,
+            0.99
+          )
+        )
+      )
+      .add(eq(surf, 3).mul(clamp(float(0.97).add(looseRelief.roughnessMod.mul(0.5)), 0.78, 0.99)))
 
     // Sidewalk slabs, curbs, concrete.
     const slab = bond(along, alat, u.slabSize, u.slabSize, float(0.015))
-    const sidewalk = u.sidewalk.mul(float(1).add(slab.cell.sub(0.5).mul(0.1)).sub(slab.joint.mul(0.3)).add(fine))
+    const sidewalk = u.sidewalk
+      .mul(float(1).add(slab.cell.sub(0.5).mul(0.1)).sub(slab.joint.mul(0.3)).add(fine))
+      .mul(pavementRelief.albedoMod)
     color = mix(color, sidewalk, eq(part, 1))
-    color = mix(color, u.curb.mul(float(1).add(fine)), eq(part, 2))
-    color = mix(color, u.concrete.mul(float(1).add(fine).add(coarse)), eq(part, 3))
-    rough = mix(rough, float(0.85), max(eq(part, 1), max(eq(part, 2), eq(part, 3))))
+    color = mix(color, u.curb.mul(float(1).add(fine)).mul(pavementRelief.albedoMod), eq(part, 2))
+    color = mix(color, u.concrete.mul(float(1).add(fine).add(coarse)).mul(pavementRelief.albedoMod), eq(part, 3))
+    rough = mix(
+      rough,
+      clamp(float(0.85).add(pavementRelief.roughnessMod), 0.55, 0.98),
+      max(eq(part, 1), max(eq(part, 2), eq(part, 3)))
+    )
 
     // Weather: snow clears from tyre tracks; ruts and potholes collect water before the flat does.
     // Normal relief: asphalt aggregate & cracks, domed cobblestones & mortar joints, gravel pebbles, dirt ruts, sidewalk joints.
+    const pavementBump = (pavementRelief.bumpHeight as N).sub(0.5)
+    const looseBump = (looseRelief.bumpHeight as N).sub(0.5)
     const agg = (mx_noise_float(p.mul(22)) as N).mul(0.0075).mul(microFade)
     const asphaltSmooth = float(1).sub(track.mul(0.35)).sub(max(white, yellow).mul(0.5)).max(0.2)
     const asphaltBump = fine
       .mul(0.14)
       .add(agg)
+      .add(pavementBump.mul(0.008))
       .mul(asphaltSmooth)
       .add(patch.mul(0.005).mul(midFade))
       .sub(crack.mul(0.018).mul(midFade))
-    const cobbleBump = sett.dome.mul(0.022).sub(sett.joint.mul(0.018)).add(fine.mul(0.12).mul(microFade))
+    const cobbleBump = sett.dome
+      .mul(0.022)
+      .sub(sett.joint.mul(0.018))
+      .add(fine.mul(0.12).mul(microFade))
+      .add(pavementBump.mul(0.007))
     const gravelBump = gravelFine
       .mul(0.014)
       .mul(microFade)
+      .add(looseBump.mul(0.014))
       .add(gravelCells.x.mul(-0.026).add(gravelMed.mul(0.028)).mul(midFade))
       .sub(gravelTrack.mul(0.018).mul(midFade))
       .sub(pothole.mul(0.045).mul(midFade))
@@ -488,6 +535,7 @@ export class RoadSurface {
       .mul(0.22)
       .add(coarse.mul(0.28))
       .add((mx_noise_float(p.mul(12)) as N).mul(0.011).mul(microFade))
+      .add(looseBump.mul(0.011))
       .sub(rut.mul(0.055))
       .sub(pothole.mul(0.042))
       .mul(midFade)
@@ -496,9 +544,9 @@ export class RoadSurface {
       .add(cobbleBump.mul(eq(surf, 1)))
       .add(gravelBump.mul(eq(surf, 2)))
       .add(dirtBump.mul(eq(surf, 3)))
-    const sidewalkBump = slab.joint.mul(-0.022).add(fine.mul(0.14).mul(microFade))
-    const curbBump = fine.mul(0.14).mul(microFade)
-    const concreteBump = fine.mul(0.16).add(coarse.mul(0.14)).mul(midFade)
+    const sidewalkBump = slab.joint.mul(-0.022).add(fine.mul(0.14).mul(microFade)).add(pavementBump.mul(0.0065))
+    const curbBump = fine.mul(0.14).mul(microFade).add(pavementBump.mul(0.0065))
+    const concreteBump = fine.mul(0.16).add(coarse.mul(0.14)).mul(midFade).add(pavementBump.mul(0.009))
     const bumpHeight = roadBump
       .mul(onRoad)
       .add(sidewalkBump.mul(eq(part, 1)))
@@ -521,10 +569,28 @@ export class RoadSurface {
     const m = new MeshStandardNodeMaterial()
     m.name = 'props/road-surface'
     m.colorNode = mix(out.color, (out.color as N).mul(0.45).add(vec3(0.01, 0.012, 0.015)), puddle)
-    m.roughnessNode = mix(out.roughness, float(0.02), puddle)
+    const rawRoughness = mix(out.roughness, float(0.02), puddle) as unknown as Node<'float'>
+    m.roughnessNode = specularAARoughnessNode(rawRoughness, 0.44)
     m.normalNode = mix(out.normal, normalView, puddle).normalize()
     m.metalnessNode = out.metalness
     m.emissiveNode = out.emissive
+
+    const isCurb = eq(part, ROAD_PART.curb)
+    const isCarriageway = eq(part, ROAD_PART.carriageway)
+    const curbContactDist = abs(alat.sub(hw)).min(0.12)
+    const gutterContactDist = abs(alat.sub(hw)).add(0.14)
+    const roadContactDist = mix(
+      mix(float(1), gutterContactDist, isCarriageway),
+      curbContactDist,
+      isCurb
+    ) as Node<'float'>
+    applyContactAO(m, {
+      height: 0.36,
+      strength: 0.36,
+      creviceStrength: 0.24,
+      floor: 0.48,
+      heightNode: roadContactDist
+    })
     return m
   }
 }

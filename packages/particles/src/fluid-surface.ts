@@ -41,11 +41,13 @@ import {
   cameraPosition,
   cameraWorldMatrix,
   clamp,
+  cos,
   cross,
   dot,
   exp,
   floor,
   float,
+  fract,
   fwidth,
   instanceIndex,
   ivec3,
@@ -59,6 +61,7 @@ import {
   mx_noise_float,
   mx_worley_noise_vec2,
   normalize,
+  orthographicDepthToViewZ,
   perspectiveDepthToViewZ,
   pmremTexture,
   positionGeometry,
@@ -67,6 +70,7 @@ import {
   reflect,
   screenUV,
   select,
+  sin,
   smoothstep,
   sqrt,
   texture,
@@ -75,7 +79,11 @@ import {
   vec2,
   vec3,
   vec4,
+  viewZToLogarithmicDepth,
+  viewZToOrthographicDepth,
   viewZToPerspectiveDepth,
+  viewZToReversedOrthographicDepth,
+  viewZToReversedPerspectiveDepth,
   viewportDepthTexture,
   viewportSharedTexture
 } from 'three/tsl'
@@ -140,7 +148,7 @@ export type FluidSurfaceInput = DeepPartial<FluidSurfaceOptions>
 /** Default surface: clear water. */
 export const DEFAULT_FLUID_SURFACE: FluidSurfaceOptions = {
   radius: 1.4,
-  tagRadius: 0.15,
+  tagRadius: 0.38,
   resolution: 1,
   smoothing: 3,
   iterations: 2,
@@ -210,6 +218,13 @@ export const FLUID_REFRACT_DEPTH_RAMP = 0.02
 const hermite = (x: number): number => {
   const t = Math.min(1, Math.max(0, x))
   return t * t * (3 - 2 * t)
+}
+
+const FLUID_RAIN_KEY = Symbol.for('threejs-particles.fluidRain')
+const getFluidRainMap = (): WeakMap<object, number> => {
+  const g = globalThis as Record<PropertyKey, unknown>
+  if (!(g[FLUID_RAIN_KEY] instanceof WeakMap)) g[FLUID_RAIN_KEY] = new WeakMap<object, number>()
+  return g[FLUID_RAIN_KEY] as WeakMap<object, number>
 }
 
 /**
@@ -360,6 +375,7 @@ export class FluidSurface {
   private readonly shadowBias = uniform(0)
   private readonly shadowNormalBias = uniform(0)
   private readonly shadowIntensity = uniform(1)
+  private readonly rain = uniform(0)
   private readonly size = new Vector2()
   private readonly clear = new Color()
 
@@ -426,6 +442,7 @@ export class FluidSurface {
 
   /** Draws the offscreen passes for `camera` (call each frame before rendering the scene that holds `object`). */
   render(renderer: Renderer, camera: Camera): this {
+    this.syncRain()
     const backend = (renderer as unknown as { backend?: { isWebGPUBackend?: boolean } }).backend
     if (!backend?.isWebGPUBackend) {
       this.object.visible = false
@@ -624,7 +641,19 @@ export class FluidSurface {
         })
         return vec4(positionView.z.add(nz.mul(radius)).negate(), 0, 0, 1)
       })()
-      m.depthNode = viewZToPerspectiveDepth(positionView.z.add(nz.mul(radius)), cameraNear, cameraFar)
+      m.depthNode = Fn((builder: any) => {
+        const vz = positionView.z.add(nz.mul(radius))
+        if (builder.camera?.isOrthographicCamera) {
+          return builder.renderer?.reversedDepthBuffer
+            ? viewZToReversedOrthographicDepth(vz, cameraNear, cameraFar)
+            : viewZToOrthographicDepth(vz, cameraNear, cameraFar)
+        }
+        const safeVz = min(vz, cameraNear.negate())
+        if (builder.renderer?.logarithmicDepthBuffer) return viewZToLogarithmicDepth(safeVz, cameraNear, cameraFar)
+        return builder.renderer?.reversedDepthBuffer
+          ? viewZToReversedPerspectiveDepth(safeVz, cameraNear, cameraFar)
+          : viewZToPerspectiveDepth(safeVz, cameraNear, cameraFar)
+      })()
     }
     const mesh = new Mesh(g, m)
     mesh.frustumCulled = false
@@ -681,6 +710,11 @@ export class FluidSurface {
     return mesh
   }
 
+  private syncRain(): void {
+    const rate = getFluidRainMap().get(this.source) ?? 0
+    this.rain.value = Math.min(1, Math.max(0, rate) / 15)
+  }
+
   // Tracks the scene's shadow-casting directional light and rebuilds the composite pass when its depth map appears/changes.
   private syncShadow(renderer: Renderer): void {
     const r = renderer as unknown as { shadowMap?: { enabled?: boolean } }
@@ -715,7 +749,7 @@ export class FluidSurface {
   // depth, weighted down across depth jumps (so drops in front of a pool keep their silhouettes). Empty pixels stay empty.
   private blurMaterial(): MeshBasicNodeMaterial {
     const u = this.uniforms
-    const m = new MeshBasicNodeMaterial()
+    const m = new MeshBasicNodeMaterial({ depthTest: false, depthWrite: false })
     m.toneMapped = false
     m.colorNode = Fn(() => {
       const c = screenUV
@@ -781,7 +815,8 @@ export class FluidSurface {
     const sceneZAt = (uvCoord: any) =>
       Fn((builder: any) => {
         const d = viewportDepthTexture(uvCoord).x
-        return builder.renderer.logarithmicDepthBuffer
+        if (builder.camera?.isOrthographicCamera) return orthographicDepthToViewZ(d, cameraNear, cameraFar).negate()
+        return builder.renderer?.logarithmicDepthBuffer
           ? logarithmicDepthToViewZ(d, cameraNear, cameraFar).negate()
           : perspectiveDepthToViewZ(d, cameraNear, cameraFar).negate()
       })()
@@ -809,6 +844,7 @@ export class FluidSurface {
       const hasWater = dSmooth.greaterThan(0)
       const P: any = view(c, select(hasWater, d, sceneZ)).toVar()
       const Pw: any = cameraWorldMatrix.mul(vec4(P, 1)).xyz.toVar()
+      const rippleAA = smoothstep(0.008, 0.002, fwidth(float(Pw.x)))
       // Sample the scene sun shadow map in uniform control flow before entering per-pixel branches.
       const sunVis = float(1).toVar()
       if (boundSun && boundShadowDepth) {
@@ -884,6 +920,47 @@ export class FluidSurface {
         const Vv: any = normalize(P.negate())
         const N = normalize(cameraWorldMatrix.mul(vec4(nv, 0)).xyz).toVar()
         const Vw = normalize(cameraWorldMatrix.mul(vec4(Vv, 0)).xyz).toVar()
+        const thick = T.x
+        const fall = clamp(T.w.div(max(thick, 1e-5)), 0, 1)
+        const foamyShare = clamp(T.y.div(max(thick, 1e-5)), 0, 1)
+        const rippleMask = smoothstep(0.35, 0.85, float(N.y))
+          .mul(float(1).sub(fall))
+          .mul(float(1).sub(drop))
+          .mul(float(1).sub(foamyShare.mul(this.uniforms.foam).mul(0.8)))
+          .mul(rippleAA)
+          .mul(this.rain)
+          .toVar()
+        If(this.rain.greaterThan(0.001).and(rippleMask.greaterThan(0.001)), () => {
+          const p = Pw.xz
+          const g = vec2(0).toVar()
+          for (const [cell, off, speed] of [
+            [0.14, 0, 1],
+            [0.19, 0.41, 1.27]
+          ] as const) {
+            const q = p.div(cell).add(off)
+            const id = floor(q)
+            for (let j = -1; j <= 1; j++) {
+              for (let i = -1; i <= 1; i++) {
+                const cCell = id.add(vec2(i, j))
+                const h1 = fract(sin(dot(cCell, vec2(127.1, 311.7))).mul(43758.5453))
+                const h2 = fract(sin(dot(cCell, vec2(269.5, 183.3))).mul(43758.5453))
+                const h3 = fract(sin(dot(cCell, vec2(419.2, 371.9))).mul(43758.5453))
+                const age = fract(u.time.mul(speed * 1.35).add(h3))
+                const delta = q.sub(cCell.add(vec2(h1, h2).mul(0.7).add(0.15))).mul(cell)
+                const r = length(delta)
+                const R = age.mul(0.095)
+                const x = r.sub(R)
+                const env = exp(x.mul(x).mul(-2600)).mul(float(1).sub(age).pow(2))
+                const slope = cos(x.mul((Math.PI * 2) / 0.02))
+                  .mul(env)
+                  .mul(0.075)
+                g.addAssign(delta.div(max(r, 1e-4)).mul(slope))
+              }
+            }
+          }
+          g.mulAssign(rippleMask)
+          N.assign(normalize(N.add(vec3(g.x.negate(), 0, g.y.negate()))))
+        })
         const NdV = clamp(dot(N, Vw), 0, 1)
         const F = u.f0.add(
           float(1)
@@ -911,16 +988,14 @@ export class FluidSurface {
         const reflection = sky(R).mul(F).add(spec)
         // Whitewater: aerated where fast, translucent where thin, and in falling water streaked along the fall (bands of
         // aerated and glassy water a few cm across, moving down with it; faded out by fwidth before they could alias).
-        const thick = T.x
         const across = dot(Pw, u.right).mul(60)
-        const fall = clamp(T.w.div(max(thick, 1e-5)), 0, 1)
         const n = mx_noise_float(vec3(across, Pw.y.mul(2.5).add(u.time.mul(8)), 0.5))
         const streak = mix(
           float(1),
           smoothstep(-0.3, 0.35, n).mul(0.85).add(0.15),
           fall.mul(u.streaks).mul(smoothstep(1, 0.35, fwidth(across)))
         )
-        const whitewater = clamp(T.y.div(max(thick, 1e-5)), 0, 1)
+        const whitewater = foamyShare
           .mul(u.foam)
           .mul(streak)
           .mul(float(1).sub(exp(thick.mul(u.foamDensity).negate())))

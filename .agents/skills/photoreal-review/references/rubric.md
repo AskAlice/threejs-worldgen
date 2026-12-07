@@ -1,6 +1,8 @@
-# 50-Point Quantitative Photorealism Survey Rubric
+# 50 + 10 Point Quantitative Photorealism Survey Rubric
 
-Each core question is scored from **0.0 to 5.0** (half-point steps encouraged, max **50.0 / 50** total), paired with **2–3 shot-specific diagnostic questions** (`0–5` each, tracked separately).
+Every screenshot is scored using **two complementary parts** (60 points total):
+1. **General Photorealism Rubric — 50 points**: The exact same **10 universal questions** (`0.0–5.0` each = **out of 50**) asked identically for **every image** so packages, environments, and before/after rounds compare apples-to-apples.
+2. **Photo-Specific Diagnostic Questions — 10 points**: **Exactly 2 subject-specific questions** (`0.0–5.0` each = **out of 10**) tailored to the visual phenomenon, geometry, shader, or composition of that specific shot.
 
 ## Scoring Anchors
 - **0.0** — Broken / blank / severe visual failure (missing textures, severe Z-fighting, black frame)

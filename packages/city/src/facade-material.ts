@@ -20,7 +20,6 @@ import {
   normalViewGeometry,
   positionLocal,
   positionViewDirection,
-  pow,
   sin,
   smoothstep,
   step,
@@ -33,6 +32,7 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
+import { applyContactAO, glassFresnelColorNode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { BUILDING_STYLES } from './buildings.ts'
 import type { FacadeOptions, Weather, WeatherOptions } from './options.ts'
 
@@ -341,10 +341,15 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const s = u.patternScale
   const p = positionLocal as N
   const microFade = float(1).sub(smoothstep(0.04, 0.16, max(aax, aay)))
-  const grain = mx_noise_float(p.mul(1.8))
-    .mul(0.075)
-    .add(mx_noise_float(p.mul(0.65)).mul(0.055))
-    .mul(microFade)
+  const wallRelief = worldMicroReliefNode({
+    macroScale: 0.35,
+    grainScale: 7.5,
+    albedoContrast: 0.14,
+    roughnessContrast: 0.11,
+    fadeStart: 16,
+    fadeEnd: 120
+  })
+  const reliefMask = float(1).sub(eq(mat, 5).mul(0.75))
   const courseBand = float(1)
     .sub(smoothstep(float(0.06).sub(aay), float(0.06).add(aay), abs(fv.sub(0.08))))
     .mul(step(0.5, floorIdx))
@@ -380,8 +385,8 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const corrFade = float(1).sub(smoothstep(0.03, 0.08, aax))
   const corrWave = sin(wuv.x.mul(Math.PI * 2).div(s.mul(0.15))).mul(corrFade)
   const corrugation = corrWave.mul(0.06)
-  const stain = mx_noise_float(p.mul(0.15)).mul(0.08)
-  let factor: N = float(1).add(grain).add(stain).sub(courseBand.mul(0.08))
+  const stain = mx_noise_float(p.mul(0.15)).mul(0.06)
+  let factor: N = (wallRelief.albedoMod as N).sub(1).mul(reliefMask).add(1).add(stain).sub(courseBand.mul(0.08))
   factor = factor.add(eq(mat, 1).mul(brickCell.sub(0.5).mul(0.26).mul(brickMix).sub(brickJoint.mul(0.24))))
   factor = factor.add(eq(mat, 2).mul(hash(plankRow.add(16384)).sub(0.5).mul(0.16).sub(plank.mul(0.35))))
   factor = factor.add(eq(mat, 3).mul(stone.cell.sub(0.5).mul(0.28).mul(stone.fade).sub(stone.joint.mul(0.3))))
@@ -403,7 +408,15 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
     )
   )
   factor = factor.add(eq(mat, 7).mul(corrugation))
-  const wallRough = mix(float(0.9), float(0.3), eq(mat, 5)).sub(eq(mat, 7).mul(0.45))
+  const wallRough = clamp(
+    mix(float(0.9), float(0.28), eq(mat, 5))
+      .sub(eq(mat, 7).mul(0.42))
+      .add((wallRelief.roughnessMod as N).mul(reliefMask))
+      .add(eq(mat, 1).mul(brickJoint.mul(0.08)))
+      .add(eq(mat, 3).mul(stone.joint.mul(0.08))),
+    0.08,
+    0.98
+  )
   const wallMetal = eq(mat, 5).mul(0.35).add(eq(mat, 7).mul(0.45))
 
   // Recessed window shadows, view-dependent interior room parallax/gradient, and Fresnel sky reflection.
@@ -436,26 +449,32 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
   const lintelShadow = mix(float(0.38), float(1), smoothstep(0, 0.3, float(1).sub(paneV)))
   const jambShadow = mix(float(0.56), float(1), smoothstep(0, 0.18, float(0.5).sub(abs(paneU))))
   const revealAO = mix(float(1), lintelShadow.mul(jambShadow), roomDetailFade)
-  const fresnel = pow(float(1).sub(clamp(dot(Nv, V), 0, 1)), 3)
-    .mul(0.62)
-    .add(0.16)
+  const physGlass = glassFresnelColorNode({
+    interiorColor: '#0b1520',
+    skyReflectColor: '#8cb0d4',
+    f0: 0.055,
+    reflectStrength: 1.12
+  }) as N
+  const dayReflect = mix(float(1), float(0.28), u.night)
   const interiorCol = mix(roomBox, vec3(0.66, 0.62, 0.55), blinds.mul(0.75)).mul(float(1).sub(drapes))
   const churchTint = mix(vec3(0.16, 0.24, 0.42), vec3(0.48, 0.26, 0.18), h2)
-  const baseGlass = mix(mix(u.glass, u.glass.mul(1.65), glassVar.mul(0.55)), churchTint, isChurch.mul(0.75))
-  const skyRefl = mix(baseGlass.mul(1.35), vec3(0.52, 0.62, 0.74), smoothstep(0.3, 0.9, paneV).mul(0.45))
-  const glass = mix(mix(interiorCol, baseGlass, 0.24), skyRefl, fresnel).mul(revealAO)
+  const glazingTint = mix(mix(u.glass, u.glass.mul(1.45), glassVar.mul(0.55)), churchTint, isChurch.mul(0.75))
+  const paneSky = mix(float(0.86), float(1.16), smoothstep(0.25, 0.92, paneV))
+  const physicalPane = mix(physGlass.mul(paneSky).mul(dayReflect), glazingTint, 0.34).mul(glassVar.mul(0.26).add(0.87))
+  const glass = mix(interiorCol, physicalPane, mix(float(0.58), float(0.76), isChurch)).mul(revealAO)
 
-  // Wall-base ground-contact AO: smoothstep(0.2, 2.4, v) grounds buildings above plaza aprons.
-  const baseAO = mix(float(0.44), float(1), smoothstep(0.2, 2.4, v))
-  const wallTint = tint.mul(factor).mul(baseAO)
+  // Subtle wall-base splash darkening in albedo; physical base & crevice AO comes from applyContactAO below.
+  const baseSplash = mix(float(0.76), float(1), smoothstep(0.15, 2.0, v))
+  const rawWallTint = tint.mul(factor).mul(baseSplash)
+  const wallTint = mix(rawWallTint, physGlass.mul(dayReflect).mul(tint.add(0.45)), eq(mat, 5).mul(0.5))
   let color: N = mix(wallTint, glass, glassMask)
   color = mix(
     color,
-    u.frame.mul(mix(float(1), tint.mul(0.8), eq(mat, 5))).mul(mix(float(0.62), float(1), smoothstep(0.2, 1.8, v))),
+    u.frame.mul(mix(float(1), tint.mul(0.8), eq(mat, 5))).mul(mix(float(0.72), float(1), smoothstep(0.2, 1.8, v))),
     frame
   )
-  const roughness = mix(wallRough, float(0.08), glassMask)
-  const metalness = mix(wallMetal, float(0.06), glassMask)
+  const roughness = mix(mix(wallRough, float(0.06), glassMask), float(0.42), frame)
+  const metalness = mix(wallMetal, float(0.08), glassMask)
   const roomGlowMod = mix(
     float(1),
     mix(float(0.65), float(1.25), clamp(roomV, 0, 1)).mul(float(1).sub(blinds.mul(0.35))),
@@ -480,7 +499,7 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
 
   // Screen-space procedural bump relief across masonry, planks, panels, corrugation, and window recesses.
   const stoneRoughRelief = mx_noise_float(p.mul(3.5)).mul(0.008).mul(stone.fade)
-  let matBump: N = grain.mul(0.22).add(courseBand.mul(0.022))
+  let matBump: N = (wallRelief.bumpHeight as N).sub(0.5).mul(0.024).mul(reliefMask).add(courseBand.mul(0.022))
   matBump = matBump.add(eq(mat, 1).mul(brickJoint.mul(-0.028).add(brickCell.sub(0.5).mul(0.012).mul(brickMix))))
   matBump = matBump.add(eq(mat, 2).mul(plank.mul(-0.024)))
   matBump = matBump.add(
@@ -499,10 +518,18 @@ export function createFacadeMaterial(u: CityUniforms, weather: BuildingWeather):
 
   const m = new MeshStandardNodeMaterial()
   m.colorNode = vec4(ws.color, 1)
-  m.roughnessNode = ws.roughness
+  m.roughnessNode = specularAARoughnessNode(ws.roughness, 0.42)
   m.metalnessNode = ws.metalness
   m.emissiveNode = ws.emissive
   m.normalNode = bump(bumpHeight)
+  applyContactAO(m, {
+    heightNode: v,
+    baseY: 0.15,
+    height: 2.2,
+    strength: 0.42,
+    creviceStrength: 0.22,
+    floor: 0.42
+  })
   return m
 }
 
@@ -558,13 +585,29 @@ export function createRoofMaterial(
   factor = factor.add(eq(mat, 3).mul(seam.mul(0.25)))
   factor = factor.add(eq(mat, 4).mul(fibres))
   factor = factor.add(eq(mat, 5).mul(gravel))
+  const roofRelief = worldMicroReliefNode({
+    macroScale: 0.42,
+    grainScale: 8.5,
+    albedoContrast: 0.12,
+    roughnessContrast: 0.1,
+    fadeStart: 18,
+    fadeEnd: 135
+  })
+  const roofReliefMask = float(1).sub(eq(part, 2).mul(0.85))
   const roofRough = mix(float(0.8), float(0.35), eq(mat, 3))
   const roofMetal = eq(mat, 3).mul(0.5)
 
   const isRoof = eq(part, 0)
   let color: N = tint.mul(factor).mul(isRoof)
   color = color.add(eq(part, 1).mul(vec3(0.6, 0.6, 0.58).mul(float(1).add(gravel))))
-  color = color.add(eq(part, 2).mul(u.glass))
+  const roofGlass = glassFresnelColorNode({
+    interiorColor: '#0c1824',
+    skyReflectColor: '#92b6d8',
+    f0: 0.06,
+    reflectStrength: 1.15
+  }) as N
+  const skylightCol = mix(roofGlass.mul(mix(float(1), float(0.3), u.night)), u.glass, 0.35)
+  color = color.add(eq(part, 2).mul(skylightCol))
   const chimney = bond(p.x.add(p.z), p.y, float(0.24), float(0.075), float(0.008))
   color = color.add(eq(part, 3).mul(vec3(0.42, 0.2, 0.15).mul(float(1).sub(chimney.joint.mul(0.3)))))
   color = color.add(eq(part, 4).mul(vec3(0.55, 0.57, 0.58)))
@@ -575,13 +618,15 @@ export function createRoofMaterial(
     float(1).add(paver.cell.sub(0.5).mul(0.24).mul(paver.fade)).sub(paver.joint.mul(0.45)).add(gravel.mul(0.7))
   )
   color = color.add(eq(part, 7).mul(paverCol))
-  const roughness = isRoof
+  color = color.mul(mix(float(1), roofRelief.albedoMod as N, roofReliefMask.mul(0.85)))
+  const baseRoughness = isRoof
     .mul(roofRough)
-    .add(eq(part, 2).mul(0.1))
+    .add(eq(part, 2).mul(0.07))
     .add(eq(part, 4).mul(0.4))
     .add(eq(part, 6).mul(0.35))
     .add(eq(part, 7).mul(0.85))
     .add(eq(part, 1).add(eq(part, 3)).add(eq(part, 5)).mul(0.9))
+  const roughness = clamp(baseRoughness.add((roofRelief.roughnessMod as N).mul(roofReliefMask)), 0.05, 0.98)
   const metalness = isRoof.mul(roofMetal).add(eq(part, 2).mul(0.06)).add(eq(part, 4).mul(0.6)).add(eq(part, 6).mul(0.5))
   const glow = u.windowLight.mul(u.lightIntensity).mul(u.night).mul(eq(part, 2)).mul(0.5)
   const w = weather ? buildingWeather(u.roofWeather, weather) : u.roofWeather
@@ -621,12 +666,36 @@ export function createRoofMaterial(
     .add(eq(part, 1).mul(gravel.mul(0.012)))
     .add(eq(part, 3).mul(chimney.joint.mul(-0.014)))
     .add(eq(part, 7).mul(paver.joint.mul(-0.024).add(gravel.mul(0.012))))
+    .add((roofRelief.bumpHeight as N).sub(0.5).mul(0.016).mul(roofReliefMask))
 
   const m = new MeshStandardNodeMaterial()
   m.colorNode = vec4(ws.color, 1)
-  m.roughnessNode = ws.roughness
+  m.roughnessNode = specularAARoughnessNode(ws.roughness, 0.46)
   m.metalnessNode = ws.metalness
   m.emissiveNode = ws.emissive
   m.normalNode = bump(roofBump)
+  if (weather === null) {
+    // Instanced rooftop/balcony details share unit local Y in [0, 1]: ground base and darken undersides.
+    applyContactAO(m, {
+      space: 'local',
+      baseY: 0,
+      height: 0.38,
+      strength: 0.42,
+      creviceStrength: 0.3,
+      floor: 0.4
+    })
+  } else {
+    // Merged roofs span terrain elevation; apply ground-contact AO on vertical plaza apron skirts
+    // and crevice/overhang AO across eave soffits, belfry louvers, and recessed trim.
+    const apronSkirt = eq(part, 7).mul(float(1).sub(step(0.5, (normalLocal as N).y)))
+    applyContactAO(m, {
+      heightNode: mix(float(10), ruv.y, apronSkirt),
+      baseY: 0.45,
+      height: 0.45,
+      strength: 0.35,
+      creviceStrength: 0.32,
+      floor: 0.45
+    })
+  }
   return m
 }

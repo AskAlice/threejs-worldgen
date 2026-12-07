@@ -60,6 +60,10 @@ export interface HillOptions {
   octaves: number
   /** Slope damping (0 = plain fBm; higher = smoother valleys, sharper gullies). */
   erosion: number
+  /** Meso-scale eroded ridge/escarpment band height, metres (0 = disabled). */
+  ridgeHeight?: number
+  /** Typical wavelength of meso-scale ridges/escarpments, metres. */
+  ridgeScale?: number
 }
 
 /** A band of fractal detail (used for ground detail and ant-scale micro relief). */
@@ -284,7 +288,7 @@ export const DEFAULT_WORLD: WorldOptions = {
     threshold: 0.5,
     erosionDamping: 0.75
   },
-  hills: { height: 55, scale: 900, octaves: 6, erosion: 1.5 },
+  hills: { height: 55, scale: 900, octaves: 6, erosion: 1.5, ridgeHeight: 0, ridgeScale: 700 },
   detail: { height: 1.6, scale: 48, octaves: 8 },
   micro: { height: 0.05, scale: 0.8, octaves: 7 },
   rivers: { enabled: true, scale: 3400, width: 0.018, valleyWidth: 0.11, depth: 3, valleyDepth: 0.7, maxHeight: 320 },
@@ -547,6 +551,16 @@ export class World {
       erodedFbm(seed + 5, x, y, z, frac(1 / h0.scale, h0.octaves), h0.erosion, minWavelength) *
       (0.35 + 0.65 * (1 - erosion)) *
       (0.25 + 0.75 * land)
+    const mesoHeight = h0.ridgeHeight ?? 0
+    const mesoScale = Math.max(1, h0.ridgeScale ?? 700)
+    const mesoRidges =
+      mesoHeight > 0
+        ? mesoHeight *
+          (ridged(seed + 16, x, y, z, frac(1 / mesoScale, 4), 1.85, minWavelength) * 0.65 +
+            erodedFbm(seed + 17, x, y, z, frac(1 / (mesoScale * 1.4), 3), 1.45, minWavelength) * 0.35) *
+          smoothstep(-0.04, 0.22, continental) *
+          (0.4 + 0.6 * (1 - erosion * 0.7))
+        : 0
 
     // Volcanoes: at most one per region, a cone with a crater.
     let volcano = 0
@@ -563,7 +577,7 @@ export class World {
       }
     }
 
-    let h = base + mountains + hills + volcano
+    let h = base + mountains + hills + mesoRidges + volcano
 
     // Rivers: valleys where a warped noise field crosses zero, fading out on high ground.
     let valley = 0
@@ -1319,14 +1333,21 @@ export function earthLike(input: WorldInput = {}): WorldInput {
     erosion: { scale: Math.round(18_000 * s), octaves: 4 },
     mountains: {
       height: Math.round(2200 * Math.sqrt(s)),
-      scale: Math.round(9500 * s),
+      scale: Math.round(7800 * s),
       octaves: 8,
       sharpness: 2.3,
       rangeScale: Math.round(26_000 * s),
-      threshold: 0.54,
-      erosionDamping: 0.8
+      threshold: 0.45,
+      erosionDamping: 0.68
     },
-    hills: { height: Math.round(140 * Math.sqrt(s)), scale: Math.round(3200 * s), octaves: 6, erosion: 1.7 },
+    hills: {
+      height: Math.round(145 * Math.sqrt(s)),
+      scale: Math.round(3200 * s),
+      octaves: 6,
+      erosion: 1.7,
+      ridgeHeight: Math.round(92 * Math.sqrt(s)),
+      ridgeScale: Math.round(640 * Math.sqrt(s))
+    },
     detail: { height: 2.2, scale: 56, octaves: 8 },
     rivers: {
       enabled: true,

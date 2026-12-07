@@ -668,7 +668,9 @@ export async function loadConfigSetAssetLibrary(
   })
   const uniqueMaterials = deduplicateLibraryMaterials(library)
   for (let i = 0; i < uniqueMaterials.length; i++) {
-    applyInstanceAttributesToMaterial(uniqueMaterials[i])
+    const mat = uniqueMaterials[i]
+    const isGlass = /glass|glaz|window|pane|vitrine/i.test(mat.name || '')
+    applyInstanceAttributesToMaterial(mat, { enableEmission: isGlass })
   }
   return library
 }

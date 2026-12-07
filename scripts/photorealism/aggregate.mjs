@@ -1,12 +1,12 @@
-// Aggregates per-screenshot reviews across models, applies global benefit rankings, keeps all lower-ranked
-// suggestions organized on their screenshot records, and groups top suggestions by modified files
-// into disjoint parallel-agent work packages (union-find on `targetFiles`).
+// Aggregates per-package `review-<timestamp>.json` files across models, applies global benefit
+// rankings, keeps all lower-ranked suggestions organized in each review JSON right beside its
+// `review-<timestamp>-photo.jpg`, and groups top suggestions by modified files via union-find.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { DEFAULT_STORE_ROOT, packageDir, updatePackageHistory } from './store.mjs'
-import { RUBRIC_QUESTIONS } from './rubric.mjs'
+import { fileURLToPath } from 'node:url'
+import { RUBRIC_QUESTIONS, computeScore } from './rubric.mjs'
+import { DEFAULT_STORE_ROOT, listPackageDirs, listPackageReviews, packageDir, updatePackageHistory } from './store.mjs'
 
 function readJson(path, fallback) {
   if (!existsSync(path)) return fallback
@@ -18,21 +18,21 @@ function writeJson(path, data) {
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
 }
 
-export function loadScreenshotRecords(storeRoot = DEFAULT_STORE_ROOT, pkg = 'all') {
-  const pkgRoot = join(storeRoot, 'packages')
-  if (!existsSync(pkgRoot)) return []
-  const pkgs = pkg === 'all' ? readdirSync(pkgRoot).sort() : [pkg]
-  const records = []
+/** Load the active review record per `shotId` across `<storeRoot>/<pkg>/review-*.json`. */
+export function loadScreenshotRecords(storeRoot = DEFAULT_STORE_ROOT, pkg = 'all', roundId = null) {
+  const pkgs = pkg === 'all' ? listPackageDirs(storeRoot) : [pkg]
+  const byShot = new Map()
   for (const p of pkgs) {
-    const shotsDir = join(packageDir(storeRoot, p), 'screenshots')
-    if (!existsSync(shotsDir)) continue
-    for (const f of readdirSync(shotsDir).sort()) {
-      if (!f.endsWith('.json')) continue
-      const rec = readJson(join(shotsDir, f), null)
-      if (rec) records.push({ ...rec, _recordPath: join(shotsDir, f) })
+    const records = listPackageReviews(storeRoot, p)
+    for (const rec of records) {
+      if (roundId && rec.roundId !== roundId) {
+        if (!byShot.has(rec.shotId)) byShot.set(rec.shotId, rec)
+        continue
+      }
+      byShot.set(rec.shotId, rec)
     }
   }
-  return records
+  return [...byShot.values()]
 }
 
 /**
@@ -97,9 +97,9 @@ export function groupSuggestionsByFile(suggestions) {
 }
 
 /**
- * Aggregate scores & open suggestions across screenshots, optionally applying an agent ranking payload
- * `{ ranked: [{ id, rank, benefitScore?, mergeMemberIds?, rationale? }] }`, persist ranks onto every
- * screenshot JSON record, and generate a disjoint file-owner dispatch plan for the top K items.
+ * Aggregate scores & open suggestions across `<storeRoot>/<pkg>/review-*.json` files, optionally
+ * applying an agent ranking payload `{ ranked: [{ id, rank, benefitScore?, mergeMemberIds?, rationale? }] }`,
+ * persist ranks back into each `review-<timestamp>.json`, and output `dispatch-plan.json` + `REPORT.md`.
  */
 export function aggregateAndPlan({
   storeRoot = DEFAULT_STORE_ROOT,
@@ -109,32 +109,41 @@ export function aggregateAndPlan({
   rankingPayload = null,
   outDir = null
 }) {
-  const records = loadScreenshotRecords(storeRoot, pkg)
+  const records = loadScreenshotRecords(storeRoot, pkg, roundId)
 
-  // Compute summary stats across models and factor questions
   const modelTotals = new Map()
   const factorTotals = new Map(RUBRIC_QUESTIONS.map((q) => [q.id, []]))
   const shotSummaries = []
 
   for (const rec of records) {
-    const round =
-      (roundId ? rec.rounds?.find((r) => r.roundId === roundId) : null) ?? rec.rounds?.[rec.rounds.length - 1]
-    if (!round) continue
-    const byModel = round.reviewsByModel ?? {}
+    const byModel = rec.reviewsByModel ?? {}
+    let specSum = 0
+    let specCount = 0
     for (const [m, rev] of Object.entries(byModel)) {
       if (!modelTotals.has(m)) modelTotals.set(m, [])
       modelTotals.get(m).push(rev.scoreOutOf50)
+      specSum += rev.specificScoreOutOf10 ?? computeScore(rev).specificScoreOutOf10
+      specCount += 1
       for (const q of rev.questions ?? []) {
         if (factorTotals.has(q.id)) factorTotals.get(q.id).push(q.score)
       }
     }
+    const avg50 = rec.averageScoreOutOf50 ?? null
+    const avgSpec = rec.averageSpecificOutOf10 ?? (specCount > 0 ? Math.round((specSum / specCount) * 10) / 10 : null)
+    const avgTotal60 =
+      rec.averageTotalOutOf60 ??
+      (typeof avg50 === 'number' && typeof avgSpec === 'number' ? Math.round((avg50 + avgSpec) * 10) / 10 : null)
     shotSummaries.push({
       shotId: rec.shotId,
       pkg: rec.pkg,
       kind: rec.kind,
       url: rec.url,
-      roundId: round.roundId,
-      averageScoreOutOf50: round.averageScoreOutOf50 ?? rec.latestScoreOutOf50,
+      roundId: rec.roundId,
+      reviewFile: rec._fileName,
+      photoFile: rec.photo ?? null,
+      averageScoreOutOf50: avg50,
+      averageSpecificOutOf10: avgSpec,
+      averageTotalOutOf60: avgTotal60,
       scoresByModel: Object.fromEntries(Object.entries(byModel).map(([m, r]) => [m, r.scoreOutOf50])),
       openSuggestions: (rec.suggestions ?? []).filter((s) => s.status !== 'done').length
     })
@@ -142,6 +151,8 @@ export function aggregateAndPlan({
 
   const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null)
   const overallScores = shotSummaries.map((s) => s.averageScoreOutOf50).filter((v) => typeof v === 'number')
+  const overallSpecScores = shotSummaries.map((s) => s.averageSpecificOutOf10).filter((v) => typeof v === 'number')
+  const overallTotalScores = shotSummaries.map((s) => s.averageTotalOutOf60).filter((v) => typeof v === 'number')
   const envScores = shotSummaries
     .filter((s) => s.kind === 'environment')
     .map((s) => s.averageScoreOutOf50)
@@ -151,11 +162,10 @@ export function aggregateAndPlan({
     .map((s) => s.averageScoreOutOf50)
     .filter((v) => typeof v === 'number')
 
-  // Build open suggestion pool keyed by id, merging duplicates across models and linking shot references
   const pool = []
   const byId = new Map()
   for (const rec of records) {
-    const shotScore = rec.latestScoreOutOf50 ?? 35
+    const shotScore = rec.averageScoreOutOf50 ?? 35
     for (const s of rec.suggestions ?? []) {
       if (s.status === 'done') continue
       const modelBoost = 1 + Math.max(0, (s.proposedByModels?.length ?? 1) - 1) * 0.28
@@ -212,7 +222,6 @@ export function aggregateAndPlan({
         rankingRationale: rItem.rationale ?? null
       })
     }
-    // Append any unranked remaining items deterministically after the ranked ones
     const unranked = pool
       .filter((x) => !consumed.has(x.id))
       .sort((a, b) => b.defaultScore - a.defaultScore || a.effort - b.effort)
@@ -225,7 +234,6 @@ export function aggregateAndPlan({
   const topItems = rankedItems.slice(0, top)
   const groups = groupSuggestionsByFile(topItems)
 
-  // Persist rank + fileGroup back onto EVERY screenshot record so #16..#N stay organized with their screenshot
   const rankByMemberId = new Map()
   for (const item of rankedItems) {
     for (const mid of item.memberSuggestionIds) {
@@ -257,11 +265,47 @@ export function aggregateAndPlan({
     if (changed && rec._recordPath) {
       const copy = { ...rec }
       delete copy._recordPath
+      delete copy._fileName
       writeJson(rec._recordPath, copy)
       touchedPkgs.add(rec.pkg)
     }
   }
   for (const p of touchedPkgs) updatePackageHistory(storeRoot, p)
+
+  const byPkgMap = new Map()
+  for (const s of shotSummaries) {
+    let bucket = byPkgMap.get(s.pkg)
+    if (!bucket) {
+      bucket = { pkg: s.pkg, scores50: [], scoresSpec10: [], scoresTotal60: [], photos: [] }
+      byPkgMap.set(s.pkg, bucket)
+    }
+    if (typeof s.averageScoreOutOf50 === 'number') bucket.scores50.push(s.averageScoreOutOf50)
+    if (typeof s.averageSpecificOutOf10 === 'number') bucket.scoresSpec10.push(s.averageSpecificOutOf10)
+    if (typeof s.averageTotalOutOf60 === 'number') bucket.scoresTotal60.push(s.averageTotalOutOf60)
+    if (s.photoFile) {
+      bucket.photos.push({
+        shotId: s.shotId,
+        roundId: s.roundId,
+        photoFile: s.photoFile,
+        scoreOutOf50: s.averageScoreOutOf50
+      })
+    }
+  }
+  const packageAverages = [...byPkgMap.values()]
+    .map((b) => ({
+      pkg: b.pkg,
+      shotsCount: b.photos.length || b.scores50.length,
+      averageScoreOutOf50: avg(b.scores50),
+      averageSpecificOutOf10: avg(b.scoresSpec10),
+      averageTotalOutOf60: avg(b.scoresTotal60),
+      photos: b.photos.sort((a, b2) => a.shotId.localeCompare(b2.shotId))
+    }))
+    .sort(
+      (a, b) =>
+        (b.averageScoreOutOf50 ?? -1) - (a.averageScoreOutOf50 ?? -1) ||
+        (b.averageTotalOutOf60 ?? -1) - (a.averageTotalOutOf60 ?? -1) ||
+        a.pkg.localeCompare(b.pkg)
+    )
 
   const summary = {
     generatedAt: new Date().toISOString(),
@@ -269,9 +313,12 @@ export function aggregateAndPlan({
     roundId: roundId ?? 'latest',
     totalShots: shotSummaries.length,
     overallAverageOutOf50: avg(overallScores),
+    overallSpecificOutOf10: avg(overallSpecScores),
+    overallTotalOutOf60: avg(overallTotalScores),
     environmentAverageOutOf50: avg(envScores),
     foregroundAverageOutOf50: avg(fgScores),
     averageByModel: Object.fromEntries([...modelTotals.entries()].map(([m, arr]) => [m, avg(arr)])),
+    packageAverages,
     averageByQuestion: RUBRIC_QUESTIONS.map((q) => ({
       id: q.id,
       factor: q.factor,
@@ -282,7 +329,7 @@ export function aggregateAndPlan({
     workGroupCount: groups.length
   }
 
-  const dest = outDir ?? (pkg === 'all' ? storeRoot : join(packageDir(storeRoot, pkg), 'rounds', roundId ?? 'latest'))
+  const dest = outDir ?? (pkg === 'all' ? storeRoot : packageDir(storeRoot, pkg))
 
   const backlogOut = {
     summary,
@@ -297,23 +344,34 @@ export function aggregateAndPlan({
 
   writeJson(join(dest, 'ranked-backlog.json'), backlogOut)
   writeJson(join(dest, 'dispatch-plan.json'), dispatchPlanOut)
-  writeFileSync(join(dest, 'REPORT.md'), formatMarkdownReport(summary, shotSummaries, rankedItems, groups), 'utf8')
+  writeFileSync(join(dest, 'REPORT.md'), formatMarkdownReport(summary, shotSummaries, rankedItems, groups, pkg), 'utf8')
 
   return { summary, shotSummaries, rankedItems, groups, outDir: dest }
 }
 
-function formatMarkdownReport(summary, shots, ranked, groups) {
+function formatMarkdownReport(summary, shots, ranked, groups, scopePkg) {
+  const prefixFor = (s) => (scopePkg === 'all' ? `${s.pkg}/` : '')
   const lines = [
     `# Photorealism Review Report (${summary.scope} · ${summary.roundId})`,
     '',
     `- **Shots Reviewed:** ${summary.totalShots}`,
-    `- **Overall Average:** **${summary.overallAverageOutOf50 ?? 'n/a'} / 50** (Environments: ${summary.environmentAverageOutOf50 ?? 'n/a'}/50 · Foreground: ${summary.foregroundAverageOutOf50 ?? 'n/a'}/50)`,
+    `- **Overall Average:** **${summary.overallAverageOutOf50 ?? 'n/a'} / 50** general + **${summary.overallSpecificOutOf10 ?? 'n/a'} / 10** specific = **${summary.overallTotalOutOf60 ?? 'n/a'} / 60** total (Environments: ${summary.environmentAverageOutOf50 ?? 'n/a'}/50 · Foreground: ${summary.foregroundAverageOutOf50 ?? 'n/a'}/50)`,
     `- **By Model:** ${
       Object.entries(summary.averageByModel)
         .map(([m, v]) => `\`${m}\`: **${v}/50**`)
         .join(' · ') || 'none'
     }`,
     `- **Open Suggestion Backlog:** ${summary.openBacklogCount} total (Top ${summary.topSelectedCount} grouped into ${summary.workGroupCount} conflict-free parallel file groups)`,
+    '',
+    '## Package Averages (Highest to Lowest)',
+    '',
+    '| Rank | Package | Avg / 50 | Specific / 10 | Total / 60 | Shots | Photos |',
+    '|---|---|---|---|---|---|---|',
+    ...(summary.packageAverages ?? []).map((p, idx) => {
+      const pfx = scopePkg === 'all' ? `${p.pkg}/` : ''
+      const links = p.photos.map((ph) => `[${ph.shotId.replace(`${p.pkg}/`, '')}](${pfx}${ph.photoFile})`).join(' · ')
+      return `| ${idx + 1} | \`${p.pkg}\` | **${p.averageScoreOutOf50 ?? 'n/a'}** | ${p.averageSpecificOutOf10 ?? 'n/a'} | ${p.averageTotalOutOf60 ?? 'n/a'} | ${p.shotsCount} | ${links} |`
+    }),
     '',
     '## Rubric Factor Averages (out of 5)',
     '',
@@ -323,15 +381,22 @@ function formatMarkdownReport(summary, shots, ranked, groups) {
     '',
     '## Lowest-Scoring Shots First',
     '',
-    '| Shot ID | Kind | Avg / 50 | Models | Open Suggestions |',
-    '|---|---|---|---|---|',
+    '| Shot ID | Kind | General / 50 | Specific / 10 | Total / 60 | Models | Files |',
+    '|---|---|---|---|---|---|---|',
     ...[...shots]
       .sort((a, b) => (a.averageScoreOutOf50 ?? 50) - (b.averageScoreOutOf50 ?? 50))
       .map((s) => {
         const ms = Object.entries(s.scoresByModel)
           .map(([m, v]) => `${m}: ${v}`)
           .join(', ')
-        return `| \`${s.shotId}\` | ${s.kind} | **${s.averageScoreOutOf50 ?? 'n/a'}** | ${ms} | ${s.openSuggestions} |`
+        const pfx = prefixFor(s)
+        const links = [
+          s.reviewFile ? `[review](${pfx}${s.reviewFile})` : null,
+          s.photoFile ? `[photo](${pfx}${s.photoFile})` : null
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        return `| \`${s.shotId}\` | ${s.kind} | **${s.averageScoreOutOf50 ?? 'n/a'}** | ${s.averageSpecificOutOf10 ?? 'n/a'} | **${s.averageTotalOutOf60 ?? 'n/a'}** | ${ms} | ${links} |`
       }),
     '',
     `## Top ${summary.topSelectedCount} Parallel Work Groups (Grouped by Modified Files)`,
@@ -352,7 +417,9 @@ function formatMarkdownReport(summary, shots, ranked, groups) {
   const remaining = ranked.slice(summary.topSelectedCount)
   if (remaining.length > 0) {
     lines.push(`## Remaining Stored Backlog (#${summary.topSelectedCount + 1}–#${ranked.length})`)
-    lines.push('All remaining items stay saved in `.scratch/photorealism/packages/<pkg>/screenshots/<shot>.json`:')
+    lines.push(
+      'All remaining items stay saved in `.scratch/photorealism/<pkg>/review-<timestamp>.json` right beside their `-photo.jpg`:'
+    )
     lines.push('')
     for (const s of remaining.slice(0, 40)) {
       lines.push(

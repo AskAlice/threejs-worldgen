@@ -225,7 +225,8 @@ const env = await createDemoWorld({
     azimuth: 140,
     shadowRange: 90,
     shadowDistance: 220,
-    clock: { date: '2026-07-20T15:30:00Z', paused: true },
+    clock: { date: '2026-09-22T15:30:00Z', paused: true },
+    observer: { frame: 'local', latitude: 42, longitude: 0 },
     lighting: {
       shadows: true,
       lightDistance: 220,
@@ -240,6 +241,11 @@ const env = await createDemoWorld({
 const { renderer, scene, camera } = env
 const controls = env.controls!
 const sky = env.sky!
+// Restore equinox clock and Earth axial tilt after createDemoWorld's initial globe sun placement.
+sky.set({
+  clock: { date: '2026-09-22T15:30:00Z', paused: true },
+  system: { home: { axialTilt: 23.4393 } }
+})
 
 // Terrain and water around everything: rolling meadow greens + soil/pebble micro-texture & bump,
 // stitched smoothly at its outer border under streaming spherical WorldTerrain.
@@ -435,7 +441,7 @@ const placementsFor = () => [
   ...pylons
 ]
 
-const props = await Props.create({ scene, placements: placementsFor() })
+const props = await Props.create({ scene, placements: placementsFor(), nightNode: sky.uniforms.night })
 
 // Road ribbons: the junction square, all 4 continuous filleted corner sidewalk pads,
 // the curving urban arms with sidewalks & crosswalks, the gravel road, and the dirt lane.
@@ -1046,16 +1052,18 @@ rebuildLampPools()
 
 let lastStatesVer = -1
 let lastPoolX = Infinity,
-  lastPoolZ = Infinity
+  lastPoolZ = Infinity,
+  lastPoolNight = -1
 const updateLightPools = (force = false) => {
   const ver = props.states.attribute.version
+  const n = sky.night
   const tx = controls.target.x,
     tz = controls.target.z
-  if (!force && ver === lastStatesVer && Math.hypot(tx - lastPoolX, tz - lastPoolZ) < 1) return
+  if (!force && ver === lastStatesVer && n === lastPoolNight && Math.hypot(tx - lastPoolX, tz - lastPoolZ) < 1) return
   lastStatesVer = ver
   lastPoolX = tx
   lastPoolZ = tz
-  const n = weather.night
+  lastPoolNight = n
   const wetGain = 1 + weather.wetness * 0.25
   const cx = camera.position.x,
     cz = camera.position.z
@@ -1110,13 +1118,13 @@ const tmpBase = new THREE.Color(),
   snowGrassColor = new THREE.Color('#e2e9f2')
 const applyWeather = () => {
   const states = { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage }
-  props.set({ states, night: weather.night })
-  for (const r of roads) r.surface.set({ states })
-  setMaterialStateUniforms(terrainStates, states)
   const n = weather.night
   sky.set({ lighting: { environmentIntensity: 0.06 + 0.34 * (1 - n) } })
-  sky.setTimeOfDay(n <= 0 ? 15.5 : 18.6 + n * 2.8)
+  sky.setTimeOfDay(n <= 0 ? 15.5 : 18.0 + n * 5.0)
   sky.update(0)
+  props.set({ states, night: sky.night })
+  for (const r of roads) r.surface.set({ states })
+  setMaterialStateUniforms(terrainStates, states)
   setTreeEnvironment({ sun: sky.sun, ...states })
   tmpBase.copy(baseGrassColor)
   tmpTip.copy(tipGrassColor)

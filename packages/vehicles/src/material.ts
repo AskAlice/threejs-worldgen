@@ -13,20 +13,27 @@ import {
   Loop,
   abs,
   attribute,
+  clamp,
   cos,
+  dFdx,
+  dFdy,
   dot,
   float,
   int,
+  length,
+  max,
   mix,
   mx_noise_float,
   normalGeometry,
   normalView,
+  normalWorld,
   normalize,
   positionGeometry,
   positionLocal,
   positionView,
   positionWorld,
   pow,
+  select,
   sin,
   smoothstep,
   time,
@@ -36,6 +43,7 @@ import {
   vec2,
   vec3
 } from 'three/tsl'
+import { applyContactAO, glassFresnelColorNode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { applyMaterialStatesTo, type StateLook } from 'threejs-weathering'
 
 /** Creates the live uniforms shared by a fleet's vehicle material (exported so the type is documented). */
@@ -64,6 +72,21 @@ export function deformBeforeInstancing<M extends NodeMaterial>(material: M, defo
   return material
 }
 
+/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
+function perturbNormal(height: Node<'float'>, strength: number | Node<'float'>): Node<'vec3'> {
+  const sx = dFdx(positionView)
+  const sy = dFdy(positionView)
+  const n = normalView
+  const r1 = sy.cross(n)
+  const r2 = n.cross(sx)
+  const det = sx.dot(r1)
+  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const bumped = det.abs().mul(n).sub(grad)
+  const len = length(bumped)
+  return select(len.greaterThan(1e-5), bumped.div(len), n)
+}
+
 /**
  * The one material every vehicle part shares. Per vertex: `color` (own colour) and `vstyle` (paint,
  * glow, finish). Per instance: `vehicleLook` (tint rgb, heat) and `vehicleStates` (wetness, snow, burn,
@@ -79,25 +102,80 @@ export function createVehicleMaterial(u: VehicleUniforms, look?: StateLook): Mes
   const tint = attribute('vehicleLook', 'vec4') as any
   const st = attribute('vehicleStates', 'vec4') as any
   const finish = (k: number): any => smoothstep(0.5, 0, abs(style.z.sub(k)))
-  const glass = finish(1),
+  const plainFinish = finish(0),
+    glass = finish(1),
     chrome = finish(2),
     brushed = finish(3),
     rubber = finish(4)
   const painted = style.x
-  m.colorNode = mix(color, tint.xyz, painted)
-  let rough: any = mix(float(0.7), float(0.42), painted)
-  rough = mix(rough, float(0.04), glass)
+
+  // Exclude bright/warm lamp lenses (HEAD, HEAD_LENS, TAIL, TAIL_LENS, AMBER_LENS) from dark glazing Fresnel.
+  const windowGlass = glass.mul(smoothstep(0.18, 0.06, color.r))
+  // Fighter-jet cockpit canopy uses plain finish with subtle glow = 0.05 (beacons have glow >= 0.9).
+  const canopyGlass = plainFinish.mul(smoothstep(0.01, 0.03, style.y)).mul(smoothstep(0.15, 0.08, style.y))
+  const glazing = max(windowGlass, canopyGlass)
+  const anyGlass = max(glass, canopyGlass)
+
+  // Procedural non-skid flight deck and naval steel hull weathering micro-relief (visible up to 360 m).
+  const relief = worldMicroReliefNode({
+    macroScale: 0.14,
+    grainScale: 3.8,
+    albedoContrast: 0.13,
+    roughnessContrast: 0.11,
+    fadeStart: 36,
+    fadeEnd: 360
+  })
+  const plateNoise = mx_noise_float(positionGeometry.mul(0.28)).mul(0.05)
+  const upFace = smoothstep(0.65, 0.92, normalWorld.y)
+  const plainDeck = plainFinish.mul(painted.oneMinus()).mul(canopyGlass.oneMinus())
+  const deckMask = plainDeck.mul(upFace)
+
+  // Large naval/ship-scale low-saturation painted steel (carrier hull & island) without dulling cars.
+  const maxCh = max(tint.x, max(tint.y, tint.z))
+  const minCh = tint.x.min(tint.y.min(tint.z))
+  const shipScale = smoothstep(
+    7,
+    16,
+    max(abs(positionGeometry.x).mul(2), max(positionGeometry.y, abs(positionGeometry.z).mul(0.5)))
+  )
+  const steelPainted = painted.mul(shipScale).mul(smoothstep(0.24, 0.08, maxCh.sub(minCh)))
+  const reliefAlbedoWeight = clamp(
+    plainDeck.mul(mix(float(0.65), float(1.0), upFace)).add(steelPainted.mul(0.55)),
+    0,
+    1
+  )
+  const reliefAlbedo = mix(float(1), relief.albedoMod.add(plateNoise), reliefAlbedoWeight)
+
+  const glazingColor = glassFresnelColorNode({
+    interiorColor: '#0a1420',
+    skyReflectColor: '#8eb4d8',
+    f0: 0.06,
+    reflectStrength: 1.2
+  })
+  const baseColor = mix(color, tint.xyz, painted).mul(reliefAlbedo)
+  m.colorNode = mix(baseColor, glazingColor, glazing)
+
+  let rough: any = mix(float(0.72), float(0.42), painted)
+  rough = rough.add(deckMask.mul(0.14)).add(steelPainted.mul(0.16))
+  rough = rough.add(relief.roughnessMod.mul(clamp(plainDeck.add(steelPainted.mul(0.7)).add(rubber.mul(0.4)), 0, 1)))
+  rough = mix(rough, float(0.045), anyGlass)
   rough = mix(rough, float(0.12), chrome)
   rough = mix(rough, float(0.3), brushed)
-  m.roughnessNode = mix(rough, float(0.92), rubber)
-  m.metalnessNode = painted.mul(0.45).add(chrome).add(brushed).clamp(0, 1)
+  rough = mix(rough, float(0.92), rubber)
+  m.roughnessNode = specularAARoughnessNode(rough, 0.38)
+  m.metalnessNode = painted.mul(0.45).add(chrome).add(brushed).add(glazing.mul(0.08)).clamp(0, 1)
+
+  const bumpWeight = plainDeck.mul(mix(float(0.008), float(0.018), upFace)).add(steelPainted.mul(0.005))
+  m.normalNode = perturbNormal(relief.bumpHeight, bumpWeight)
+
   // Clear coat and brushing go under snow (on up-facing surfaces), ash and heavy damage.
   const covered = smoothstep(0.1, 0.6, normalGeometry.y)
     .mul(st.y)
     .oneMinus()
     .mul(st.z.oneMinus())
     .mul(st.w.mul(0.6).oneMinus())
-  m.clearcoatNode = painted.mul(covered)
+  const paintCoat = painted.mul(float(1).sub(steelPainted.mul(0.7)))
+  m.clearcoatNode = max(paintCoat, glazing.mul(0.92)).mul(covered)
   m.clearcoatRoughnessNode = float(0.035).add(st.w.mul(0.3))
   m.anisotropyNode = vec2(brushed.mul(0.8).mul(covered), 0)
   m.emissiveNode = color.mul(style.y).mul(u.lights).mul(4)
@@ -108,6 +186,14 @@ export function createVehicleMaterial(u: VehicleUniforms, look?: StateLook): Mes
     { wetness: st.x, snow: st.y, burn: st.z, damage: st.w, heat: tint.w.mul(0.35) },
     { look, position: positionGeometry, puddles: false }
   )
+  applyContactAO(m, {
+    height: 0.62,
+    strength: 0.46,
+    creviceStrength: 0.3,
+    baseY: 0.02,
+    space: 'local',
+    floor: 0.34
+  })
   return m
 }
 

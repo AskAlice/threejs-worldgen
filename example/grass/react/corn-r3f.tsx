@@ -64,7 +64,7 @@ function Scene() {
   return (
     <>
       <DemoWorld
-        omit={['grass']}
+        omit={['grass', 'water']}
         flatPad={{ radius: 460, falloff: 260, elevation: -4 }}
         clearRadius={465}
         sunElevation={SUN[0]}

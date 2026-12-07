@@ -547,13 +547,13 @@ export function lavaStats(
         usedBins.add(nextJ)
       }
     }
-    const scale = LAVA_GLOW_1400 * lava.options.render.intensity * (DX / 2) ** 2
+    const scale = LAVA_GLOW_1400 * lava.options.render.intensity * (DX / 2) ** 2 * 1.25
     for (let k = 0; k < glows.length; k++) {
       const b = assigned[k] >= 0 ? top[assigned[k]] : undefined
       const t = lightTargets[k]
       if (b) {
         t.x = b[0] / b[3]
-        t.y = b[1] / b[3] + 0.4
+        t.y = b[1] / b[3] + 0.5
         t.z = b[2] / b[3]
         t.intensity = scale * b[3]
         t.active = true

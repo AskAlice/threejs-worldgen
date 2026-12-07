@@ -10,8 +10,11 @@ import {
   dot,
   exp,
   float,
+  floor,
   fog,
+  fract,
   fwidth,
+  hash,
   length,
   max,
   min,
@@ -333,7 +336,14 @@ export function createEnvironment(
   function follow(target: THREE.Vector3) {
     lastTarget.copy(target)
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
-      updateGlobeClipPlanes(camera, planetCenter, radius)
+      updateGlobeClipPlanes(
+        camera,
+        planetCenter,
+        radius,
+        0.5,
+        undefined,
+        world.height(camera.position.x, camera.position.z)
+      )
     }
     sky.follow(target)
     sky.update(0)
@@ -514,6 +524,9 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
     const coverage = grass.mapNode(p).coverage
     const covBlend = smoothstep(0.15, 0.7, coverage)
     const shoulder = smoothstep(0.02, 0.28, coverage).mul(smoothstep(0.75, 0.35, coverage))
+    const shoulderZone = smoothstep(0.55, 0.05, coverage)
+    const shoulderGrit = mix(float(0.5), mx_noise_float(p.mul(16.0)).mul(0.5).add(0.5), resolved(0.06))
+    const shoulderPebbles = pebbles.mul(shoulderZone)
 
     const distToCam = distance(positionWorld, cameraPosition)
     const farBlend = smoothstep(22, 95, distToCam)
@@ -522,23 +535,39 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
     const field = mix(meadowBase, vec3(0.26, 0.2, 0.085), dryPatch.mul(0.38)).mul(
       float(0.86).add(nMacro.mul(0.26)).add(nMeso.sub(0.5).mul(0.18))
     )
-    const ground = mix(under, field, farBlend)
+    const underDetailed = mix(
+      under,
+      gravelStone.mul(float(0.72).add(shoulderGrit.mul(0.35))),
+      clamp(shoulderPebbles.mul(0.38), 0, 0.35)
+    )
+    const ground = mix(underDetailed, field, farBlend)
 
-    let color: THREE.Node<'vec3'> = mix(dirt, ground, covBlend).mul(float(1).sub(shoulder.mul(0.24)))
+    let color: THREE.Node<'vec3'> = mix(dirt, ground, covBlend).mul(float(1).sub(shoulder.mul(0.22)))
     let roughness: THREE.Node<'float'> = mix(
       mix(float(0.93), float(0.76), pebbles),
-      mix(float(0.94), float(0.86), farBlend),
+      mix(float(0.94).sub(shoulderPebbles.mul(0.12)), float(0.86), farBlend),
       covBlend
     )
-    let specularIntensity: THREE.Node<'float'> = mix(mix(float(0.14), float(0.22), pebbles), float(0.1), covBlend)
+    let specularIntensity: THREE.Node<'float'> = mix(
+      mix(float(0.14), float(0.22), pebbles),
+      mix(float(0.1), float(0.18), shoulderPebbles),
+      covBlend
+    )
     const dirtHeight = pebbles
       .mul(0.26)
       .add(nFine.mul(0.28))
       .add(nMicro.mul(0.14))
       .add(nMeso.mul(0.42))
       .add(nMid.mul(0.38))
-    const meadowHeight = nFine.mul(0.22).add(nMeso.mul(0.42)).add(nMid.mul(0.45)).add(nMacro.mul(0.35))
-    let normal = perturbNormal(mix(dirtHeight, meadowHeight, covBlend), mix(float(0.24), float(0.14), covBlend))
+      .add(shoulderGrit.mul(0.1))
+    const meadowHeight = nFine
+      .mul(0.22)
+      .add(nMeso.mul(0.42))
+      .add(nMid.mul(0.45))
+      .add(nMacro.mul(0.35))
+      .add(shoulderPebbles.mul(0.2))
+      .add(shoulderGrit.mul(shoulderZone).mul(0.12))
+    let normal = perturbNormal(mix(dirtHeight, meadowHeight, covBlend), mix(float(0.24), float(0.16), covBlend))
 
     if (weather && (weather.wetness || weather.snow || weather.burn)) {
       const w = applyGroundWeather(
@@ -722,4 +751,79 @@ export function createMinimap(map: GrassMap, size = 160) {
     ctx.fillRect(mx - 2, mz - 2, 4, 4)
   }
   return { canvas, update }
+}
+
+/**
+ * Procedural ashlar limestone/travertine plaza material with anti-aliased mortar joints,
+ * per-slab grain variation, weathered roughness, and optional urban street asphalt band.
+ */
+export function createPlazaGroundMaterial(
+  options: { tileScale?: number; streetZ?: readonly [number, number] } = {}
+): THREE.MeshStandardNodeMaterial {
+  const tileScale = options.tileScale ?? 1.25
+  const p = positionWorld.xz
+  const uvTile = vec2(p.x.add(floor(p.y.div(tileScale)).mul(tileScale * 0.5)), p.y).div(tileScale)
+  const cell = floor(uvTile)
+  const f = fract(uvTile)
+  const edge = min(min(f.x, float(1).sub(f.x)), min(f.y, float(1).sub(f.y)))
+  const fw = clamp(max(length(fwidth(uvTile)), 1e-4), 1e-4, 0.25)
+  const jointMask = float(1).sub(smoothstep(float(0.014), float(0.014).add(fw.mul(1.8)), edge))
+  const bevel = smoothstep(float(0.01), float(0.06), edge)
+
+  const cellSeed = cell.x.mul(127.1).add(cell.y.mul(311.7))
+  const slabTone = hash(cellSeed).sub(0.5).mul(0.09)
+  const grainCoarse = mx_noise_float(p.mul(0.85)).mul(0.5).add(0.5)
+  const grainFine = mx_noise_float(p.mul(5.2)).mul(0.5).add(0.5)
+  const patina = mx_fractal_noise_float(p.mul(0.24), 3, 2.0, 0.5).mul(0.5).add(0.5)
+
+  const warmStone = vec3(0.42, 0.39, 0.345)
+  const coolStone = vec3(0.355, 0.345, 0.325)
+  const mortarCol = vec3(0.165, 0.155, 0.145)
+  const slabCol: THREE.Node<'vec3'> = mix(coolStone, warmStone, patina.mul(0.65).add(0.2))
+    .add(vec3(slabTone))
+    .mul(float(0.86).add(grainCoarse.mul(0.14)).add(grainFine.mul(0.09)))
+    .mul(mix(float(0.76), float(1.0), bevel))
+
+  let color: THREE.Node<'vec3'> = mix(slabCol, mortarCol, jointMask)
+  let rough: THREE.Node<'float'> = mix(
+    clamp(float(0.78).sub(grainCoarse.mul(0.16)).add(grainFine.mul(0.08)), 0.52, 0.92),
+    float(0.95),
+    jointMask
+  )
+
+  if (options.streetZ) {
+    const [zMin, zMax] = options.streetZ
+    const streetMask = smoothstep(zMin - 0.12, zMin + 0.12, p.y).mul(
+      float(1).sub(smoothstep(zMax - 0.12, zMax + 0.12, p.y))
+    )
+    const curbBand = smoothstep(zMin - 0.42, zMin - 0.3, p.y)
+      .mul(float(1).sub(smoothstep(zMin - 0.05, zMin + 0.05, p.y)))
+      .add(smoothstep(zMax - 0.05, zMax + 0.05, p.y).mul(float(1).sub(smoothstep(zMax + 0.3, zMax + 0.42, p.y))))
+      .clamp(0, 1)
+    const agg = mx_noise_float(p.mul(18.0)).mul(0.5).add(0.5)
+    const asphalt = vec3(0.065, 0.068, 0.072).mul(float(0.85).add(agg.mul(0.28)).add(patina.mul(0.12)))
+    const zMid = (zMin + zMax) * 0.5
+    const stripe = float(1)
+      .sub(smoothstep(0.05, 0.09, abs(p.y.sub(zMid))))
+      .mul(smoothstep(0.55, 0.6, abs(fract(p.x.mul(0.16)).sub(0.5))))
+    const roadCol = mix(asphalt, vec3(0.62, 0.54, 0.24), stripe.mul(0.75))
+    color = mix(color, vec3(0.46, 0.45, 0.43), curbBand)
+    color = mix(color, roadCol, streetMask)
+    rough = mix(rough, clamp(float(0.84).sub(patina.mul(0.16)).add(agg.mul(0.08)), 0.58, 0.95), streetMask)
+  }
+
+  const height = grainFine.mul(0.18).add(grainCoarse.mul(0.22)).add(bevel.mul(0.15)).sub(jointMask.mul(0.28))
+  const eps = 0.04
+  const dHdx = dFdx(height)
+    .div(max(length(dFdx(positionWorld.xz)), 1e-4))
+    .mul(eps)
+  const dHdz = dFdy(height)
+    .div(max(length(dFdy(positionWorld.xz)), 1e-4))
+    .mul(eps)
+  const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.78, metalness: 0.02 })
+  mat.colorNode = color
+  mat.roughnessNode = rough
+  mat.normalNode = normalize(normalView.add(vec3(dHdx.negate(), 0, dHdz.negate()).mul(0.35)))
+  mat.aoNode = mix(float(0.68), float(1), bevel.mul(float(1).sub(jointMask.mul(0.4))))
+  return mat
 }

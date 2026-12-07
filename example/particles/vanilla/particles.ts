@@ -26,6 +26,7 @@ const hud = document.getElementById('hud')
 const env = await createDemoWorld({
   omit: ['water', 'props', 'vehicles'],
   toneMapping: THREE.AgXToneMapping,
+  depthBuffer: 'logarithmic',
   near: 0.1,
   cameraPosition: BONFIRE_VIEW.position,
   target: BONFIRE_VIEW.target,

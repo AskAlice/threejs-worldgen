@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CLOUD_NOISE_SIZE,
   Clouds,
   bakeCloudNoiseVolume,
   beerPowder,
@@ -108,8 +109,66 @@ test('dual-lobe HG phase and Beer–Powder multiple-scattering curves behave phy
 test('Clouds constructs cleanly in Node and exposes 3D noise texture & transmittance', () => {
   const clouds = new Clouds({ coverage: 0.99, seed: 3 })
   assert.ok(clouds.noiseTexture.isData3DTexture)
+  assert.equal(clouds.noiseTexture.generateMipmaps, false)
+  assert.ok(CLOUD_NOISE_SIZE >= 128)
   assert.ok(clouds.transmittanceAt(0, 0, 0, 1) < 1, 'high coverage dims direct sunlight')
   clouds.set({ enabled: false })
   assert.equal(clouds.transmittanceAt(0, 0, 0, 1), 1)
+  clouds.dispose()
+})
+
+test('Clouds wraps J2000 wind UVs modulo 50 and toggles orbital renderOrder above deck', () => {
+  const clouds = new Clouds({ coverage: 0.4, wind: [6, 1.5] })
+  const light = {
+    sun: [1, 1, 1] as [number, number, number],
+    moon: [0, 0, 0] as [number, number, number],
+    ambient: [0.3, 0.4, 0.5] as [number, number, number],
+    haze: [0.6, 0.7, 0.8] as [number, number, number],
+    hazeFade: 1
+  }
+  const identityMat: [number, number, number, number, number, number, number, number, number] = [
+    1, 0, 0, 0, 1, 0, 0, 0, 1
+  ]
+  clouds.update(
+    {
+      frame: 'local',
+      time: 8.4e8,
+      planetRadius: 120_000,
+      cameraToPlanet: [0, 120_050, 0],
+      sunDirection: [0, 1, 0],
+      bodyMatrix: identityMat,
+      latitude: 90,
+      longitude: 0
+    } as never,
+    [0, 50, 0],
+    light,
+    1
+  )
+  const w = clouds.uniforms.wind.value
+  const cw = clouds.uniforms.cirrusWind.value
+  const off = clouds.uniforms.offset.value
+  assert.ok(w.x >= 0 && w.x < 50 && w.z >= 0 && w.z < 50, `wrapped wind ${w.x}, ${w.z}`)
+  assert.ok(cw.x >= 0 && cw.x < 50 && cw.z >= 0 && cw.z < 50, `wrapped cirrusWind ${cw.x}, ${cw.z}`)
+  assert.ok(off.x >= 0 && off.x < 50 && off.y >= 0 && off.y < 50 && off.z >= 0 && off.z < 50)
+  assert.equal(clouds.object.renderOrder, -999)
+  assert.equal((clouds.object.material as { depthTest: boolean }).depthTest, true)
+
+  clouds.update(
+    {
+      frame: 'local',
+      time: 8.4e8,
+      planetRadius: 120_000,
+      cameraToPlanet: [0, 200_000, 0],
+      sunDirection: [0, 1, 0],
+      bodyMatrix: identityMat,
+      latitude: 90,
+      longitude: 0
+    } as never,
+    [0, 80_000, 0],
+    light,
+    1
+  )
+  assert.equal(clouds.object.renderOrder, 2)
+  assert.equal((clouds.object.material as { depthTest: boolean }).depthTest, false)
   clouds.dispose()
 })

@@ -587,13 +587,19 @@ export function snowStage(
   const domainRect: Rect = [origin[0], origin[0] + span[0], origin[2], origin[2] + span[1]]
   const ring = Math.round(spec.ring / DX) * DX // whole cells, so the ring's vertices meet the domain edge exactly
   const ringRect: Rect = [domainRect[0] - ring, domainRect[1] + ring, domainRect[2] - ring, domainRect[3] + ring]
+  const farGround = (x: number, z: number) => spec.ground(x, z) + spec.hills(x - center[0], z - center[1])
+  const cover = (x: number, z: number) => spec.cover(x, z, farGround(x, z))
+  const bedPad = Math.ceil(Math.max(4 * DX, 0.8) / DX) * DX
+  const bedRect: Rect = [domainRect[0] - bedPad, domainRect[1] + bedPad, domainRect[2] - bedPad, domainRect[3] + bedPad]
+  const outDist = (x: number, z: number) =>
+    Math.max(domainRect[0] - x, x - domainRect[1], domainRect[2] - z, z - domainRect[3], 0)
   const bed = spec.bed === 'ground' ? createAlpineBedMaterial(textures) : snowMaterial(shading, float(0.62))
   const bedMesh = terrainMesh(
-    spec.ground,
-    domainRect,
+    farGround,
+    bedRect,
     DX,
     null,
-    () => 0,
+    (x, z) => -0.004 - 0.004 * smooth(0, 2 * DX, outDist(x, z)),
     () => 1,
     bed,
     true
@@ -662,18 +668,39 @@ export function snowStage(
   land.clearcoatNode = (land.clearcoatNode as any).mul(snowy)
   land.thicknessColorNode = (land.thicknessColorNode as any).mul(snowy)
 
-  const farGround = (x: number, z: number) => spec.ground(x, z) + spec.hills(x - center[0], z - center[1])
-  const cover = (x: number, z: number) => spec.cover(x, z, farGround(x, z))
   // The cover thins out towards its edge (depth ∝ cover²), so the snowline is a feathered edge, not a wall.
+  // Seal the domain border with an organic noise-perturbed skirt (~1.6–2.9 cells inward) tapering down below
+  // `bedMesh` so no camera ray can ever pass underneath `nearRing` into the sky.
+  const insideDist = (x: number, z: number) =>
+    Math.min(x - domainRect[0], domainRect[1] - x, z - domainRect[2], domainRect[3] - z)
+  const skirtReach = (x: number, z: number) =>
+    2.25 * DX +
+    (0.45 * valueNoise(x / (3.5 * DX) + 3.1, z / (3.5 * DX) - 1.7) +
+      0.25 * valueNoise(x / (1.6 * DX) - 5.3, z / (1.6 * DX) + 2.9)) *
+      DX
+  const nearLift = (x: number, z: number) => {
+    const c = cover(x, z)
+    const base = spec.edgeDepth * c * c
+    const dIn = insideDist(x, z)
+    if (dIn <= 0) return base
+    const t = smooth(0.4 * DX, skirtReach(x, z), dIn)
+    const tuck = 0.006 * smooth(0, 0.4 * DX, dIn)
+    return (base - tuck) * (1 - t) - 0.025 * t
+  }
   const nearRing = terrainMesh(
     farGround,
     ringRect,
     DX,
-    domainRect,
-    (x, z) => spec.edgeDepth * cover(x, z) ** 2,
+    null,
+    nearLift,
     cover,
     land,
-    true
+    true,
+    (x0, z0, step) =>
+      insideDist(x0, z0) > skirtReach(x0, z0) + 0.01 * DX &&
+      insideDist(x0 + step, z0) > skirtReach(x0 + step, z0) + 0.01 * DX &&
+      insideDist(x0, z0 + step) > skirtReach(x0, z0 + step) + 0.01 * DX &&
+      insideDist(x0 + step, z0 + step) > skirtReach(x0 + step, z0 + step) + 0.01 * DX
   )
   const farGroundTapered = (x: number, z: number) => {
     const r = Math.hypot(x - center[0], z - center[1])
@@ -747,6 +774,8 @@ export function snowScene(name: SceneName, preset?: string | null) {
     // Each particle's block (a Voronoi cell of the rest state) goes to state.z, where MPMSnowSurface reads it.
     const S = mpm.buffers.state.value.array as Float32Array
     for (let p = 0; p < blocks.length; p++) S[p * 4 + 2] = blocks[p] % 256
+    mpm.buffers.state.value.clearUpdateRanges()
+    mpm.buffers.state.value.needsUpdate = true
   }
   // Release: the weak layer under the slab collapses (its bed friction drops; the snow around it stays put) and the
   // crown and flank fracture opens round it: the snow within 1.5 cells of the slab's edge is removed, so the slab and
@@ -760,12 +789,43 @@ export function snowScene(name: SceneName, preset?: string | null) {
     mpm.setFriction((x, z) =>
       slab(x, z) ? releaseFriction / spec.friction : avalancheTrack(x, z) ? 0.4 / spec.friction : 1
     )
-    const d = await mpm.read(),
-      o = mpm.options.origin,
-      gap = 1.5 * DX
-    const V = mpm.buffers.velocity.value.array as Float32Array,
+    const o = mpm.options.origin,
+      gap = 1.5 * DX,
+      h = DX / 2
+    const P = mpm.buffers.position.value.array as Float32Array,
+      V = mpm.buffers.velocity.value.array as Float32Array,
       S = mpm.buffers.state.value.array as Float32Array
-    const h = DX / 2
+    if (!mpm.supported) {
+      for (let p = 0; p < mpm.count; p++) {
+        const x = P[p * 4] + o[0],
+          z = P[p * 4 + 2] + o[2],
+          inside = slab(x, z)
+        const edge =
+          slab(x + gap, z) !== inside ||
+          slab(x - gap, z) !== inside ||
+          slab(x, z + gap) !== inside ||
+          slab(x, z - gap) !== inside
+        V.set([0, 0, 0, edge ? 0 : 1], p * 4)
+        if (inside && !edge) {
+          const nx = Math.min(o[0] + (spec.resolution[0] - 3) * DX, x + 2.6)
+          const nz = z + 0.12 * valueNoise(x * 1.4, z * 1.4)
+          const lift = Math.max(0, P[p * 4 + 1] + o[1] - spec.ground(x, z))
+          const clod = 0.08 * ((blocks[p] % 7) / 6 - 0.3)
+          P[p * 4] = nx - o[0]
+          P[p * 4 + 1] = spec.ground(nx, nz) + lift + clod - o[1]
+          P[p * 4 + 2] = nz - o[2]
+          S[p * 4 + 1] = 0.72 + 0.35 * ((blocks[p] % 5) / 4)
+        }
+      }
+      mpm.buffers.position.value.clearUpdateRanges()
+      mpm.buffers.position.value.needsUpdate = true
+      mpm.buffers.velocity.value.clearUpdateRanges()
+      mpm.buffers.velocity.value.needsUpdate = true
+      mpm.buffers.state.value.clearUpdateRanges()
+      mpm.buffers.state.value.needsUpdate = true
+      return
+    }
+    const d = await mpm.read()
     for (let p = 0; p < d.count; p++) {
       const x = d.position[p * 3] + o[0],
         z = d.position[p * 3 + 2] + o[2],
@@ -794,7 +854,9 @@ export function snowScene(name: SceneName, preset?: string | null) {
         )
       S[p * 4 + 1] = seam ? 4 : d.Jp[p]
     }
+    mpm.buffers.velocity.value.clearUpdateRanges()
     mpm.buffers.velocity.value.needsUpdate = true
+    mpm.buffers.state.value.clearUpdateRanges()
     mpm.buffers.state.value.needsUpdate = true
   }
   // Readback stats for checks: snow depth in and beside the walker's path, and how much snow reached the runout.
@@ -840,7 +902,8 @@ export function terrainMesh(
   lift: (x: number, z: number) => number,
   cover: (x: number, z: number) => number,
   material: THREE.Material,
-  shadows: boolean
+  shadows: boolean,
+  skipQuad?: ((x0: number, z0: number, step: number) => boolean) | null
 ) {
   const nx = Math.round((rect[1] - rect[0]) / step) + 1,
     nz = Math.round((rect[3] - rect[2]) / step) + 1
@@ -861,6 +924,7 @@ export function terrainMesh(
         z0 = rect[2] + k * step
       if (hole && x0 + step > hole[0] + eps && x0 < hole[1] - eps && z0 + step > hole[2] + eps && z0 < hole[3] - eps)
         continue
+      if (skipQuad?.(x0, z0, step)) continue
       const a = k * nx + i
       index.push(a, a + nx, a + 1, a + 1, a + nx, a + nx + 1)
     }

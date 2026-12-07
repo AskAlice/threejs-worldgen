@@ -16,6 +16,7 @@ import {
   atan,
   attribute,
   cameraPosition,
+  cameraViewMatrix,
   clamp,
   dFdx,
   dFdy,
@@ -39,6 +40,7 @@ import {
   sin,
   smoothstep,
   texture,
+  time,
   uniform,
   varying,
   vec2,
@@ -172,10 +174,10 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
 export type TerrainUniforms = ReturnType<typeof createTerrainUniforms>
 
 // Screen-space bump from a procedural height (Mikkelsen, "Bump Mapping Unparametrized Surfaces on the GPU").
-function perturbNormal(height: Node<'float'>, scale: Node<'float'>) {
+function perturbNormal(height: Node<'float'>, scale: Node<'float'>, baseNormal: Node<'vec3'> = normalView) {
   const sx = dFdx(positionView)
   const sy = dFdy(positionView)
-  const n = normalView
+  const n = baseNormal
   const r1 = sy.cross(n)
   const r2 = n.cross(sx)
   const det = sx.dot(r1)
@@ -234,54 +236,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   )
   material.positionNode = positionLocal.add(morph.mul(refine.oneMinus()))
 
-  const fade = smoothstep(u.detailDistance, u.detailDistance.mul(0.25), distance(positionWorld, cameraPosition)).mul(
-    u.detail
-  )
+  const camDist = distance(positionWorld, cameraPosition)
+  const fade = smoothstep(u.detailDistance, u.detailDistance.mul(0.25), camDist).mul(u.detail)
 
-  // Mid-scale ground detail (~7 m and ~30 m features) that survives to a few kilometres, so the ground
-  // does not blur into flat biome colour between the metre-scale detail and the far LODs.
-  // Distance bands: near detail inside `detailDistance`, mid detail out to 14×, far detail beyond.
-  // Mid and far are complements, so their opacities sum to one where they hand over (660 m → 3.1 km).
-  const midBand = smoothstep(
-    u.detailDistance.mul(MID_DETAIL_BAND.fadeEnd),
-    u.detailDistance.mul(MID_DETAIL_BAND.fadeStart),
-    distance(positionWorld, cameraPosition)
-  )
-  const farBand = midBand.oneMinus()
-  const midFade = midBand.mul(u.detail)
-  const mid = Fn(() => {
-    const n = float(0).toVar()
-    If(midFade.greaterThan(0.002), () => {
-      n.assign(mx_noise_float(p.mul(0.03)).add(mx_noise_float(p.mul(0.14)).mul(0.5)))
-    })
-    return n
-  })()
-
-  // Five noise lookups, only for fragments close enough to show them: broad patches, rock grain, sand
-  // ripples (warped by the patches) and snow sparkle. Far fragments skip all of it.
-  const noise = Fn(() => {
-    const n = vec4(0).toVar()
-    If(fade.greaterThan(0.002), () => {
-      const patches = mx_noise_float(p.mul(0.08))
-        .mul(0.5)
-        .add(mx_noise_float(p.mul(0.6)).mul(0.25))
-      const grain = mx_noise_float(p.mul(3.1))
-      const ripple = mx_noise_float(vec3(p.x.mul(0.9), patches.mul(3), p.z.mul(4.5)))
-      const sparkle = smoothstep(0.82, 0.95, mx_noise_float(p.mul(37)))
-      n.assign(vec4(patches, grain, ripple, sparkle))
-    })
-    return n
-  })()
-  const patches = noise.x,
-    grain = noise.y,
-    ripple = noise.z,
-    sparkle = noise.w
-
-  // Far detail: world-anchored octaves at 2.4 km / 760 m / 240 m, so aerial views keep mid-scale
-  // texture (striations, sediment fans, snow fields) instead of flat per-vertex biome colour. The
-  // coordinates are the chunk centre reduced modulo a 256 km period, so the field is continuous
-  // across chunks, independent of the floating origin (no swim), and in float32 range. Each octave is
-  // band-limited by the pixel footprint, so the near-LOD-fine octaves disappear rather than shimmer.
   // Screen-space pixel footprint (metres) and planetary direction derivatives evaluated once in
   // uniform control flow so WGSL fragment rules are always satisfied.
   const pxFootprint = dFdx(positionLocal).length().max(dFdy(positionLocal).length())
@@ -290,20 +247,94 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const triRaw = pow(abs(normalWorldGeometry), 4)
   const triW = triRaw.div(max(triRaw.x.add(triRaw.y).add(triRaw.z), 1e-4))
 
-  const farOffset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.farOffset)
-  const farDetail = Fn(() => {
-    const n = float(0).toVar()
-    If(farBand.mul(u.detail).greaterThan(0.002), () => {
-      const f = positionLocal.add(farOffset)
-      for (const o of FAR_DETAIL_OCTAVES) {
-        const w = smoothstep(o.wavelength * OCTAVE_FULL, o.wavelength * OCTAVE_ZERO, pxFootprint).oneMinus()
-        n.assign(n.add(mx_noise_float(f.mul(1 / o.wavelength)).mul(w.mul(o.amplitude))))
-      }
+  // Mid-scale ground detail (~7 m, ~33 m, ~95 m features) that survives across 1-12 m footprints,
+  // with Nyquist-filtered octaves so ridges, gullies, and mottling never shimmer.
+  const midBand = smoothstep(
+    u.detailDistance.mul(MID_DETAIL_BAND.fadeEnd),
+    u.detailDistance.mul(MID_DETAIL_BAND.fadeStart),
+    camDist
+  )
+  const farBand = midBand.oneMinus()
+  const midFade = midBand.mul(u.detail)
+  const wMidFine = smoothstep(3.8, 1.3, pxFootprint)
+  const wMidCoarse = smoothstep(17, 5.5, pxFootprint)
+  const wMidMeso = smoothstep(50, 16, pxFootprint)
+  const midVec = Fn(() => {
+    const out = vec3(0).toVar()
+    If(midFade.greaterThan(0.002), () => {
+      out.assign(
+        vec3(
+          mx_noise_float(p.mul(0.03)).mul(wMidCoarse),
+          mx_noise_float(p.mul(0.14)).mul(wMidFine),
+          mx_noise_float(p.mul(0.0105)).mul(wMidMeso)
+        )
+      )
+    })
+    return out
+  })()
+  const midCoarse = midVec.x
+  const midFine = midVec.y
+  const midMeso = midVec.z
+  const mid = midCoarse.mul(0.6).add(midFine.mul(0.45)).add(midMeso.mul(0.45))
+
+  // Close-range procedural detail: broad patches, rock grain, sand ripples, snow sparkle, and forest-floor litter/pebbles.
+  const noise = Fn(() => {
+    const n = vec4(0).toVar()
+    If(fade.greaterThan(0.002), () => {
+      const patch = mx_noise_float(p.mul(0.08))
+        .mul(0.5)
+        .add(mx_noise_float(p.mul(0.6)).mul(0.25))
+      const grainN = mx_noise_float(p.mul(3.1))
+      const rippleN = mx_noise_float(vec3(p.x.mul(0.9), patch.mul(3), p.z.mul(4.5)))
+      const sparkleN = smoothstep(0.82, 0.95, mx_noise_float(p.mul(37)))
+      n.assign(vec4(patch, grainN, rippleN, sparkleN))
     })
     return n
   })()
-    .mul(farBand)
-    .mul(u.detail)
+  const patches = noise.x,
+    grain = noise.y,
+    ripple = noise.z,
+    sparkle = noise.w
+
+  const floorDetail = Fn(() => {
+    const out = vec2(0).toVar()
+    If(fade.greaterThan(0.002), () => {
+      const lit = mx_noise_float(p.mul(1.35))
+        .mul(0.55)
+        .add(mx_noise_float(p.mul(4.6)).mul(0.35))
+        .add(mx_noise_float(p.mul(13.0)).mul(0.2))
+      const peb = smoothstep(0.32, 0.72, abs(mx_noise_float(p.mul(7.2)))).sub(0.35)
+      out.assign(vec2(lit, peb))
+    })
+    return out
+  })()
+  const litter = floorDetail.x,
+    pebble = floorDetail.y
+
+  // Far detail: world-anchored octaves at 2.4 km / 760 m / 240 m, with both normalized scalar
+  // (used for seabed/strata) and wavelength-scaled physical relief metres for aerial normal tilt.
+  const farOffset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.farOffset)
+  const farPacked = Fn(() => {
+    const out = vec3(0).toVar()
+    If(farBand.mul(u.detail).greaterThan(0.002), () => {
+      const f = positionLocal.add(farOffset)
+      const fRaw = float(0).toVar()
+      const fBump = float(0).toVar()
+      const fTone = float(0).toVar()
+      for (const o of FAR_DETAIL_OCTAVES) {
+        const w = smoothstep(o.wavelength * OCTAVE_FULL, o.wavelength * OCTAVE_ZERO, pxFootprint).oneMinus()
+        const s = mx_noise_float(f.mul(1 / o.wavelength))
+        fRaw.addAssign(s.mul(w.mul(o.amplitude)))
+        fBump.addAssign(s.mul(w.mul(o.amplitude * o.wavelength * 0.14)))
+        fTone.addAssign(mx_noise_float(f.mul(1 / o.wavelength).add(19.7)).mul(w.mul(o.amplitude)))
+      }
+      out.assign(vec3(fRaw, fBump, fTone))
+    })
+    return out
+  })()
+  const farDetail = farPacked.x.mul(farBand).mul(u.detail)
+  const farBump = farPacked.y.mul(farBand).mul(u.detail)
+  const farTone = farPacked.z.mul(farBand).mul(u.detail)
 
   // Ground overrides per pixel (smooth, noise-broken edges at any LOD): steep → rock, cold → snow,
   // near the waterline → sand, along rivers → mud.
@@ -331,6 +362,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const sandJitter = patches
     .mul(u.sandBand)
     .mul(0.6)
+    .add(midCoarse.mul(midFade).mul(u.sandBand.mul(0.45)))
     .add(farDetail.mul(u.sandBand.mul(0.8)))
   const sandFade = smoothstep(35, 4, pxFootprint)
   const sand = smoothstep(u.sandBand, u.sandBand.mul(0.3), aboveSea.abs().add(sandJitter))
@@ -345,6 +377,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   // Mirrors `seabedWeights`.
   const depth = aboveSea.negate().add(patches.mul(u.sandBand).add(farDetail.mul(2.5)))
   const submerge = smoothstep(0, 1.5, depth)
+  const wetShore = smoothstep(0.68, -0.05, aboveSea.add(patches.mul(0.3)).add(midCoarse.mul(midFade).mul(0.25)))
+    .mul(submerge.oneMinus())
+    .mul(rock.oneMinus())
   const shelf = smoothstep(0, SEA_BANDS.shelf, depth)
   const abyss = smoothstep(SEA_BANDS.slope, SEA_BANDS.abyss, depth)
   const wShallow = submerge.mul(shelf.oneMinus())
@@ -424,24 +459,42 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   )
   const talusMask = talus.mul(rock.oneMinus()).mul(u.detail)
 
-  let ground = mix(base, u.mudColor, wet)
-  ground = mix(ground, u.sandColor, sand)
+  const soilMask = rock.oneMinus().mul(snow.oneMinus()).mul(sand.oneMinus()).mul(submerge.oneMinus())
+  const lushBiome = smoothstep(0.0, 0.05, base.g.sub(base.b)).mul(smoothstep(2.0, 12.0, temperature))
+  const pastGrass = smoothstep(38, 105, camDist)
+  const mossNoise = midCoarse.mul(0.55).add(patches.mul(0.45)).add(0.5).clamp(0, 1)
+  const mossySoil = mix(base.mul(vec3(0.78, 0.74, 0.63)), base.mul(vec3(0.86, 1.05, 0.74)), mossNoise)
+  const forestFloorBase = mix(base, mossySoil, soilMask.mul(lushBiome).mul(pastGrass.mul(0.68).add(0.2)))
+
+  let ground = mix(forestFloorBase, u.mudColor, wet)
+  ground = mix(ground, u.sandColor.mul(float(1).add(pebble.mul(fade).mul(0.14))), sand)
   ground = mix(ground, talusTone, talusMask.mul(0.72))
   ground = mix(ground, shadedRock, rock)
   ground = mix(ground, u.snowColor, snow)
   ground = ground.mul(submerge.oneMinus()).add(seabed)
-  const variation = float(1).add(patches.mul(0.22)).add(grain.mul(rock).mul(0.18)).add(ripple.mul(sand).mul(0.08))
+  const variation = float(1)
+    .add(patches.mul(0.22))
+    .add(grain.mul(rock).mul(0.18))
+    .add(litter.mul(soilMask).mul(0.24))
+    .add(pebble.mul(soilMask).mul(0.14))
+    .add(ripple.mul(sand).mul(0.08))
   let color = ground.mul(mix(float(1), variation, fade))
-  color = color.mul(mid.mul(midFade).mul(0.22).add(1))
-  // Kilometre-scale brightness variation; farDetail already carries the far-band opacity and detail strength.
-  color = color.mul(farDetail.mul(0.18).add(1))
-  color = color.mul(mix(float(1), float(0.6), wet.mul(0.6)))
+  const midTone = mix(vec3(0.92, 0.94, 0.99), vec3(1.07, 1.02, 0.92), midMeso.mul(0.5).add(0.5).clamp(0, 1))
+  color = color
+    .mul(mid.mul(midFade).mul(0.26).add(1))
+    .mul(mix(vec3(1), midTone, midFade.mul(submerge.oneMinus()).mul(0.45)))
+  // Kilometre-scale brightness and biome-modulated hue variation; farDetail already carries the far-band opacity.
+  const farHue = mix(vec3(0.93, 0.96, 1.03), vec3(1.07, 1.01, 0.91), smoothstep(-0.45, 0.45, farTone))
+  color = color
+    .mul(farDetail.mul(0.22).add(1))
+    .mul(mix(vec3(1), farHue, farBand.mul(u.detail).mul(submerge.oneMinus()).mul(0.5)))
+  color = color.mul(mix(float(1), float(0.6), wet.mul(0.6))).mul(mix(float(1), float(0.68), wetShore))
   color = color.add(vec3(sparkle.mul(snow).mul(fade).mul(0.6)))
   const lum = color.dot(vec3(0.2126, 0.7152, 0.0722))
   color = mix(vec3(lum), color, u.saturation).mul(u.brightness)
 
-  // Spherical planet equirectangular maps: blended smoothly in as pixel footprint exceeds ~12 m,
-  // using explicit mip level from continuous 3D `bodyDir` derivatives to avoid antimeridian mip seams.
+  // Spherical planet equirectangular maps: delayed until orbital pixel footprints (120-320 m/px)
+  // so all close-to-9 km aerial views render crisp procedural terrain relief without map smearing.
   const equirect = (dir: Node<'vec3'>) =>
     vec2(
       atan(dir.x, dir.z)
@@ -454,7 +507,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const explicitLod = (width: Node<'float'>) => clamp(log2(max(dBody.mul(width).div(2 * Math.PI), 1e-4)), 0, 8)
   const planetUv = equirect(bodyDir)
   const planetLod = explicitLod(u.planetMapWidth).mul(u.usePlanetMaps)
-  const planetBlend = u.usePlanetMaps.mul(smoothstep(12, 90, pxFootprint))
+  const planetBlend = u.usePlanetMaps.mul(smoothstep(120, 320, pxFootprint))
 
   // Ridge-valley cavity AO and sunlit ridge crest accentuation (tapered softly into orbital map range).
   const cavityStrength = float(1).sub(planetBlend.mul(0.65))
@@ -478,11 +531,14 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const cloudLod = explicitLod(u.cloudMapWidth).mul(u.useClouds)
   const cloudShadowSample = u.cloudMap.sample(shadowUv).level(cloudLod).r
   const cloudCoverSample = u.cloudMap.sample(cloudUv).level(cloudLod).r
-  const shadowLight = float(1).sub(
-    cloudShadowSample
-      .mul(u.cloudShadowStrength)
-      .mul(u.useClouds)
-      .mul(smoothstep(0, 0.25, ndotl))
+  const shadowLight = max(
+    float(0.38),
+    float(1).sub(
+      cloudShadowSample
+        .mul(u.cloudShadowStrength)
+        .mul(u.useClouds)
+        .mul(smoothstep(0, 0.25, ndotl))
+    )
   )
   color = color.mul(shadowLight)
 
@@ -518,35 +574,80 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   }
   setDebug(o.debug)
 
+  const oceanSurfaceMask = smoothstep(0.1, 0.75, submerge)
+    .mul(u.usePlanetMaps)
+    .mul(smoothstep(1.2, 4.0, pxFootprint))
+  const soilRoughShift = soilMask.mul(patches.mul(0.06).add(litter.mul(0.08)).sub(0.05)).mul(fade)
+  const farRoughShift = submerge.oneMinus().mul(farDetail.mul(0.08))
   const baseRoughness = clamp(
-    float(0.95)
+    float(0.94)
+      .add(soilRoughShift)
+      .add(farRoughShift)
       .sub(wet.mul(0.45))
+      .sub(wetShore.mul(0.44))
       .sub(snow.mul(0.2))
       .sub(sparkle.mul(snow).mul(0.4))
-      .add(cavity.mul(0.05))
+      .add(cavity.mul(0.06))
       .add(crack.mul(rock).mul(0.05)),
     0.15,
     1
   )
-  material.roughnessNode = clamp(mix(baseRoughness, maskTex.g, planetBlend), 0.1, 1)
+  const waterSpecMask = clamp(max(oceanSurfaceMask, maskTex.r.mul(planetBlend)), 0, 1)
+  const withSubmergedWater = mix(baseRoughness, float(0.14), waterSpecMask)
+  material.roughnessNode = clamp(
+    mix(withSubmergedWater, mix(maskTex.g, float(0.14), maskTex.r.mul(0.25)), planetBlend),
+    0.1,
+    1
+  )
   material.metalnessNode = float(0)
 
-  // Micro relief bump from the same noise, plus stratified rock ledges, fractures, and talus scree.
+  // Wavelength-normalized micro/mid/far relief bump, strata ledges, fractures, talus, and animated
+  // wind-wave normal perturbation on mid-to-orbital submerged planet ocean water.
   const rockRelief = strata
-    .mul(0.75)
-    .add(triBed.mul(0.55))
-    .sub(crack.mul(0.65))
+    .mul(0.32)
+    .add(triBed.mul(0.24))
+    .sub(crack.mul(0.3))
     .mul(rock)
-    .add(scree.mul(talus).mul(0.6))
+    .add(scree.mul(talus).mul(0.25))
     .mul(submerge.oneMinus())
     .mul(u.detail)
-  const height = patches
-    .mul(0.6)
-    .add(grain.mul(rock.mul(0.5).add(0.15)))
-    .add(ripple.mul(sand).mul(0.4))
+  const nearBump = patches
+    .mul(0.28)
+    .add(grain.mul(rock).mul(0.032))
+    .add(litter.mul(soilMask).mul(0.042))
+    .add(pebble.mul(soilMask).mul(0.028))
+    .add(ripple.mul(sand).mul(0.022))
+    .mul(fade)
+  const midBump = midFine.mul(0.26).add(midCoarse.mul(0.85)).add(midMeso.mul(2.1)).mul(midFade).mul(submerge.oneMinus())
+  const farNormalRelief = farBump.mul(submerge.oneMinus()).mul(float(1).sub(planetBlend.mul(0.75)))
+
+  const waveFade = oceanSurfaceMask.mul(float(1).sub(planetBlend.mul(0.7)))
+  const seaWave = Fn(() => {
+    const sw = float(0).toVar()
+    If(waveFade.greaterThan(0.002), () => {
+      const fSea = positionLocal.add(farOffset)
+      const w1 = smoothstep(18 * 0.5, 18 * 0.2, pxFootprint)
+      const w2 = smoothstep(64 * 0.5, 64 * 0.2, pxFootprint)
+      const w3 = smoothstep(220 * 0.5, 220 * 0.2, pxFootprint)
+      const s1 = mx_noise_float(
+        vec3(fSea.x.div(18).add(time.mul(0.18)), fSea.y.div(18), fSea.z.div(18).sub(time.mul(0.11)))
+      ).mul(w1.mul(0.6))
+      const s2 = mx_noise_float(
+        vec3(fSea.x.div(64).sub(time.mul(0.07)), fSea.y.div(64), fSea.z.div(64).add(time.mul(0.05)))
+      ).mul(w2.mul(2.1))
+      const s3 = mx_noise_float(vec3(fSea.x.div(220).add(time.mul(0.025)), fSea.y.div(220), fSea.z.div(220))).mul(
+        w3.mul(6.5)
+      )
+      sw.assign(s1.add(s2).add(s3).mul(waveFade))
+    })
+    return sw
+  })()
+  const planetUpView = normalize(cameraViewMatrix.mul(vec4(bodyDir, 0)).xyz)
+  const baseNormalView = normalize(mix(normalView, planetUpView, waterSpecMask.mul(float(1).sub(planetBlend.mul(0.5)))))
   material.normalNode = perturbNormal(
-    height.mul(fade).add(mid.mul(midFade).mul(0.5)).add(farDetail.mul(0.25)).add(rockRelief),
-    u.bump.mul(0.05)
+    nearBump.add(midBump).add(farNormalRelief).add(rockRelief).add(seaWave),
+    u.bump,
+    baseNormalView
   )
 
   return { material, uniforms: u, setDebug }

@@ -3,6 +3,8 @@ import {
   BufferAttribute,
   Color,
   CustomBlending,
+  DepthTexture,
+  FloatType,
   OneFactor,
   OneMinusSrcAlphaFactor,
   type Data3DTexture,
@@ -753,10 +755,11 @@ export class ParticleSystem {
       const body = smoothstep(1, 0.55, d.add(n2.sub(0.5).mul(mix(0.2, 0.7, detail))))
       const density = body.mul(smoothstep(0, 0.1, q.y)).mul(smoothstep(1, 0.7, q.y.add(n1.sub(0.5).mul(0.5))))
       const T = vTemp
-        .mul(float(0.7).add(pow(d.oneMinus().clamp(0, 1), 2).mul(0.5)))
-        .mul(float(1).sub(q.y.mul(0.3)))
+        .mul(float(0.76).add(pow(d.oneMinus().clamp(0, 1), 2).mul(0.45)))
+        .mul(float(1).sub(q.y.mul(0.16)))
         .mul(n2.mul(0.25).add(0.88))
-      const bb = blackbodyNode(T).mul(pow(T.div(1400), 4))
+      const rawBb = blackbodyNode(T).mul(pow(T.div(1400), 4))
+      const bb = rawBb.div(rawBb.mul(0.35).add(1))
       color = mix(curve.xyz, bb.mul(curve.xyz), u.blackbody).mul(u.intensity)
       alpha = density.mul(curve.w).mul(u.opacity).mul(soft)
       if (r.blending === 'premultiplied') {
@@ -802,8 +805,9 @@ export class ParticleSystem {
           // Soft gaussian-like falloff, so overlapping puffs blend with no visible rims.
           const falloff = exp(r2.mul(-3))
           const soft2 = falloff.mul(1.35).sub(0.3).add(n.sub(0.55).mul(1.4)).sub(vT.mul(0.25))
+          const edgeMask = smoothstep(0.5, 0.3, length(o2))
           // In the cap the billows are denser and sharply edged.
-          return clamp(soft2.mul(mix(float(1), float(2.4), vCap)).add(vCap.mul(0.15)), 0, 1)
+          return clamp(soft2.mul(mix(float(1), float(2.4), vCap)).add(vCap.mul(0.15)), 0, 1).mul(edgeMask)
         }
         const density = (o2: any) => puffDensity(o2, noiseDensity(noisePos(o2)))
         const p0 = noisePos(rc).toVar()
@@ -898,13 +902,33 @@ function randomDirection(a: any, b: any): any {
   return vec3(s.mul(phi.cos()), z, s.mul(phi.sin()))
 }
 
-/** View-space z of the opaque scene behind the current fragment (plain and logarithmic depth). */
+const _floatDepthTextures = new WeakMap<object, DepthTexture>()
+const floatDepthTexture = (renderer: object) => {
+  let tex = _floatDepthTextures.get(renderer)
+  if (!tex) {
+    tex = new DepthTexture(1, 1, FloatType)
+    _floatDepthTextures.set(renderer, tex)
+  }
+  return tex
+}
+
+const sampleViewportDepth = viewportDepthTexture as (
+  uvNode?: Parameters<typeof viewportDepthTexture>[0],
+  levelNode?: Parameters<typeof viewportDepthTexture>[1] | null,
+  depthTexture?: DepthTexture | null
+) => ReturnType<typeof viewportDepthTexture>
+
+/** View-space z of the opaque scene behind the current fragment (plain, reversed, and logarithmic depth). */
 const sceneViewZ = () =>
   Fn((builder: any) => {
-    const d = viewportDepthTexture().x
-    return builder.renderer.logarithmicDepthBuffer
+    const r = builder.renderer
+    const useFloatDepth = r.reversedDepthBuffer === true && r.backend?.isWebGPUBackend === true
+    const d = (useFloatDepth ? sampleViewportDepth(screenUV, null, floatDepthTexture(r)) : viewportDepthTexture()).x
+    const viewZ = r.logarithmicDepthBuffer
       ? logarithmicDepthToViewZ(d, cameraNear, cameraFar)
       : perspectiveDepthToViewZ(d, cameraNear, cameraFar)
+    // Guard unpopulated (0) and sky/far depth (0 in reversed, 1 in standard/log) so particles in front of the sky stay visible.
+    return select(d.lessThanEqual(1e-6).or(d.greaterThanEqual(1 - 1e-6)), cameraFar.negate(), viewZ)
   })()
 
 const _v = new Vector3()

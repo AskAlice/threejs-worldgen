@@ -4,6 +4,7 @@ import { LAVA_PRESETS, MPMLava, MPMSolver, ParticleLighting, ParticleSystem } fr
 import { createPanel, classOf, specOptions } from '../../shared/panel'
 import { createDemoWorld } from '../../shared/shared'
 import { panels } from '../shared/mpm-lava.panel'
+import { resolveDepthBufferMode } from '../../shared/demo-world-config'
 import {
   FUME,
   HAZE,
@@ -31,7 +32,7 @@ const hasWebGPU = !params.has('webgl') && gpu !== undefined && (await gpu.reques
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
-  reversedDepthBuffer: hasWebGPU,
+  ...resolveDepthBufferMode({ webgpu: hasWebGPU, hasWater: false, hasBloom: true, hasParticles: true }),
   forceWebGL: params.has('webgl') || !hasWebGPU
 })
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
@@ -70,7 +71,18 @@ async function sandbox() {
   const sky = env.sky!
   const terrain = env.terrain!
   // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
-  const glows = Array.from({ length: 4 }, () => new THREE.PointLight('#ff8a3c', 0, 0, 2))
+  const glows = Array.from({ length: 4 }, (_, i) => {
+    const light = new THREE.PointLight('#ff8a3c', 0, 0, 2)
+    if (i < 2) {
+      light.castShadow = true
+      light.shadow.mapSize.set(512, 512)
+      light.shadow.bias = -0.0025
+      light.shadow.normalBias = 0.04
+      light.shadow.camera.near = 0.25
+      light.shadow.camera.far = 28
+    }
+    return light
+  })
   scene.add(...glows)
 
   const presetName = (params.get('preset') === 'aa' ? 'aa' : 'pahoehoe') as keyof typeof LAVA_PRESETS
@@ -116,6 +128,10 @@ async function sandbox() {
   // Day: late morning; night: a low sun below the horizon (the lava is the light).
   const setDayNight = () => env.setSun(view.night ? -14 : 32, 135)
   env.follow(controls.target, 0)
+  if (camera.near > 0.05) {
+    camera.near = 0.05
+    camera.updateProjectionMatrix()
+  }
 
   const gui = createPanel(
     [

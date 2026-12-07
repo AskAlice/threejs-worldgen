@@ -22,7 +22,6 @@ scripts/blender/assets/
 __pycache__/
 *.pyc
 
-# Photorealism capture binaries, temp runs & worktree patches (keep JSON history/reports)
+# Photorealism temp runs & worktree patches (keep per-package review-<ts>.json, review-<ts>-photo.jpg, history.json & reports)
 .scratch/photorealism/runs/
 .scratch/photorealism/patches/
-.scratch/photorealism/packages/*/rounds/

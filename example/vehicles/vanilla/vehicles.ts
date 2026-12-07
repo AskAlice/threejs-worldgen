@@ -3,17 +3,24 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
   abs,
   attribute,
+  clamp,
+  dFdx,
+  dFdy,
   float,
   floor,
   fract,
   fwidth,
   hash,
+  length,
   max,
   mix,
   mx_noise_float,
   normalGeometry,
+  normalView,
   positionGeometry,
+  positionView,
   positionWorld,
+  select,
   smoothstep,
   step,
   uniform,
@@ -23,6 +30,14 @@ import {
 import { RoadGraph, cloneBlenderTemplate, loadBlenderAssets } from 'threejs-city'
 import { ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { ROAD_PART, RoadSurface } from 'threejs-props'
+import {
+  applyContactAO,
+  configureDirectionalShadow,
+  createContactShadowDecal,
+  glassFresnelColorNode,
+  specularAARoughnessNode,
+  worldMicroReliefNode
+} from 'threejs-sky'
 import { DEMO_GLOBE_RADIUS, createGlobeWorld } from '../../shared/globe'
 import { createDemoWorld } from '../../shared/shared'
 import {
@@ -125,10 +140,33 @@ function tickFps() {
 if (params.has('scene')) await liveScene()
 else await gallery()
 
+/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
+function perturbNormal(height: THREE.Node<'float'>, strength: number | THREE.Node<'float'>): THREE.Node<'vec3'> {
+  const sx = dFdx(positionView)
+  const sy = dFdy(positionView)
+  const n = normalView
+  const r1 = sy.cross(n)
+  const r2 = n.cross(sx)
+  const det = sx.dot(r1)
+  const dh = vec2(dFdx(height), dFdy(height)).mul(strength)
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
+  const bumped = det.abs().mul(n).sub(grad)
+  const len = length(bumped)
+  return select(len.greaterThan(1e-5), bumped.div(len), n)
+}
+
 function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(680, 620).rotateX(-Math.PI / 2).translate(10, -0.01, 130)
+  const geo = new THREE.PlaneGeometry(680, 620).rotateX(-Math.PI / 2).translate(10, 0, 130)
   const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.88, metalness: 0.02 })
   const p = positionWorld
+  const relief = worldMicroReliefNode({
+    macroScale: 0.18,
+    grainScale: 5.5,
+    albedoContrast: 0.14,
+    roughnessContrast: 0.11,
+    fadeStart: 22,
+    fadeEnd: 180
+  })
   const grain = mx_noise_float(p.mul(2.8))
     .mul(0.035)
     .add(mx_noise_float(p.mul(0.22)).mul(0.04))
@@ -145,7 +183,9 @@ function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): TH
   const padMask = max(inFront, inRows.mul(0.65))
   const baseAsphalt = vec3(0.18, 0.195, 0.215).add(grain)
   const concretePad = vec3(0.32, 0.335, 0.35).add(grain.mul(0.9))
-  let col = mix(baseAsphalt, concretePad, padMask).mul(float(1).sub(seam.mul(0.28)))
+  let col = mix(baseAsphalt, concretePad, padMask)
+    .mul(float(1).sub(seam.mul(0.28)))
+    .mul(relief.albedoMod)
 
   // Painted studio tarmac markings: yellow safety divider stripe at z = 6 and scale-zone borders.
   const stripe = float(1)
@@ -163,7 +203,11 @@ function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): TH
   col = mix(col, vec3(0.84, 0.64, 0.16), mark.mul(0.9))
 
   mat.colorNode = col
-  mat.roughnessNode = mix(float(0.86), float(0.76), padMask).add(seam.mul(0.08)).clamp(0.1, 1)
+  mat.roughnessNode = specularAARoughnessNode(
+    mix(float(0.86), float(0.76), padMask).add(seam.mul(0.08)).add(relief.roughnessMod).clamp(0.15, 0.98),
+    0.32
+  )
+  mat.normalNode = perturbNormal(relief.bumpHeight, mix(float(0.018), float(0.012), padMask))
   applyMaterialStatesTo(
     mat,
     { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },
@@ -175,19 +219,22 @@ function createStudioTarmac(weather: MaterialStateUniforms, look: StateLook): TH
 }
 
 async function gallery() {
+  const rowName = params.get('row')
+  camera.position.set(8, 26, 36)
+  controls.target.set(8, 2, -15)
   const env = await createDemoWorld({
-    omit: ['vehicles', 'props'],
+    omit: ['vehicles', 'props', 'water'],
     renderer,
     scene,
     camera,
     controls,
     seed: 11,
-    flatPad: { radius: 360, falloff: 220, elevation: -0.18 },
-    clearRadius: 375,
+    flatPad: { radius: 580, falloff: 260, elevation: -0.65 },
+    clearRadius: 590,
     sky: {
       elevation: 32,
       azimuth: 52,
-      shadowRange: 200,
+      shadowRange: rowName ? 80 : 190,
       shadowDistance: 350,
       clock: { date: '2026-06-21T14:30:00Z', paused: true },
       lighting: {
@@ -201,9 +248,15 @@ async function gallery() {
       skyFog: true
     }
   })
+  env.terrain?.update(48)
   const sky = env.sky!
-  sky.sun.shadow.bias = -0.0003
-  sky.sun.shadow.normalBias = 0.02
+  configureDirectionalShadow(sky.sun, {
+    range: rowName ? 80 : 190,
+    mapSize: env.isWebGPU ? 4096 : 2048,
+    near: 2,
+    far: 850,
+    radius: 2
+  })
   nightHook = (n: number) => {
     env.setSun(THREE.MathUtils.lerp(32, -14, n), THREE.MathUtils.lerp(52, 220, n))
   }
@@ -243,7 +296,26 @@ async function gallery() {
     'fighter-jet': { x: 55, z: -28, scale: 0.48, plinthRadius: 5.0 },
     rocket: { x: 34, z: -8, scale: 0.22, plinthRadius: 5.2 }
   }
+  const plinthRelief = worldMicroReliefNode({
+    macroScale: 0.4,
+    grainScale: 7.5,
+    albedoContrast: 0.08,
+    roughnessContrast: 0.08,
+    fadeStart: 14,
+    fadeEnd: 120
+  })
+  const plinthBase = new THREE.Color('#24272c')
   const plinthMat = new THREE.MeshStandardNodeMaterial({ color: '#24272c', roughness: 0.68, metalness: 0.15 })
+  plinthMat.colorNode = vec3(plinthBase.r, plinthBase.g, plinthBase.b).mul(plinthRelief.albedoMod)
+  plinthMat.roughnessNode = clamp(float(0.68).add(plinthRelief.roughnessMod), 0.25, 0.95)
+  applyContactAO(plinthMat, {
+    height: 0.18,
+    strength: 0.4,
+    creviceStrength: 0.22,
+    baseY: 0,
+    space: 'world',
+    floor: 0.45
+  })
   const plinthTrimMat = new THREE.MeshStandardNodeMaterial({ color: '#c49a2c', roughness: 0.5, metalness: 0.2 })
 
   const vehicles = VEHICLE_TYPES.map((type, i) => {
@@ -268,14 +340,42 @@ async function gallery() {
         plinthTrimMat
       )
       ring.position.y = plinthH + 0.004
-      pivot.add(base, ring)
+      const plinthShadow = createContactShadowDecal({
+        width: (bay.plinthRadius + 0.35) * 2.15,
+        depth: (bay.plinthRadius + 0.35) * 2.15,
+        opacity: 0.44,
+        softness: 0.48,
+        yOffset: 0.012
+      })
+      pivot.add(base, ring, plinthShadow)
     }
     pivot.position.set(bay.x, 0, bay.z)
     v.object.scale.setScalar(bay.scale)
     v.update(0)
     const box = new THREE.Box3().setFromObject(v.object)
     const center = box.getCenter(new THREE.Vector3())
+    const size = box.getSize(new THREE.Vector3())
     v.object.position.set(-center.x, plinthH - box.min.y, -center.z)
+    if (bay.plinthRadius) {
+      const maxSpan = (bay.plinthRadius - 0.18) * 1.9
+      const decal = createContactShadowDecal({
+        width: Math.min(maxSpan, Math.max(0.6, size.x * 1.15)),
+        depth: Math.min(maxSpan, Math.max(0.8, size.z * 1.1)),
+        opacity: 0.46,
+        softness: 0.56,
+        yOffset: plinthH + 0.009
+      })
+      holder.add(decal)
+    } else {
+      const decal = createContactShadowDecal({
+        width: Math.max(0.6, size.x * 1.18),
+        depth: Math.max(0.9, size.z * 1.12),
+        opacity: 0.52,
+        softness: 0.58,
+        yOffset: 0.012
+      })
+      holder.add(decal)
+    }
     if (bay.yaw) holder.rotation.y = bay.yaw
     holder.add(v.object)
     pivot.add(holder)
@@ -290,12 +390,12 @@ async function gallery() {
     row.items.map((item, i) => {
       const v = new Vehicle(
         { ...shared, type: item.type, params: item.params, seed: 11 + r * 17 + i },
-        { look: galleryLook }
+        { look: galleryLook, contactShadow: true }
       )
       const [x, z] = rowPosition(r, i)
       v.object.position.set(x, 0, z)
       v.fleet.object.traverse((o) => {
-        o.castShadow = o.receiveShadow = true
+        if (o instanceof THREE.InstancedMesh) o.castShadow = o.receiveShadow = true
       })
       scene.add(v.object)
       return { v, item, x, z }
@@ -357,7 +457,6 @@ async function gallery() {
   const smoke = new Fleet({ seed: 3, groups: smokeGroups() })
   scene.add(smoke.object)
   const exhaust = new VehicleExhaust(smoke, { temperature: -4, humidity: 0.85 })
-  const rowName = params.get('row')
   const focus = (r: number, i: number, side = 1) => {
     const { v, x, z } = rows[r][i]
     const m = v.fleet.sim.models[0]
@@ -500,6 +599,18 @@ async function gallery() {
       const inst = cloneBlenderTemplate(tpl)
       inst.position.set(-24 + i * 16, 0, -46)
       blenderRvs.add(inst)
+      const rvBox = new THREE.Box3().setFromObject(inst)
+      const rvSize = rvBox.getSize(new THREE.Vector3())
+      const rvCenter = rvBox.getCenter(new THREE.Vector3())
+      const rvShadow = createContactShadowDecal({
+        width: Math.max(1.2, rvSize.x * 1.14),
+        depth: Math.max(2.0, rvSize.z * 1.1),
+        opacity: 0.5,
+        softness: 0.56,
+        yOffset: 0.012
+      })
+      rvShadow.position.set(rvCenter.x, 0.012, rvCenter.z)
+      blenderRvs.add(rvShadow)
     })
   })
   Object.assign(window, {
@@ -584,8 +695,27 @@ async function liveScene() {
     }
   })
   const sky = demoWorld.sky!
-  sky.sun.shadow.bias = -0.0005
-  sky.sun.shadow.normalBias = 0.25
+  const calibrateLiveShadows = (viewName: string) => {
+    const mapSize = demoWorld.isWebGPU ? 4096 : 2048
+    if (viewName === 'carrier') {
+      configureDirectionalShadow(sky.sun, {
+        range: 210,
+        mapSize,
+        near: 10,
+        far: 950,
+        radius: 2,
+        bias: -0.0014,
+        normalBias: 0.05
+      })
+    } else if (viewName === 'car park') {
+      configureDirectionalShadow(sky.sun, { range: 95, mapSize, near: 10, far: 900, radius: 2 })
+    } else if (viewName === 'train' || viewName === 'launch pad' || viewName === 'rocket') {
+      configureDirectionalShadow(sky.sun, { range: 185, mapSize, near: 10, far: 950, radius: 2 })
+    } else {
+      configureDirectionalShadow(sky.sun, { range: 320, mapSize, near: 10, far: 1100, radius: 2 })
+    }
+  }
+  calibrateLiveShadows('town')
 
   // --- Weathered coastal terrain: flat under town/rail/pad, rolling inland hills, sloping beach into Ocean.
   const terrainHeight = (x: number, z: number) => {
@@ -673,7 +803,19 @@ async function liveScene() {
   scene.add(blocks(X0, Z0, S, N, buildingNight, groundWeather, look))
 
   // Paved car park & launchpad concrete aprons so vehicles stand on real tarmac/concrete.
-  const apronMat = new THREE.MeshStandardNodeMaterial({ color: '#3b3e42', roughness: 0.9 })
+  const apronRelief = worldMicroReliefNode({
+    macroScale: 0.22,
+    grainScale: 6.0,
+    albedoContrast: 0.14,
+    roughnessContrast: 0.1,
+    fadeStart: 18,
+    fadeEnd: 160
+  })
+  const apronBase = new THREE.Color('#3b3e42')
+  const apronMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9 })
+  apronMat.colorNode = vec3(apronBase.r, apronBase.g, apronBase.b).mul(apronRelief.albedoMod)
+  apronMat.roughnessNode = specularAARoughnessNode(clamp(float(0.9).add(apronRelief.roughnessMod), 0.25, 0.98), 0.3)
+  apronMat.normalNode = perturbNormal(apronRelief.bumpHeight, 0.016)
   applyMaterialStatesTo(
     apronMat,
     {
@@ -690,6 +832,14 @@ async function liveScene() {
   const padMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0.02 })
   {
     const wp = positionWorld
+    const padRelief = worldMicroReliefNode({
+      macroScale: 0.16,
+      grainScale: 4.5,
+      albedoContrast: 0.14,
+      roughnessContrast: 0.1,
+      fadeStart: 22,
+      fadeEnd: 220
+    })
     const dx = wp.x.sub(pad[0]),
       dz = wp.z.sub(pad[2])
     const dist = dx.mul(dx).add(dz.mul(dz)).sqrt()
@@ -703,7 +853,12 @@ async function liveScene() {
     const innerCol = mix(vec3(0.32, 0.34, 0.36), vec3(0.14, 0.145, 0.15), scorch)
       .add(grain)
       .mul(float(1).sub(joints.mul(0.22)))
-    padMat.colorNode = mix(innerCol, vec3(0.52, 0.53, 0.54).add(grain.mul(0.6)), rim)
+    padMat.colorNode = mix(innerCol, vec3(0.52, 0.53, 0.54).add(grain.mul(0.6)), rim).mul(padRelief.albedoMod)
+    padMat.roughnessNode = specularAARoughnessNode(
+      clamp(float(0.88).add(joints.mul(0.06)).add(padRelief.roughnessMod), 0.2, 0.98),
+      0.32
+    )
+    padMat.normalNode = perturbNormal(padRelief.bumpHeight, 0.015)
   }
   applyMaterialStatesTo(
     padMat,
@@ -1002,6 +1157,7 @@ async function liveScene() {
     ui.view = name
     const [o, , g] = views[name]
     follow = g ?? -1
+    calibrateLiveShadows(name)
     controls.target.copy(target())
     camera.position.copy(controls.target).add(new THREE.Vector3(o[0], o[1], o[2]))
   }
@@ -1551,7 +1707,12 @@ function blocks(
   const lit = step(0.45, winSeed).mul(winMask).mul(nightUniform)
   const brick = mx_noise_float(vec3(wallX.mul(1.8), wallY.mul(4.5), szAttr.w)).mul(0.06)
   const wallCol = tintAttr.mul(float(1).add(brick))
-  const glassCol = vec3(0.05, 0.09, 0.14)
+  const glassCol = glassFresnelColorNode({
+    interiorColor: '#0b1520',
+    skyReflectColor: '#8cb0d4',
+    f0: 0.06,
+    reflectStrength: 1.15
+  })
   const frameCol = vec3(0.24, 0.25, 0.27)
   const roofCol = vec3(0.24, 0.25, 0.27).add(mx_noise_float(positionWorld.mul(0.35)).mul(0.04))
 
@@ -1560,9 +1721,10 @@ function blocks(
   col = mix(col, glassCol, winMask)
   col = mix(col, roofCol, isRoof)
   mat.colorNode = col
-  mat.roughnessNode = mix(mix(float(0.84), float(0.18), winMask), float(0.92), isRoof)
+  mat.roughnessNode = specularAARoughnessNode(mix(mix(float(0.84), float(0.08), winMask), float(0.92), isRoof), 0.35)
   mat.metalnessNode = mix(float(0.04), float(0.15), winMask)
   mat.emissiveNode = vec3(1.0, 0.82, 0.5).mul(lit).mul(2.4)
+  applyContactAO(mat, { height: 1.8, strength: 0.45, creviceStrength: 0.22, baseY: 0, space: 'world', floor: 0.4 })
   applyMaterialStatesTo(
     mat,
     { wetness: weather.wetness, snow: weather.snow, burn: weather.burn, damage: weather.damage },

@@ -1,5 +1,5 @@
 // 10-question / 50-point quantitative photorealism survey rubric, deterministic score computation,
-// JSON schema for Gemini 4 Neon & Claude Fable 5.2, and structured prompt builder.
+// JSON schema for Gemini 4 Neon & Claude Opus 5.5, and structured prompt builder.
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
@@ -88,6 +88,8 @@ export const RUBRIC_QUESTIONS = [
 ]
 
 export const MAX_SCORE_OUT_OF_50 = RUBRIC_QUESTIONS.reduce((sum, q) => sum + q.maxScore, 0) // 50
+export const MAX_SPECIFIC_SCORE_OUT_OF_10 = 10
+export const MAX_TOTAL_SCORE_OUT_OF_60 = MAX_SCORE_OUT_OF_50 + MAX_SPECIFIC_SCORE_OUT_OF_10 // 60
 
 export const SUGGESTION_CATEGORIES = ['geometry', 'shader', 'material', 'lighting', 'physics', 'scene-detail', 'other']
 
@@ -120,7 +122,7 @@ export const REVIEW_OUTPUT_SCHEMA = {
           specificQuestions: {
             type: 'array',
             minItems: 2,
-            maxItems: 4,
+            maxItems: 2,
             items: {
               type: 'object',
               required: ['question', 'score', 'answer'],
@@ -165,13 +167,18 @@ export const REVIEW_OUTPUT_SCHEMA = {
   }
 }
 
-/** Deterministically normalize and sum a review's 10 core questions to an exact `/50` score. */
+const round1 = (n) => Math.round(n * 10) / 10
+
+/**
+ * Deterministically normalize and sum a review's 10 identical general questions (`/50`) plus
+ * its 2 photo-specific diagnostic questions (`/10`) into `/50`, `/10`, and `/60` totals.
+ */
 export function computeScore(review) {
   const byId = new Map()
   for (const item of review?.questions ?? []) {
     if (item && typeof item.id === 'string') {
       const clamped = Math.max(0, Math.min(5, Number(item.score) || 0))
-      byId.set(item.id, Math.round(clamped * 10) / 10)
+      byId.set(item.id, round1(clamped))
     }
   }
   const normalizedQuestions = RUBRIC_QUESTIONS.map((q) => ({
@@ -181,13 +188,34 @@ export function computeScore(review) {
     score: byId.get(q.id) ?? 0,
     rationale: review?.questions?.find((x) => x.id === q.id)?.rationale ?? ''
   }))
-  const scoreOutOf50 = Math.round(normalizedQuestions.reduce((acc, q) => acc + q.score, 0) * 10) / 10
-  const percent = Math.round((scoreOutOf50 / MAX_SCORE_OUT_OF_50) * 1000) / 10
+  const normalizedSpecific = (review?.specificQuestions ?? []).map((sq) => ({
+    question: String(sq?.question ?? ''),
+    maxScore: 5,
+    score: round1(Math.max(0, Math.min(5, Number(sq?.score) || 0))),
+    answer: String(sq?.answer ?? '')
+  }))
+
+  const scoreOutOf50 = round1(normalizedQuestions.reduce((acc, q) => acc + q.score, 0))
+  const specSum = normalizedSpecific.reduce((acc, q) => acc + q.score, 0)
+  const specificScoreOutOf10 =
+    normalizedSpecific.length === 0
+      ? 0
+      : normalizedSpecific.length === 2
+        ? round1(specSum)
+        : round1((specSum / normalizedSpecific.length) * 2)
+  const totalScoreOutOf60 = round1(scoreOutOf50 + specificScoreOutOf10)
+
   return {
     scoreOutOf50,
+    specificScoreOutOf10,
+    totalScoreOutOf60,
     maxScore: MAX_SCORE_OUT_OF_50,
-    percent,
-    questions: normalizedQuestions
+    maxSpecificScore: MAX_SPECIFIC_SCORE_OUT_OF_10,
+    maxTotalScore: MAX_TOTAL_SCORE_OUT_OF_60,
+    percent: round1((scoreOutOf50 / MAX_SCORE_OUT_OF_50) * 100),
+    totalPercent: round1((totalScoreOutOf60 / MAX_TOTAL_SCORE_OUT_OF_60) * 100),
+    questions: normalizedQuestions,
+    specificQuestions: normalizedSpecific
   }
 }
 
@@ -202,8 +230,8 @@ export function buildReviewPrompt(shotsWithPaths, modelLabel = 'Reviewer') {
       (s, i) =>
         `### Shot ${i + 1}: \`${s.shotId}\`\n` +
         `- Package: \`${s.pkg}\` | Type: \`${s.kind}\` | URL: \`${s.url}\`\n` +
-        `- Subject: ${s.subject}\n` +
-        `- Screenshot PNG: \`${s.imagePath}\`\n` +
+        `- **What this photo is supposed to show (Intended Subject):** ${s.subject || `${s.pkg} ${s.kind} scene (${s.shotId})`}\n` +
+        `- **Screenshot Image:** \`${s.imagePath}\`\n` +
         `- Relevant source files to inspect before proposing edits: ${(s.sourceFiles ?? []).map((f) => `\`${f}\``).join(', ')}`
     )
     .join('\n\n')
@@ -211,13 +239,13 @@ export function buildReviewPrompt(shotsWithPaths, modelLabel = 'Reviewer') {
   return `You are **${modelLabel}** performing a rigorous, evidence-based photorealism visual review for \`threejs-worldgen\`.
 
 ## Your Task
-For EACH shot below:
-1. Open and carefully inspect its screenshot PNG image.
+For EACH shot below (one single-pass review per subject):
+1. Read **What this photo is supposed to show (Intended Subject)** first, then open and carefully inspect its screenshot image. Judge BOTH photographic realism AND whether the expected subject, setting, lighting/time-of-day, and hero elements actually appear clearly in frame (flag missing, occluded, or off-subject elements explicitly in \`defectsObserved\` and score them down).
 2. Read the listed relevant source files in the repository so your codebase improvement suggestions name exact real file paths, symbols, parameters, shaders (TSL), materials/textures, geometry builders, physics/simulation logic, or scene detail composition.
-3. Score ALL **10 core photorealism questions** (0 to 5 each, decimals like 3.5 allowed, summing to **out of 50** — never grade-inflate; be tough, clinical, and honest like a film VFX lookdev lead!):
+3. Score ALL **10 fixed general photorealism questions** (exact same 10 general questions asked for every image, \`0–5\` each = **50 points total** — never grade-inflate; be tough, clinical, and honest like a film VFX lookdev lead!):
 ${rubricText}
    Scoring anchors: \`0\` broken/blank/severe artifacts · \`1\` crude untextured CG · \`2\` obvious procedural/synthetic CG · \`3\` solid realtime 3D demo · \`4\` convincing AAA/offline lookdev · \`5\` indistinguishable from a real photograph.
-4. Also write **2–3 shot-specific diagnostic questions** in \`specificQuestions\` tailored to what matters most for this particular subject (e.g. wave crest foam breakup, awning fabric drape, bark pore depth, flame blackbody rolloff, asphalt joint transition), each scored 0–5 with a concise answer.
+4. Also write **exactly 2 photo-specific diagnostic questions** (\`0–5\` each = **10 points total**, giving **60 points combined** with the 50-point general rubric) in \`specificQuestions\` tailored strictly to what determines photorealism in THIS exact shot (e.g. wave crest foam breakup, awning fabric drape, bark pore depth, flame blackbody rolloff, asphalt joint transition), each scored 0–5 with a concise answer.
 5. Propose **2–5 concrete, high-leverage codebase improvements** in \`suggestions\` (geometry, TSL shader nodes, procedural textures/materials, lighting/shadows/post, physics/logic, or adding authentic secondary scene detail). Each suggestion MUST specify:
    - \`title\` (crisp imperative action),
    - \`category\` (\`geometry\` | \`shader\` | \`material\` | \`lighting\` | \`physics\` | \`scene-detail\` | \`other\`),
@@ -240,6 +268,17 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     const okShots = (manifest.shots ?? []).filter((s) => s.ok && s.imagePath)
     console.log(buildReviewPrompt(okShots))
   } else {
-    console.log(JSON.stringify({ maxScore: MAX_SCORE_OUT_OF_50, questions: RUBRIC_QUESTIONS }, null, 2))
+    console.log(
+      JSON.stringify(
+        {
+          maxScore: MAX_SCORE_OUT_OF_50,
+          maxSpecificScore: MAX_SPECIFIC_SCORE_OUT_OF_10,
+          maxTotalScore: MAX_TOTAL_SCORE_OUT_OF_60,
+          questions: RUBRIC_QUESTIONS
+        },
+        null,
+        2
+      )
+    )
   }
 }

@@ -1,6 +1,26 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { COVERAGE_AA_PIXELS, antiAlias, causticAttenuation, shallowDepthTaper, shoreCoverage } from '../src/material.ts'
+import { readFileSync } from 'node:fs'
+import {
+  BufferAttribute,
+  BufferGeometry,
+  GLSLNodeBuilder,
+  Mesh,
+  PerspectiveCamera,
+  Scene,
+  WGSLNodeBuilder,
+  WebGPURenderer
+} from 'three/webgpu'
+import {
+  COVERAGE_AA_PIXELS,
+  antiAlias,
+  causticAttenuation,
+  createWaterMaterial,
+  createWaterUniforms,
+  shallowDepthTaper,
+  shoreCoverage
+} from '../src/material.ts'
+import { WaterPrepass } from '../src/prepass.ts'
 
 /** Largest coverage step between samples `step / 2` apart (fwidth sums both screen axes). */
 function maxStep(band: number, step: number): number {
@@ -132,4 +152,64 @@ test('causticAttenuation: present on shallow sunlit beds, decays with depth and 
   assert.equal(causticAttenuation(0.5, -0.2), 0)
   assert.ok(causticAttenuation(0.5, 0.8) > 0.5, 'bright caustics in sunlit half-metre water')
   assert.ok(causticAttenuation(10, 0.8) < 0.02, 'exponentially absorbed in deep water')
+})
+
+test('createWaterMaterial compiles WGSL and GLSL cleanly with bounded physical caustics and night foam floor', () => {
+  const cam = new PerspectiveCamera(52, 16 / 9, 0.1, 1e6)
+  const prepass = new WaterPrepass({ camera: cam })
+  const waveGeo = new BufferGeometry()
+  waveGeo.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3))
+  const flowGeo = new BufferGeometry()
+  flowGeo.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3))
+  flowGeo.setAttribute('aFlow', new BufferAttribute(new Float32Array([1, 0, 1, 0, 1, 0]), 2))
+  flowGeo.setAttribute('aLocal', new BufferAttribute(new Float32Array([0, 0, 1, 0, 0, 1]), 2))
+
+  const waveMat = createWaterMaterial(createWaterUniforms(), 'waves', null, prepass)
+  const flowMat = createWaterMaterial(createWaterUniforms(), 'flow', null, prepass)
+
+  for (const [mesh, label] of [
+    [new Mesh(waveGeo, waveMat), 'waves'],
+    [new Mesh(flowGeo, flowMat), 'flow']
+  ] as const) {
+    for (const forceWebGL of [false, true]) {
+      const canvas = {
+        width: 640,
+        height: 480,
+        style: {},
+        addEventListener: () => {},
+        removeEventListener: () => {}
+      } as unknown as HTMLCanvasElement
+      const renderer = new WebGPURenderer({ canvas, forceWebGL })
+      renderer.hasFeature = () => true
+      renderer.hasCompatibility = () => true
+      renderer.getMaxAnisotropy = () => 16
+      ;(renderer.backend as unknown as { renderer: unknown }).renderer = renderer
+      const builder = (forceWebGL
+        ? new GLSLNodeBuilder(mesh, renderer)
+        : new WGSLNodeBuilder(mesh, renderer)) as unknown as {
+        scene: Scene
+        camera: PerspectiveCamera
+        vertexShader: string
+        fragmentShader: string
+        build(): void
+      }
+      builder.scene = new Scene()
+      builder.camera = cam
+      builder.build()
+      assert.ok(builder.vertexShader.length > 0 && builder.fragmentShader.length > 0, `${label} compiled`)
+    }
+  }
+
+  const src = readFileSync(new URL('../src/material.ts', import.meta.url), 'utf8')
+  assert.ok(!src.includes('footprint.mul(8.5)'), 'no giant 8.5x aerial Voronoi blowup')
+  assert.ok(src.includes('smoothstep(0.7, 0.14, footprint)'), 'caustics fade at shallow physical range')
+  assert.ok(src.includes('smoothstep(2.5, 0.45, footprint)'), 'laceVis tightened to close-mid range')
+  assert.ok(src.includes('undisturbedDepth.lessThanEqual(0.002)'), 'waves discard dry terrain above seaLevel')
+  assert.ok(src.includes('rawDepth.lessThanEqual(0.002)'), 'flow rivers discard dry bank overlap')
+
+  waveGeo.dispose()
+  flowGeo.dispose()
+  waveMat.dispose()
+  flowMat.dispose()
+  prepass.dispose()
 })

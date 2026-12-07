@@ -12,10 +12,12 @@ import {
   Quaternion,
   Sphere,
   Vector3,
+  type Mesh,
   type MeshBasicNodeMaterial,
   type MeshPhysicalNodeMaterial,
   type Object3D
 } from 'three/webgpu'
+import { createContactShadowDecal } from 'threejs-sky'
 import { InstanceStates, type MaterialStates, type StateLook } from 'threejs-weathering'
 import { createWaves, sampleWaves, type Wave, type WaveSample } from 'threejs-water'
 import { rgb, type MeshData } from './mesh.ts'
@@ -43,6 +45,8 @@ export interface FleetOptions {
   look?: StateLook
   /** Update itself whenever it renders (no `update()` calls needed). */
   autoUpdate?: boolean
+  /** Attach soft procedural contact shadow decals beneath land vehicles. */
+  contactShadow?: boolean
 }
 
 /** What {@link Fleet.vehicle} reports. */
@@ -159,11 +163,13 @@ export class Fleet {
   private fx: InstancedMesh | null = null
   private wakes: InstancedMesh | null = null
   private lightPools: InstancedMesh | null = null
+  private contactShadows: { mesh: Mesh; vehicle: number }[] = []
   private wakeWaves: Wave[] = []
   private readonly wakeUniforms: WakeWaveUniforms = createWakeWaveUniforms()
   private roads: RoadNetwork | null
   private height: ((x: number, z: number) => number) | null
   private autoUpdate: boolean
+  private contactShadow: boolean
   private key = ''
   private statesKey = ''
   private statesVersion = -1
@@ -178,6 +184,7 @@ export class Fleet {
     this.roads = options.roads ?? null
     this.height = options.height ?? null
     this.autoUpdate = options.autoUpdate ?? false
+    this.contactShadow = options.contactShadow ?? false
     this.uniforms = createVehicleUniforms()
     this.material = createVehicleMaterial(this.uniforms, options.look)
     this.fxMaterial = createFxMaterial()
@@ -326,6 +333,21 @@ export class Fleet {
       this.lightPools.name = 'vehicle-light-pools'
       this.object.add(this.lightPools)
     }
+    if (this.contactShadow) {
+      for (let v = 0; v < sim.count; v++) {
+        const model = sim.models[sim.model[v]]
+        if (model.domain !== 'land') continue
+        const decal = createContactShadowDecal({
+          width: Math.max(0.55, model.size[0] * 1.15),
+          depth: Math.max(0.85, model.size[2] * 1.08),
+          opacity: 0.5,
+          softness: 0.56,
+          yOffset: 0.012
+        })
+        this.contactShadows.push({ mesh: decal, vehicle: v })
+        this.object.add(decal)
+      }
+    }
     this.statesVersion = -1
     this.hadHeat = true
     if (this.autoUpdate && this.views.length) {
@@ -357,9 +379,15 @@ export class Fleet {
     return this.sim.time
   }
 
-  /** Draw calls the fleet costs (one per part mesh, plus fx, wakes and active light pools). */
+  /** Draw calls the fleet costs (one per part mesh, plus fx, wakes, active light pools and contact shadows). */
   get drawCalls(): number {
-    return this.views.length + (this.fx ? 1 : 0) + (this.wakes ? 1 : 0) + (this.lightPools?.visible ? 1 : 0)
+    return (
+      this.views.length +
+      (this.fx ? 1 : 0) +
+      (this.wakes ? 1 : 0) +
+      (this.lightPools?.visible ? 1 : 0) +
+      this.contactShadows.length
+    )
   }
 
   /** What vehicle `i` is and where it is. */
@@ -515,6 +543,7 @@ export class Fleet {
     this.updateFx()
     this.updateWakes()
     this.updateLightPools()
+    this.updateContactShadows()
   }
 
   private vehicleMatrix(v: number, out: Matrix4): Matrix4 {
@@ -761,6 +790,20 @@ export class Fleet {
     look.needsUpdate = true
   }
 
+  private updateContactShadows(): void {
+    if (!this.contactShadows.length) return
+    const sim = this.sim
+    for (const entry of this.contactShadows) {
+      const v = entry.vehicle
+      const active = !!sim.active[v]
+      entry.mesh.visible = active
+      if (!active) continue
+      const o = v * 8
+      entry.mesh.position.set(sim.pose[o], sim.pose[o + 1] + 0.012, sim.pose[o + 2])
+      entry.mesh.rotation.set(sim.pose[o + 4], sim.pose[o + 3], sim.pose[o + 5], 'YXZ')
+    }
+  }
+
   private disposeMeshes(): void {
     for (const v of this.views) {
       v.mesh.geometry.dispose()
@@ -775,6 +818,13 @@ export class Fleet {
         this.object.remove(m)
       }
     this.fx = this.wakes = this.lightPools = null
+    for (const c of this.contactShadows) {
+      c.mesh.geometry.dispose()
+      const mats = Array.isArray(c.mesh.material) ? c.mesh.material : [c.mesh.material]
+      for (const mat of mats) mat.dispose()
+      this.object.remove(c.mesh)
+    }
+    this.contactShadows = []
   }
 
   /** Frees GPU resources. */

@@ -184,7 +184,18 @@ test('geometry: plant model levels of detail and the canopy surface', () => {
   assert.ok(counts[0] > counts[1] && counts[1] > counts[2], `vertex counts ${counts}`)
   const g = createCanopyGeometry([L], 1, () => 0)
   const pos = g.getAttribute('position')
+  const nrm = g.getAttribute('normal')
   const wall = g.getAttribute('aCanopy')
+  let wallVerts = 0
+  for (let i = 0; i < pos.count; i++) {
+    if (wall.getZ(i) > 0.5) {
+      wallVerts++
+      const len = Math.hypot(nrm.getX(i), nrm.getY(i), nrm.getZ(i))
+      assert.ok(Math.abs(len - 1) < 1e-3, `wall vertex ${i} unit normal`)
+      assert.ok(nrm.getY(i) > 0.5, `wall vertex ${i} tilts upward to catch sky light`)
+    }
+  }
+  assert.ok(wallVerts > 0, 'canopy geometry includes perimeter wall skirt vertices')
   let topArea = 0
   const idx = g.index!.array
   for (let t = 0; t < idx.length; t += 3) {
@@ -392,10 +403,16 @@ test('corn materials: LOD 0 and canopy compile cleanly to WGSL and GLSL with exp
   g.instanceCount = 1
   const cornMat = createCornMaterial(u, 0)
   assert.ok(cornMat.alphaTest > 0.3 && cornMat.alphaTest < 0.6)
+  assert.ok(cornMat.aoNode, 'corn material configures aoNode')
   const cornMesh = new Mesh(g, cornMat)
+  const canopyMat = createCanopyMaterial(u)
+  assert.ok(canopyMat.emissiveNode, 'canopy material configures backlitSSSNode emissiveNode')
+  assert.ok(canopyMat.aoNode, 'canopy material configures contactAONode aoNode')
+  assert.ok(canopyMat.specularIntensityNode, 'canopy material configures specularIntensityNode')
+  assert.ok(canopyMat.specularColorNode, 'canopy material configures specularColorNode')
   const canopyMesh = new Mesh(
     createCanopyGeometry([L], 1, () => 0),
-    createCanopyMaterial(u)
+    canopyMat
   )
   scene.add(sun, cornMesh, canopyMesh)
 
@@ -448,6 +465,7 @@ test('corn materials: LOD 0 and canopy compile cleanly to WGSL and GLSL with exp
     const kb = compile(canopyMesh)
     assert.ok(!/dFdx|dFdy|fwidth|dpdx|dpdy/.test(kb.vertexShader), `${label} canopy VS free of derivatives`)
     assert.ok(/dpdx|dFdx/.test(kb.fragmentShader), `${label} canopy FS computes row/streak normal derivatives`)
+    assert.ok(kb.fragmentShader.includes('3.2'), `${label} canopy FS compiles matching backlit SSS lobe`)
     assert.ok(!/NaN|undefined/.test(kb.fragmentShader))
   }
 })

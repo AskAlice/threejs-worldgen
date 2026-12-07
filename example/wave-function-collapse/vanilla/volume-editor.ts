@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
-import { createDemoWorld } from '../../shared/shared'
+import { createDemoWorld, createPlazaGroundMaterial } from '../../shared/shared'
 import {
   DEFAULT_SPOT_SIZE,
   VolumeBuildingModel,
@@ -21,6 +21,7 @@ import {
 type EditorTool = 'add' | 'remove' | 'footprint'
 type MassingPreset = 'courtyard' | 'stepped' | 'plaza' | 'twins'
 
+const STAGE_Y = 1.2
 const VOLUME_DIMS: Vec3 = [16, 10, 16]
 const CELL_SIZE: Vec3 = DEFAULT_SPOT_SIZE
 
@@ -28,24 +29,37 @@ const params = new URLSearchParams(location.search)
 const env = await createDemoWorld({
   omit: [],
   fov: 44,
-  cameraPosition: [36, 28, 38],
-  target: [0, 7.5, 0],
+  cameraPosition: [36, 28 + STAGE_Y, 38],
+  target: [0, 7.5 + STAGE_Y, 0],
   exposure: 1.04,
   bloom: true,
-  flatPad: { radius: 48, falloff: 120, elevation: -0.06 },
-  clearRadius: 56,
+  flatPad: { radius: 48, falloff: 120, elevation: STAGE_Y },
+  clearRadius: 34,
+  exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 31,
   sky: { elevation: 34, azimuth: 220, shadowRange: 42, shadowDistance: 120 }
 })
 const { renderer, scene, camera } = env
 const controls = env.controls!
 
-// Architectural concrete plaza ground plane + subtle structural grid.
-const groundGeo = new THREE.PlaneGeometry(54, 54)
-const groundMat = new THREE.MeshStandardNodeMaterial({ color: '#8d908d', roughness: 0.94, metalness: 0.02 })
+// Architectural stone paver plaza with storefront street band & curbs; grid hidden unless `?grid`.
+const groundGeo = new THREE.PlaneGeometry(62, 62)
+const groundMat = createPlazaGroundMaterial({ tileScale: 1.35, streetZ: [20.5, 26.5] })
 const ground = new THREE.Mesh(groundGeo, groundMat)
+ground.position.y = STAGE_Y
 ground.rotation.x = -Math.PI / 2
 ground.receiveShadow = true
 scene.add(ground)
+
+const streetTrim = new THREE.Group()
+const curbMat = new THREE.MeshStandardNodeMaterial({ color: '#8d8a82', roughness: 0.85, metalness: 0.04 })
+const curbGeo = new THREE.BoxGeometry(62, 0.16, 0.34)
+for (const zCurb of [20.32, 26.68]) {
+  const curb = new THREE.Mesh(curbGeo, curbMat)
+  curb.position.set(0, STAGE_Y + 0.08, zCurb)
+  curb.castShadow = curb.receiveShadow = true
+  streetTrim.add(curb)
+}
+scene.add(streetTrim)
 
 const [sx, sy, sz] = CELL_SIZE
 const spotDims: Vec3 = [VOLUME_DIMS[0] - 1, VOLUME_DIMS[1] - 1, VOLUME_DIMS[2] - 1]
@@ -55,7 +69,8 @@ const pointOriginX = spotOffsetX - sx * 0.5
 const pointOriginZ = spotOffsetZ - sz * 0.5
 
 const gridHelper = new THREE.GridHelper(spotDims[0] * sx, spotDims[0], '#5a5f63', '#73787c')
-gridHelper.position.y = 0.015
+gridHelper.position.y = STAGE_Y + 0.015
+gridHelper.visible = params.has('grid')
 scene.add(gridHelper)
 
 function populatePreset(grid: VolumeGrid, preset: MassingPreset): void {
@@ -139,10 +154,12 @@ const { model, usedFallback } = await VolumeBuildingModel.createWithFallback(gri
   facadeCoherence: editorState.facadeCoherence,
   regionRules: buildRegionRules()
 })
+model.object.position.y = STAGE_Y
 scene.add(model.object)
 
 // Optional wireframe overlay for greedy box colliders.
 const colliderGroup = new THREE.Group()
+colliderGroup.position.y = STAGE_Y
 colliderGroup.visible = editorState.showColliders
 scene.add(colliderGroup)
 const colliderMat = new THREE.LineBasicMaterial({ color: '#d8e3eb', transparent: true, opacity: 0.72 })
@@ -186,7 +203,7 @@ function rebuildPointsOverlay(): void {
     for (let z = 0; z < nz; z++) {
       for (let x = 0; x < nx; x++) {
         if (!grid.isOccupied(x, y, z)) continue
-        mat.makeTranslation(pointOriginX + x * sx, y * sy + sy * 0.5, pointOriginZ + z * sz)
+        mat.makeTranslation(pointOriginX + x * sx, STAGE_Y + y * sy + sy * 0.5, pointOriginZ + z * sz)
         pointsMesh.setMatrixAt(idx++, mat)
       }
     }
@@ -244,7 +261,7 @@ const pointerNdc = new THREE.Vector2()
 
 function worldToPointCoords(wx: number, wy: number, wz: number): [number, number, number] {
   const px = Math.round((wx - pointOriginX) / sx)
-  const py = Math.round(wy / sy)
+  const py = Math.round((wy - STAGE_Y) / sy)
   const pz = Math.round((wz - pointOriginZ) / sz)
   return [px, py, pz]
 }
@@ -271,7 +288,7 @@ function pickVolumePoint(clientX: number, clientY: number, mode: EditorTool): [n
       : new THREE.Vector3(0, 1, 0)
     const offset = mode === 'remove' ? -0.35 : 0.45
     const target = hit.point.clone().addScaledVector(n, offset * Math.min(sx, sy, sz))
-    const [px, py, pz] = worldToPointCoords(target.x, Math.max(0, target.y), target.z)
+    const [px, py, pz] = worldToPointCoords(target.x, Math.max(STAGE_Y, target.y), target.z)
     if (grid.inBounds(px, py, pz)) return [px, py, pz]
   }
 
@@ -300,7 +317,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     return
   }
   const [px, py, pz] = picked
-  cursorBox.position.set(pointOriginX + px * sx, py * sy + sy * 0.5, pointOriginZ + pz * sz)
+  cursorBox.position.set(pointOriginX + px * sx, STAGE_Y + py * sy + sy * 0.5, pointOriginZ + pz * sz)
   cursorMat.color.set(effectiveTool === 'remove' ? '#d46a6a' : '#eef4f8')
   cursorBox.visible = true
 })

@@ -187,6 +187,8 @@ export class MPMSolver {
   private serial = 0
   private shiftPending = false
   private warned = false
+  private hasUploaded = false
+  private clearedVelocity = false
 
   /**
    * Creates a solver. Settings not given use `DEFAULT_MPM`. `capacity`, `resolution`, `cellSize` and which
@@ -283,6 +285,11 @@ export class MPMSolver {
     return this.bakeHeights()
   }
 
+  /** Kinematic colliders currently registered via {@link MPMSolver.setColliders}. */
+  get colliders(): readonly MPMCollider[] {
+    return this.colliderList
+  }
+
   /**
    * Sets the kinematic colliders (spheres or capsules, world metres; at most `MPM_MAX_COLLIDERS`), e.g. feet or
    * wheels, each frame as they move. Give them their `velocity` so they push material along (footprints, tracks).
@@ -337,7 +344,9 @@ export class MPMSolver {
       F.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0], s * 12)
       S.set([id, 1, spec.tag ?? 0, 0], s * 4)
     }
-    // Upload only the slots written (one or two runs around the ring).
+    // Upload full buffers before the first GPU step (or when overwriting the whole pool) so stale partial update ranges
+    // pushed prior to StorageBuffer creation cannot overwrite simulated GPU state on later uploads.
+    const fullUpload = !this.hasUploaded || (this.head === 0 && k >= this.capacity)
     const runs: [number, number][] = [[this.head, Math.min(k, this.capacity - this.head)]]
     if (runs[0][1] < k) runs.push([0, k - runs[0][1]])
     for (const [node, stride] of [
@@ -348,9 +357,15 @@ export class MPMSolver {
       [b.deformation, 12],
       [b.state, 4]
     ] as const) {
-      for (const [start, count] of runs) node.value.addUpdateRange(start * stride, count * stride)
-      node.value.needsUpdate = true
+      const attr = node.value
+      if (fullUpload || (node === b.velocity && this.clearedVelocity)) {
+        attr.clearUpdateRanges()
+      } else {
+        for (const [start, count] of runs) attr.addUpdateRange(start * stride, count * stride)
+      }
+      attr.needsUpdate = true
     }
+    this.clearedVelocity = false
     this.head = (this.head + k) % this.capacity
     this.count = Math.min(this.capacity, this.count + k)
     this.serial += k
@@ -385,7 +400,10 @@ export class MPMSolver {
     this.shiftPending = false
     const { substeps, dt: sub } = mpmTimeStep(this.options, dt)
     this.substeps = sub > 0 ? substeps : 0
-    if (!this.substeps || !this.count) return nodes
+    if (!this.substeps || !this.count) {
+      if (nodes.length > 0) this.hasUploaded = true
+      return nodes
+    }
     this.uniforms.dt.value = sub
     this.uniforms.stressScale.value = -sub / (((MPM_DENSITY_UNIT * MPM_PPC_AXIS ** 3) / 4) * this.options.cellSize ** 2)
     const colliders = packMPMColliders(this.colliderList, this.options.origin, this.options.friction, this.colliderData)
@@ -393,6 +411,7 @@ export class MPMSolver {
     this.uniforms.colliders.value = colliders
     for (let s = 0; s < substeps; s++) nodes.push(this.p2gNode, this.gridNode, this.g2pNode)
     this.time += sub * substeps
+    if (nodes.length > 0) this.hasUploaded = true
     return nodes
   }
 
@@ -433,16 +452,18 @@ export class MPMSolver {
 
   /** Removes every particle. */
   clear(): this {
-    if (this.supported) {
+    const velAttr = this.buffers.velocity.value
+    ;(velAttr.array as Float32Array).fill(0)
+    velAttr.clearUpdateRanges()
+    velAttr.needsUpdate = true
+    if (this.supported && this.count > 0) {
       const kill = Fn(() => {
         this.buffers.velocity.element(instanceIndex).assign(vec4(0))
       })().compute(this.capacity, [64])
       this.renderer.compute(kill)
       kill.dispose()
-    } else {
-      ;(this.buffers.velocity.value.array as Float32Array).fill(0)
-      this.buffers.velocity.value.needsUpdate = true
     }
+    this.clearedVelocity = true
     this.count = this.head = 0
     return this
   }

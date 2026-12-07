@@ -14,7 +14,6 @@ import {
   abs,
   atan,
   attribute,
-  cameraPosition,
   clamp,
   color,
   cos,
@@ -33,7 +32,6 @@ import {
   mx_noise_float,
   normalize,
   positionGeometry,
-  positionWorld,
   pow,
   sin,
   smoothstep,
@@ -51,6 +49,7 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
+import { backlitSSSNode, contactAONode, specularAARoughnessNode } from 'threejs-sky'
 
 /** Maximum number of simultaneous {@link Interactor}s. Extra ones are ignored. */
 export const MAX_INTERACTORS = 16
@@ -210,15 +209,18 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const widthCompensation = min(density.max(0.05).sqrt().reciprocal(), float(billboard ? 2.4 : 2.8))
   const lodIndex = step(d.y, dist).add(step(d.z, dist)).add(step(d.w, dist))
 
-  // Smoothly taper LOD 2-3 blade contrast, height, and width into the meadow terrain so 25-120 m stays seamless.
+  // Smoothly taper far LOD 2-3 blade contrast and gently settle height/width into the meadow terrain
+  // without collapsing midground grass height.
   const farStart = d.x.max(8)
   const farEnd = max(d.z, farStart.add(10))
   const vertexFarness = smoothstep(farStart, farEnd, dist)
   const midStart = d.y
   const midEnd = max(d.w, midStart.add(10))
   const vertexFarLod = smoothstep(midStart, midEnd, dist)
-  const heightTaper = mix(float(1), float(0.38), vertexFarLod)
-  const widthTaper = mix(float(1), float(0.68), smoothstep(max(d.z, midStart.add(5)), midEnd, dist))
+  const farHeightStart = max(d.z, midStart.add(8))
+  const farHeightEnd = max(midEnd, u.maxDistance.mul(0.95))
+  const heightTaper = mix(float(1), float(0.72), smoothstep(farHeightStart, farHeightEnd, dist))
+  const widthTaper = mix(float(1), float(0.78), smoothstep(farHeightStart, farHeightEnd, dist))
 
   // Grass map: R = coverage, G = height. Blades thin out *and* shorten towards map edges,
   // so painted borders look like grass growing out rather than a hard cut.
@@ -226,7 +228,7 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const covered = float(1).sub(smoothstep(map.coverage.sub(0.08), map.coverage, fract(seed.mul(13.37))))
   const edgeTaper = mix(float(0.3), float(1), smoothstep(0, 0.75, map.coverage))
 
-  const distanceFade = float(1).sub(smoothstep(u.maxDistance.mul(0.8), u.maxDistance, dist))
+  const distanceFade = float(1).sub(smoothstep(u.maxDistance.mul(0.76), u.maxDistance, dist))
   const fade = thin.mul(covered).mul(distanceFade)
 
   const height = u.bladeHeight.mul(aParams.x).mul(map.height).mul(edgeTaper).mul(heightTaper).mul(fade)
@@ -405,6 +407,17 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
       strandShade.assign(bestShade)
       strandDry.assign(bestDry.mul(float(1).sub(farness)))
       strandAcross.assign(bestAcross)
+    } else {
+      // Subpixel edge & tip anti-aliasing: softly feather lateral blade margins and sharp tips
+      // over ~1 screen pixel so thin blades never stair-step.
+      const edgeDist = float(0.5).sub(abs(x.sub(0.5)))
+      const edgePx = max(fwidth(x).mul(0.85), 1e-4)
+      const edgeCov = smoothstep(float(0), edgePx, edgeDist)
+      const tipDist = float(1).sub(t)
+      const tipPx = max(fwidth(t).mul(1.25), 0.015)
+      const tipCov = smoothstep(float(0), tipPx, tipDist)
+      const rawCov = edgeCov.mul(tipCov)
+      coverage.assign(mix(rawCov, max(rawCov, float(0.28).mul(tipCov)), farness.mul(0.65)))
     }
 
     const variation = float(1).add(
@@ -412,7 +425,7 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
     )
     const bladeGrad = mix(u.baseColor, u.tipColor, pow(tipT, 1.2)).mul(variation)
     const meadowAvg = mix(u.baseColor, u.tipColor, 0.55)
-    let c: any = mix(bladeGrad, meadowAvg, max(farness.mul(0.55), farLod.mul(0.88)))
+    let c: any = mix(bladeGrad, meadowAvg, max(farness.mul(0.55), farLod.mul(0.85)))
 
     // Longitudinal veins & subtle midrib highlight on close-up blades.
     const { veinFade, midribGlow, veins } = bladeVeins(x)
@@ -443,8 +456,8 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
           .mul(mix(float(1), float(0.4), farLod))
       )
     )
-    // Dense grass occludes its own base near the camera, ramping smoothly to 1.0 far away.
-    const rootAO = mix(float(0.34), float(1), farness)
+    // Dense grass softly occludes its own base near the camera, lifted from crushed 0.34 -> 0.48 and ramping to 1.0 far away.
+    const rootAO = mix(float(0.48), float(1), farness)
     c = c.mul(mix(rootAO, float(1), smoothstep(0, 0.75, tipT))).mul(strandShade)
 
     const i = vExtra.x
@@ -468,28 +481,25 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
         .sub(smoothstep(0, 0.35, t))
         .mul(0.04)
     )
-    return clamp(withSheath, 0.35, 0.65)
+    return specularAARoughnessNode(clamp(withSheath, 0.35, 0.72), 0.38)
   })
 
   // Thin blades transmit warm chlorophyll sunlight + wrap diffuse when backlit or grazing.
   const translucency = Fn(() => {
-    const viewDir = normalize(cameraPosition.sub(positionWorld))
-    const worldN = billboard ? billboardNormal() : bladeNormal()
-    const back = pow(max(dot(viewDir, u.sunDirection.negate()), 0), 2.5)
-    const nDotL = dot(worldN, u.sunDirection)
-    const wrap = clamp(nDotL.add(0.45).div(1.45), 0, 1)
-    const wrapExcess = max(wrap.sub(max(nDotL, 0)), 0)
-    const bladeAlbedo = mix(u.baseColor, u.tipColor, t)
-    const chlorophyll = mix(vec3(1.4, 1.35, 0.45), vec3(1.15, 0.95, 0.45), dryMask)
-    const scatter = back.mul(0.38).add(wrapExcess.mul(0.24))
-    return bladeAlbedo
-      .mul(chlorophyll)
-      .mul(u.sunColor)
-      .mul(scatter)
-      .mul(u.translucency)
+    const bladeAlbedo = mix(u.baseColor.rgb, u.tipColor.rgb, t)
+    const chlorophyll = mix(vec3(1.4, 1.35, 0.45), vec3(1.22, 1.0, 0.48), dryMask)
+    const tint = bladeAlbedo.mul(chlorophyll).mul(u.sunColor.rgb)
+    const strength = u.translucency
+      .mul(0.58)
       .mul(pow(t, 1.35))
-      .mul(mix(float(1), float(0.25), farLod))
+      .mul(mix(float(1), float(0.28), farLod))
       .mul(float(1).sub(u.debugLods))
+    return backlitSSSNode({
+      sunDir: u.sunDirection,
+      strength,
+      power: 2.5,
+      tint
+    })
   })
 
   const specularIntensity = Fn(() => {
@@ -504,13 +514,21 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
     side: DoubleSide,
     roughness: 0.5,
     metalness: 0,
-    alphaToCoverage: billboard,
-    alphaTest: billboard ? 0.08 : 0
+    alphaToCoverage: true,
+    alphaTest: billboard ? 0.08 : 0.04
+  })
+  const bladeContactAO = contactAONode({
+    heightNode: t,
+    height: 0.35,
+    strength: 0.12,
+    creviceStrength: 0.08,
+    floor: 0.82
   })
   material.positionNode = position()
   material.normalNode = transformNormalToView(billboard ? billboardNormal() : bladeNormal())
   material.colorNode = albedo()
   material.roughnessNode = roughnessNode()
+  material.aoNode = mix(bladeContactAO, float(1), farness)
   material.emissiveNode = translucency()
   material.specularIntensityNode = specularIntensity()
   material.specularColorNode = mix(u.tipColor, vec3(0.88, 0.92, 0.72), 0.16)

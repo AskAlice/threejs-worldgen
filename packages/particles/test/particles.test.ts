@@ -295,3 +295,83 @@ test('ParticleSystem: smoke gradient normals, premultiplied flames, heat haze & 
   flames.dispose()
   haze.dispose()
 })
+
+test('ParticleSystem: WebGPU sceneViewZ depth compatibility and flame HDR compression', async () => {
+  const { FloatType, UnsignedIntType, WebGPURenderer, WGSLNodeBuilder } = await import('three/webgpu')
+  interface BindingEntry {
+    texture?: { isDepthTexture?: boolean; type?: number }
+    bindings?: BindingEntry[]
+  }
+  interface CompiledBuilder {
+    scene: Scene
+    camera: PerspectiveCamera
+    build(): void
+    bindings: { fragment: { render: BindingEntry[]; object: BindingEntry[] } }
+    fragmentShader: string
+  }
+  const canvas = {
+    width: 1280,
+    height: 720,
+    style: {},
+    addEventListener() {},
+    removeEventListener() {},
+    getContext() {
+      return null
+    }
+  } as unknown as HTMLCanvasElement
+
+  for (const cfg of [
+    { reversedDepthBuffer: true, logarithmicDepthBuffer: false, expectFloatDepth: true },
+    { reversedDepthBuffer: false, logarithmicDepthBuffer: true, expectFloatDepth: false }
+  ]) {
+    const renderer = new WebGPURenderer({
+      canvas,
+      reversedDepthBuffer: cfg.reversedDepthBuffer,
+      logarithmicDepthBuffer: cfg.logarithmicDepthBuffer
+    })
+    const rendererStub = renderer as unknown as {
+      hasFeature: () => boolean
+      getMaxAnisotropy: () => number
+      backend: { isWebGPUBackend: boolean; renderer: typeof renderer }
+    }
+    rendererStub.hasFeature = () => false
+    rendererStub.getMaxAnisotropy = () => 1
+    rendererStub.backend.isWebGPUBackend = true
+    rendererStub.backend.renderer = renderer
+
+    const flames = new ParticleSystem({ render: { shading: 'flame', blackbody: true, softness: 0.45 } })
+    const smoke = new ParticleSystem({ render: { shading: 'smoke', softness: 1.5 } })
+    const scene = new Scene()
+    const camera = new PerspectiveCamera(45, 16 / 9, 0.1, 1000)
+
+    for (const [label, ps] of [
+      ['flame', flames],
+      ['smoke', smoke]
+    ] as const) {
+      const builder = new WGSLNodeBuilder(ps.object, renderer) as unknown as CompiledBuilder
+      builder.scene = scene
+      builder.camera = camera
+      builder.build()
+
+      const fragBindings = [...builder.bindings.fragment.render, ...builder.bindings.fragment.object]
+        .flatMap((g) => g.bindings ?? [g])
+        .filter((x) => x.texture?.isDepthTexture)
+      assert.equal(fragBindings.length, 1, `${label}: expected 1 depth texture binding`)
+      assert.equal(
+        fragBindings[0].texture?.type,
+        cfg.expectFloatDepth ? FloatType : UnsignedIntType,
+        `${label}: depth texture type mismatch for ${JSON.stringify(cfg)}`
+      )
+      assert.match(builder.fragmentShader, /0\.000001|1e-6/, `${label}: missing sky/unpopulated depth guard`)
+      if (cfg.logarithmicDepthBuffer) {
+        assert.match(builder.fragmentShader, /log2/, `${label}: missing logarithmicDepthToViewZ conversion`)
+      }
+      if (label === 'flame') {
+        assert.match(builder.fragmentShader, /0\.35/, 'flame: missing soft HDR highlight compression factor')
+      }
+    }
+
+    flames.dispose()
+    smoke.dispose()
+  }
+})

@@ -62,7 +62,7 @@ const env = await createDemoWorld({
     shadowDistance: 1200,
     lighting: {
       fog: true,
-      fogDensity: 0.00028,
+      fogDensity: 0.00018,
       environment: true,
       environmentIntensity: 0.55,
       environmentThreshold: 2,
@@ -70,7 +70,7 @@ const env = await createDemoWorld({
       autoExposure: false,
       nightAmbient: 0.18
     },
-    skyFog: true
+    skyFog: false
   }
 })
 const { renderer, scene, camera } = env

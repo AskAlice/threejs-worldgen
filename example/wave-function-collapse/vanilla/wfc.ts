@@ -6,7 +6,7 @@ import {
   type WFCModelOptions
 } from 'threejs-wave-function-collapse'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createDemoWorld } from '../../shared/shared'
+import { createDemoWorld, createPlazaGroundMaterial } from '../../shared/shared'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
 
@@ -14,30 +14,70 @@ import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset }
 // Blender tileset when available (via `?tileset=<url>` or `/assets/wfc/tileset.json`),
 // falling back automatically to the built-in synthetic contract-compliant tileset (`?synthetic` forces synthetic).
 const params = new URLSearchParams(location.search)
+const STAGE_Y = 1.2
 const env = await createDemoWorld({
   omit: [],
   fov: 48,
-  cameraPosition: [28, 22, 30],
-  target: [0, 6, 0],
+  cameraPosition: [28, 22 + STAGE_Y, 30],
+  target: [0, 6 + STAGE_Y, 0],
   exposure: 1,
   bloom: true,
-  flatPad: { radius: 42, falloff: 110, elevation: -0.06 },
-  clearRadius: 46,
+  flatPad: { radius: 44, falloff: 110, elevation: STAGE_Y },
+  clearRadius: 24,
+  exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 22,
   sky: { elevation: 34, azimuth: 220, shadowRange: 45, shadowDistance: 120 }
 })
 const { renderer, scene, camera } = env
 
-// Clean paved lot pad transitioning into the spherical globe terrain + subtle grid helper at y = 0.
-const groundMat = new THREE.MeshStandardNodeMaterial({ color: '#7a7f78', roughness: 0.94 })
+// Stone-paver architectural courtyard transitioning cleanly into surrounding terrain; grid stays hidden unless `?grid`.
+const groundMat = createPlazaGroundMaterial({ tileScale: 1.25 })
 const ground = new THREE.Mesh(
-  createGlobePatchGeometry(54, 32, () => 0, { lift: 0, edgeDrop: 0.45, taperStart: 0.4 }),
+  createGlobePatchGeometry(50, 32, () => STAGE_Y, { lift: 0, edgeDrop: 0.45, taperStart: 0.42 }),
   groundMat
 )
 ground.receiveShadow = true
 scene.add(ground)
 
+// Raised granite perimeter curbs & corner planter bollards anchoring the courtyard edge.
+const plazaProps = new THREE.Group()
+const curbMat = new THREE.MeshStandardNodeMaterial({ color: '#8f8b83', roughness: 0.84, metalness: 0.04 })
+const planterSoilMat = new THREE.MeshStandardNodeMaterial({ color: '#382c22', roughness: 0.95 })
+const foliageMat = new THREE.MeshStandardNodeMaterial({ color: '#3f5a32', roughness: 0.86 })
+const curbGeoX = new THREE.BoxGeometry(36.4, 0.24, 0.42)
+const curbGeoZ = new THREE.BoxGeometry(0.42, 0.24, 36.4)
+const planterGeo = new THREE.BoxGeometry(2.1, 0.56, 2.1)
+const bushGeo = new THREE.IcosahedronGeometry(0.85, 1)
+for (const side of [-1, 1]) {
+  const cx = new THREE.Mesh(curbGeoX, curbMat)
+  cx.position.set(0, STAGE_Y + 0.08, side * 18)
+  cx.castShadow = cx.receiveShadow = true
+  const cz = new THREE.Mesh(curbGeoZ, curbMat)
+  cz.position.set(side * 18, STAGE_Y + 0.08, 0)
+  cz.castShadow = cz.receiveShadow = true
+  plazaProps.add(cx, cz)
+}
+for (const [px, pz] of [
+  [-16.2, -16.2],
+  [16.2, -16.2],
+  [-16.2, 16.2],
+  [16.2, 16.2]
+]) {
+  const box = new THREE.Mesh(planterGeo, curbMat)
+  box.position.set(px, STAGE_Y + 0.28, pz)
+  box.castShadow = box.receiveShadow = true
+  const soil = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.08, 1.72), planterSoilMat)
+  soil.position.set(px, STAGE_Y + 0.54, pz)
+  const foliage = new THREE.Mesh(bushGeo, foliageMat)
+  foliage.position.set(px, STAGE_Y + 0.96, pz)
+  foliage.scale.set(1.0, 0.85, 1.0)
+  foliage.castShadow = foliage.receiveShadow = true
+  plazaProps.add(box, soil, foliage)
+}
+scene.add(plazaProps)
+
 const gridHelper = new THREE.GridHelper(45, 15, '#444b48', '#606662')
-gridHelper.position.y = 0.01
+gridHelper.position.y = STAGE_Y + 0.015
+gridHelper.visible = params.has('grid')
 scene.add(gridHelper)
 
 // Load ticket 41's real Blender tileset when present, with automatic synthetic fallback.
@@ -65,6 +105,7 @@ const { model, usedFallback } = await WFCModel.createWithFallback(tilesetUrls, f
   materialVariant: initialVariant,
   footprint: buildFootprintPreset(activePreset, initialSize)
 })
+model.object.position.y = STAGE_Y
 scene.add(model.object)
 
 const manifest = model.solver.compiled.manifest

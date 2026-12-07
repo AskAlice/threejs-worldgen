@@ -1,13 +1,25 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { BoxGeometry, Group, InstancedMesh, Mesh, MeshStandardNodeMaterial } from 'three/webgpu'
+import {
+  BoxGeometry,
+  BufferAttribute,
+  DataTexture,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  MeshStandardNodeMaterial
+} from 'three/webgpu'
 import {
   type AssetLibrary,
   InstancedSynthesisView,
   WFCModel,
+  applyInstanceAttributesToMaterial,
   createSyntheticBuildingAssetLibrary,
   createSyntheticBuildingTileset,
   loadAssetLibrary,
+  mergeBakedGeometries,
   type GLTFLoaderLike,
   type SynthesisPlacement,
   type TilesetManifest
@@ -284,5 +296,103 @@ describe('Three.js layer: instancing, GLB loading & disposal', () => {
     assert.equal(res.loadedUrl, null)
     assert.equal(res.model.result()?.status, 'solved')
     res.model.dispose()
+  })
+
+  it('preserves tangent/uv1 in mergeBakedGeometries, upgrades GLB materials to NodeMaterials, and populates aAo', async () => {
+    const g1 = new BoxGeometry(1, 1, 1)
+    const vCount = g1.getAttribute('position').count
+    const tanArr = new Float32Array(vCount * 4)
+    const uv1Arr = new Float32Array(vCount * 2)
+    for (let i = 0; i < vCount; i++) {
+      tanArr[i * 4] = 1
+      tanArr[i * 4 + 3] = 1
+      uv1Arr[i * 2] = 0.25
+      uv1Arr[i * 2 + 1] = 0.75
+    }
+    g1.setAttribute('tangent', new BufferAttribute(tanArr, 4))
+    g1.setAttribute('uv1', new BufferAttribute(uv1Arr, 2))
+    const mirror = new Matrix4().makeScale(-1, 1, 1)
+    const merged = mergeBakedGeometries([{ geometry: g1, matrix: mirror }])
+    assert.ok(merged)
+    const mTan = merged.getAttribute('tangent')
+    const mUv1 = merged.getAttribute('uv1')
+    assert.ok(mTan && mTan.getW(0) === -1, 'negative determinant flips tangent handedness')
+    assert.ok(mUv1 && Math.abs(mUv1.getX(0) - 0.25) < 1e-6 && Math.abs(mUv1.getY(0) - 0.75) < 1e-6)
+    g1.dispose()
+    merged.dispose()
+
+    const manifest: TilesetManifest = {
+      name: 'classic-glb-mat',
+      version: 1,
+      cellSize: [3, 3.2, 3],
+      tiles: [
+        {
+          id: 'win',
+          mesh: 'tiles/win.glb',
+          rotations: [0, 1, 2, 3],
+          sockets: { px: 's', nx: 's', pz: 's', nz: 's', py: 'vb_i', ny: 'vb_i' },
+          tags: ['solid']
+        }
+      ]
+    }
+    const roughMap = new DataTexture(new Uint8Array([180, 180, 180, 255]), 1, 1)
+    const aoMap = new DataTexture(new Uint8Array([220, 220, 220, 255]), 1, 1)
+    aoMap.channel = 1
+    const loader: GLTFLoaderLike = {
+      async loadAsync() {
+        const g = new Group()
+        const classicMat = new MeshStandardMaterial({
+          name: 'GlassPane',
+          color: '#121820',
+          roughness: 0.2,
+          metalness: 0.4,
+          roughnessMap: roughMap,
+          aoMap
+        })
+        const box = new BoxGeometry(3, 3.2, 3)
+        const n = box.getAttribute('position').count
+        box.setAttribute('uv1', new BufferAttribute(new Float32Array(n * 2).fill(0.5), 2))
+        box.setAttribute('tangent', new BufferAttribute(new Float32Array(n * 4).fill(1), 4))
+        g.add(new Mesh(box, classicMat))
+        return { scene: g }
+      }
+    }
+    const lib = await loadAssetLibrary(manifest, { loader })
+    const loadedPartMat = lib.get('win')?.parts[0]?.material
+    assert.ok(loadedPartMat instanceof MeshStandardNodeMaterial)
+    assert.ok(loadedPartMat.colorNode !== null)
+    assert.ok(loadedPartMat.roughnessNode !== null)
+    assert.ok(loadedPartMat.aoNode !== null)
+
+    const model = new WFCModel(manifest, lib, { seed: 3, size: [1, 1, 1], boundary: {} }, true)
+    assert.equal(model.result()?.status, 'solved')
+    const mesh = model.view.meshes[0]
+    assert.ok(mesh.material instanceof MeshStandardNodeMaterial)
+    assert.ok(mesh.material.colorNode !== null)
+    assert.ok(mesh.material.roughnessNode !== null)
+    assert.ok(mesh.material.aoNode !== null)
+    const prevColor = mesh.material.colorNode
+    const prevAo = mesh.material.aoNode
+    applyInstanceAttributesToMaterial(mesh.material, { enableEmission: true })
+    assert.equal(mesh.material.colorNode, prevColor, 'applyInstanceAttributesToMaterial should be idempotent')
+    assert.equal(mesh.material.aoNode, prevAo, 'applyInstanceAttributesToMaterial should keep aoNode on repeat calls')
+    assert.ok((mesh.material.userData as { uEmissionGain?: { value: number } }).uEmissionGain !== undefined)
+    assert.ok(mesh.geometry.getAttribute('aAo') !== undefined)
+    assert.ok(mesh.geometry.getAttribute('tangent') !== undefined)
+    assert.ok(mesh.geometry.getAttribute('uv1') !== undefined)
+
+    const synthLib = createSyntheticBuildingAssetLibrary(createSyntheticBuildingTileset())
+    for (const id of synthLib.ids()) {
+      for (const part of synthLib.get(id)?.parts ?? []) {
+        assert.ok(part.material instanceof MeshStandardNodeMaterial)
+        assert.ok(part.material.colorNode !== null)
+        assert.ok(part.material.roughnessNode !== null)
+        assert.ok(part.material.aoNode !== null)
+      }
+    }
+    synthLib.dispose()
+    roughMap.dispose()
+    aoMap.dispose()
+    model.dispose()
   })
 })

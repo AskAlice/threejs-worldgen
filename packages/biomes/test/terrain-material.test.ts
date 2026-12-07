@@ -1,6 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { MeshStandardNodeMaterial } from 'three/webgpu'
+import { readFileSync } from 'node:fs'
+import {
+  BufferAttribute,
+  BufferGeometry,
+  GLSLNodeBuilder,
+  Mesh,
+  MeshStandardNodeMaterial,
+  PerspectiveCamera,
+  Scene,
+  Vector3,
+  WGSLNodeBuilder,
+  WebGPURenderer
+} from 'three/webgpu'
 import { createTerrainMaterial, DEFAULT_TERRAIN_MATERIAL, type TerrainDebug } from '../src/terrain-material.ts'
 
 test('createTerrainMaterial wires TSL nodes and supports live debug view switching', () => {
@@ -49,4 +61,54 @@ test('createTerrainMaterial respects input overrides', () => {
   assert.equal(uniforms.bump.value, 0.2)
   assert.equal(uniforms.brightness.value, 1.15)
   assert.equal(uniforms.saturation.value, 0.9)
+})
+
+test('createTerrainMaterial compiles clean WGSL and GLSL shaders and delays planetBlend to orbital footprints', () => {
+  const { material } = createTerrainMaterial()
+  const geo = new BufferGeometry()
+  geo.setAttribute('position', new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 0, 1]), 3))
+  geo.setAttribute('normal', new BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]), 3))
+  geo.setAttribute('color', new BufferAttribute(new Float32Array([0.3, 0.5, 0.2, 0.3, 0.5, 0.2, 0.3, 0.5, 0.2]), 3))
+  geo.setAttribute(
+    'biomeColor',
+    new BufferAttribute(new Float32Array([0.3, 0.5, 0.2, 0.3, 0.5, 0.2, 0.3, 0.5, 0.2]), 3)
+  )
+  geo.setAttribute('climate', new BufferAttribute(new Float32Array([1, 20, 0, 0.1, 1, 20, 0, 0.1, 1, 20, 0, 0.1]), 4))
+  geo.setAttribute('morphPosition', new BufferAttribute(new Float32Array(9), 3))
+  const mesh = new Mesh(geo, material)
+  mesh.userData = { detailOffset: new Vector3(), farOffset: new Vector3(), level: 0, morphRange: { x: 0, y: -1 } }
+
+  const camera = new PerspectiveCamera(52, 16 / 9, 0.1, 1e6)
+  for (const forceWebGL of [false, true]) {
+    const canvas = {
+      width: 640,
+      height: 480,
+      style: {},
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    } as unknown as HTMLCanvasElement
+    const renderer = new WebGPURenderer({ canvas, forceWebGL })
+    renderer.hasFeature = () => true
+    renderer.hasCompatibility = () => true
+    renderer.getMaxAnisotropy = () => 16
+    const builder = (forceWebGL
+      ? new GLSLNodeBuilder(mesh, renderer)
+      : new WGSLNodeBuilder(mesh, renderer)) as unknown as {
+      scene: Scene
+      camera: PerspectiveCamera
+      vertexShader: string
+      fragmentShader: string
+      build(): void
+    }
+    builder.scene = new Scene()
+    builder.camera = camera
+    builder.build()
+    assert.ok(builder.vertexShader.length > 0 && builder.fragmentShader.length > 0)
+  }
+
+  const src = readFileSync(new URL('../src/terrain-material.ts', import.meta.url), 'utf8')
+  assert.ok(src.includes('smoothstep(120, 320, pxFootprint)'), 'planetBlend delayed to 120-320 m/px')
+  assert.ok(src.includes('float(0.38)'), 'cloud shadow minimum ambient floor protects overcast terrain')
+  geo.dispose()
+  material.dispose()
 })

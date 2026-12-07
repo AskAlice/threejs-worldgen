@@ -1,5 +1,8 @@
 import * as THREE from 'three/webgpu'
 import {
+  Discard,
+  Fn,
+  If,
   abs,
   cameraPosition,
   clamp,
@@ -19,7 +22,9 @@ import {
   select,
   smoothstep,
   uniform,
-  vec3
+  vec2,
+  vec3,
+  vec4
 } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -359,14 +364,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   isWebGPU = (activeRenderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
 
   const scene = options.scene ?? new THREE.Scene()
+  const baseMinNear =
+    options.near ??
+    (options.camera instanceof THREE.PerspectiveCamera && options.camera.near > 0 && options.camera.near < 0.2
+      ? options.camera.near
+      : 0.2)
   const camera =
     options.camera ??
-    new THREE.PerspectiveCamera(
-      options.fov ?? 50,
-      innerWidth / innerHeight,
-      options.near ?? 0.2,
-      options.far ?? 350_000
-    )
+    new THREE.PerspectiveCamera(options.fov ?? 50, innerWidth / innerHeight, baseMinNear, options.far ?? 350_000)
 
   const ownedControls = options.controls === undefined
   const controls =
@@ -628,9 +633,38 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
-  // ---- Exclusion Predicate Shared Across Trees / Grass / Props ----
+  // ---- Exclusion Predicate Shared Across Trees / Grass / Props / Water ----
   const clearCenter: [number, number] = [options.clearCenter?.[0] ?? 0, options.clearCenter?.[1] ?? 0]
   const clearRadius = options.clearRadius ?? (options.flatPad ? options.flatPad.radius + 8 : 0)
+  const applyWaterClearMask = (mat: THREE.Material | null | undefined) => {
+    if (!mat || clearRadius <= 0) return
+    const nm = mat as THREE.NodeMaterial
+    if (nm.userData.__clearMasked) return
+    nm.userData.__clearMasked = true
+    const distClear = length(positionWorld.xz.sub(vec2(clearCenter[0], clearCenter[1])))
+    const outsideClear = smoothstep(Math.max(0, clearRadius - 4), clearRadius + 8, distClear)
+    const prevColor = nm.colorNode as unknown as THREE.Node<'vec4'> | null
+    if (prevColor) {
+      nm.colorNode = Fn(() => {
+        const col = prevColor.toVar()
+        If(distClear.lessThan(Math.max(0, clearRadius - 4)), () => {
+          Discard()
+        })
+        return vec4(col.xyz, col.w.mul(outsideClear))
+      })()
+    }
+    nm.needsUpdate = true
+  }
+  const syncWaterClearMasks = () => {
+    if (clearRadius <= 0) return
+    if (ocean) applyWaterClearMask(ocean.object.material)
+    if (rivers) {
+      rivers.object.traverse((child) => {
+        if (child instanceof THREE.Mesh) applyWaterClearMask(child.material as THREE.Material)
+      })
+    }
+  }
+  syncWaterClearMasks()
   const isExcluded = createExclusionPredicate({
     clearCenter,
     clearRadius,
@@ -740,6 +774,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         placements,
         states: weatherState,
         night: currentNight,
+        cables: { thickness: off > 380 ? 0 : 0.085, segments: 24, color: '#242628' },
         look: weatherLook ?? undefined,
         scene
       })
@@ -889,16 +924,34 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       ocean?.set({ environment: lastEnv })
       rivers?.set({ environment: lastEnv })
     }
+    syncWaterClearMasks()
   }
 
   setNight(currentNight)
+
+  function syncWindowEmissionGain(sunY: number) {
+    const t = Math.max(0, Math.min(1, (-sunY + 0.22) / 0.3))
+    const smooth = t * t * (3 - 2 * t)
+    const gain = 0.06 + 0.94 * smooth
+    scene.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh)) return
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material]
+      for (const mat of mats) {
+        const uGain = mat?.userData?.uEmissionGain as { value?: number } | undefined
+        if (uGain && typeof uGain.value === 'number' && Math.abs(uGain.value - gain) > 0.002) {
+          uGain.value = gain
+        }
+      }
+    })
+  }
 
   function follow(target?: THREE.Vector3, dt = 0) {
     if (target) lastTarget.copy(target)
     else if (controls) lastTarget.copy(controls.target)
 
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
-      updateGlobeClipPlanes(camera, planetCenter, radius, options.near ?? 0.2)
+      const groundElevation = world ? world.height(camera.position.x, camera.position.z) : undefined
+      updateGlobeClipPlanes(camera, planetCenter, radius, baseMinNear, undefined, groundElevation)
     }
     if (sky) {
       sky.follow(lastTarget)
@@ -923,10 +976,12 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       ocean?.set({ environment: lastEnv })
       rivers?.set({ environment: lastEnv })
     }
+    syncWaterClearMasks()
     const activeNight = Math.max(currentNight, sky?.night ?? 0)
     props?.set({ night: activeNight })
     vehicles?.set({ lights: activeNight })
     setTreeEnvironment({ sun: sky?.sun ?? sun })
+    syncWindowEmissionGain(sunDir.y)
   }
 
   function update(dt = 0.016, target?: THREE.Vector3, updateOpts?: { updatePrepass?: boolean }) {

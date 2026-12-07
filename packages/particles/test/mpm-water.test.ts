@@ -21,7 +21,16 @@ import {
   fluidRefractUV
 } from '../src/fluid-surface.ts'
 import { MPMSolver } from '../src/mpm.ts'
-import { DirectionalLight, PerspectiveCamera, Scene } from 'three/webgpu'
+import {
+  type Camera,
+  DirectionalLight,
+  type Mesh,
+  OrthographicCamera,
+  PerspectiveCamera,
+  Scene,
+  WGSLNodeBuilder,
+  WebGPURenderer
+} from 'three/webgpu'
 
 const zero = new Array(9).fill(0)
 const cpu = (J: number, C = zero, params = WATER.defaults) => {
@@ -432,6 +441,97 @@ test('FluidSurface: depth-validated refraction, caustics, tightened bilateral ra
   fluid.setEnvironment(null)
   fluid.render(webglRenderer, new PerspectiveCamera(50, 1, 0.03, 100))
   assert.equal(fluid.object.visible, false)
+  fluid.dispose()
+  solver.dispose()
+})
+
+test('FluidSurface: depthNode supports reversed, standard, logarithmic, and orthographic depth, plus rain ripple sync', () => {
+  assert.ok(DEFAULT_FLUID_SURFACE.tagRadius >= 0.35 && DEFAULT_FLUID_SURFACE.tagRadius <= 0.45)
+
+  const stub = { backend: { isWebGPUBackend: false } } as any
+  const solver = new MPMSolver(stub, {
+    capacity: 16,
+    resolution: [8, 8, 8],
+    cellSize: 0.1,
+    materials: { water: {} }
+  })
+  const fluid = new FluidSurface(solver)
+  const scene = new Scene()
+  scene.add(fluid.object)
+
+  const compileWGSL = (
+    mesh: Mesh,
+    opts: { reversedDepthBuffer?: boolean; logarithmicDepthBuffer?: boolean },
+    camera: Camera
+  ) => {
+    const canvas = {
+      width: 640,
+      height: 480,
+      style: {},
+      addEventListener: () => {},
+      removeEventListener: () => {}
+    } as unknown as HTMLCanvasElement
+    const renderer = new WebGPURenderer({ canvas, ...opts }) as unknown as WebGPURenderer & {
+      backend: { renderer: unknown }
+      hasFeature: () => boolean
+      hasCompatibility: () => boolean
+      getMaxAnisotropy: () => number
+    }
+    renderer.backend.renderer = renderer
+    renderer.hasFeature = () => true
+    renderer.hasCompatibility = () => true
+    renderer.getMaxAnisotropy = () => 16
+    const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+      scene: Scene
+      camera: Camera
+      fragmentShader: string
+      build(): void
+    }
+    builder.scene = scene
+    builder.camera = camera
+    builder.build()
+    return builder.fragmentShader
+  }
+
+  const internal = fluid as unknown as {
+    depthMesh: Mesh
+    rain: { value: number }
+  }
+  const persp = new PerspectiveCamera(50, 1, 0.03, 100)
+  const ortho = new OrthographicCamera(-1, 1, 1, -1, 0.03, 100)
+
+  const revFrag = compileWGSL(internal.depthMesh, { reversedDepthBuffer: true }, persp)
+  const stdFrag = compileWGSL(internal.depthMesh, { reversedDepthBuffer: false }, persp)
+  const logFrag = compileWGSL(internal.depthMesh, { logarithmicDepthBuffer: true }, persp)
+  const orthoRevFrag = compileWGSL(internal.depthMesh, { reversedDepthBuffer: true }, ortho)
+  const compRevFrag = compileWGSL(fluid.object, { reversedDepthBuffer: true }, persp)
+
+  assert.ok(revFrag.includes('output.depth') && revFrag.includes('render.cameraNear - render.cameraFar'))
+  assert.ok(stdFrag.includes('output.depth') && stdFrag.includes('render.cameraFar - render.cameraNear'))
+  assert.ok(logFrag.includes('output.depth') && logFrag.includes('log2('))
+  assert.ok(orthoRevFrag.includes('output.depth') && orthoRevFrag.includes('+ render.cameraFar'))
+  assert.ok(compRevFrag.includes('render.cameraNear - render.cameraFar'))
+  assert.ok(compRevFrag.includes('43758.545'))
+
+  // Without a SplashEmitter, rain ripple perturbation stays off.
+  fluid.render(stub, persp)
+  assert.equal(internal.rain.value, 0)
+
+  // SplashEmitter syncs active rain rate into FluidSurface and clears on rain=0 or dispose.
+  const splash = new SplashEmitter(solver, { rain: 15, splashes: 3, radius: 1 })
+  fluid.render(stub, persp)
+  assert.equal(internal.rain.value, 1)
+  splash.set({ rain: 7.5 })
+  fluid.render(stub, persp)
+  assert.equal(internal.rain.value, 0.5)
+  splash.set({ rain: 0 })
+  fluid.render(stub, persp)
+  assert.equal(internal.rain.value, 0)
+  splash.set({ rain: 15 })
+  splash.dispose()
+  fluid.render(stub, persp)
+  assert.equal(internal.rain.value, 0)
+
   fluid.dispose()
   solver.dispose()
 })

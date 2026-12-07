@@ -22,6 +22,29 @@ import {
   type Texture
 } from 'three/webgpu'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import {
+  clamp,
+  dFdx,
+  dFdy,
+  dot,
+  float,
+  mix,
+  normalView,
+  normalize,
+  positionView,
+  select,
+  texture,
+  uv,
+  vec2,
+  vec3
+} from 'three/tsl'
+import {
+  applyContactAO,
+  applyPhysicalGlass,
+  glassFresnelColorNode,
+  specularAARoughnessNode,
+  worldMicroReliefNode
+} from 'threejs-sky'
 import type { AssetCatalog } from '../core/base.ts'
 import { tilesetToCatalog, type TilesetManifest } from '../core/contract.ts'
 import { hashSeed } from '../core/rng.ts'
@@ -278,6 +301,8 @@ export function mergeBakedGeometries(
   let totalVerts = 0
   let totalIndices = 0
   let anyUv = false
+  let anyUv1 = false
+  let anyTan = false
   let anyIndexed = false
   for (const { geometry } of entries) {
     const pos = geometry.getAttribute('position')
@@ -287,12 +312,16 @@ export function mergeBakedGeometries(
     totalIndices += index ? index.count : pos.count
     if (index) anyIndexed = true
     if (geometry.getAttribute('uv')) anyUv = true
+    if (geometry.getAttribute('uv1')) anyUv1 = true
+    if (geometry.getAttribute('tangent')) anyTan = true
   }
   if (totalVerts === 0 || totalIndices === 0) return null
 
   const positions = new Float32Array(totalVerts * 3)
   const normals = new Float32Array(totalVerts * 3)
   const uvs = anyUv ? new Float32Array(totalVerts * 2) : null
+  const uv1s = anyUv1 ? new Float32Array(totalVerts * 2) : null
+  const tangents = anyTan ? new Float32Array(totalVerts * 4) : null
   const indices = anyIndexed
     ? totalVerts > 65535
       ? new Uint32Array(totalIndices)
@@ -301,6 +330,7 @@ export function mergeBakedGeometries(
 
   const v = new Vector3()
   const n = new Vector3()
+  const t = new Vector3()
   const normalMat = new Matrix3()
   let vertCursor = 0
   let idxCursor = 0
@@ -309,10 +339,13 @@ export function mergeBakedGeometries(
     const posAttr = geometry.getAttribute('position')
     const normAttr = geometry.getAttribute('normal')
     const uvAttr = geometry.getAttribute('uv')
+    const uv1Attr = geometry.getAttribute('uv1')
+    const tanAttr = geometry.getAttribute('tangent')
     const index = geometry.getIndex()
     const vCount = posAttr.count
     const baseVert = vertCursor
     normalMat.getNormalMatrix(matrix)
+    const flipTangentW = matrix.determinant() < 0 ? -1 : 1
 
     for (let i = 0; i < vCount; i++) {
       v.set(posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)).applyMatrix4(matrix)
@@ -342,6 +375,34 @@ export function mergeBakedGeometries(
           uvs[o2 + 1] = 0
         }
       }
+      if (uv1s) {
+        const o2 = vertCursor * 2
+        if (uv1Attr) {
+          uv1s[o2] = uv1Attr.getX(i)
+          uv1s[o2 + 1] = uv1Attr.getY(i)
+        } else if (uvAttr) {
+          uv1s[o2] = uvAttr.getX(i)
+          uv1s[o2 + 1] = uvAttr.getY(i)
+        } else {
+          uv1s[o2] = 0
+          uv1s[o2 + 1] = 0
+        }
+      }
+      if (tangents) {
+        const o4 = vertCursor * 4
+        if (tanAttr) {
+          t.set(tanAttr.getX(i), tanAttr.getY(i), tanAttr.getZ(i)).transformDirection(matrix)
+          tangents[o4] = t.x
+          tangents[o4 + 1] = t.y
+          tangents[o4 + 2] = t.z
+          tangents[o4 + 3] = tanAttr.getW(i) * flipTangentW
+        } else {
+          tangents[o4] = 1
+          tangents[o4 + 1] = 0
+          tangents[o4 + 2] = 0
+          tangents[o4 + 3] = flipTangentW
+        }
+      }
       vertCursor++
     }
 
@@ -362,6 +423,8 @@ export function mergeBakedGeometries(
   merged.setAttribute('position', new BufferAttribute(positions, 3))
   merged.setAttribute('normal', new BufferAttribute(normals, 3))
   if (uvs) merged.setAttribute('uv', new BufferAttribute(uvs, 2))
+  if (uv1s) merged.setAttribute('uv1', new BufferAttribute(uv1s, 2))
+  if (tangents) merged.setAttribute('tangent', new BufferAttribute(tangents, 4))
   if (indices) merged.setIndex(new BufferAttribute(indices, 1))
   merged.computeBoundingBox()
   merged.computeBoundingSphere()
@@ -714,6 +777,10 @@ function sliceGeometryGroup(geo: BufferGeometry, start: number, count: number): 
   const normals = norm ? new Float32Array(sliceLen * 3) : null
   const uv = geo.getAttribute('uv')
   const uvs = uv ? new Float32Array(sliceLen * 2) : null
+  const uv1 = geo.getAttribute('uv1')
+  const uv1s = uv1 ? new Float32Array(sliceLen * 2) : null
+  const tan = geo.getAttribute('tangent')
+  const tangents = tan ? new Float32Array(sliceLen * 4) : null
 
   for (let i = 0; i < sliceLen; i++) {
     const vi = index ? index.getX(start + i) : start + i
@@ -731,10 +798,24 @@ function sliceGeometryGroup(geo: BufferGeometry, start: number, count: number): 
       uvs[o2] = uv.getX(vi)
       uvs[o2 + 1] = uv.getY(vi)
     }
+    if (uv1s && uv1) {
+      const o2 = i * 2
+      uv1s[o2] = uv1.getX(vi)
+      uv1s[o2 + 1] = uv1.getY(vi)
+    }
+    if (tangents && tan) {
+      const o4 = i * 4
+      tangents[o4] = tan.getX(vi)
+      tangents[o4 + 1] = tan.getY(vi)
+      tangents[o4 + 2] = tan.getZ(vi)
+      tangents[o4 + 3] = tan.getW(vi)
+    }
   }
   out.setAttribute('position', new BufferAttribute(positions, 3))
   if (normals) out.setAttribute('normal', new BufferAttribute(normals, 3))
   if (uvs) out.setAttribute('uv', new BufferAttribute(uvs, 2))
+  if (uv1s) out.setAttribute('uv1', new BufferAttribute(uv1s, 2))
+  if (tangents) out.setAttribute('tangent', new BufferAttribute(tangents, 4))
   return out
 }
 
@@ -913,6 +994,251 @@ export function deduplicateLibraryMaterials(library: AssetLibrary): Material[] {
   return [...uniqueMaterials]
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: TSL node graphs are dynamically typed in three/tsl
+type TslNode = any
+
+const SKY_COLOR_TAG = '__wfcSkyColorApplied'
+const SKY_ROUGH_TAG = '__wfcSkyRoughApplied'
+const SKY_AO_TAG = '__wfcSkyAoApplied'
+
+/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
+function bumpNormalFromHeight(height: TslNode, strength: number): TslNode {
+  const sx = dFdx(positionView as TslNode) as TslNode
+  const sy = dFdy(positionView as TslNode) as TslNode
+  const n = normalView as TslNode
+  const r1 = sy.cross(n) as TslNode
+  const r2 = n.cross(sx) as TslNode
+  const det = sx.dot(r1) as TslNode
+  const dh = (vec2(dFdx(height), dFdy(height)) as TslNode).mul(strength) as TslNode
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2))) as TslNode
+  const perturbed = det.abs().mul(n).sub(grad) as TslNode
+  return normalize(select(dot(perturbed, perturbed).greaterThan(1e-20), perturbed, n) as TslNode)
+}
+
+interface SkyMaterialReliefOptions {
+  readonly macroScale?: number
+  readonly grainScale?: number
+  readonly albedoContrast?: number
+  readonly roughnessContrast?: number
+  readonly bumpStrength?: number
+}
+
+function applySharedSkyShadingToNodeMaterial(
+  mat: MeshStandardNodeMaterial,
+  opts: SkyMaterialReliefOptions = {}
+): MeshStandardNodeMaterial {
+  const ud = mat.userData as Record<string, unknown>
+  if (ud[SKY_COLOR_TAG] && ud[SKY_ROUGH_TAG] && ud[SKY_AO_TAG]) return mat
+
+  const isGlass = /glass|glaz|window|pane|vitrine/i.test(mat.name || '')
+  const baseColor = vec3(mat.color.r, mat.color.g, mat.color.b) as TslNode
+  const mapColor = mat.map ? ((texture(mat.map).rgb as TslNode).mul(baseColor) as TslNode) : baseColor
+  const baseRough = float(typeof mat.roughness === 'number' ? mat.roughness : 0.85) as TslNode
+  const sampledRough = mat.roughnessMap
+    ? ((texture(mat.roughnessMap).g as TslNode).mul(baseRough) as TslNode)
+    : baseRough
+
+  if (isGlass) {
+    if (!ud[SKY_COLOR_TAG]) {
+      const lum = mat.color.r * 0.2126 + mat.color.g * 0.7152 + mat.color.b * 0.0722
+      const interiorColor = mat.map || lum > 0.32 ? '#0e1924' : mat.color.getHex()
+      const fresnelCol = glassFresnelColorNode({
+        interiorColor,
+        skyReflectColor: '#8fb4d8',
+        f0: 0.06,
+        reflectStrength: 1.08
+      }) as TslNode
+      mat.colorNode = mat.map ? (mix(mapColor, fresnelCol, 0.45) as TslNode) : fresnelCol
+      ud[SKY_COLOR_TAG] = true
+    }
+    if (!ud[SKY_ROUGH_TAG]) {
+      mat.roughnessNode = specularAARoughnessNode(clamp(sampledRough, 0.04, 0.98), 0.35)
+      ud[SKY_ROUGH_TAG] = true
+    }
+    mat.envMapIntensity = Math.max(mat.envMapIntensity ?? 1, 1.3)
+    if (!ud[SKY_AO_TAG]) {
+      const aoTex = mat.aoMap
+        ? mix(
+            float(1),
+            texture(mat.aoMap, mat.aoMap.channel === 1 ? uv(1) : uv()).r as TslNode,
+            mat.aoMapIntensity ?? 1
+          )
+        : float(1)
+      const prevAo = mat.aoNode as TslNode | null
+      mat.aoNode = prevAo ? prevAo.mul(aoTex) : aoTex
+      applyContactAO(mat, { space: 'local', height: 0.85, strength: 0.14, creviceStrength: 0.12, floor: 0.5 })
+      ud[SKY_AO_TAG] = true
+    }
+    mat.needsUpdate = true
+    return mat
+  }
+
+  const relief = worldMicroReliefNode({
+    macroScale: opts.macroScale ?? 0.48,
+    grainScale: opts.grainScale ?? 8.2,
+    albedoContrast: opts.albedoContrast ?? (mat.map ? 0.05 : 0.12),
+    roughnessContrast: opts.roughnessContrast ?? (mat.roughnessMap ? 0.03 : 0.08),
+    fadeStart: 18,
+    fadeEnd: 130
+  })
+
+  if (!ud[SKY_COLOR_TAG]) {
+    mat.colorNode = mapColor.mul(relief.albedoMod as TslNode)
+    ud[SKY_COLOR_TAG] = true
+  }
+  if (!ud[SKY_ROUGH_TAG]) {
+    const roughInput = clamp(sampledRough.add(relief.roughnessMod as TslNode), 0.06, 0.98)
+    mat.roughnessNode = specularAARoughnessNode(roughInput, 0.42)
+    ud[SKY_ROUGH_TAG] = true
+  }
+  if (mat.metalnessMap && !mat.metalnessNode) {
+    const baseMetal = float(typeof mat.metalness === 'number' ? mat.metalness : 1)
+    mat.metalnessNode = (texture(mat.metalnessMap).b as TslNode).mul(baseMetal)
+  }
+  const bumpStrength = opts.bumpStrength ?? 0
+  if (!mat.normalMap && !mat.normalNode && bumpStrength > 0) {
+    mat.normalNode = bumpNormalFromHeight(relief.bumpHeight as TslNode, bumpStrength)
+  }
+  if (!ud[SKY_AO_TAG]) {
+    const aoTex = mat.aoMap
+      ? mix(float(1), texture(mat.aoMap, mat.aoMap.channel === 1 ? uv(1) : uv()).r as TslNode, mat.aoMapIntensity ?? 1)
+      : float(1)
+    const prevAo = mat.aoNode as TslNode | null
+    mat.aoNode = prevAo ? prevAo.mul(aoTex) : aoTex
+    applyContactAO(mat, { space: 'local', height: 0.95, strength: 0.3, creviceStrength: 0.22, floor: 0.42 })
+    ud[SKY_AO_TAG] = true
+  }
+  mat.needsUpdate = true
+  return mat
+}
+
+function enhanceLibraryMaterialsWithSkyShading(library: AssetLibrary): void {
+  const seen = new Set<Material>()
+  const visit = (mat: Material): void => {
+    if (seen.has(mat)) return
+    seen.add(mat)
+    if (mat instanceof MeshStandardNodeMaterial) {
+      applySharedSkyShadingToNodeMaterial(mat, { bumpStrength: mat.normalMap ? 0 : 0.03 })
+    }
+  }
+  for (const id of library.ids()) {
+    const asset = library.get(id)
+    if (!asset) continue
+    for (const part of asset.parts) {
+      visit(part.material)
+      if (part.variantMaterials) {
+        for (const vMat of Object.values(part.variantMaterials)) visit(vMat)
+      }
+    }
+  }
+}
+
+function upgradeMaterialToNodeMaterial(mat: Material): Material {
+  if (mat instanceof MeshStandardNodeMaterial) return mat
+  const src = mat as Material & {
+    readonly isMeshStandardMaterial?: boolean
+    readonly color?: { r?: number }
+    readonly roughness?: number
+    readonly metalness?: number
+    readonly emissive?: { r?: number }
+    readonly emissiveIntensity?: number
+    readonly map?: Texture | null
+    readonly normalMap?: Texture | null
+    readonly normalScale?: { x?: number }
+    readonly roughnessMap?: Texture | null
+    readonly metalnessMap?: Texture | null
+    readonly aoMap?: Texture | null
+    readonly aoMapIntensity?: number
+    readonly emissiveMap?: Texture | null
+    readonly alphaMap?: Texture | null
+    readonly envMapIntensity?: number
+    readonly flatShading?: boolean
+  }
+  if (!src.isMeshStandardMaterial) return mat
+  const nodeMat = new MeshStandardNodeMaterial()
+  nodeMat.name = src.name
+  if (src.color && typeof src.color.r === 'number') nodeMat.color.copy(src.color as never)
+  if (typeof src.roughness === 'number') nodeMat.roughness = src.roughness
+  if (typeof src.metalness === 'number') nodeMat.metalness = src.metalness
+  if (src.emissive && typeof src.emissive.r === 'number') nodeMat.emissive.copy(src.emissive as never)
+  if (typeof src.emissiveIntensity === 'number') nodeMat.emissiveIntensity = src.emissiveIntensity
+  nodeMat.map = src.map ?? null
+  nodeMat.normalMap = src.normalMap ?? null
+  if (src.normalScale && typeof src.normalScale.x === 'number') {
+    nodeMat.normalScale.copy(src.normalScale as never)
+  }
+  nodeMat.roughnessMap = src.roughnessMap ?? null
+  nodeMat.metalnessMap = src.metalnessMap ?? null
+  nodeMat.aoMap = src.aoMap ?? null
+  if (typeof src.aoMapIntensity === 'number') nodeMat.aoMapIntensity = src.aoMapIntensity
+  nodeMat.emissiveMap = src.emissiveMap ?? null
+  nodeMat.alphaMap = src.alphaMap ?? null
+  if (typeof src.envMapIntensity === 'number') nodeMat.envMapIntensity = src.envMapIntensity
+  if (typeof src.flatShading === 'boolean') nodeMat.flatShading = src.flatShading
+  nodeMat.opacity = src.opacity
+  nodeMat.transparent = src.transparent
+  nodeMat.alphaTest = src.alphaTest
+  nodeMat.depthWrite = src.depthWrite
+  nodeMat.depthTest = src.depthTest
+  nodeMat.side = src.side
+  nodeMat.userData = { ...src.userData }
+  return nodeMat
+}
+
+function upgradeLibraryMaterialsToNodeMaterials(library: AssetLibrary): void {
+  const upgradedMap = new Map<Material, Material>()
+  const replaced = new Set<Material>()
+  const active = new Set<Material>()
+
+  const getUpgraded = (mat: Material): Material => {
+    let next = upgradedMap.get(mat)
+    if (!next) {
+      next = upgradeMaterialToNodeMaterial(mat)
+      upgradedMap.set(mat, next)
+    }
+    if (next !== mat) replaced.add(mat)
+    active.add(next)
+    return next
+  }
+
+  for (const id of library.ids()) {
+    const asset = library.get(id)
+    if (!asset) continue
+    let changed = false
+    const nextOwned = new Set<Material>()
+    const nextParts: AssetMeshPart[] = []
+    for (const part of asset.parts) {
+      const nextMat = getUpgraded(part.material)
+      nextOwned.add(nextMat)
+      if (nextMat !== part.material) changed = true
+      let nextVariants: Record<string, Material> | undefined
+      if (part.variantMaterials) {
+        nextVariants = {}
+        for (const [vName, vMat] of Object.entries(part.variantMaterials)) {
+          const nextV = getUpgraded(vMat)
+          nextVariants[vName] = nextV
+          nextOwned.add(nextV)
+          if (nextV !== vMat) changed = true
+        }
+      }
+      nextParts.push(
+        changed ? { ...part, material: nextMat, ...(nextVariants ? { variantMaterials: nextVariants } : {}) } : part
+      )
+    }
+    if (changed) {
+      library.set({
+        id: asset.id,
+        parts: nextParts,
+        ownedGeometries: asset.ownedGeometries,
+        ownedMaterials: [...nextOwned]
+      })
+    }
+  }
+  for (const oldMat of replaced) {
+    if (!active.has(oldMat)) oldMat.dispose()
+  }
+}
+
 /**
  * Load all non-null GLB/glTF assets from an {@link AssetCatalog} (or a {@link TilesetManifest} via
  * {@link tilesetToCatalog}) into an {@link AssetLibrary}, using bounded concurrency, temporary
@@ -970,9 +1296,11 @@ export async function loadAssetLibrary(
   }
 
   const library = new AssetLibrary(loadedAssets, undefined, [...discoveredVariants])
+  upgradeLibraryMaterialsToNodeMaterials(library)
   if (dedupeMaterials) {
     deduplicateLibraryMaterials(library)
   }
+  enhanceLibraryMaterialsWithSkyShading(library)
   return library
 }
 
@@ -1084,13 +1412,48 @@ export function createSyntheticBuildingAssetLibrary(manifest: TilesetManifest): 
   const hx = sx / 2
   const hz = sz / 2
 
-  const matBrick = new MeshStandardNodeMaterial({ color: '#9c5240', roughness: 0.88, metalness: 0.02 })
-  const matStucco = new MeshStandardNodeMaterial({ color: '#dcd2c0', roughness: 0.82, metalness: 0.02 })
-  const matTrim = new MeshStandardNodeMaterial({ color: '#6b655e', roughness: 0.72, metalness: 0.05 })
-  const matGlass = new MeshStandardNodeMaterial({ color: '#2b4459', roughness: 0.14, metalness: 0.45 })
-  const matWood = new MeshStandardNodeMaterial({ color: '#5c3c28', roughness: 0.78, metalness: 0.02 })
-  const matRoof = new MeshStandardNodeMaterial({ color: '#45484d', roughness: 0.9, metalness: 0.04 })
-  const matInterior = new MeshStandardNodeMaterial({ color: '#78726a', roughness: 0.92, metalness: 0.0 })
+  const matBrick = applySharedSkyShadingToNodeMaterial(
+    new MeshStandardNodeMaterial({ name: 'SyntheticBrick', color: '#9c5240', roughness: 0.88, metalness: 0.02 }),
+    { macroScale: 0.55, grainScale: 9.5, albedoContrast: 0.14, roughnessContrast: 0.09, bumpStrength: 0.055 }
+  )
+  const matStucco = applySharedSkyShadingToNodeMaterial(
+    new MeshStandardNodeMaterial({ name: 'SyntheticStucco', color: '#dcd2c0', roughness: 0.82, metalness: 0.02 }),
+    { macroScale: 0.45, grainScale: 8.5, albedoContrast: 0.1, roughnessContrast: 0.08, bumpStrength: 0.04 }
+  )
+  const matTrim = applySharedSkyShadingToNodeMaterial(
+    new MeshStandardNodeMaterial({ name: 'SyntheticTrim', color: '#6b655e', roughness: 0.72, metalness: 0.05 }),
+    { macroScale: 0.5, grainScale: 8.0, albedoContrast: 0.11, roughnessContrast: 0.08, bumpStrength: 0.045 }
+  )
+  const matGlass = applyPhysicalGlass(
+    new MeshStandardNodeMaterial({ name: 'SyntheticGlass', color: '#2b4459', roughness: 0.07, metalness: 0.1 }),
+    {
+      interiorColor: '#122230',
+      skyReflectColor: '#92b6da',
+      f0: 0.06,
+      roughness: 0.07,
+      metalness: 0.1,
+      reflectStrength: 1.15
+    }
+  )
+  applyContactAO(matGlass, { space: 'local', height: 0.8, strength: 0.14, creviceStrength: 0.12, floor: 0.52 })
+  matGlass.envMapIntensity = 1.35
+  Object.assign(matGlass.userData, {
+    [SKY_COLOR_TAG]: true,
+    [SKY_ROUGH_TAG]: true,
+    [SKY_AO_TAG]: true
+  })
+  const matWood = applySharedSkyShadingToNodeMaterial(
+    new MeshStandardNodeMaterial({ name: 'SyntheticWood', color: '#5c3c28', roughness: 0.78, metalness: 0.02 }),
+    { macroScale: 0.65, grainScale: 11.0, albedoContrast: 0.13, roughnessContrast: 0.09, bumpStrength: 0.05 }
+  )
+  const matRoof = applySharedSkyShadingToNodeMaterial(
+    new MeshStandardNodeMaterial({ name: 'SyntheticRoof', color: '#45484d', roughness: 0.9, metalness: 0.04 }),
+    { macroScale: 0.45, grainScale: 10.5, albedoContrast: 0.12, roughnessContrast: 0.08, bumpStrength: 0.05 }
+  )
+  const matInterior = applySharedSkyShadingToNodeMaterial(
+    new MeshStandardNodeMaterial({ name: 'SyntheticInterior', color: '#78726a', roughness: 0.92, metalness: 0.0 }),
+    { macroScale: 0.45, grainScale: 7.5, albedoContrast: 0.09, roughnessContrast: 0.06, bumpStrength: 0.03 }
+  )
   const allMaterials = [matBrick, matStucco, matTrim, matGlass, matWood, matRoof, matInterior]
 
   const identity = new Matrix4()

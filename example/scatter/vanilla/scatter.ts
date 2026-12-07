@@ -28,7 +28,9 @@ const params = new URLSearchParams(location.search)
 const lineup = params.has('lineup')
 const hud = document.getElementById('hud')!
 const env = await createDemoWorld({
-  omit: ['scatter', 'trees', 'grass', 'props', 'vehicles'],
+  omit: lineup
+    ? ['scatter', 'trees', 'grass', 'props', 'vehicles', 'water']
+    : ['scatter', 'trees', 'grass', 'props', 'vehicles'],
   bloom: true,
   flatPad: lineup ? { radius: 220, falloff: 220, elevation: -0.06 } : undefined,
   groundClearance: 1

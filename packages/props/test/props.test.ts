@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Matrix4, Quaternion, Vector3 } from 'three/webgpu'
+import { Matrix4, type MeshStandardNodeMaterial, Quaternion, Vector3 } from 'three/webgpu'
 import { float, normalView, time } from 'three/tsl'
 import { World, createSample } from 'threejs-biomes'
 import {
@@ -601,4 +601,64 @@ test('ticket 02 street-clutter props: all new kinds, variants, transformer pole,
   assert.equal(props.count, placements.length)
   assert.ok(props.meshes.size > 0)
   props.dispose()
+})
+
+test('threejs-sky shading & contact AO integration: Props aBase/aoNode/roughnessNode and RoadSurface nodes', () => {
+  const placements: PropPlacement[] = [
+    { kind: 'power-pole', variant: 'wood', x: 10, y: 12.5, z: -4, yaw: 0, seed: 1, line: 1 },
+    { kind: 'power-pole', variant: 'concrete', x: 10, y: 15.25, z: 36, yaw: 0, seed: 2, line: 1 },
+    { kind: 'fence', variant: 'stone', x: 20, y: 8.5, z: 2, yaw: 0, seed: 3, length: 2.5 },
+    { kind: 'fence', variant: 'adobe', x: 25, y: 9.25, z: 2, yaw: 0, seed: 4, length: 2.5 },
+    { kind: 'hay-bale', x: 30, y: 6.5, z: 2, yaw: 0, seed: 5 },
+    { kind: 'bus-stop', x: 35, y: 11.0, z: 2, yaw: 0, seed: 6 },
+    { kind: 'street-light', x: 40, y: 11.0, z: 2, yaw: 0, seed: 7 },
+    { kind: 'curbside-bin', x: 45, y: 11.0, z: 2, yaw: 0, seed: 8 },
+    { kind: 'garden-bed', variant: 'stone', x: 50, y: 11.0, z: 2, yaw: 0, seed: 9, length: 2.4 }
+  ]
+  const props = new Props({ placements })
+  const seenMaterials = new Map<string, MeshStandardNodeMaterial>()
+  for (const [key, mesh] of props.meshes) {
+    const baseAttr = mesh.geometry.getAttribute('aBase')
+    assert.ok(baseAttr, `${key} missing aBase attribute`)
+    assert.equal(baseAttr.itemSize, 3, `${key} aBase should be vec3`)
+    assert.equal(baseAttr.count, mesh.count, `${key} aBase count should match instance count`)
+    if (key !== 'cables') {
+      const matId = key.split('|')[1]
+      seenMaterials.set(matId, mesh.material as MeshStandardNodeMaterial)
+      for (let i = 0; i < baseAttr.count; i++) {
+        assert.ok(baseAttr.getY(i) >= 6.5, `${key} instance ${i} expected elevated ground y in aBase`)
+      }
+    } else {
+      seenMaterials.set('cable', mesh.material as MeshStandardNodeMaterial)
+    }
+  }
+
+  const groundedOpaque = ['concrete', 'stone', 'adobe', 'soil', 'hay', 'wood', 'steel', 'paint', 'plastic', 'foliage']
+  for (const id of groundedOpaque) {
+    const mat = seenMaterials.get(id)
+    assert.ok(mat, `expected mesh for material ${id}`)
+    assert.ok(mat.aoNode, `${id} should wire applyContactAO into aoNode`)
+    assert.ok(mat.roughnessNode, `${id} should wire specularAARoughnessNode into roughnessNode`)
+    assert.ok(mat.colorNode && mat.normalNode, `${id} should wire colorNode and normalNode`)
+  }
+  for (const id of ['cable', 'lamp', 'glass'] as const) {
+    const mat = seenMaterials.get(id)
+    assert.ok(mat, `expected mesh for material ${id}`)
+    assert.equal(mat.aoNode, null, `${id} should not apply ground contact AO`)
+    assert.ok(mat.roughnessNode, `${id} should wire specularAARoughnessNode into roughnessNode`)
+  }
+  props.dispose()
+
+  const roadDefault = new RoadSurface()
+  assert.ok(roadDefault.material.aoNode, 'RoadSurface should wire applyContactAO into aoNode')
+  assert.ok(roadDefault.material.roughnessNode, 'RoadSurface should wire specularAARoughnessNode into roughnessNode')
+  assert.ok(roadDefault.material.colorNode && roadDefault.material.normalNode)
+  roadDefault.dispose()
+
+  const roadEdge = new RoadSurface(
+    { surface: 'gravel' },
+    { part: float(ROAD_PART.curb), halfWidth: float(4.5), surfaceIndex: float(2) }
+  )
+  assert.ok(roadEdge.material.aoNode && roadEdge.material.roughnessNode && roadEdge.material.normalNode)
+  roadEdge.dispose()
 })

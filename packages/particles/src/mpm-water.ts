@@ -441,6 +441,13 @@ export const DEFAULT_SPLASHES: SplashOptions = {
 /** `buffers.state.z` of splash particles: the retire pass removes them when they land on the ground. */
 export const SPLASH_TAG = 1
 
+const FLUID_RAIN_KEY = Symbol.for('threejs-particles.fluidRain')
+const getFluidRainMap = (): WeakMap<object, number> => {
+  const g = globalThis as Record<PropertyKey, unknown>
+  if (!(g[FLUID_RAIN_KEY] instanceof WeakMap)) g[FLUID_RAIN_KEY] = new WeakMap<object, number>()
+  return g[FLUID_RAIN_KEY] as WeakMap<object, number>
+}
+
 /** Anything particles can be emitted into: an {@link MPMSolver} or an `MPMReference`. */
 export interface SplashTarget {
   /** Emits one particle block; returns how many particles were emitted. */
@@ -509,11 +516,13 @@ export class SplashEmitter {
     this.height = height
     this.puddles = puddles
     this.options = resolveSplashOptions(input)
+    this.syncRain()
   }
 
   /** Merges `input` into the settings. */
   set(input: SplashInput): this {
     this.options = resolveSplashOptions(merge(structuredClone(this.options), input))
+    this.syncRain()
     return this
   }
 
@@ -527,6 +536,7 @@ export class SplashEmitter {
   /** Spawns this frame's splashes into the target and advances the puddles. Returns how many splashes. */
   update(dt: number): number {
     const o = this.options
+    this.syncRain()
     this.puddles?.update(dt, o.rain)
     const area = Math.PI * o.radius * o.radius
     const want = this.carry + Math.max(0, o.rain) * o.splashes * area * Math.max(0, dt)
@@ -583,6 +593,7 @@ export class SplashEmitter {
    * passes: `renderer.compute([...mpm.prepare(dt), ...rain.prepare()])`.
    */
   prepare(): ComputeNode[] {
+    this.syncRain()
     const solver = this.target as MPMSolver
     if (!solver.buffers?.heights || !solver.supported) return []
     this.retireOutside.value = this.options.retireOutside ? 1 : 0
@@ -592,8 +603,13 @@ export class SplashEmitter {
 
   /** Frees the GPU pass. */
   dispose(): void {
+    getFluidRainMap().delete(this.target)
     this.retireNode?.dispose()
     this.retireNode = null
+  }
+
+  private syncRain(): void {
+    getFluidRainMap().set(this.target, Math.max(0, this.options.rain))
   }
 
   private buildRetire(solver: MPMSolver): ComputeNode {

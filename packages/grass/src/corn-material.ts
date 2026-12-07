@@ -58,6 +58,7 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
+import { backlitSSSNode, contactAONode, specularAARoughnessNode } from 'threejs-sky'
 import { MAX_INTERACTORS, windGust } from './material.ts'
 import { hash2, mulberry32, valueNoise } from './random.ts'
 
@@ -233,7 +234,7 @@ export function getCornLeafTexture(): DataTexture {
       const fiber = valueNoise(du * 96, v * 12)
 
       const relief = clamp01(
-        0.36 + 0.34 * primary * veinMask + 0.12 * secondary * veinMask + 0.44 * midrib - midribGroove + fiber * 0.07
+        0.36 + 0.36 * primary * veinMask + 0.07 * secondary * veinMask + 0.44 * midrib - midribGroove + fiber * 0.07
       )
       const chroma = clamp01(0.74 + 0.15 * primary * veinMask + 0.2 * midrib + fiber * 0.06)
       const roughMod = clamp01(0.32 + 0.34 * primary * veinMask + 0.18 * midrib + Math.abs(fiber) * 0.14)
@@ -446,7 +447,7 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
   const dist = length(u.viewPosition.sub(root))
   const density = lodDensity(u, dist)
   const thin = float(1).sub(smoothstep(density.mul(0.8), density, aPlant.y))
-  const fade = float(1).sub(smoothstep(u.lodDistances.w.mul(0.6), u.lodDistances.w, dist))
+  const fade = float(1).sub(smoothstep(u.lodDistances.w.mul(0.55), u.lodDistances.w, dist))
   const visible = thin.mul(fade)
   // Fewer plants far away: spread the survivors a little wider, so the rows don't look thinned.
   const spread = clamp(pow(density.max(0.05), -0.4), 1, 2)
@@ -558,6 +559,12 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
   const leafTex = texture(getCornLeafTexture(), uv())
   const tasselTex = texture(getTasselTexture(), uv())
   const viewDir = normalize(cameraPosition.sub(positionWorld))
+  const worldN = normalize(vNormal).mul(faceDirection)
+  const ndotv = abs(dot(worldN, viewDir))
+  const uvFootprint = max(fwidth(uv().x), fwidth(uv().y).mul(0.5))
+  const veinNyquistFade = float(1).sub(smoothstep(0.015, 0.065, uvFootprint))
+  const grazingFade = smoothstep(0.12, 0.48, ndotv)
+  const bumpAtten = float(1).sub(vInfo.w).mul(veinNyquistFade).mul(grazingFade)
   const bladeMask = smoothstep(0.06, 0.12, uv().y)
   const underside = step(dot(normalize(vNormal), viewDir), 0)
     .mul(isLeaf)
@@ -577,8 +584,8 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
     const green = st.green
     const leaf = mix(green, u.dryColor, dryLeaf).toVar()
     // Parallel leaf-vein albedo modulation, pale collar auricle band, midrib, and dry tip weathering.
-    const veinTone = mix(float(0.84), float(1.16), leafTex.g)
-    leaf.mulAssign(mix(veinTone, float(1), farness.mul(0.85)))
+    const veinTone = mix(float(0.86), float(1.14), leafTex.g)
+    leaf.mulAssign(mix(float(1), veinTone, float(1).sub(farness.mul(0.85)).mul(veinNyquistFade.mul(0.7).add(0.3))))
     const collar = exp(pow(s.sub(0.082).div(0.022), 2).negate())
     leaf.assign(mix(leaf, leaf.mul(vec3(1.18, 1.22, 0.85)), collar.mul(0.45).mul(float(1).sub(farness))))
     const midrib = float(1)
@@ -635,9 +642,9 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
     )
     // Crushed corn: darker, browner, broken.
     c.assign(mix(c, c.mul(vec3(0.62, 0.55, 0.42)).add(u.dryColor.mul(0.12)), vInfo.z.mul(0.75)))
-    // A closed canopy is dark inside.
+    // A closed canopy is softly shaded inside, lifting smoothly toward the upper crown.
     const occlusion = st.closure.mul(float(1).sub(u.harvested)).mul(float(1).sub(vInfo.z.mul(0.3)))
-    c.mulAssign(mix(float(1), mix(float(0.22), float(1), smoothstep(0.05, 0.65, t)), occlusion))
+    c.mulAssign(mix(float(1), mix(float(0.32), float(1), smoothstep(0.05, 0.65, t)), occlusion))
     const lodColor = color(LOD_COLORS[detail])
     const frayShift = fract(seed.mul(47.3).add(node.mul(17.9))).mul(0.08)
     const leafAlpha = clamp(leafTex.a.sub(frayShift.mul(smoothstep(0.8, 0.96, s))), 0, 1)
@@ -646,27 +653,25 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
   })
 
   const translucency = Fn(() => {
-    const backDot = max(dot(viewDir, u.sunDirection.negate()), 0)
-    const wrapDot = max(dot(viewDir, u.sunDirection.negate()).mul(0.5).add(0.5), 0)
-    const back = pow(backDot, 3.2).mul(0.78).add(pow(wrapDot, 2.5).mul(0.22))
     const leafBase = mix(st.green, u.dryColor, vInfo.y)
     // Warm yellow-green subsurface glow, strongest in thin inter-vein lamina and damped along the thick midrib.
-    const warmSSS = leafBase.mul(vec3(1.18, 1.32, 0.38))
+    const warmSSS = leafBase.rgb.mul(vec3(1.18, 1.32, 0.38)).mul(u.sunColor.rgb)
     const midribMask = float(1).sub(smoothstep(0.02, 0.09, abs(uv().x.sub(0.5))))
     const lamina = float(1)
       .sub(midribMask.mul(0.55))
       .mul(mix(float(0.85), float(1.15), leafTex.g))
     const partGlow = isLeaf.mul(lamina).add(isTassel.mul(0.3)).add(isSilk.mul(0.35))
-    return warmSSS
-      .mul(u.sunColor)
-      .mul(
-        back
-          .mul(u.translucency)
-          .mul(0.55)
-          .mul(partGlow)
-          .mul(mix(float(0.3), float(1), vInfo.x))
-      )
+    const strength = u.translucency
+      .mul(0.55)
+      .mul(partGlow)
+      .mul(mix(float(0.3), float(1), vInfo.x))
       .mul(float(1).sub(u.debugLods))
+    return backlitSSSNode({
+      sunDir: u.sunDirection,
+      strength,
+      power: 3.2,
+      tint: warmSSS
+    })
   })
 
   const roughness = Fn(() => {
@@ -681,7 +686,7 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
       .add(float(0.82).mul(isTassel))
       .add(float(0.74).mul(isEar))
       .add(float(0.55).mul(isSilk))
-    return clamp(mix(partRough, float(0.66), farness), 0.25, 0.95)
+    return specularAARoughnessNode(clamp(mix(partRough, float(0.68), farness), 0.28, 0.95), 0.42)
   })
 
   const baseViewN = transformNormalToView(normalize(vNormal).mul(faceDirection))
@@ -690,10 +695,18 @@ export function createCornMaterial(u: CornUniforms, detail: number) {
 
   const material = new MeshPhysicalNodeMaterial({ side: DoubleSide, roughness: 0.5, metalness: 0 })
   if (detail === 0) material.alphaTest = 0.42
+  const stalkContactAO = contactAONode({
+    heightNode: vInfo.x,
+    height: 0.45,
+    strength: 0.24,
+    creviceStrength: 0.12,
+    floor: 0.66
+  })
   material.positionNode = position()
-  material.normalNode = perturbNormal(baseViewN, reliefHeight, float(0.16).mul(float(1).sub(vInfo.w)))
+  material.normalNode = perturbNormal(baseViewN, reliefHeight, float(0.14).mul(bumpAtten))
   material.colorNode = albedo()
   material.roughnessNode = roughness()
+  material.aoNode = mix(stalkContactAO, float(1), vInfo.w)
   material.emissiveNode = translucency()
   // Waxy upper leaf cuticles glint up close; undersides stay matte and far glints fade to prevent sparkle.
   material.specularIntensityNode = mix(
@@ -725,11 +738,11 @@ export function createCanopyMaterial(u: CornUniforms) {
   // whole field past the last plant LOD, where plants sink into it as they fade.
   const lift = max(
     smoothstep(u.lodDistances.x, u.lodDistances.y, dist)
-      .mul(0.85)
-      .mul(float(1).sub(density.mul(0.15))),
-    smoothstep(u.lodDistances.w.mul(0.6), u.lodDistances.w, dist)
+      .mul(0.88)
+      .mul(float(1).sub(density.mul(0.14))),
+    smoothstep(u.lodDistances.w.mul(0.55), u.lodDistances.w.mul(0.92), dist)
   )
-  const top = mix(u.height.mul(0.8).mul(mix(0.06, 1, st.grow)), float(0.04), u.harvested)
+  const top = mix(u.height.mul(0.84).mul(mix(0.06, 1, st.grow)), float(0.04), u.harvested)
   // Ragged field edge: plants along the outline stand at uneven heights (wall tops and outline vertices).
   const ragged = mx_noise_float(ground.xz.mul(1.3))
     .mul(0.14)
@@ -746,8 +759,9 @@ export function createCanopyMaterial(u: CornUniforms) {
     const flatTop = mix(top, min(top, 0.25), flat.amount)
     // Outline vertices of the top (aCanopy.w = 1) and wall tops get the ragged height.
     const edgeTop = mix(float(1), ragged, aCanopy.w)
-    // Kept a little above the terrain, more with distance, so the two never z-fight.
-    const h = mix(flatTop.mul(edgeTop), top.mul(edgeTop).mul(aCanopy.w), wall).mul(lift).add(dist.mul(0.0005).add(0.03))
+    // Kept a little above the terrain, more with distance, so the two never z-fight; keep wall bottoms flush.
+    const zBias = mix(dist.mul(0.0005).add(0.03), dist.mul(0.0005).add(aCanopy.w.mul(0.02).add(0.008)), wall)
+    const h = mix(flatTop.mul(edgeTop), top.mul(edgeTop).mul(aCanopy.w), wall).mul(lift).add(zBias)
     vCanopy.assign(vec4(lift, flat.amount, aCanopy.x, aCanopy.y))
     vFall.assign(flat.dir)
     vField.assign(fieldVariation(u, ground.xz))
@@ -796,14 +810,14 @@ export function createCanopyMaterial(u: CornUniforms) {
     const soil = mix(u.soilColor, u.soilColor.mul(0.55), st.closure.mul(noHarvest)).toVar()
     soil.assign(mix(soil, mix(u.soilColor, u.dryColor, 0.55), u.harvested.mul(0.6)))
 
-    // Foliage from above: leaf streaks lying across the rows (corn turns its leaves into the gaps).
+    // Foliage from above: leaf streaks lying across the rows, subtle dry leaf-tip warmth, and tassel haze.
     const foliage = mix(green, u.dryColor, st.dry).mul(float(1).add(streaks)).toVar()
-    // Tassels: a tan haze over a mature canopy seen from above, stronger at grazing angles.
+    foliage.assign(mix(foliage, u.dryColor.mul(0.95), st.grow.mul(float(1).sub(st.dry)).mul(0.09)))
     const haze = st.tassel
       .mul(float(1).sub(st.dry))
-      .mul(oblique.mul(0.06).add(0.05))
-      .mul(smoothstep(0.7, 1, lifted))
-    foliage.assign(mix(foliage, u.tasselColor.mul(0.6), haze))
+      .mul(oblique.mul(0.1).add(0.11))
+      .mul(smoothstep(0.55, 1, lifted))
+    foliage.assign(mix(foliage, u.tasselColor.mul(0.78), haze))
 
     // Rows: plants cover `cover` of each row spacing from above, the rest is soil (young or harvested fields) or
     // shade between rows. Anti-aliased by the pixel footprint; averaged once rows get too thin. Looking down the
@@ -816,7 +830,7 @@ export function createCanopyMaterial(u: CornUniforms) {
     const ridge = cos(fract(rows).sub(0.5).mul(6.2832)).mul(rowFade).mul(0.06).mul(st.closure)
     const plants = mix(foliage, mix(u.dryColor, green, 0.15).mul(0.8), u.harvested)
     const fromAbove = mix(soil, plants.mul(float(1).add(ridge)), rowMask).mul(
-      float(1).sub(alongRows.mul(alongRows).mul(0.16))
+      float(1).sub(alongRows.mul(alongRows).mul(0.11))
     )
     // Planter passes (12 rows wide): each pass a slightly different shade, with a faint overlap line between
     // passes; both read more strongly looking along the rows. Faded out once a pass shrinks below a pixel.
@@ -833,15 +847,26 @@ export function createCanopyMaterial(u: CornUniforms) {
     // Per-field shade (variety, planting date).
     const fieldShade = float(1).add(aField.z.mul(0.08))
     const lit = fromAbove.mul(passTint).mul(fieldShade)
-    // Near the camera the canopy is the soil the real plants stand on; lifted, the shaded leaf mass between the
-    // survivors' tops; at full height the field's top as the plants average out.
-    const c = mix(soil, lit.mul(mix(float(0.66), float(0.74), lifted)), smoothstep(0.03, 0.2, lifted)).toVar()
+    // Near the camera the canopy is the soil the real plants stand on; lifted, it matches the upper 3D corn
+    // crown luminance cleanly across the 60–100 m LOD handover.
+    const c = mix(soil, lit.mul(mix(float(0.78), float(0.94), lifted)), smoothstep(0.03, 0.2, lifted)).toVar()
 
-    // Walls (field edges from outside, behind the outer row of real plants): columns of stalks and leaves in the
-    // shade, brighter and leafier towards the ragged top.
-    const side = mix(green, u.dryColor, st.dry)
-      .mul(mix(float(0.25), float(0.8), pow(aCanopy.w, 0.7)))
-      .mul(wallTex)
+    // Softened perimeter foliage skirt: transitions smoothly from soil/base shadow into sunlit upper leaves
+    // and tassel haze without dark noise troughs or curb lines.
+    const wallFoliage = mix(green, u.dryColor, st.dry)
+    const wallBaseTone = mix(mix(soil, wallFoliage.mul(0.68), 0.55), mix(u.soilColor, u.dryColor, 0.5), u.harvested)
+    const wallTopTone = mix(wallFoliage.mul(0.95), mix(u.dryColor, green, 0.15).mul(0.84), u.harvested)
+    const wallCrownHaze = st.tassel
+      .mul(float(1).sub(st.dry))
+      .mul(smoothstep(0.65, 1, aCanopy.w))
+      .mul(0.14)
+    const wallColor = mix(
+      wallBaseTone,
+      mix(wallTopTone, u.tasselColor.mul(0.78), wallCrownHaze),
+      smoothstep(0, 0.85, aCanopy.w)
+    )
+    const wallMod = clamp(wallTex, 0.78, 1.22)
+    const side = mix(soil, wallColor.mul(wallMod), smoothstep(0.06, 0.28, lifted))
     c.assign(mix(c, side, wall))
 
     // Flattened corn: crushed, browner stalks lying along the direction of travel, soil showing between them,
@@ -878,32 +903,66 @@ export function createCanopyMaterial(u: CornUniforms) {
       .mul(activeCanopy)
     const ridgedWorld = normalize(normalize(vCanopyNormal).sub(across3.mul(rowSlope.mul(0.55))))
     const baseViewN = transformNormalToView(ridgedWorld.mul(faceDirection))
-    // Leaf-streak + macro canopy clump derivative bump (fades cleanly below a pixel at 200+ m).
+    // Leaf-streak + macro canopy clump derivative bump (attenuated at grazing angles and below a pixel).
     const topRelief = mix(streaks.add(macroClumps.mul(0.8)), tangle.mul(stalkFade).mul(0.65), flat)
     const bumpHeight = mix(topRelief, wallTex.mul(0.5), wall)
-    const bumpStrength = mix(float(0.02), mix(float(0.28), float(0.14), flat), activeCanopy)
+    const viewDir = normalize(cameraPosition.sub(positionWorld))
+    const grazingAtten = smoothstep(0.06, 0.28, abs(dot(ridgedWorld, viewDir)))
+    const bumpStrength = mix(float(0.02), mix(mix(float(0.24), float(0.12), flat), float(0.1), wall), activeCanopy).mul(
+      grazingAtten
+    )
     return perturbNormal(baseViewN, bumpHeight, bumpStrength)
   })
 
   const ridgeCrest = cos(rows.mul(6.283185)).negate().mul(0.5).add(0.5).mul(rowFade)
   const canopyRough = mix(
     float(0.88),
-    float(0.72),
-    ridgeCrest
-      .mul(st.closure)
-      .mul(float(1).sub(st.dry))
-      .mul(smoothstep(0.05, 0.4, lifted))
+    mix(float(0.74), float(0.68), ridgeCrest),
+    st.closure.mul(float(1).sub(st.dry)).mul(smoothstep(0.05, 0.4, lifted))
   )
+
+  const canopyTranslucency = Fn(() => {
+    const leafBase = mix(st.green, u.dryColor, st.dry)
+    const warmSSS = leafBase.rgb.mul(vec3(1.18, 1.32, 0.38)).mul(u.sunColor.rgb)
+    const activeFoliage = smoothstep(0.15, 0.75, lifted)
+      .mul(float(1).sub(u.harvested))
+      .mul(float(1).sub(flat.mul(0.8)))
+      .mul(st.closure.mul(0.7).add(0.3))
+    const wallFactor = mix(float(1), smoothstep(0.25, 0.95, aCanopy.w).mul(0.75), wall)
+    const canopyLamina = float(0.86).add(streaks.mul(0.22))
+    const strength = u.translucency
+      .mul(0.5)
+      .mul(activeFoliage)
+      .mul(wallFactor)
+      .mul(canopyLamina)
+      .mul(float(1).sub(u.debugLods))
+    return backlitSSSNode({
+      sunDir: u.sunDirection,
+      strength,
+      power: 3.2,
+      tint: warmSSS
+    })
+  })
 
   const material = new MeshPhysicalNodeMaterial({
     side: DoubleSide,
     roughness: 0.8,
-    metalness: 0,
-    specularIntensity: 0.08
+    metalness: 0
+  })
+  const wallContactAO = contactAONode({
+    heightNode: mix(float(1), aCanopy.w, wall),
+    height: 0.55,
+    strength: 0.24,
+    creviceStrength: 0.1,
+    floor: 0.68
   })
   material.positionNode = position()
   material.colorNode = albedo()
   material.normalNode = normal()
-  material.roughnessNode = clamp(canopyRough.sub(streaks.mul(0.06)), 0.55, 0.95)
+  material.roughnessNode = specularAARoughnessNode(clamp(canopyRough.sub(streaks.mul(0.05)), 0.52, 0.95), 0.42)
+  material.aoNode = mix(float(1), wallContactAO, smoothstep(0.08, 0.35, lifted))
+  material.emissiveNode = canopyTranslucency()
+  material.specularIntensityNode = mix(float(0.04), float(0.06), ridgeCrest.mul(smoothstep(0.1, 0.5, lifted)))
+  material.specularColorNode = mix(st.green, vec3(1), 0.22)
   return material
 }

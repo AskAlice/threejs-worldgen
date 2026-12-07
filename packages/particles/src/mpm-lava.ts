@@ -57,6 +57,7 @@ import {
   ivec3,
   length,
   log,
+  logarithmicDepthToViewZ,
   mat3,
   max,
   min,
@@ -84,7 +85,11 @@ import {
   vec2,
   vec3,
   vec4,
+  viewZToLogarithmicDepth,
+  viewZToOrthographicDepth,
   viewZToPerspectiveDepth,
+  viewZToReversedOrthographicDepth,
+  viewZToReversedPerspectiveDepth,
   viewportDepthTexture
 } from 'three/tsl'
 import { blackbodyNode } from './blackbody.ts'
@@ -1285,7 +1290,19 @@ export class MPMLava {
       })
       return vec4(positionView.z.add(nz.mul(u.radius)).negate(), 0, 0, 1)
     })()
-    m.depthNode = viewZToPerspectiveDepth(positionView.z.add(nz.mul(u.radius)), cameraNear, cameraFar)
+    m.depthNode = Fn((builder: any) => {
+      const vz = positionView.z.add(nz.mul(u.radius))
+      if (builder.camera?.isOrthographicCamera) {
+        return builder.renderer?.reversedDepthBuffer
+          ? viewZToReversedOrthographicDepth(vz, cameraNear, cameraFar)
+          : viewZToOrthographicDepth(vz, cameraNear, cameraFar)
+      }
+      const safeVz = min(vz, cameraNear.negate())
+      if (builder.renderer?.logarithmicDepthBuffer) return viewZToLogarithmicDepth(safeVz, cameraNear, cameraFar)
+      return builder.renderer?.reversedDepthBuffer
+        ? viewZToReversedPerspectiveDepth(safeVz, cameraNear, cameraFar)
+        : viewZToPerspectiveDepth(safeVz, cameraNear, cameraFar)
+    })()
     return m
   }
 
@@ -1426,7 +1443,12 @@ export class MPMLava {
       const c = screenUV
       const out = vec4(0).toVar()
       const d = depthTex.sample(c).x.toVar()
-      const sceneZ = perspectiveDepthToViewZ(viewportDepthTexture().x, cameraNear, cameraFar).negate().toVar()
+      const sceneZ = Fn((builder: any) => {
+        const dSample = viewportDepthTexture().x
+        return builder.renderer?.logarithmicDepthBuffer
+          ? logarithmicDepthToViewZ(dSample, cameraNear, cameraFar).negate()
+          : perspectiveDepthToViewZ(dSample, cameraNear, cameraFar).negate()
+      })().toVar()
       const tx = u.texel.x,
         ty = u.texel.y
       If(d.lessThanEqual(0), () => {
@@ -1610,7 +1632,24 @@ export class MPMLava {
         const rockVar = sampleNoise(this.noise, mc.mul(0.45)).x.mul(0.28).add(0.86)
         const albedo = u.crust.mul(rockVar).mul(float(1).sub(crack.mul(crusted).mul(0.6)))
         const diffuse = albedo.mul(L.sunColor.mul(NdL).add(ambient)).div(Math.PI)
-        const baseLit = diffuse.mul(float(1).sub(F)).add(spec).add(sheen.mul(F))
+        // Localized radiant bounce from neighboring hot magma channels onto cooled crust ridges and clasts.
+        const probeStep = float(this.solver.options.cellSize * 1.65)
+        const bounce = float(0).toVar()
+        for (const [ox, oy, oz] of [
+          [1, 0.35, 0],
+          [-1, 0.35, 0],
+          [0, 0.35, 1],
+          [0, 0.35, -1],
+          [0, 1.0, 0]
+        ]) {
+          const dir = normalize(vec3(ox, oy, oz))
+          const nf = this.fieldAt(local.add(vec3(ox, oy, oz).mul(probeStep)))
+          const nTg = select(nf.w.greaterThan(0.02), nf.z.div(max(nf.w, 0.02)), float(0))
+          const nEmit = smoothstep(1040, 1380, nTg).mul(clamp(nf.w, 0, 1))
+          bounce.addAssign(nEmit.mul(max(dot(N, dir).mul(0.7).add(0.3), 0)))
+        }
+        const radiantBounce = albedo.mul(vec3(1.0, 0.32, 0.05)).mul(bounce.mul(0.18).mul(u.intensity))
+        const baseLit = diffuse.mul(float(1).sub(F)).add(spec).add(sheen.mul(F)).add(radiantBounce)
         // Bluish glassy clearcoat (tachylite obsidian skin on smooth pāhoehoe; fades out on rough ʻaʻā clinker).
         const coatWeight = crusted
           .mul(float(1).sub(smoothstep(0.42, 0.88, u.roughness)))

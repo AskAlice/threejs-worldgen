@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu'
+import { dot, float, max, mix, normalize, positionLocal, pow, smoothstep, uniform, vec3 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
   SurfaceControls,
@@ -105,6 +106,19 @@ for (let a = 0; a < 16; a++) {
   }
 }
 
+interface CoastSite {
+  lat: number
+  lon: number
+  seawardAngle: number
+  quarterSign: number
+  boatOffset: [number, number]
+  focusOffset: [number, number]
+  focusOrigin: [number, number, number]
+}
+
+const initialPreset: PresetName =
+  urlPreset === 'storm' || urlPreset === 'calm' || urlPreset === 'breeze' ? urlPreset : 'breeze'
+
 let orbitControls: OrbitControls | null = null
 let surfaceControls: SurfaceControls | null = null
 const sunDir = new THREE.Vector3(-0.704, -0.087, 0.704).normalize()
@@ -113,38 +127,187 @@ if (planet) {
   sunDir.set(sunAnchor[0], sunAnchor[1], sunAnchor[2]).normalize()
 }
 
-const findCoast = (): [number, number] => {
+const locateCoast = (): CoastSite => {
   const probe = createSample()
-  let fallback: [number, number] = [originLat, originLon]
-  let foundFallback = false
-  for (let lat = 35; lat >= -35; lat -= 5) {
-    for (let lon = -160; lon <= 160; lon += 5) {
-      const f = world.frameAt(lat, lon)
-      const len = Math.hypot(f.origin[0], f.origin[1], f.origin[2]) || 1
-      const ndotl = (f.origin[0] * sunDir.x + f.origin[1] * sunDir.y + f.origin[2] * sunDir.z) / len
-      world.sampleAt(f.origin[0], f.origin[1], f.origin[2], probe)
-      if (probe.elevation > world.options.seaLevel + 1 && probe.elevation < 45 && probe.continentalness < 0.08) {
-        if (ndotl > 0.55) return [lat, lon]
-        if (!foundFallback) {
-          fallback = [lat, lon]
-          foundFallback = true
+  const sea = world.options.seaLevel
+  const R = world.options.radius
+  const deg = 180 / Math.PI
+  let bestSite: CoastSite | null = null
+  let bestScore = -Infinity
+
+  for (let lat = 32; lat >= -32; lat -= 1.25) {
+    for (let lon = -160; lon <= 160; lon += 1.25) {
+      const f0 = world.frameAt(lat, lon)
+      world.sampleAt(f0.origin[0], f0.origin[1], f0.origin[2], probe)
+      if (probe.continentalness <= -0.1 || probe.continentalness >= 0.1) continue
+      if (probe.elevation <= sea - 20 || probe.elevation >= sea + 55) continue
+
+      // Walk along local elevation gradient to land right on a verified shoreline crossing.
+      let lx = 0
+      let lz = 0
+      for (let step = 0; step < 14; step++) {
+        const h = f0.height(lx, lz)
+        if (h >= sea + 0.6 && h <= sea + 3.2) break
+        const eps = 14
+        const gx = (f0.height(lx + eps, lz) - f0.height(lx - eps, lz)) / (2 * eps)
+        const gz = (f0.height(lx, lz + eps) - f0.height(lx, lz - eps)) / (2 * eps)
+        const gl = Math.hypot(gx, gz)
+        if (gl < 1e-4) break
+        const move = THREE.MathUtils.clamp((sea + 1.8 - h) / gl, -180, 180)
+        lx += (gx / gl) * move
+        lz += (gz / gl) * move
+      }
+
+      const base = f0.basePoint(lx, lz)
+      const len = Math.hypot(base[0], base[1], base[2]) || 1
+      const cLat = Math.asin(THREE.MathUtils.clamp(base[1] / len, -1, 1)) * deg
+      const cLon = Math.atan2(base[0], base[2]) * deg
+      const cf = world.frameAt(cLat, cLon)
+      const h0 = cf.height(0, 0)
+      if (h0 < sea + 0.5 || h0 > sea + 4.0) continue
+
+      // Verify both submerged seabed (<= sea - 3 m) and rising coastal land (>= sea + 3 m) within 120 m.
+      let hasSeaWithin120 = false
+      let hasLandWithin120 = false
+      let bestAngle = 0
+      let bestOpenScore = -Infinity
+      let bestBoatDist = 75
+      let peakHeadland = h0
+
+      for (let a = 0; a < 16; a++) {
+        const t = (a / 16) * Math.PI * 2
+        const ca = Math.cos(t)
+        const sa = Math.sin(t)
+        const h60 = cf.height(ca * 60, sa * 60)
+        const h90 = cf.height(ca * 90, sa * 90)
+        const h120 = cf.height(ca * 120, sa * 120)
+        if (Math.min(h60, h90, h120) <= sea - 3.0) hasSeaWithin120 = true
+        if (Math.max(h60, h90, h120) >= sea + 3.2) hasLandWithin120 = true
+        peakHeadland = Math.max(peakHeadland, cf.height(ca * 220, sa * 220), cf.height(ca * 420, sa * 420))
+
+        // Open bay test: submerged mooring within 60-95 m + deep open ocean out at 250 m & 650 m.
+        let moorDist = -1
+        for (const r of [60, 72, 84, 96]) {
+          if (cf.height(ca * r, sa * r) <= sea - 3.0) {
+            moorDist = r
+            break
+          }
+        }
+        if (moorDist < 0) continue
+        const h250 = cf.height(ca * 250, sa * 250)
+        const h650 = cf.height(ca * 650, sa * 650)
+        if (h250 > sea - 4.0 || h650 > sea - 5.0) continue
+
+        const flankLeft = cf.height(Math.cos(t + 0.85) * 140, Math.sin(t + 0.85) * 140)
+        const flankRight = cf.height(Math.cos(t - 0.85) * 140, Math.sin(t - 0.85) * 140)
+        const headlandBonus = THREE.MathUtils.clamp((Math.max(flankLeft, flankRight) - sea) / 45, 0, 1.5)
+        const moorDepth = sea - cf.height(ca * moorDist, sa * moorDist)
+        const openScore = -h650 * 0.04 + headlandBonus * 2.2 - Math.abs(moorDepth - 6.5) * 0.2
+        if (openScore > bestOpenScore) {
+          bestOpenScore = openScore
+          bestAngle = t
+          bestBoatDist = moorDist
+        }
+      }
+
+      if (!hasSeaWithin120 || !hasLandWithin120 || bestOpenScore === -Infinity) continue
+
+      // Choose quartering side (+0.42 or -0.42 rad) with clearest foreground & nicest headland framing.
+      const bx = Math.cos(bestAngle) * bestBoatDist
+      const bz = Math.sin(bestAngle) * bestBoatDist
+      const fx = bx * 0.52
+      const fz = bz * 0.52
+      let chosenSign = 1
+      let clearScore = -Infinity
+      for (const sign of [1, -1]) {
+        const az = Math.PI - bestAngle + sign * 0.42
+        // Camera direction in (east, south) is (cos(az), -sin(az)) because south = -north.
+        const camDirE = Math.cos(az)
+        const camDirS = -Math.sin(az)
+        const camH = cf.height(fx + camDirE * 95, fz + camDirS * 95)
+        const camH140 = cf.height(fx + camDirE * 140, fz + camDirS * 140)
+        const camEye = Math.max(sea + 15, camH + 6)
+        const sight = Math.min(
+          camEye - cf.height(fx + camDirE * 40, fz + camDirS * 40),
+          camEye - cf.height(fx + camDirE * 15, fz + camDirS * 15)
+        )
+        const sideHeadland = cf.height(Math.cos(bestAngle + sign * 0.9) * 180, Math.sin(bestAngle + sign * 0.9) * 180)
+        const qScore =
+          sight * 0.6 +
+          THREE.MathUtils.clamp((sideHeadland - sea) / 30, -0.5, 1.2) * 3 -
+          Math.max(0, camH - 25) * 0.25 -
+          Math.max(0, camH140 - 22) * 0.35
+        if (qScore > clearScore) {
+          clearScore = qScore
+          chosenSign = sign
+        }
+      }
+
+      if (clearScore < -4) continue
+      const fBase = cf.basePoint(fx, fz)
+      const fLen = Math.hypot(fBase[0], fBase[1], fBase[2]) || 1
+      const reliefScore = THREE.MathUtils.clamp((peakHeadland - sea) / 90, 0, 1.4)
+      const siteScore = bestOpenScore + clearScore * 0.4 + reliefScore * 1.5 - Math.abs(cLat) * 0.03
+      if (siteScore > bestScore) {
+        bestScore = siteScore
+        bestSite = {
+          lat: cLat,
+          lon: cLon,
+          seawardAngle: bestAngle,
+          quarterSign: chosenSign,
+          boatOffset: [bx, bz],
+          focusOffset: [fx, fz],
+          focusOrigin: [(fBase[0] / fLen) * R, (fBase[1] / fLen) * R, (fBase[2] / fLen) * R]
         }
       }
     }
   }
-  return fallback
+
+  if (bestSite) return bestSite
+  const fallbackFrame = world.frameAt(originLat, originLon)
+  return {
+    lat: originLat,
+    lon: originLon,
+    seawardAngle: 0,
+    quarterSign: 1,
+    boatOffset: [65, 0],
+    focusOffset: [32, 0],
+    focusOrigin: [...fallbackFrame.origin]
+  }
 }
 
-if (planet) {
+const coastSite = planet ? locateCoast() : null
+const findCoast = (): [number, number] => (coastSite ? [coastSite.lat, coastSite.lon] : [originLat, originLon])
+
+const coastDistanceFor = (name: PresetName) => (name === 'calm' ? 82 : name === 'storm' ? 145 : 132)
+const coastElevationFor = (name: PresetName) => (name === 'calm' ? 0.16 : name === 'storm' ? 0.16 : 0.175)
+const coastAzimuth = (site: CoastSite) => Math.PI - site.seawardAngle + site.quarterSign * 0.42
+
+if (planet && coastSite) {
   const startOrbit = urlView === 'orbit'
+  if (!startOrbit) {
+    // Derive sun direction relative to the chosen coastal frame: ~30° elevation, quartering across
+    // the seaward bay for crisp specular wave highlights, sunlit terrain relief, and sail contrast.
+    const cf = world.frameAt(coastSite.lat, coastSite.lon)
+    const cUp = new THREE.Vector3(...cf.up)
+    const cEast = new THREE.Vector3(...cf.east)
+    const cSouth = new THREE.Vector3(...cf.north).negate()
+    const sunAngle = coastSite.seawardAngle - coastSite.quarterSign * 0.78
+    const sunEl = 0.52
+    sunDir
+      .copy(cUp)
+      .multiplyScalar(Math.sin(sunEl))
+      .addScaledVector(cEast, Math.cos(sunEl) * Math.cos(sunAngle))
+      .addScaledVector(cSouth, Math.cos(sunEl) * Math.sin(sunAngle))
+      .normalize()
+  }
   surfaceControls = new SurfaceControls(camera, renderer.domElement, world, {
-    distance: startOrbit ? 264_000 : 260,
+    focus: startOrbit ? world.frameAt(originLat, originLon).origin : coastSite.focusOrigin,
+    distance: startOrbit ? 264_000 : coastDistanceFor(initialPreset),
+    azimuth: startOrbit ? 0.6 : coastAzimuth(coastSite),
+    elevation: startOrbit ? 0.45 : coastElevationFor(initialPreset),
     minElevation: 0.05
   })
-  if (!startOrbit) {
-    const [cLat, cLon] = findCoast()
-    surfaceControls.lookAt(world.frameAt(cLat, cLon).origin, 260)
-  }
   surfaceControls.update()
 } else {
   const back = [-Math.cos(seaAngle) * 130, -Math.sin(seaAngle) * 130]
@@ -179,21 +342,123 @@ const terrain = await WorldTerrain.create({
 let sky: Sky | null = null
 let sun: THREE.DirectionalLight
 let hemi: THREE.HemisphereLight
+let skyFill: THREE.DirectionalLight | null = null
+let ambientFill: THREE.AmbientLight | null = null
 let weather: Weather | null = null
 let atmosphere: WeatherAtmosphere | null = null
 let clouds: WeatherClouds | null = null
 let planetTex: PlanetTextures | null = null
 
 const skyDay = new THREE.Color('#9ec3e6')
+const stormFogColor = new THREE.Color('#4e5a68')
 const spaceColor = new THREE.Color('#010207')
+const focusUp = new THREE.Vector3(0, 1, 0)
+const planetFogBase = new THREE.Color()
+{
+  const o0 = currentOrigin()
+  const oLen = Math.hypot(o0[0], o0[1], o0[2])
+  if (planet && oLen > 0) focusUp.set(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
+}
+
+// Live procedural sky PMREM environment for planet mode (passes sky & storm overcast lighting to terrain, boat, and ocean).
+const createPlanetSkyEnvironment = () => {
+  const pmrem = new THREE.PMREMGenerator(renderer)
+  const envScene = new THREE.Scene()
+  const uUp = uniform(new THREE.Vector3(0, 1, 0))
+  const uSun = uniform(sunDir.clone())
+  const uZenith = uniform(new THREE.Color('#2a68cc'))
+  const uHorizon = uniform(new THREE.Color('#accceb'))
+  const uGround = uniform(new THREE.Color('#142430'))
+  const uSolarBoost = uniform(0.75)
+
+  const dir = normalize(positionLocal)
+  const upDot = dot(dir, uUp)
+  const sunDot = dot(dir, uSun)
+
+  const skyGrad = mix(uHorizon, uZenith, pow(max(smoothstep(float(-0.02), float(0.68), upDot), 1e-4), float(0.72)))
+  const solarMie = vec3(1.0, 0.92, 0.8)
+    .mul(
+      pow(max(sunDot, 1e-4), 14)
+        .mul(0.42)
+        .add(pow(max(sunDot, 1e-4), 140).mul(1.1))
+    )
+    .mul(uSolarBoost)
+    .mul(smoothstep(float(-0.06), float(0.12), upDot))
+
+  const envMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false })
+  envMat.colorNode = mix(uGround, skyGrad.add(solarMie), smoothstep(float(-0.12), float(0.03), upDot))
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(100, 32, 16), envMat)
+  envScene.add(dome)
+
+  let target: THREE.RenderTarget | null = null
+  const lastUp = new THREE.Vector3()
+  const lastSun = new THREE.Vector3()
+  let lastKey = ''
+
+  const bake = (upVec: THREE.Vector3, sunDirection: THREE.Vector3, storm: boolean): THREE.RenderTarget => {
+    lastUp.copy(upVec)
+    lastSun.copy(sunDirection)
+    lastKey = storm ? 'storm' : 'clear'
+    uUp.value.copy(upVec)
+    uSun.value.copy(sunDirection)
+    if (storm) {
+      uZenith.value.set('#364252')
+      uHorizon.value.set('#647486')
+      uGround.value.set('#1a2430')
+      uSolarBoost.value = 0.28
+    } else {
+      uZenith.value.set('#2a68cc')
+      uHorizon.value.set('#accceb')
+      uGround.value.set('#142430')
+      uSolarBoost.value = 0.78
+    }
+    target = pmrem.fromScene(envScene, 0, 0.1, 200, { size: 128, renderTarget: target })
+    target.texture.pmremVersion++
+    scene.environment = target.texture
+    return target
+  }
+
+  const upInit = new THREE.Vector3(0, 1, 0)
+  const o0 = currentOrigin()
+  const oLen = Math.hypot(o0[0], o0[1], o0[2])
+  if (oLen > 0) upInit.set(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
+  const initialTarget = bake(upInit, sunDir, initialPreset === 'storm')
+
+  return {
+    texture: initialTarget.texture,
+    update: (upVec: THREE.Vector3, sunDirection: THREE.Vector3, storm: boolean) => {
+      const key = storm ? 'storm' : 'clear'
+      if (target && key === lastKey && lastUp.angleTo(upVec) < 0.07 && lastSun.angleTo(sunDirection) < 0.035) return
+      bake(upVec, sunDirection, storm)
+    },
+    dispose: () => {
+      dome.geometry.dispose()
+      envMat.dispose()
+      target?.dispose()
+      pmrem.dispose()
+    }
+  }
+}
+
+let planetSkyEnv: ReturnType<typeof createPlanetSkyEnvironment> | null = null
 
 if (planet) {
   scene.background = spaceColor.clone()
   scene.fog = new THREE.FogExp2(skyDay.getHex(), 0)
   sun = new THREE.DirectionalLight('#fff5e6', 3.1)
   sun.position.copy(sunDir)
-  hemi = new THREE.HemisphereLight('#a9cbff', '#2b241c', 0.22)
-  scene.add(sun, hemi)
+  // World-+Y HemisphereLight shines groundColor onto non-+Y latitudes; keep local-up sky fill + ambient bounce instead.
+  hemi = new THREE.HemisphereLight('#a9cbff', '#2b241c', 0)
+  skyFill = new THREE.DirectionalLight('#a9cbff', 0.42)
+  ambientFill = new THREE.AmbientLight('#4d5a6b', 0.25)
+  const o0 = currentOrigin()
+  const oLen = Math.hypot(o0[0], o0[1], o0[2]) || 1
+  skyFill.position.set(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
+  scene.add(sun, hemi, skyFill, ambientFill)
+
+  planetSkyEnv = createPlanetSkyEnvironment()
+  scene.environmentIntensity = 0.65
+  addEventListener('beforeunload', () => planetSkyEnv?.dispose())
 
   weather = new Weather({ seed: world.options.seed, fronts: { coverage: -0.18 } }, world)
   atmosphere = new WeatherAtmosphere({ weather, camera, height: 4400, stars: 0.85, aerialStrength: 0.45 })
@@ -256,7 +521,7 @@ if (planet) {
 }
 
 // Scene readback for the water: depth, view-space normals and colour in one frame.
-let activeEnv: THREE.Texture | null = !planet ? (scene.environment ?? null) : null
+let activeEnv: THREE.Texture | null = planet ? (planetSkyEnv?.texture ?? null) : (scene.environment ?? null)
 const prepass = new WaterPrepass({ camera, resolutionScale: 0.5 })
 const ocean = await Ocean.create({
   camera,
@@ -321,28 +586,23 @@ const boatSurfaceY = () => {
 }
 
 const boatWorldPos = new THREE.Vector3()
-if (planet) {
-  const [cLat, cLon] = findCoast()
-  const cf = world.frameAt(cLat, cLon)
+const boatLocalUp = new THREE.Vector3(0, 1, 0)
+const boatYawQuat = new THREE.Quaternion()
+if (planet && coastSite) {
+  const cf = world.frameAt(coastSite.lat, coastSite.lon)
   const bUp = new THREE.Vector3(...cf.up)
   const bEast = new THREE.Vector3(...cf.east)
   const bSouth = new THREE.Vector3(...cf.north).negate()
-  let bestAngle = 0
-  let bestH = Infinity
-  for (let a = 0; a < 16; a++) {
-    const t = (a / 16) * Math.PI * 2
-    const h = cf.height(Math.cos(t) * 60, Math.sin(t) * 60)
-    if (h < bestH) {
-      bestH = h
-      bestAngle = t
-    }
-  }
+  const [bx, bz] = coastSite.boatOffset
   boatWorldPos
     .set(...cf.origin)
-    .addScaledVector(bEast, Math.cos(bestAngle) * 50)
-    .addScaledVector(bSouth, Math.sin(bestAngle) * 50)
-    .addScaledVector(bUp, world.options.seaLevel + 0.35)
-  boat.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), bUp)
+    .addScaledVector(bEast, bx)
+    .addScaledVector(bSouth, bz)
+  boatLocalUp.copy(boatWorldPos).normalize()
+  boatWorldPos.copy(boatLocalUp).multiplyScalar(world.options.radius + world.options.seaLevel + 0.25)
+  boat.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), boatLocalUp)
+  boatYawQuat.setFromAxisAngle(boatLocalUp, -coastSite.seawardAngle + 0.95)
+  boat.quaternion.premultiply(boatYawQuat)
 } else {
   const mooring = local(
     Math.cos(seaAngle) * 46 + Math.cos(seaAngle + Math.PI / 2) * 10,
@@ -355,8 +615,6 @@ if (planet) {
 }
 scene.add(boat)
 
-const initialPreset: PresetName =
-  urlPreset === 'storm' || urlPreset === 'calm' || urlPreset === 'breeze' ? urlPreset : 'breeze'
 const ui = {
   preset: initialPreset,
   view: urlView === 'orbit' ? 'orbit' : 'coast',
@@ -412,11 +670,19 @@ function applyPreset(name: PresetName) {
       })
       clouds.rebake(0)
       atmosphere.set({ mie: 0.9, sunIntensity: 19 })
+      terrain.uniforms.cloudShadowStrength.value = 0.78
       sun.intensity = 3.2
       sun.color.set('#fff5e6')
-      hemi.color.set('#a9cbff')
-      hemi.groundColor.set('#2b241c')
-      hemi.intensity = 0.22
+      if (skyFill) {
+        skyFill.color.set('#a9cbff')
+        skyFill.intensity = 0.44
+      }
+      if (ambientFill) {
+        ambientFill.color.set('#4c5f75')
+        ambientFill.intensity = 0.24
+      }
+      scene.environmentIntensity = 0.65
+      planetSkyEnv?.update(focusUp, sunDir, false)
     } else if (sky) {
       sky.set({
         atmosphere: { mie: 3.2e-6, rayleigh: [5.802e-6, 13.558e-6, 33.1e-6], sunIntensity: 21 },
@@ -438,8 +704,8 @@ function applyPreset(name: PresetName) {
       })
     }
   } else if (name === 'storm') {
-    renderer.toneMappingExposure = 0.82
-    baseFogDensity = 1 / 1800
+    renderer.toneMappingExposure = planet ? 0.96 : 0.86
+    baseFogDensity = 1 / 2600
     stormFogBoost = 2.4
     ocean.set({
       waves: { amplitude: 1.45, wavelength: [0.8, 65], choppiness: 0.92, spread: 0.72, speed: 1.35 },
@@ -451,8 +717,8 @@ function applyPreset(name: PresetName) {
       scatterColor: '#071d2a',
       skyColor: '#36414f',
       horizonColor: '#5c6876',
-      environmentIntensity: 0.85,
-      specular: 0.45
+      environmentIntensity: 0.92,
+      specular: 0.55
     })
     rivers.set({
       detail: 0.75,
@@ -461,7 +727,7 @@ function applyPreset(name: PresetName) {
       foam: 1.0,
       skyColor: '#36414f',
       horizonColor: '#5c6876',
-      specular: 0.45
+      specular: 0.55
     })
     Object.assign(lakeOptions.waves, { amplitude: 0.12, choppiness: 0.72, speed: 1.3 })
     lakeOptions.whitecaps = 0.45
@@ -469,25 +735,33 @@ function applyPreset(name: PresetName) {
     lakeOptions.detail = 0.5
     lakeOptions.skyColor = '#36414f'
     lakeOptions.horizonColor = '#5c6876'
-    lakeOptions.specular = 0.45
+    lakeOptions.specular = 0.55
     lakes?.set({ ...structuredClone(lakeOptions), origin: currentOrigin(), sun, environment: activeEnv })
     if (planet && weather && clouds && atmosphere) {
       weather.set({ fronts: { coverage: 0.85 }, storms: { chance: 1 }, wind: { speed: 24, gustiness: 0.8 } })
       clouds.set({
-        coverage: 0.38,
-        opacity: 0.96,
-        tint: '#5f6978',
-        undersideTint: '#1f2836',
-        stormTint: '#121822',
-        silverLining: 0.18
+        coverage: 0.28,
+        opacity: 0.94,
+        tint: '#7c8898',
+        undersideTint: '#2b3646',
+        stormTint: '#161f2b',
+        silverLining: 0.32
       })
       clouds.rebake(0)
-      atmosphere.set({ mie: 2.3, sunIntensity: 7.5 })
-      sun.intensity = 0.55
-      sun.color.set('#b7c3d4')
-      hemi.color.set('#6a7a8c')
-      hemi.groundColor.set('#20262f')
-      hemi.intensity = 0.38
+      atmosphere.set({ mie: 2.3, sunIntensity: 9.5 })
+      terrain.uniforms.cloudShadowStrength.value = 0.35
+      sun.intensity = 1.45
+      sun.color.set('#cfdbe8')
+      if (skyFill) {
+        skyFill.color.set('#8094aa')
+        skyFill.intensity = 0.62
+      }
+      if (ambientFill) {
+        ambientFill.color.set('#4e5d6f')
+        ambientFill.intensity = 0.42
+      }
+      scene.environmentIntensity = 0.78
+      planetSkyEnv?.update(focusUp, sunDir, true)
     } else if (sky) {
       sky.set({
         atmosphere: { mie: 1.2e-5, rayleigh: [5.0e-6, 10.5e-6, 22.0e-6], sunIntensity: 6.5 },
@@ -556,11 +830,19 @@ function applyPreset(name: PresetName) {
       })
       clouds.rebake(0)
       atmosphere.set({ mie: 1, sunIntensity: 18 })
+      terrain.uniforms.cloudShadowStrength.value = 0.78
       sun.intensity = 3.1
       sun.color.set('#fff5e6')
-      hemi.color.set('#a9cbff')
-      hemi.groundColor.set('#2b241c')
-      hemi.intensity = 0.22
+      if (skyFill) {
+        skyFill.color.set('#a9cbff')
+        skyFill.intensity = 0.42
+      }
+      if (ambientFill) {
+        ambientFill.color.set('#4d5a6b')
+        ambientFill.intensity = 0.25
+      }
+      scene.environmentIntensity = 0.65
+      planetSkyEnv?.update(focusUp, sunDir, false)
     } else if (sky) {
       sky.set({
         atmosphere: { mie: 3.996e-6, rayleigh: [5.802e-6, 13.558e-6, 33.1e-6], sunIntensity: 20 },
@@ -581,6 +863,13 @@ function applyPreset(name: PresetName) {
         silverLining: 0.55
       })
     }
+  }
+  if (planet && surfaceControls && ui.view === 'coast' && coastSite) {
+    surfaceControls.lookAt(coastSite.focusOrigin, coastDistanceFor(name), {
+      azimuth: coastAzimuth(coastSite),
+      elevation: coastElevationFor(name)
+    })
+    surfaceControls.update()
   }
   for (const c of gui.controllersRecursive()) c.updateDisplay()
 }
@@ -613,11 +902,13 @@ if (planet && surfaceControls) {
     .name('camera view')
     .onChange((v: string) => {
       if (!surfaceControls) return
-      if (v === 'coast') {
-        const [cLat, cLon] = findCoast()
-        surfaceControls.lookAt(world.frameAt(cLat, cLon).origin, 260)
+      if (v === 'coast' && coastSite) {
+        surfaceControls.lookAt(coastSite.focusOrigin, coastDistanceFor(ui.preset), {
+          azimuth: coastAzimuth(coastSite),
+          elevation: coastElevationFor(ui.preset)
+        })
       } else {
-        surfaceControls.lookAt(world.frameAt(originLat, originLon).origin, 264_000)
+        surfaceControls.lookAt(world.frameAt(originLat, originLon).origin, 264_000, { azimuth: 0.6, elevation: 0.45 })
       }
     })
 }
@@ -707,6 +998,11 @@ renderer.setAnimationLoop(() => {
 
   let oceanOpacity = 1
   if (planet) {
+    const oLen = Math.hypot(origin[0], origin[1], origin[2])
+    if (oLen > 0) focusUp.set(origin[0] / oLen, origin[1] / oLen, origin[2] / oLen)
+    skyFill?.position.copy(focusUp)
+    planetSkyEnv?.update(focusUp, sunDir, ui.preset === 'storm')
+
     clouds?.setOrigin(origin).setSunDirection(sunDir).update(weatherTime)
     atmosphere?.setOrigin(origin).setSunDirection(sunDir).update()
     terrain.setPlanetFrame([-origin[0], -origin[1], -origin[2]], world.options.radius, [sunDir.x, sunDir.y, sunDir.z])
@@ -718,16 +1014,22 @@ renderer.setAnimationLoop(() => {
     ocean.object.visible = oceanOpacity > 0.005
     rivers.object.visible = (surfaceControls?.distance ?? 0) < 8000
 
-    boat.position.set(boatWorldPos.x - origin[0], boatWorldPos.y - origin[1], boatWorldPos.z - origin[2])
+    const bx = boatWorldPos.x - origin[0]
+    const by = boatWorldPos.y - origin[1]
+    const bz = boatWorldPos.z - origin[2]
+    const bw = ocean.waterAt(bx, by, bz)
+    boat.position.set(bw.surface[0], bw.surface[1], bw.surface[2]).addScaledVector(boatLocalUp, 0.25)
     boat.visible = (surfaceControls?.distance ?? 0) < 4000
 
+    // Bridge sea-level atmospheric haze / storm squall fog smoothly below cloud altitude before aerialVeil takes over.
+    const atmoHeight = Math.max(100, atmosphere?.options.height ?? 4400)
+    const veilBridge = atmosphere?.options.enabled ? THREE.MathUtils.smoothstep(alt, 0, atmoHeight * 1.1) : 0
     const thin = THREE.MathUtils.smoothstep(Math.log10(Math.max(0, alt) + 1), 3.1, 4.1)
     const fog = scene.fog as THREE.FogExp2
-    fog.color.copy(skyDay).lerp(spaceColor, thin)
-    fog.density =
-      !atmosphere?.options.enabled && surfaceControls
-        ? (1 - thin) * Math.min(0.002, (2 * stormFogBoost) / Math.max(500, surfaceControls.distance * 8))
-        : 0
+    planetFogBase.copy(ui.preset === 'storm' ? stormFogColor : skyDay)
+    fog.color.copy(planetFogBase).lerp(spaceColor, thin)
+    const distFog = Math.min(0.0012, (baseFogDensity * stormFogBoost) / Math.max(0.75, 1 + alt * 0.0005))
+    fog.density = (1 - veilBridge) * (1 - thin) * distFog
   } else if (sky) {
     sky.update(Math.min(0.1, dt / 1000))
     clouds?.setOrigin(origin).setSunDirection(sky.state.sunDirection).update(weatherTime)

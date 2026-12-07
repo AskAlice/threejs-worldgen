@@ -45,13 +45,14 @@ export const DEMO_GLOBE_ATMOSPHERE: Partial<AtmosphereOptions> = {
 /** Volumetric cumulus, stratus and cirrus layers matching the 12 km globe atmosphere. */
 export const DEMO_GLOBE_CLOUDS: Partial<CloudOptions> = {
   enabled: true,
-  coverage: 0.36,
-  cumulus: { amount: 1, altitude: [1200, 2000], size: [700, 2000] },
-  stratus: { amount: 0.2, altitude: [1000, 1600], size: [2000, 4000] },
+  coverage: 0.34,
+  steps: 56,
+  cumulus: { amount: 1, altitude: [1200, 2100], size: [750, 2200] },
+  stratus: { amount: 0.16, altitude: [1000, 1750], size: [2400, 4600] },
   cirrus: { amount: 0.55, altitude: [3400, 4400], size: [2500, 6000] },
-  depth: 1100,
-  featureSize: 8000,
-  haze: 28_000
+  depth: 1200,
+  featureSize: 9000,
+  haze: 34_000
 }
 
 /** Optional flat circular stage pad baked into a spherical `World`'s modifiers. */
@@ -121,6 +122,11 @@ export function createGlobeWorld(options: GlobeWorldOptions = {}): World {
           ...rest.climate
         },
         ...rest,
+        seaLevel: rest.seaLevel ?? -12,
+        continents: {
+          landBias: 0.22,
+          ...rest.continents
+        },
         modifiers
       }
 
@@ -210,14 +216,29 @@ export function updateGlobeClipPlanes(
   planetCenter: readonly [number, number, number] = DEMO_GLOBE_PLANET_CENTER,
   radius = DEMO_GLOBE_RADIUS,
   minNear = 0.5,
-  atmosphereHeight = 12_000
+  atmosphereHeight = 12_000,
+  groundElevation?: number
 ): void {
   const dx = camera.position.x - planetCenter[0]
   const dy = camera.position.y - planetCenter[1]
   const dz = camera.position.z - planetCenter[2]
-  const altitude = Math.max(0, Math.hypot(dx, dy, dz) - radius)
-  const [near, far] = clipPlanes(altitude, radius, atmosphereHeight, 0, minNear)
-  const nextNear = Math.max(minNear, near * 0.25)
+  const radialAltitude = Math.max(0, Math.hypot(dx, dy, dz) - radius)
+  const [near, far] = clipPlanes(radialAltitude, radius, atmosphereHeight, 0, minNear)
+  let nextNear = Math.max(minNear, near * 0.25)
+  if (
+    groundElevation !== undefined &&
+    Number.isFinite(groundElevation) &&
+    dy > 0 &&
+    Math.hypot(dx, dz) < radius * 0.5
+  ) {
+    const clearance = Math.max(0, camera.position.y - groundElevation)
+    if (clearance <= 10) {
+      nextNear = minNear
+    } else {
+      const [nearGround] = clipPlanes(clearance, radius, atmosphereHeight, 0, minNear)
+      nextNear = Math.max(minNear, Math.min(nearGround * 0.25, clearance * 0.15))
+    }
+  }
   const nextFar = Math.max(65_000, far)
   if (Math.abs(camera.near - nextNear) > nextNear * 0.1 || Math.abs(camera.far - nextFar) > nextFar * 0.1) {
     camera.near = nextNear

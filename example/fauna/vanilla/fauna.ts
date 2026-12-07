@@ -510,17 +510,19 @@ async function worldMode() {
     const gravelZone = max(smoothstep(0.12, 0.45, river), float(1).sub(smoothstep(-0.2, 0.9, aboveSea)))
 
     const depthBelow = max(float(0), aboveSea.negate()).add(river.mul(0.75))
-    const depthAtten = exp(depthBelow.mul(-0.2))
+    const depthAtten = exp(depthBelow.mul(-0.55))
+    const caustWeight = mix(float(0.12), float(0.45), uSubmersion)
     const caust = causticPattern(positionWorld.xz.mul(0.9), uTime)
       .mul(submerged)
       .mul(depthAtten)
       .mul(smoothstep(0.1, 0.65, normalWorld.y))
       .mul(distFade)
+      .mul(caustWeight)
 
     const enriched = baseTerrainColor
       .mul(float(1).add(gravel.mul(gravelZone)))
-      .mul(float(1).add(caust.mul(1.25)))
-      .add(vec3(0.14, 0.4, 0.45).mul(caust.mul(0.32)))
+      .mul(float(1).add(caust.mul(0.55)))
+      .add(vec3(0.05, 0.14, 0.16).mul(caust.mul(0.16)))
     terrain.material.colorNode = enriched
     terrain.material.needsUpdate = true
   }

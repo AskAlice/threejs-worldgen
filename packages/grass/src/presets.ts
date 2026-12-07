@@ -51,11 +51,11 @@ export const presets = {
     stiffness: 1,
     clumping: 0.35,
     clumpSize: 0.5,
-    baseColor: '#1c3b13',
-    tipColor: '#5c8f3b',
+    baseColor: '#214216',
+    tipColor: '#60933e',
     colorVariation: 0.16,
     patchiness: 0.45,
-    translucency: 0.7,
+    translucency: 0.75,
     roughness: 0.48
   }),
   /** Perennial Ryegrass: glossy, deep green, slightly taller tufts. */
@@ -69,11 +69,11 @@ export const presets = {
     stiffness: 0.9,
     clumping: 0.55,
     clumpSize: 0.5,
-    baseColor: '#1a380f',
-    tipColor: '#5d9132',
+    baseColor: '#1f3f13',
+    tipColor: '#5f9435',
     colorVariation: 0.13,
     patchiness: 0.35,
-    translucency: 0.6,
+    translucency: 0.64,
     roughness: 0.44
   }),
   /** Tall Fescue: coarse, wide blades in strong clumps, up to knee height. */
@@ -87,7 +87,7 @@ export const presets = {
     stiffness: 1.1,
     clumping: 0.7,
     clumpSize: 0.6,
-    baseColor: '#243c14',
+    baseColor: '#274117',
     tipColor: '#849e46',
     colorVariation: 0.16,
     patchiness: 0.5,
@@ -141,8 +141,8 @@ export const presets = {
     stiffness: 1.4,
     clumping: 0.35,
     clumpSize: 0.4,
-    baseColor: '#1d4013',
-    tipColor: '#568c32',
+    baseColor: '#214516',
+    tipColor: '#588f35',
     colorVariation: 0.11,
     patchiness: 0.35,
     translucency: 0.5,
@@ -171,17 +171,17 @@ export const presets = {
     density: 72,
     bladeHeight: 0.6,
     heightVariation: 0.5,
-    bladeWidth: 0.022,
+    bladeWidth: 0.026,
     widthVariation: 0.2,
     curvature: 0.75,
     stiffness: 0.7,
     clumping: 0.65,
     clumpSize: 0.4,
-    baseColor: '#283d1c',
-    tipColor: '#738e53',
+    baseColor: '#2b421f',
+    tipColor: '#759055',
     colorVariation: 0.15,
     patchiness: 0.4,
-    translucency: 0.5,
+    translucency: 0.56,
     roughness: 0.54
   }),
   // Stylized
@@ -205,7 +205,7 @@ export const presets = {
   }),
   /** Golden Savanna (stylized): tall, dry, golden grass. */
   goldenSavanna: preset({
-    density: 26,
+    density: 32,
     bladeHeight: 1.0,
     heightVariation: 0.45,
     bladeWidth: 0.045,
@@ -214,12 +214,12 @@ export const presets = {
     stiffness: 0.7,
     clumping: 0.6,
     clumpSize: 0.6,
-    baseColor: '#6e5220',
-    tipColor: '#f0d27a',
+    baseColor: '#6b5022',
+    tipColor: '#dfc06c',
     colorVariation: 0.18,
     patchiness: 0.35,
-    translucency: 0.9,
-    roughness: 0.58
+    translucency: 0.85,
+    roughness: 0.56
   }),
   /** Autumn Haze (stylized): olive-to-ochre autumn field. */
   autumnHaze: preset({

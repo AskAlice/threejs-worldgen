@@ -13,6 +13,7 @@ import {
   type AtmosphereOptions
 } from '../src/scattering.ts'
 import { LUNAR_RADIANCE_SCALE, lunarCraterProfile, lunarLommelSeeliger } from '../src/moon.ts'
+import { createSkyDome, createSkyUniforms } from '../src/atmosphere.ts'
 
 const R = 6.371e6
 const SUN_RADIUS = 0.00465 // the sun's angular radius, radians (≈ 0.27°)
@@ -133,4 +134,18 @@ test('lunar crater profile has flat floor and raised rim, and sunlit luminance s
   const peakMoon =
     (0.24 * lunarLommelSeeliger(0.95, 0.2) * DEFAULT_ATMOSPHERE.sunIntensity * LUNAR_RADIANCE_SCALE) / Math.PI
   assert.ok(peakMoon < 1.0, `peak lunar radiance ${peakMoon} should stay below 1.0`)
+})
+
+test('createSkyDome attaches OrbitalAtmosphere overlay only when discs are enabled', () => {
+  const u = createSkyUniforms()
+  const mainDome = createSkyDome(u, { discs: true, steps: 8, lightSteps: 2 })
+  const overlay = mainDome.children.find((c) => c.name === 'OrbitalAtmosphere')
+  assert.ok(overlay, 'main sky dome carries OrbitalAtmosphere overlay')
+  assert.equal(overlay.renderOrder, 1)
+  const envDome = createSkyDome(u, { discs: false, steps: 8, lightSteps: 2 })
+  assert.equal(envDome.children.length, 0, 'envScene sky dome skips orbital screen-depth overlay')
+  mainDome.geometry.dispose()
+  mainDome.material.dispose()
+  envDome.geometry.dispose()
+  envDome.material.dispose()
 })

@@ -23,7 +23,7 @@ const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
 const start = view(params.get('view') ?? '20')
 const env = await createDemoWorld({
-  omit: ['grass'],
+  omit: ['grass', 'water'],
   cameraPosition: start.position,
   target: start.target,
   flatPad: { radius: 460, falloff: 260, elevation: -4 },

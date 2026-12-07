@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { Mesh, MeshStandardNodeMaterial } from 'three/webgpu'
 import {
   ARCHITECTURAL_EXAMPLE_PRESETS,
   BaseSynthesisGenerator,
@@ -310,6 +311,21 @@ describe('Graph Grammar: Three.js GraphGrammarModel & tileset decoration integra
     assert.ok(mapping.upperWindow.length > 0)
 
     const lib = createSyntheticGrammarAssetLibrary()
+    for (const id of lib.ids()) {
+      const asset = lib.get(id)
+      assert.ok(asset)
+      for (const part of asset.parts) {
+        assert.ok(part.material instanceof MeshStandardNodeMaterial, `${id} should use MeshStandardNodeMaterial`)
+        assert.ok(part.material.colorNode !== null, `${id} should define colorNode`)
+        assert.ok(part.material.roughnessNode !== null, `${id} should define roughnessNode`)
+        assert.ok(part.material.aoNode !== null, `${id} should define aoNode`)
+        const isGlazed = part.material.roughness < 0.2
+        if (!isGlazed) {
+          assert.ok(part.material.normalNode !== null, `${id} opaque surface should define normalNode`)
+        }
+      }
+    }
+
     const model = new GraphGrammarModel('chamfered-manor', lib, {
       seed: 9,
       targetSteps: 5,
@@ -317,6 +333,21 @@ describe('Graph Grammar: Three.js GraphGrammarModel & tileset decoration integra
       showGraphOverlay: true,
       curvedEdges: { mode: 'exterior', curvature: 0.14, segments: 5, directionBias: 1 }
     })
+
+    const shellContainer = model.object.getObjectByName('ShellContainer')
+    assert.ok(shellContainer)
+    let shellMeshCount = 0
+    shellContainer.traverse((obj) => {
+      if (obj instanceof Mesh) {
+        shellMeshCount++
+        assert.ok(obj.material instanceof MeshStandardNodeMaterial)
+        assert.ok(obj.material.colorNode !== null)
+        assert.ok(obj.material.roughnessNode !== null)
+        assert.ok(obj.material.aoNode !== null)
+        assert.ok(obj.material.normalNode !== null)
+      }
+    })
+    assert.ok(shellMeshCount > 0, 'Expected extruded shell meshes')
 
     const stats = model.stats()
     assert.equal(stats.status, 'solved')

@@ -272,3 +272,68 @@ test('FluidSurface gelatin options resolve cleanly without foam or mist', () => 
   assert.equal(o.mist, 0)
   assert.deepEqual(o.absorption, [0.22, 1.85, 1.65])
 })
+
+test('MPMSolver clear and emit upload full buffer slices cleanly before partial ring ranges', () => {
+  const gpuMock = { backend: { isWebGPUBackend: true }, compute: () => {} } as any
+  const s = new MPMSolver(gpuMock, { ...small, capacity: 8 })
+  s.clear()
+  assert.equal(s.count, 0)
+  assert.equal(s.writeHead, 0)
+
+  // Full-capacity emit after clear leaves updateRanges empty for clean full buffer upload and initializes F=I, Jp=1, v.w=1.
+  const k = s.emit({ positions: new Array(24).fill(1) })
+  assert.equal(k, 8)
+  assert.equal(s.count, 8)
+  for (const node of [
+    s.buffers.position,
+    s.buffers.velocity,
+    s.buffers.props,
+    s.buffers.affine,
+    s.buffers.deformation,
+    s.buffers.state
+  ]) {
+    assert.equal(node.value.updateRanges.length, 0)
+    assert.ok(node.value.version > 0)
+  }
+  assert.equal(s.buffers.velocity.value.array[3], 1)
+  assert.equal(s.buffers.state.value.array[1], 1)
+  assert.equal(s.buffers.deformation.value.array[0], 1)
+  assert.equal(s.buffers.deformation.value.array[5], 1)
+  assert.equal(s.buffers.deformation.value.array[10], 1)
+
+  // Clearing zeroes CPU velocity and clears partial update ranges even before a GPU step.
+  s.clear()
+  assert.equal(s.count, 0)
+  assert.equal(s.writeHead, 0)
+  assert.equal(
+    (s.buffers.velocity.value.array as Float32Array).every((v) => v === 0),
+    true
+  )
+
+  // Partial emit before the first GPU compute step still forces a full buffer upload (no stale partial ranges).
+  s.emit({ positions: [1, 1, 1, 2, 2, 2] })
+  assert.equal(s.buffers.position.value.updateRanges.length, 0)
+  assert.equal(s.buffers.velocity.value.updateRanges.length, 0)
+
+  // Once prepare() produces compute nodes (first GPU upload), subsequent partial emits use ring updateRanges.
+  const nodes = s.prepare(1 / 60)
+  assert.ok(nodes.length > 0)
+  for (const node of [
+    s.buffers.position,
+    s.buffers.velocity,
+    s.buffers.props,
+    s.buffers.affine,
+    s.buffers.deformation,
+    s.buffers.state
+  ]) {
+    node.value.clearUpdateRanges()
+  }
+  s.emit({ positions: [3, 3, 3] })
+  assert.deepEqual(s.buffers.position.value.updateRanges, [{ start: 8, count: 4 }])
+  assert.deepEqual(s.buffers.deformation.value.updateRanges, [{ start: 24, count: 12 }])
+
+  s.setColliders([{ a: [1, 2, 3], radius: 0.25 }])
+  assert.equal(s.colliders.length, 1)
+  assert.deepEqual(s.colliders[0].a, [1, 2, 3])
+  s.dispose()
+})

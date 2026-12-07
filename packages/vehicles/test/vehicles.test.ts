@@ -1,8 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Frustum, type InstancedMesh, Matrix4, PerspectiveCamera, Sphere } from 'three/webgpu'
+import { Frustum, type InstancedMesh, Matrix4, type Mesh, PerspectiveCamera, Sphere } from 'three/webgpu'
 import { World, isPlausible } from 'threejs-biomes'
 import { FINISH, MeshBuilder, paint, rgb, type MeshData } from '../src/mesh.ts'
+import { CAR_GLASS, CLEAR_GLASS, GLASS, HEAD_LENS, TAIL_LENS } from '../src/kit.ts'
+import { createVehicleMaterial, createVehicleUniforms } from '../src/material.ts'
 import {
   buildVehicle,
   defaultParams,
@@ -1851,4 +1853,77 @@ test('car silhouettes and proportions: distinct envelopes, sedan trunk step, tal
       probe('compact', 6).rearOverhang < probe('sedan', 3).rearOverhang - 0.2,
     'compact has shorter overhangs than sedan'
   )
+})
+
+test('glazing paints use dark glass base without opaque chalk white while preserving lamp lenses', () => {
+  const lum = (c: readonly [number, number, number]) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+  for (const [label, p] of [
+    ['CLEAR_GLASS', CLEAR_GLASS],
+    ['CAR_GLASS', CAR_GLASS],
+    ['GLASS', GLASS]
+  ] as const) {
+    assert.equal(p.finish, FINISH.glass, `${label}: FINISH.glass`)
+    assert.ok(lum(p.color) < 0.05, `${label}: linear luminance ${lum(p.color).toFixed(4)} must be dark glass`)
+  }
+  assert.equal(HEAD_LENS.finish, FINISH.glass)
+  assert.ok(HEAD_LENS.color[0] > 0.5, 'HEAD_LENS preserves clear lens brightness')
+  assert.equal(TAIL_LENS.finish, FINISH.glass)
+  assert.ok(TAIL_LENS.color[0] > 0.25 && TAIL_LENS.color[2] < 0.05, 'TAIL_LENS preserves ruby red lens color')
+})
+
+test('createVehicleMaterial wires glass Fresnel color, specular AA roughness, micro-relief normal, and contact AO', () => {
+  const mat = createVehicleMaterial(createVehicleUniforms())
+  assert.ok(mat.colorNode !== null, 'colorNode populated')
+  assert.ok(mat.roughnessNode !== null, 'roughnessNode populated')
+  assert.ok(mat.normalNode !== null, 'normalNode populated')
+  assert.ok(mat.aoNode !== null, 'aoNode populated')
+  mat.dispose()
+})
+
+test('Fleet contactShadow option attaches and updates ContactShadowDecal meshes for land vehicles', () => {
+  const plainFleet = new Fleet({
+    groups: [{ type: 'car', count: 2, route: { kind: 'static', position: [0, 0, 0] } }]
+  })
+  assert.equal(
+    plainFleet.object.children.filter((o) => o.name === 'ContactShadowDecal').length,
+    0,
+    'default Fleet creates no contact shadow decals'
+  )
+  plainFleet.dispose()
+
+  const shadowedFleet = new Fleet(
+    {
+      groups: [
+        {
+          type: 'truck',
+          count: 1,
+          params: { trailers: 2, trailer: 'box' },
+          speed: [8, 8],
+          route: { kind: 'circle', center: [0, 0, 0], radius: 40 }
+        },
+        {
+          type: 'speedboat',
+          count: 1,
+          route: { kind: 'circle', center: [100, 0, 0], radius: 40 }
+        }
+      ]
+    },
+    { contactShadow: true }
+  )
+  const decals = shadowedFleet.object.children.filter((o) => o.name === 'ContactShadowDecal') as Mesh[]
+  assert.equal(decals.length, 3, 'creates 1 tractor + 2 trailer decals, skipping sea vessels')
+  for (const d of decals) {
+    assert.equal(d.castShadow, false)
+    assert.equal(d.receiveShadow, false)
+  }
+  assert.ok(shadowedFleet.drawCalls >= 3, 'drawCalls includes contact shadow decals')
+  shadowedFleet.update(0.5)
+  for (let v = 0; v < 3; v++) {
+    const info = shadowedFleet.vehicle(v)
+    assert.ok(Math.abs(decals[v].position.x - info.position[0]) < 1e-4)
+    assert.ok(Math.abs(decals[v].position.z - info.position[2]) < 1e-4)
+    assert.ok(Math.abs(decals[v].rotation.y - info.heading) < 1e-4)
+  }
+  shadowedFleet.dispose()
+  assert.equal(shadowedFleet.object.children.length, 0, 'dispose removes contact shadow decals')
 })

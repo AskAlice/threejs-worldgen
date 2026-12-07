@@ -117,16 +117,20 @@ async function sandbox(name: SceneName) {
   const walker = new Walker(spec)
   scene.add(walker.object)
   let walkStart = Infinity
+  let fallbackTime = 0
+  let advancing = false
+  const simTime = () => (mpm.supported ? mpm.time : fallbackTime)
   const reset = () => {
     lay(mpm)
+    walker.prints.length = 0
     if (spindrift) {
       if (mpm.supported) spindrift.clear(renderer)
       spindrift.setSources(new Float32Array(0), 0)
     }
-    walkStart = name === 'footprints' ? mpm.time + 0.6 : Infinity // let the cover settle first
+    walkStart = name === 'footprints' ? simTime() + 0.1 : Infinity // let the cover settle first
   }
   const walk = () => {
-    walkStart = mpm.time
+    walkStart = simTime()
   }
   const release = () => letGo(mpm, view.releaseFriction)
   reset()
@@ -185,6 +189,82 @@ async function sandbox(name: SceneName) {
     renderer.setSize(innerWidth, innerHeight)
   })
 
+  const stepSim = (dt = 1 / 60) => {
+    const t = simTime() - walkStart
+    mpm.setColliders(name === 'footprints' && t >= 0 ? walker.colliders(t, view.walker, view.walkSpeed, view.sink) : [])
+    walker.object.visible = view.showWalker && t >= 0 && walker.active
+    if (mpm.supported) {
+      const passes = [
+        ...mpm.prepare(1 / 60), // fixed step: deterministic, and slow motion rather than instability when frames drop
+        ...surface.prepare(),
+        ...(spindrift ? spindrift.prepare(renderer, dt, camera) : [])
+      ]
+      if (passes.length) renderer.compute(passes)
+      spindrift?.sort(renderer)
+    } else {
+      fallbackTime += 1 / 60
+      surface.prepare()
+    }
+  }
+
+  const advanceWalk = async (targetWalkTime = 3.75, maxWallMs = 20000) => {
+    if (name !== 'footprints') return { skipped: true }
+    advancing = true
+    const t0 = performance.now()
+    try {
+      while (simTime() < 0.1 && performance.now() - t0 < maxWallMs) stepSim(1 / 60)
+      if (!Number.isFinite(walkStart) || simTime() - walkStart < 1.25) walkStart = simTime() - 1.25
+      let steps = 0
+      while (simTime() - walkStart < targetWalkTime && performance.now() - t0 < maxWallMs) {
+        stepSim(1 / 60)
+        steps++
+        if (mpm.supported && steps % 8 === 0) await new Promise((r) => setTimeout(r, 0))
+      }
+      env.update(0, domainTarget)
+      pipeline.render()
+      return {
+        time: simTime(),
+        walkTime: simTime() - walkStart,
+        prints: walker.prints.length,
+        supported: mpm.supported
+      }
+    } finally {
+      advancing = false
+    }
+  }
+
+  const advanceAvalanche = async (simSeconds = 1.8, maxWallMs = 20000) => {
+    if (name !== 'avalanche') return { skipped: true }
+    advancing = true
+    const t0 = performance.now()
+    try {
+      while (simTime() < 0.1 && performance.now() - t0 < maxWallMs) stepSim(1 / 60)
+      await release()
+      const endTime = simTime() + simSeconds
+      let nextSpindrift = simTime() + 0.15
+      let steps = 0
+      while (simTime() < endTime && performance.now() - t0 < maxWallMs) {
+        stepSim(1 / 60)
+        steps++
+        if (spindrift && mpm.supported && simTime() >= nextSpindrift) {
+          nextSpindrift = simTime() + 0.25
+          await refreshSpindrift(mpm, spindrift)
+          spindrift.sort(renderer)
+        }
+        if (mpm.supported && steps % 8 === 0) await new Promise((r) => setTimeout(r, 0))
+      }
+      if (spindrift && mpm.supported) {
+        await refreshSpindrift(mpm, spindrift)
+        stepSim(1 / 60)
+      }
+      env.update(0, domainTarget)
+      pipeline.render()
+      return { time: simTime(), released: true, supported: mpm.supported }
+    } finally {
+      advancing = false
+    }
+  }
+
   Object.assign(window, {
     mpm,
     surface,
@@ -197,6 +277,8 @@ async function sandbox(name: SceneName) {
     walk,
     release,
     reset,
+    __ADVANCE_WALK__: advanceWalk,
+    __ADVANCE_AVALANCHE__: advanceAvalanche,
     snowStats: () => stats(renderer, mpm, surface, walker),
     walkerPrints: walker.prints,
     groundAt: spec.ground
@@ -207,29 +289,21 @@ async function sandbox(name: SceneName) {
     reading = false,
     fps = 60
   renderer.setAnimationLoop(() => {
+    if (advancing) return
     const now = performance.now()
     const dt = Math.min(0.1, (now - last) / 1000)
     last = now
     fps = fps * 0.95 + (1 / Math.max(1e-3, dt)) * 0.05
     env.update(dt, domainTarget)
-    const t = mpm.time - walkStart
-    mpm.setColliders(name === 'footprints' && t >= 0 ? walker.colliders(t, view.walker, view.walkSpeed, view.sink) : [])
-    walker.object.visible = view.showWalker && t >= 0 && walker.active
-    const passes = [
-      ...mpm.prepare(1 / 60), // fixed step: deterministic, and slow motion rather than instability when frames drop
-      ...surface.prepare(),
-      ...(spindrift ? spindrift.prepare(renderer, dt, camera) : [])
-    ]
-    if (passes.length) renderer.compute(passes)
-    spindrift?.sort(renderer)
-    if (spindrift && !reading && mpm.supported && mpm.time > 0.2 && now - lastRead > 150) {
+    stepSim(dt)
+    if (spindrift && !reading && mpm.supported && simTime() > 0.2 && now - lastRead > 150) {
       lastRead = now
       reading = true
       void refreshSpindrift(mpm, spindrift).finally(() => (reading = false))
     }
     pipeline.render()
     hud.textContent =
-      `${fps.toFixed(0)} fps · ${mpm.count.toLocaleString()} snow particles · ${mpm.substeps} substeps · t ${mpm.time.toFixed(1)} s\n` +
+      `${fps.toFixed(0)} fps · ${mpm.count.toLocaleString()} snow particles · ${mpm.substeps} substeps · t ${simTime().toFixed(1)} s\n` +
       (name === 'footprints'
         ? `${view.walker === 'boots' ? 'footprints' : 'tracks'}: "walk across" in the panel; ?scene=avalanche for the slope`
         : `"release the slab" in the panel (bed friction ${mpm.options.friction.toFixed(2)})`)

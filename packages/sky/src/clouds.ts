@@ -27,16 +27,23 @@ import {
   If,
   Loop,
   abs,
+  cameraFar,
+  cameraNear,
   cameraPosition,
+  cameraViewMatrix,
+  clamp,
   dot,
   exp,
   float,
   fract,
+  interleavedGradientNoise,
   length,
+  logarithmicDepthToViewZ,
   max,
   min,
   mix,
   normalize,
+  perspectiveDepthToViewZ,
   screenCoordinate,
   select,
   smoothstep,
@@ -44,7 +51,8 @@ import {
   texture3D,
   uniform,
   vec3,
-  vec4
+  vec4,
+  viewportDepthTexture
 } from 'three/tsl'
 import { farDomePosition, domeDirection } from './atmosphere.ts'
 import type { SkyState } from './observer.ts'
@@ -118,7 +126,7 @@ export const DEFAULT_CLOUDS: CloudOptions = {
   cirrus: { amount: 0.6, altitude: [7000, 10_000], size: [3000, 8000] },
   wind: [6, 1.5],
   depth: 2000,
-  steps: 32,
+  steps: 48,
   lightSteps: 4,
   color: '#ffffff',
   silverLining: 1,
@@ -230,7 +238,7 @@ export function beerPowder(tau: number, extinction = 0.0035): number {
 }
 
 /** Side length (texels) of the tileable 3D Perlin–Worley cloud noise volume. */
-export const CLOUD_NOISE_SIZE = 64
+export const CLOUD_NOISE_SIZE = 128
 
 const PERLIN_GRAD3: readonly [number, number, number][] = [
   [1, 1, 0],
@@ -367,7 +375,7 @@ function getCachedCloudVolume(size: number, seed: number): Uint8Array {
   const key = `${seed}|${size}`
   let buf = volumeCache.get(key)
   if (!buf) {
-    if (volumeCache.size >= 16) {
+    if (volumeCache.size >= 4) {
       const oldest = volumeCache.keys().next().value
       if (oldest !== undefined) volumeCache.delete(oldest)
     }
@@ -384,6 +392,7 @@ export function createCloudNoiseTexture(seed = 1, size = CLOUD_NOISE_SIZE): Data
   tex.format = RGBAFormat
   tex.type = UnsignedByteType
   tex.minFilter = tex.magFilter = LinearFilter
+  tex.generateMipmaps = false
   tex.wrapS = tex.wrapT = tex.wrapR = RepeatWrapping
   tex.unpackAlignment = 1
   tex.needsUpdate = true
@@ -486,12 +495,14 @@ export type CloudUniforms = ReturnType<typeof createCloudUniforms>
 
 /** Options for {@link cloudColorNode} and {@link createCloudDome}. */
 export interface CloudNodeOptions {
-  /** View-ray samples through the low cloud shell. Default 32. */
+  /** View-ray samples through the low cloud shell. Default 48. */
   steps?: number
   /** Sun-ray shadow samples per cloud sample. Default 4. */
   lightSteps?: number
   /** Apply screen-space IGN ray-start jitter to eliminate slicing. Default true. */
   jitter?: boolean
+  /** Composite above-cloud views against `viewportDepthTexture()` terrain depth (main scene only). Default false. */
+  sceneOcclusion?: boolean
 }
 
 /**
@@ -502,7 +513,7 @@ export interface CloudNodeOptions {
 export function cloudColorNode(
   u: CloudUniforms,
   noiseTex: Data3DTexture,
-  { steps = 32, lightSteps = 4, jitter = true }: CloudNodeOptions = {}
+  { steps = 48, lightSteps = 4, jitter = true, sceneOcclusion = false }: CloudNodeOptions = {}
 ): { color: any; transmittance: any } {
   const stepCount = Math.max(2, Math.round(steps))
   const lightCount = Math.max(1, Math.round(lightSteps))
@@ -518,22 +529,50 @@ export function cloudColorNode(
       rBase = R.add(u.base)
     const hTop2 = rTop.mul(rTop).sub(p2)
     const hBase2 = rBase.mul(rBase).sub(p2)
+    const hPlanet2 = R.mul(R).sub(p2)
     const hTop = sqrt(max(hTop2, 0)),
-      hBase = sqrt(max(hBase2, 0))
+      hBase = sqrt(max(hBase2, 0)),
+      hPlanet = sqrt(max(hPlanet2, 0))
     const tTopNear = b.negate().sub(hTop),
       tTopFar = b.negate().add(hTop)
     const tBaseNear = b.negate().sub(hBase),
       tBaseFar = b.negate().add(hBase)
+    const tPlanetNear = b.negate().sub(hPlanet)
     const alt = length(o).sub(R)
     const inside = alt.greaterThan(u.base).and(alt.lessThan(u.top))
+    const sceneInfo = sceneOcclusion
+      ? (() => {
+          const sz = Fn((builder: any) => {
+            const ds = viewportDepthTexture().x
+            return builder.renderer?.logarithmicDepthBuffer
+              ? logarithmicDepthToViewZ(ds, cameraNear, cameraFar).negate()
+              : perspectiveDepthToViewZ(ds, cameraNear, cameraFar).negate()
+          })().toVar()
+          const dView = normalize(cameraViewMatrix.mul(vec4(d, 0)).xyz)
+          const tScene = sz.div(max(dView.z.negate(), float(1e-4)))
+          const hasScene = sz.lessThan(cameraFar.mul(0.92)).and(tScene.greaterThan(0))
+          return { hasScene, tScene }
+        })()
+      : null
+    const occludeWithScene = sceneInfo ? alt.greaterThan(u.top).and(sceneInfo.hasScene) : float(0).greaterThan(1)
     // March ONLY the low cumulus/stratus slab so every step lands in cloud rather than clear mid-air.
     const start = alt.lessThan(u.base).select(max(tBaseFar, 0), inside.select(float(0), max(tTopNear, 0)))
-    const end = hBase2
+    let end: any = hBase2
       .greaterThan(0)
       .and(tBaseNear.greaterThan(start))
       .and(tBaseNear.lessThan(tTopFar))
       .select(tBaseNear, tTopFar)
-    const len = min(end.sub(start), float(90_000))
+    end = hPlanet2
+      .greaterThan(0)
+      .and(tPlanetNear.greaterThan(start))
+      .and(tPlanetNear.lessThan(end))
+      .select(tPlanetNear, end)
+    if (sceneInfo) {
+      end = occludeWithScene.select(min(end, sceneInfo.tScene), end)
+    }
+    const slabThickness = max(u.top.sub(u.base), float(200))
+    const maxLen = alt.greaterThan(u.top).select(float(90_000), max(slabThickness.mul(18), float(42_000)))
+    const len = min(max(end.sub(start), 0), maxLen)
 
     const trans = float(1).toVar()
     const col = vec3(0).toVar()
@@ -548,13 +587,10 @@ export function cloudColorNode(
     const dual0 = mix(hg1.min(18), hg2, 0.28)
     const hg1Mid = float(1 - g1Mid * g1Mid).div(max(float(1 + g1Mid * g1Mid).sub(mu.mul(2 * g1Mid)), 1e-4).pow(1.5))
     const dual1 = mix(hg1Mid, float(1), 0.35)
-    const sunUp = dot(normalize(o), sunDir)
-    const daylight = smoothstep(-0.1, 0.06, sunUp)
-    const warm = mix(vec3(1, 0.5, 0.28), vec3(1), smoothstep(0.02, 0.35, sunUp))
 
-    // Signature of a column: hard flat base, dense body, rounded cap.
+    // Softened base transition prevents single grazing steps from snapping into opaque flat bottom slabs.
     const shape = (hb: any) =>
-      smoothstep(float(0), float(0.05), hb).mul(
+      smoothstep(float(0), float(0.14), hb).mul(
         sqrt(
           max(
             float(1).sub(
@@ -566,28 +602,33 @@ export function cloudColorNode(
           )
         )
       )
-    // Low deck: coverage from the Perlin–Worley field, eroded at edges into cauliflower lobes.
+    // Low deck: wide smooth coverage ramp + gentle optical slope eliminates binary 3D voxel planes.
     const lowDeck = (hb: any, n: any, bump: any) => {
-      const cover = smoothstep(u.threshold, u.threshold.add(0.16), n)
-      const erode = hb.pow(1.45).add(bump.sub(0.5).mul(0.34))
-      return min(max(cover.sub(erode), 0).mul(3), float(1)).mul(shape(hb))
+      const cover = smoothstep(u.threshold, u.threshold.add(0.24), n)
+      const erode = hb.pow(1.45).add(bump.sub(0.5).mul(0.38))
+      return min(max(cover.sub(erode), 0).mul(1.85), float(1)).mul(shape(hb))
     }
-    const sampleMacro = (q: any) => texture3D(noiseTex, q.mul(0.42))
-    const sampleDetail = (q: any) => texture3D(noiseTex, q.mul(3.1).add(vec3(0.37, 0.19, 0.61)))
-    // Cirrus: wind-aligned streaks from the same tileable volume.
-    const cirrusField = (pos: any) => {
-      const q = u.rotation.mul(vec3(pos)).div(u.cirrusFeature)
+    // Keep 3D UVs wrapped into [0, 1) with explicit LOD 0 so J2000 wind never quantizes float32 sampling.
+    const wrapQ = (pos: any, feat: any) => u.rotation.mul(vec3(pos)).div(feat).mod(50)
+    const sampleMacro = (q: any) => texture3D(noiseTex, fract(q.mul(0.42)), float(0))
+    const sampleDetail = (q: any) => texture3D(noiseTex, fract(q.mul(3.1).add(vec3(0.37, 0.19, 0.61))), float(0))
+    const sampleMicro = (q: any) => texture3D(noiseTex, fract(q.mul(6.8).add(vec3(0.11, 0.53, 0.29))), float(0))
+    // Cirrus: wind-aligned streaks from the same tileable volume across two sheared strata.
+    const cirrusField = (pos: any, shift = vec3(0)) => {
+      const q = wrapQ(pos, u.cirrusFeature)
       const c = u.cirrusOrientation.x,
         s = u.cirrusOrientation.y
       const cq = vec3(q.x.mul(c).add(q.z.mul(s)).mul(0.55), q.y.mul(1.6), q.z.mul(c).sub(q.x.mul(s)).mul(1.35))
         .add(u.offset)
         .add(u.cirrusWind)
         .add(vec3(0.17, 0.43, 0.71))
+        .add(shift)
       const cs = sampleMacro(cq)
-      return mix(cs.r, cs.g, 0.35)
+      const cd = sampleDetail(cq)
+      return mix(cs.r, cs.g, 0.32).sub(cd.b.sub(0.5).mul(0.12))
     }
     const cirrusSheet = (hb: any, n: any) =>
-      smoothstep(u.cirrusThreshold, u.cirrusThreshold.add(0.14), n)
+      smoothstep(u.cirrusThreshold, u.cirrusThreshold.add(0.2), n)
         .mul(smoothstep(0, 0.4, hb))
         .mul(float(1).sub(smoothstep(0.6, 1, hb)))
         .mul(u.cirrusDensity)
@@ -597,40 +638,46 @@ export function cloudColorNode(
       const h = length(pos).sub(R)
       const hb = h.sub(u.base).div(max(u.top.sub(u.base), float(1)))
       If(hb.greaterThan(0).and(hb.lessThan(1)), () => {
-        const q = u.rotation.mul(vec3(pos)).div(u.feature).add(u.offset).add(u.wind)
+        const q = wrapQ(pos, u.feature).add(u.offset).add(u.wind)
         const macro = sampleMacro(q)
         const n = mix(macro.r, macro.g, 0.18)
-        den.assign(lowDeck(hb, n, macro.g))
+        const hbWarped = clamp(hb.add(macro.g.sub(0.5).mul(0.08)), 0, 1)
+        den.assign(lowDeck(hbWarped, n, macro.g))
       })
       return den
     })
-    // Full-detail low deck for the view march (2 hardware 3D taps); high cirrus evaluates analytically below.
+    // Multi-octave domain-warped low deck for the view march (3 hardware 3D taps); cirrus evaluates separately.
     const lowDensityAt = Fn(([pos]: [any]) => {
       const den = float(0).toVar()
       const h = length(pos).sub(R)
       const hb = h.sub(u.base).div(max(u.top.sub(u.base), float(1)))
       If(hb.greaterThan(0).and(hb.lessThan(1)), () => {
-        const q = u.rotation.mul(vec3(pos)).div(u.feature).add(u.offset).add(u.wind)
+        const q = wrapQ(pos, u.feature).add(u.offset).add(u.wind)
         const macro = sampleMacro(q)
-        const detail = sampleDetail(q)
+        const warp = macro.gb.sub(0.5).mul(0.06)
+        const qDet = q.add(vec3(warp.x, warp.y.mul(0.5), warp.y))
+        const detail = sampleDetail(qDet)
+        const micro = sampleMicro(qDet)
         const n = mix(macro.r, macro.g, 0.18)
-        const bump = detail.g.mul(0.62).add(detail.b.mul(0.25)).add(detail.a.mul(0.13))
-        den.assign(lowDeck(hb, n, bump))
+        const bump = detail.g.mul(0.52).add(detail.b.mul(0.24)).add(detail.a.mul(0.12)).add(micro.g.mul(0.12))
+        const hbWarped = clamp(hb.add(macro.g.sub(0.5).mul(0.08)), 0, 1)
+        den.assign(lowDeck(hbWarped, n, bump))
       })
       return den.mul(u.density)
     })
 
-    // Analytic thin cirrus layer evaluated once, then composited in depth order around the low deck.
-    const cirrusAlt = u.cirrusBottom.add(u.cirrusTop).mul(0.5)
+    // Analytic two-stratum cirrus layer evaluated and composited in depth order around the low deck.
+    const cirrusAlt = mix(u.cirrusBottom, u.cirrusTop, 0.5)
     const rCMid = R.add(cirrusAlt)
     const hc2 = rCMid.mul(rCMid).sub(p2)
     const hc = sqrt(max(hc2, 0))
     const tcNear = b.negate().sub(hc),
       tcFar = b.negate().add(hc)
     const tc = alt.lessThan(cirrusAlt).select(tcFar, tcNear.greaterThan(0).select(tcNear, tcFar))
-    const hPlanet2 = R.mul(R).sub(p2)
-    const tPlanetNear = b.negate().sub(sqrt(max(hPlanet2, 0)))
-    const blockedByPlanet = hPlanet2.greaterThan(0).and(tPlanetNear.greaterThan(0)).and(tPlanetNear.lessThan(tc))
+    let blockedByPlanet: any = hPlanet2.greaterThan(0).and(tPlanetNear.greaterThan(0)).and(tPlanetNear.lessThan(tc))
+    if (sceneInfo) {
+      blockedByPlanet = blockedByPlanet.or(occludeWithScene.and(sceneInfo.tScene.lessThan(tc)))
+    }
     const cirrusBeforeLow = tc.lessThan(start)
     const cCol = vec3(0).toVar()
     const cA = float(0).toVar()
@@ -644,13 +691,17 @@ export function cloudColorNode(
       () => {
         const cPos = p.add(d.mul(tc.add(b)))
         const cSin = max(abs(dot(normalize(cPos), d)), float(0.16))
-        const cn = cirrusField(cPos)
-        const cDen = cirrusSheet(float(0.5), cn).mul(u.density)
+        const cn0 = cirrusField(cPos, vec3(0, 0, 0))
+        const cn1 = cirrusField(cPos, vec3(0.08, 0.24, -0.06))
+        const cDen = mix(cirrusSheet(float(0.35), cn0), cirrusSheet(float(0.65), cn1), 0.45).mul(u.density)
         If(cDen.greaterThan(0.001), () => {
           const cThick = min(max(u.cirrusTop.sub(u.cirrusBottom), float(1)).mul(0.035).div(cSin), float(650))
           cA.assign(float(1).sub(exp(cDen.mul(u.extinction).mul(cThick).negate())))
+          const cSunUp = dot(normalize(cPos), sunDir)
+          const cDaylight = smoothstep(-0.1, 0.06, cSunUp)
+          const cWarm = mix(vec3(1, 0.5, 0.28), vec3(1), smoothstep(0.02, 0.35, cSunUp))
           const cScatter = dual0.mul(0.08).mul(u.silverLining).add(dual1.mul(0.28)).add(0.52)
-          const cSun = u.sunColor.mul(warm).mul(daylight).mul(cScatter)
+          const cSun = u.sunColor.mul(cWarm).mul(cDaylight).mul(cScatter)
           const cAmb = u.ambientColor.mul(0.95)
           const cMoon = u.moonColor.mul(0.85)
           const cHaze = select(u.haze.greaterThan(0), float(1).sub(exp(tc.negate().div(u.haze))), float(0)).mul(0.8)
@@ -659,9 +710,7 @@ export function cloudColorNode(
       }
     )
 
-    const p3 = fract(vec3(screenCoordinate.x, screenCoordinate.y, screenCoordinate.x).mul(0.1031))
-    const p3s = p3.add(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)))
-    const stepJitter = jitter ? fract(p3s.x.add(p3s.y).mul(p3s.z)) : float(0.5)
+    const stepJitter = jitter ? interleavedGradientNoise(screenCoordinate.xy) : float(0.5)
     If(cirrusBeforeLow.and(cA.greaterThan(0)), () => {
       col.addAssign(trans.mul(cCol).mul(cA))
       trans.mulAssign(float(1).sub(cA))
@@ -670,16 +719,20 @@ export function cloudColorNode(
       Loop(stepCount, ({ i }) => {
         const u0 = float(i).div(stepCount),
           u1 = float(i).add(1).div(stepCount)
-        // Stratified IGN ray-start jitter inside the dense low slab smooths slicing without screen-door grain.
+        // Tighter near-camera step distribution with IGN jitter softens grazing horizon shells.
         const uSample = float(i).add(stepJitter).div(stepCount)
-        const t = start.add(len.mul(uSample.pow(1.45)))
-        const dt = len.mul(u1.pow(1.45).sub(u0.pow(1.45)))
+        const t = start.add(len.mul(uSample.pow(1.75)))
+        const dt = len.mul(u1.pow(1.75).sub(u0.pow(1.75)))
         const pos = p.add(d.mul(t.add(b)))
         const den = lowDensityAt(pos)
         If(den.greaterThan(0.001), () => {
           const h = length(pos).sub(R)
           const hb = min(max(h.sub(u.base).div(max(u.top.sub(u.base), float(1))), float(0)), float(1))
-          const slant = max(dot(normalize(pos), sunDir), float(0.12))
+          const pNorm = normalize(pos)
+          const sampleSunUp = dot(pNorm, sunDir)
+          const daylight = smoothstep(-0.1, 0.06, sampleSunUp)
+          const warm = mix(vec3(1, 0.5, 0.28), vec3(1), smoothstep(0.02, 0.35, sampleSunUp))
+          const slant = max(sampleSunUp, float(0.12))
           const remain = max(float(1).sub(hb), float(0))
           const lightStep = max(u.top.sub(u.base), float(1)).mul(remain).div(float(lightCount).mul(slant))
           const tau = float(0).toVar()
@@ -705,8 +758,13 @@ export function cloudColorNode(
           const ambient = u.ambientColor.mul(mix(float(0.26), float(0.82), hb))
           const moon = u.moonColor.mul(mix(float(0.5), float(1), hb)).mul(0.4)
           const hazeMix = select(u.haze.greaterThan(0), float(1).sub(exp(t.negate().div(u.haze))), float(0)).mul(0.85)
+          const horizonSoftFade = alt
+            .greaterThan(u.top)
+            .select(float(1), float(1).sub(smoothstep(maxLen.mul(0.68), maxLen, t.sub(start))))
           const lit = mix(u.color.mul(sunLight.add(ambient).add(moon)), u.hazeColor, hazeMix)
-          const a = float(1).sub(exp(den.mul(u.extinction).mul(dt).negate()))
+          const a = float(1)
+            .sub(exp(den.mul(u.extinction).mul(dt).negate()))
+            .mul(horizonSoftFade)
           col.addAssign(trans.mul(lit).mul(a))
           trans.mulAssign(float(1).sub(a))
         })
@@ -751,7 +809,12 @@ export function createCloudDome(
 
 /** Builds the cloud dome material: one camera-pinned sphere, raymarched per pixel. */
 function cloudMaterial(u: CloudUniforms, noiseTex: Data3DTexture, steps: number, lightSteps: number): NodeMaterial {
-  const { color, transmittance } = cloudColorNode(u, noiseTex, { steps, lightSteps, jitter: true })
+  const { color, transmittance } = cloudColorNode(u, noiseTex, {
+    steps,
+    lightSteps,
+    jitter: true,
+    sceneOcclusion: true
+  })
   const m = new NodeMaterial()
   m.side = BackSide
   m.transparent = true
@@ -823,7 +886,7 @@ export class Clouds {
       this.noiseTexture.needsUpdate = true
     }
     const rand = mulberry32(hash3(this.seed, 0xc10d))
-    u.offset.value.set(rand() * 512, rand() * 512, rand() * 512)
+    u.offset.value.set(rand() * 50, rand() * 50, rand() * 50)
     u.density.value = o.density
     u.extinction.value = 0.0035
     u.color.value.set(...hexToLinear(o.color))
@@ -962,8 +1025,18 @@ export class Clouds {
     this.wind = [o.wind[0] * state.time, -o.wind[1] * state.time]
     const f = Math.max(200, o.featureSize * s)
     const fc = Math.max(200, o.featureSize * 1.6 * s)
-    u.wind.value.set((this.wind[0] * s) / f, 0, (this.wind[1] * s) / f)
-    u.cirrusWind.value.set((this.wind[0] * s) / fc, 0, (this.wind[1] * s) / fc)
+    const wrapUv = (v: number) => ((v % 50) + 50) % 50
+    u.wind.value.set(wrapUv((this.wind[0] * s) / f), 0, wrapUv((this.wind[1] * s) / f))
+    u.cirrusWind.value.set(wrapUv((this.wind[0] * s) / fc), 0, wrapUv((this.wind[1] * s) / fc))
+    const camAlt = Math.hypot(...state.cameraToPlanet) - state.planetRadius
+    const aboveDeck = camAlt > u.top.value + 50
+    const nextOrder = aboveDeck ? 2 : -999
+    if (this.object.renderOrder !== nextOrder) this.object.renderOrder = nextOrder
+    const mat = this.object.material as NodeMaterial
+    if (mat.depthTest === aboveDeck) {
+      mat.depthTest = !aboveDeck
+      mat.needsUpdate = true
+    }
     // Cirrus streaks run along the wind, not along the render axes.
     const drift = Math.hypot(this.wind[0], this.wind[1])
     u.cirrusOrientation.value.set(drift > 1e-6 ? this.wind[0] / drift : 1, drift > 1e-6 ? this.wind[1] / drift : 0, 0)

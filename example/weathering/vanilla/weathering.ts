@@ -2,12 +2,19 @@ import * as THREE from 'three/webgpu'
 import {
   Fn,
   attribute,
+  dot,
   instancedBufferAttribute,
+  max,
+  mix,
   modelWorldMatrix,
   normalize,
   pass,
+  positionLocal,
   positionWorld,
+  pow,
+  smoothstep,
   uniform,
+  vec3,
   vec4
 } from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
@@ -102,19 +109,82 @@ const terrain = await WorldTerrain.create({
   scene,
   createWorker: () => new TerrainWorker(),
   origin: sphereControls?.origin,
-  castShadow: !planet
+  castShadow: !planet,
+  material: { detail: 1.5, detailScale: 1.6, detailDistance: 360, bump: 1.4 }
 })
 
 const sunDir = new THREE.Vector3(-0.64, -0.087, 0.763).normalize()
 let sky: Awaited<ReturnType<typeof Sky.create>> | null = null
 let sphereSun: THREE.DirectionalLight | null = null
+let sphereSkyFill: THREE.DirectionalLight | null = null
+let sphereAmbient: THREE.AmbientLight | null = null
 let atmosphere: WeatherAtmosphere | null = null
+let planetSkyEnv: {
+  texture: THREE.Texture
+  update: (up: THREE.Vector3, sun: THREE.Vector3) => void
+  dispose: () => void
+} | null = null
 
 if (planet) {
   scene.background = new THREE.Color('#010207')
   sphereSun = new THREE.DirectionalLight('#fff5e6', 3.0)
   sphereSun.position.copy(sunDir)
-  scene.add(sphereSun, new THREE.HemisphereLight('#a9cbff', '#2b241c', 0.55))
+  // Local-up aligned fill replaces world-+Y HemisphereLight on non-+Y latitudes.
+  sphereSkyFill = new THREE.DirectionalLight('#a9cbff', 0.45)
+  sphereAmbient = new THREE.AmbientLight('#4d5a6b', 0.25)
+  const o0 = sphereControls!.origin
+  const oLen = Math.hypot(o0[0], o0[1], o0[2]) || 1
+  sphereSkyFill.position.set(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
+  scene.add(sphereSun, sphereSkyFill, sphereAmbient)
+
+  const pmrem = new THREE.PMREMGenerator(renderer)
+  const envScene = new THREE.Scene()
+  const uUp = uniform(sphereSkyFill.position.clone())
+  const uSun = uniform(sunDir.clone())
+  const dir = normalize(positionLocal)
+  const upDot = dot(dir, uUp)
+  const sunDot = dot(dir, uSun)
+  const skyGrad = mix(
+    vec3(0.66, 0.8, 0.92),
+    vec3(0.18, 0.46, 0.88),
+    pow(max(smoothstep(-0.02, 0.68, upDot), 1e-4), 0.75)
+  )
+  const solarMie = vec3(1.0, 0.9, 0.76)
+    .mul(pow(max(sunDot, 1e-4), 16).mul(0.45))
+    .mul(smoothstep(-0.06, 0.12, upDot))
+  const envMat = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false })
+  envMat.colorNode = mix(vec3(0.08, 0.13, 0.18), skyGrad.add(solarMie), smoothstep(-0.12, 0.03, upDot))
+  const envDome = new THREE.Mesh(new THREE.SphereGeometry(100, 24, 12), envMat)
+  envScene.add(envDome)
+  let envTarget: THREE.RenderTarget | null = null
+  const lastUp = new THREE.Vector3()
+  const lastSun = new THREE.Vector3()
+  const bakeEnv = (upVec: THREE.Vector3, sunVec: THREE.Vector3) => {
+    lastUp.copy(upVec)
+    lastSun.copy(sunVec)
+    uUp.value.copy(upVec)
+    uSun.value.copy(sunVec)
+    envTarget = pmrem.fromScene(envScene, 0, 0.1, 200, { size: 128, renderTarget: envTarget })
+    envTarget.texture.pmremVersion++
+    scene.environment = envTarget.texture
+    return envTarget
+  }
+  const initEnv = bakeEnv(sphereSkyFill.position, sunDir)
+  scene.environmentIntensity = 0.6
+  planetSkyEnv = {
+    texture: initEnv.texture,
+    update: (upVec, sunVec) => {
+      if (envTarget && lastUp.angleTo(upVec) < 0.08 && lastSun.angleTo(sunVec) < 0.04) return
+      bakeEnv(upVec, sunVec)
+    },
+    dispose: () => {
+      envDome.geometry.dispose()
+      envMat.dispose()
+      envTarget?.dispose()
+      pmrem.dispose()
+    }
+  }
+  addEventListener('beforeunload', () => planetSkyEnv?.dispose())
 
   const baked = bakePlanetMaps(world, { width: 2048, height: 1024 })
   const tex = createPlanetTextures(baked)
@@ -269,11 +339,35 @@ if (!params.has('notrees') && !planet) {
     disposeLayers(layers)
   })
 }
-// Water: threejs-water rivers and sea (on demand; ?nowater skips them).
-if (!params.has('nowater') && !planet) {
+// Water: threejs-water ocean and rivers (active on plane and below 8 km on planet; ?nowater skips them).
+let planetOcean: Awaited<ReturnType<typeof import('threejs-water').Ocean.create>> | null = null
+let planetRivers: Awaited<ReturnType<typeof import('threejs-water').Rivers.create>> | null = null
+if (!params.has('nowater')) {
   const { Ocean, Rivers } = await import('threejs-water')
-  await Ocean.create({ camera, scene, renderer, world, sun: sky!.sun })
-  await Rivers.create({ camera, scene, renderer, world, sun: sky!.sun })
+  if (planet) {
+    planetOcean = await Ocean.create({
+      camera,
+      scene,
+      renderer,
+      world,
+      sun: sphereSun!,
+      origin: sphereControls!.origin,
+      environment: planetSkyEnv?.texture ?? null
+    })
+    planetRivers = await Rivers.create({
+      camera,
+      scene,
+      renderer,
+      world,
+      sun: sphereSun!,
+      origin: sphereControls!.origin,
+      maxDistance: 3000,
+      environment: planetSkyEnv?.texture ?? null
+    })
+  } else {
+    await Ocean.create({ camera, scene, renderer, world, sun: sky!.sun })
+    await Rivers.create({ camera, scene, renderer, world, sun: sky!.sun })
+  }
 }
 const storms = new StormDamage(weather, { field })
 
@@ -459,12 +553,21 @@ renderer.setAnimationLoop(() => {
   if (sphereControls) {
     sphereControls.update()
     terrain.setOrigin(sphereControls.origin)
+    planetOcean?.setOrigin(sphereControls.origin)
+    planetRivers?.setOrigin(sphereControls.origin)
     rain.setOrigin(sphereControls.origin)
     lightning.setOrigin(sphereControls.origin)
     clouds.setOrigin(sphereControls.origin)
     atmosphere?.setOrigin(sphereControls.origin)
     field.setOrigin(sphereControls.origin)
     fire.setOrigin(sphereControls.origin)
+    if (planetOcean) {
+      const d = sphereControls.distance
+      const op = 1 - THREE.MathUtils.smoothstep(d, 5500, 8000)
+      planetOcean.uniforms.opacity.value = op
+      planetOcean.object.visible = op > 0.005
+    }
+    if (planetRivers) planetRivers.object.visible = sphereControls.distance < 8000
   } else {
     orbitControls!.update()
     keepAboveGround(camera, height, 2)
@@ -500,6 +603,8 @@ renderer.setAnimationLoop(() => {
         camera.position.z + sphereControls!.origin[2]
       )
       .normalize()
+    sphereSkyFill?.position.copy(camUp)
+    planetSkyEnv?.update(camUp, sunDir)
     const ndotl = camUp.dot(sunDir)
     const dayWeight = THREE.MathUtils.smoothstep(ndotl, -0.1, 0.25)
     const dayTerm = dayWeight * (1 - 0.42 * w.cloudCover)

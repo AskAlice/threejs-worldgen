@@ -13,7 +13,7 @@ import { dirname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { SHOT_CATALOG, resolveTarget } from './catalog.mjs'
-import { shotFileSlug, DEFAULT_STORE_ROOT } from './store.mjs'
+import { allocateReviewTimestamp, DEFAULT_STORE_ROOT, reviewPhotoPath, shotFileSlug } from './store.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const DEFAULT_BASE_URL = 'http://localhost:8460/demo/'
@@ -375,19 +375,34 @@ export async function captureShots({
   forceWebGpu = false,
   clean = true,
   merge = false,
+  outDir = null,
   width = 1280,
   height = 720,
-  format = 'png',
+  format = 'jpeg',
   quality = 86
 }) {
   const effectiveShots = forceWebGpu ? shots.map((s) => ({ ...s, renderer: 'webgpu' })) : shots
   const webglShots = effectiveShots.filter((s) => s.renderer !== 'webgpu')
   const webgpuShots = effectiveShots.filter((s) => s.renderer === 'webgpu')
-  const ext = format === 'jpeg' ? 'jpg' : 'png'
+  const ext = format === 'png' ? 'png' : 'jpg'
 
   const saveResult = async (shot, res, elapsedMs) => {
     const slug = shotFileSlug(shot.shotId, shot.pkg)
-    const outPath = shot.outPath ?? join(storeRoot, 'packages', shot.pkg, 'rounds', roundId, 'shots', `${slug}.${ext}`)
+    let reviewTimestamp = null
+    let photo = null
+    let outPath = shot.outPath ?? null
+    if (!outPath) {
+      if (outDir) {
+        outPath = join(outDir, `${shot.pkg}__${slug}.${ext}`)
+      } else if (res.ok) {
+        reviewTimestamp = allocateReviewTimestamp(storeRoot, shot.pkg)
+        photo = `review-${reviewTimestamp}-photo.${ext}`
+        outPath =
+          ext === 'jpg' ? reviewPhotoPath(storeRoot, shot.pkg, reviewTimestamp) : join(storeRoot, shot.pkg, photo)
+      } else {
+        outPath = join(storeRoot, 'runs', roundId, 'failed', `${shot.pkg}__${slug}.${ext}`)
+      }
+    }
     mkdirSync(dirname(outPath), { recursive: true })
     if (res.buffer) writeFileSync(outPath, res.buffer)
     const status = res.ok ? 'OK' : 'FAIL'
@@ -407,6 +422,8 @@ export async function captureShots({
       subject: shot.subject,
       sourceFiles: shot.sourceFiles,
       renderer: shot.renderer,
+      reviewTimestamp,
+      photo: res.buffer ? photo : null,
       imagePath: res.buffer ? outPath : null,
       ok: res.ok,
       bytes: res.bytes,
@@ -469,21 +486,33 @@ export async function captureShots({
   return { manifest, manifestPath: runManifestPath }
 }
 
-function wfcThumbnailJobs() {
-  const dir = join(ROOT, 'landing/media/wave-function-collapse')
+function allDemoThumbnailJobs() {
+  const wfcDir = join(ROOT, 'landing/media/wave-function-collapse')
   const byId = new Map(SHOT_CATALOG.map((s) => [s.shotId, s]))
-  const pick = (id, file, overrides = {}) => ({
+  const thumb = (id, relPath, overrides = {}) => ({
     ...byId.get(id),
-    shotId: `wfc-thumb/${file}`,
-    outPath: join(dir, file),
+    shotId: `thumb/${relPath}`,
+    outPath: join(ROOT, relPath),
     ...overrides
   })
   return [
-    pick('wave-function-collapse/fg-socket-lshape', 'hero.jpg'),
-    pick('wave-function-collapse/fg-socket-lshape', 'thumb.jpg'),
-    pick('wave-function-collapse/fg-socket-courtyard', 'courtyard.jpg'),
+    thumb('grass/fg-meadow-hero', 'media/hero.jpg'),
+    thumb('grass/fg-corn-overview', 'landing/media/corn/thumb.jpg'),
+    thumb('heightfield/env-valley-overview', 'landing/media/heightfield/thumb.jpg'),
+    thumb('biomes/env-coast', 'landing/media/biomes/thumb.jpg'),
+    thumb('water/env-coast-breeze', 'landing/media/water/thumb.jpg'),
+    thumb('scatter/env-mixed-forest', 'landing/media/scatter/thumb.jpg'),
+    thumb('sky/env-ground-day', 'landing/media/sky/thumb.jpg'),
+    thumb('city/env-town-aerial', 'landing/media/city/thumb.jpg'),
+    thumb('props/fg-street-junction', 'landing/media/props/thumb.jpg'),
+    thumb('vehicles/fg-gallery-cars', 'landing/media/vehicles/thumb.jpg'),
+    thumb('weathering/env-plane-rain-storm', 'landing/media/weathering/thumb.jpg'),
+    thumb('fauna/fg-fish-gallery', 'landing/media/fauna/thumb.jpg'),
+    thumb('wave-function-collapse/fg-socket-lshape', 'landing/media/wave-function-collapse/hero.jpg'),
+    thumb('wave-function-collapse/fg-socket-lshape', 'landing/media/wave-function-collapse/thumb.jpg'),
+    thumb('wave-function-collapse/fg-socket-courtyard', 'landing/media/wave-function-collapse/courtyard.jpg'),
     {
-      shotId: 'wfc-thumb/r3f.jpg',
+      shotId: 'thumb/wave-function-collapse/r3f.jpg',
       pkg: 'wave-function-collapse',
       scene: 'wave-function-collapse/react/wfc-r3f.html',
       url: 'wave-function-collapse/react/wfc-r3f.html',
@@ -492,13 +521,20 @@ function wfcThumbnailJobs() {
       renderer: 'webgl',
       sourceFiles: [],
       setup: { waitMs: 2000, settleFrames: 14 },
-      outPath: join(dir, 'r3f.jpg')
+      outPath: join(wfcDir, 'r3f.jpg')
     },
-    pick('wave-function-collapse/fg-volume-courtyard', 'volume-hero.jpg'),
-    pick('wave-function-collapse/fg-volume-courtyard', 'volume-thumb.jpg'),
-    pick('wave-function-collapse/fg-volume-stepped', 'stepped.jpg'),
-    pick('wave-function-collapse/fg-volume-r3f', 'volume-r3f.jpg'),
-    pick('wave-function-collapse/fg-grammar-building', 'grammar-thumb.jpg')
+    thumb('wave-function-collapse/fg-volume-courtyard', 'landing/media/wave-function-collapse/volume-hero.jpg'),
+    thumb('wave-function-collapse/fg-volume-courtyard', 'landing/media/wave-function-collapse/volume-thumb.jpg'),
+    thumb('wave-function-collapse/fg-volume-stepped', 'landing/media/wave-function-collapse/stepped.jpg'),
+    thumb('wave-function-collapse/fg-volume-r3f', 'landing/media/wave-function-collapse/volume-r3f.jpg'),
+    thumb('wave-function-collapse/fg-grammar-building', 'landing/media/wave-function-collapse/grammar-thumb.jpg'),
+    thumb('particles/fg-bonfire-hero', 'landing/media/particles/thumb.jpg'),
+    thumb('particles/fg-mpm-jelly', 'landing/media/particles/mpm-thumb.jpg'),
+    thumb('particles/fg-mpm-snow-footprints', 'landing/media/particles/mpm-snow-thumb.jpg'),
+    thumb('particles/fg-mpm-water-rain-puddles', 'landing/media/particles/mpm-water-thumb.jpg'),
+    thumb('particles/fg-mpm-lava-day', 'landing/media/particles/mpm-lava-thumb.jpg'),
+    thumb('worldgen/env-world-coastal', 'landing/media/worldgen/thumb.jpg'),
+    thumb('worldgen/fg-asset-gallery', 'landing/media/worldgen/gallery-thumb.jpg')
   ]
 }
 
@@ -525,12 +561,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
 
   let shots
-  let format = flag('format', 'png')
+  let format = flag('format', 'jpeg')
   let quality = Number(flag('quality', '86'))
-  const roundId = flag('round', 'round-001')
+  const roundId = flag('round', has('thumbnails') ? 'thumbnails' : 'round-001')
 
   if (has('thumbnails')) {
-    shots = wfcThumbnailJobs()
+    shots = allDemoThumbnailJobs()
     format = 'jpeg'
     quality = 82
   } else {
@@ -550,6 +586,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     concurrency: Number(flag('concurrency', '4')),
     forceWebGpu: has('webgpu-all'),
     merge: Boolean(filter) || has('merge'),
+    outDir: flag('out-dir', null),
     clean: !has('with-hud'),
     width: Number(flag('width', '1280')),
     height: Number(flag('height', '720')),

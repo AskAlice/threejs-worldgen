@@ -516,7 +516,7 @@ export const SHOT_CATALOG = [
     subject: 'Elastoplastic MPM snow surface with crisp compressed footprints and alpine mountain backdrop',
     renderer: 'webgpu',
     sourceFiles: PACKAGE_SOURCE_FILES.particles,
-    setup: { waitMs: 3600, settleFrames: 14 }
+    setup: { waitMs: 1200, settleFrames: 10, evalJs: 'await window.__ADVANCE_WALK__?.(3.75);' }
   },
   {
     shotId: 'particles/fg-mpm-snow-avalanche',
@@ -527,7 +527,7 @@ export const SHOT_CATALOG = [
     subject: 'Snowpack slab avalanche fracturing down an alpine gully with airborne spindrift powder plume',
     renderer: 'webgpu',
     sourceFiles: PACKAGE_SOURCE_FILES.particles,
-    setup: { waitMs: 3200, settleFrames: 12, evalJs: 'window.release?.();' }
+    setup: { waitMs: 1200, settleFrames: 10, evalJs: 'await window.__ADVANCE_AVALANCHE__?.(1.8);' }
   },
   {
     shotId: 'particles/fg-mpm-water-waterfall',

@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { pivotBlend, surfaceLift } from '../src/controls.ts'
+import { PerspectiveCamera } from 'three/webgpu'
+import { SurfaceControls, pivotBlend, surfaceLift } from '../src/controls.ts'
+import { World, earthLike } from '../src/world.ts'
 
 const R = 60_000
 
@@ -27,4 +29,51 @@ test('surface clamp lifts a camera only when it would be below the ground', () =
   assert.equal(lift(41, 0, 0), 0)
   assert.equal(lift(0, -41, 1), 0, 'above a valley floor: nothing to lift')
   assert.equal(lift(-50, -41, 1), 10, 'below the ground under a valley')
+})
+
+test('SurfaceControls accepts azimuth and elevation in constructor, setAngles, and lookAt without damping drift', () => {
+  const noop = () => {}
+  const g = globalThis as unknown as { addEventListener?: unknown; removeEventListener?: unknown }
+  const prevAdd = g.addEventListener
+  const prevRem = g.removeEventListener
+  g.addEventListener ??= noop
+  g.removeEventListener ??= noop
+  try {
+    const dom = {
+      clientHeight: 720,
+      addEventListener: noop,
+      removeEventListener: noop,
+      setPointerCapture: noop,
+      releasePointerCapture: noop
+    } as unknown as HTMLElement
+    const camera = new PerspectiveCamera(52, 16 / 9, 0.1, 1e6)
+    const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+
+    const controls = new SurfaceControls(camera, dom, world, {
+      distance: 90,
+      azimuth: 2.1,
+      elevation: 0.16,
+      minElevation: 0.05
+    })
+    controls.update()
+    assert.ok(Math.abs(controls.azimuth - 2.1) < 1e-6, 'constructor azimuth persists across update')
+    assert.ok(Math.abs(controls.elevation - 0.16) < 1e-6, 'constructor elevation persists across update')
+
+    const focus = world.frameAt(10, -20).origin
+    controls.lookAt(focus, 82, { azimuth: -1.35, elevation: 0.18 })
+    controls.update()
+    assert.ok(Math.abs(controls.azimuth - -1.35) < 1e-6, 'lookAt azimuth snaps target too')
+    assert.ok(Math.abs(controls.elevation - 0.18) < 1e-6, 'lookAt elevation snaps target too')
+    assert.ok(Math.abs(controls.distance - 82) < 1e-9)
+
+    controls.setAngles(0.75, 0.01)
+    controls.update()
+    assert.ok(Math.abs(controls.azimuth - 0.75) < 1e-6)
+    assert.ok(Math.abs(controls.elevation - 0.05) < 1e-6, 'elevation clamps to minElevation')
+
+    controls.dispose()
+  } finally {
+    if (prevAdd === undefined) delete g.addEventListener
+    if (prevRem === undefined) delete g.removeEventListener
+  }
 })

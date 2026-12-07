@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { GLSLNodeBuilder, Mesh, PerspectiveCamera, Scene, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu'
+import { GLSLNodeBuilder, type Mesh, PerspectiveCamera, Scene, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu'
 import { Grass, presets, type GrassLOD, type PresetName } from '../src/index.ts'
 import { resolveSettings } from '../src/grass-settings.ts'
 import { createGrassMaterial, createGrassUniforms } from '../src/material.ts'
@@ -126,6 +126,7 @@ test('grass material: blades and billboards compile clean WGSL and GLSL with upg
       'normalNode',
       'colorNode',
       'roughnessNode',
+      'aoNode',
       'emissiveNode',
       'specularIntensityNode',
       'specularColorNode'
@@ -133,8 +134,8 @@ test('grass material: blades and billboards compile clean WGSL and GLSL with upg
       assert.ok(m[key], `${name} configures ${key}`)
     }
   }
-  assert.equal(blades.alphaToCoverage, false)
-  assert.equal(blades.alphaTest, 0)
+  assert.equal(blades.alphaToCoverage, true)
+  assert.ok(blades.alphaTest > 0)
   assert.equal(billboards.alphaToCoverage, true)
   assert.ok(billboards.alphaTest > 0)
   blades.dispose()
@@ -143,9 +144,14 @@ test('grass material: blades and billboards compile clean WGSL and GLSL with upg
   const src = readFileSync(new URL('../src/material.ts', import.meta.url), 'utf8')
   const codeOnly = src.replace(/\/\/.*$/gm, '')
   assert.ok(!/\bsign\s*\(/.test(codeOnly), 'bladeNormal must not use hard sign() crease')
+  assert.ok(src.includes("from 'threejs-sky'"), 'material reuses shared primitives from threejs-sky')
+  assert.ok(
+    src.includes('backlitSSSNode') && src.includes('specularAARoughnessNode') && src.includes('contactAONode'),
+    'material wires backlitSSSNode, specularAARoughnessNode, and contactAONode'
+  )
   assert.ok(src.includes('vec3(1.4, 1.35, 0.45)'), 'warm chlorophyll translucency tint present')
   assert.ok(src.includes('pow(') && src.includes('2.5'), 'softer pow(..., 2.5) translucency falloff present')
-  assert.ok(src.includes('mix(float(0.34), float(1), farness)'), 'far root AO ramps smoothly to 1.0')
+  assert.ok(src.includes('mix(float(0.48), float(1), farness)'), 'far root AO ramps smoothly to 1.0')
   assert.ok(src.includes('2.8') && src.includes('2.4'), 'widthCompensation is capped <= 3.0')
 
   for (const type of ['blades', 'billboards'] as const) {

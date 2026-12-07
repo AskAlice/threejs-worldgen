@@ -24,6 +24,38 @@ import {
   ShapeGeometry,
   type Material
 } from 'three/webgpu'
+import {
+  clamp,
+  dFdx,
+  dFdy,
+  dot,
+  float,
+  floor,
+  fract,
+  fwidth,
+  hash,
+  length,
+  max,
+  min,
+  mix,
+  normalView,
+  normalWorld,
+  normalize,
+  positionLocal,
+  positionView,
+  positionWorld,
+  select,
+  smoothstep,
+  vec2,
+  vec3
+} from 'three/tsl'
+import {
+  applyContactAO,
+  applyPhysicalGlass,
+  glassFresnelColorNode,
+  specularAARoughnessNode,
+  worldMicroReliefNode
+} from 'threejs-sky'
 import type { SynthesisResult, SynthesisStatus } from '../core/base.ts'
 import {
   AssetLibrary,
@@ -164,6 +196,309 @@ function getPaletteColors(variant: string): PaletteColors {
   return VARIANT_PALETTES[variant] ?? VARIANT_PALETTES.default
 }
 
+// biome-ignore lint/suspicious/noExplicitAny: TSL node graphs are dynamically typed in three/tsl
+type TslNode = any
+
+type GrammarSurfaceKind = 'masonry' | 'plinth' | 'trim' | 'slate' | 'roof' | 'courtyard' | 'metal'
+
+/** Screen-space derivative bump mapping (Mikkelsen 2010), guarded against degenerate triangles. */
+function bumpNormalFromHeight(height: TslNode, strength: number): TslNode {
+  const sx = dFdx(positionView as TslNode) as TslNode
+  const sy = dFdy(positionView as TslNode) as TslNode
+  const n = normalView as TslNode
+  const r1 = sy.cross(n) as TslNode
+  const r2 = n.cross(sx) as TslNode
+  const det = sx.dot(r1) as TslNode
+  const dh = (vec2(dFdx(height), dFdy(height)) as TslNode).mul(strength) as TslNode
+  const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2))) as TslNode
+  const perturbed = det.abs().mul(n).sub(grad) as TslNode
+  return normalize(select(dot(perturbed, perturbed).greaterThan(1e-20), perturbed, n) as TslNode)
+}
+
+/** Orientation-invariant horizontal world-metre coordinate along arbitrary wall/roof angles. */
+function worldWallHorizontalCoord(): TslNode {
+  const nHoriz = vec2(normalWorld.x, normalWorld.z) as TslNode
+  const horizLen = max(length(nHoriz), float(0.001)) as TslNode
+  const tangent = vec3((normalWorld.z as TslNode).negate(), float(0), normalWorld.x) as TslNode
+  const wallU = dot(positionWorld as TslNode, tangent).div(horizLen) as TslNode
+  const isWall = smoothstep(0.35, 0.7, horizLen) as TslNode
+  return mix(positionWorld.x as TslNode, wallU, isWall)
+}
+
+/** Anti-aliased running-bond stone/slate pattern with distance fade and per-block hash variation. */
+function runningBondMask(
+  u: TslNode,
+  v: TslNode,
+  tileW: number,
+  tileH: number,
+  jointHalf: number
+): { readonly joint: TslNode; readonly tone: TslNode; readonly bevel: TslNode } {
+  const row = floor(v.div(tileH)) as TslNode
+  const xShifted = u.div(tileW).add(row.mod(2).mul(0.5)) as TslNode
+  const col = floor(xShifted) as TslNode
+  const fu = fract(xShifted).sub(0.5).mul(tileW) as TslNode
+  const fv = fract(v.div(tileH)).sub(0.5).mul(tileH) as TslNode
+  const distToEdge = min(float(tileW * 0.5).sub(fu.abs()), float(tileH * 0.5).sub(fv.abs())) as TslNode
+  const aa = clamp(max(length(fwidth(vec2(u, v))), float(1e-4)), 1e-4, 0.14) as TslNode
+  const fade = float(1).sub(
+    smoothstep(0.18, 0.58, max((fwidth(u) as TslNode).div(tileW), (fwidth(v) as TslNode).div(tileH)))
+  ) as TslNode
+  const joint = float(1)
+    .sub(smoothstep(float(jointHalf), float(jointHalf).add(aa.mul(1.6)), distToEdge))
+    .mul(fade) as TslNode
+  const bevel = mix(float(1), smoothstep(float(jointHalf), float(jointHalf + 0.055), distToEdge), fade) as TslNode
+  const cellHash = hash(col.add(4096).add(row.add(4096).mul(733))) as TslNode
+  const tone = float(1).add(cellHash.sub(0.5).mul(0.13).mul(fade)) as TslNode
+  return { joint, tone, bevel }
+}
+
+/** Build a procedural `threejs-sky`-backed architectural surface material for graph-grammar shells and tiles. */
+function createGrammarSurfaceMaterial(
+  kind: GrammarSurfaceKind,
+  baseHex: string,
+  roughness: number,
+  metalness: number
+): MeshStandardNodeMaterial {
+  const mat = new MeshStandardNodeMaterial({ color: baseHex, roughness, metalness })
+  const baseCol = vec3(mat.color.r, mat.color.g, mat.color.b) as TslNode
+  const wallU = worldWallHorizontalCoord()
+  const wallV = positionWorld.y as TslNode
+  const isSide = smoothstep(0.35, 0.75, length(vec2(normalWorld.x, normalWorld.z))) as TslNode
+  const topMask = smoothstep(0.55, 0.85, normalWorld.y as TslNode) as TslNode
+
+  if (kind === 'masonry') {
+    const relief = worldMicroReliefNode({
+      macroScale: 0.42,
+      grainScale: 7.5,
+      albedoContrast: 0.14,
+      roughnessContrast: 0.09,
+      fadeStart: 20,
+      fadeEnd: 140
+    })
+    const bond = runningBondMask(wallU, wallV, 0.95, 0.42, 0.011)
+    const wallJoint = bond.joint.mul(isSide) as TslNode
+    const blockTone = mix(float(1), bond.tone, isSide) as TslNode
+    const blockBevel = mix(float(1), bond.bevel, isSide) as TslNode
+    const damp = float(1)
+      .sub(smoothstep(0.0, 1.4, positionLocal.y as TslNode))
+      .mul(0.14) as TslNode
+    const litStone = baseCol
+      .mul(relief.albedoMod as TslNode)
+      .mul(blockTone)
+      .mul(mix(float(0.84), float(1), blockBevel))
+      .mul(float(1).sub(damp)) as TslNode
+    mat.colorNode = mix(litStone, baseCol.mul(0.56), wallJoint.mul(0.75))
+    const roughVal = clamp(
+      float(roughness)
+        .add(relief.roughnessMod as TslNode)
+        .add(wallJoint.mul(0.1))
+        .add(damp.mul(0.2)),
+      0.35,
+      0.98
+    ) as TslNode
+    mat.roughnessNode = specularAARoughnessNode(roughVal, 0.44)
+    const bumpH = (relief.bumpHeight as TslNode)
+      .mul(0.7)
+      .add(bond.bevel.mul(0.3).mul(isSide))
+      .sub(wallJoint.mul(0.55)) as TslNode
+    mat.normalNode = bumpNormalFromHeight(bumpH, 0.065)
+    applyContactAO(mat, { space: 'local', height: 1.15, strength: 0.36, creviceStrength: 0.24, floor: 0.4 })
+    return mat
+  }
+
+  if (kind === 'plinth') {
+    const relief = worldMicroReliefNode({
+      macroScale: 0.52,
+      grainScale: 9.2,
+      albedoContrast: 0.16,
+      roughnessContrast: 0.1,
+      fadeStart: 18,
+      fadeEnd: 130
+    })
+    const bond = runningBondMask(wallU, wallV, 0.85, 0.38, 0.015)
+    const wallJoint = bond.joint.mul(isSide) as TslNode
+    const blockTone = mix(float(1), bond.tone, isSide) as TslNode
+    const blockBevel = mix(float(1), bond.bevel, isSide) as TslNode
+    const litStone = baseCol
+      .mul(relief.albedoMod as TslNode)
+      .mul(blockTone)
+      .mul(mix(float(0.82), float(1), blockBevel)) as TslNode
+    mat.colorNode = mix(litStone, baseCol.mul(0.5), wallJoint.mul(0.82))
+    const roughVal = clamp(
+      float(roughness)
+        .add(relief.roughnessMod as TslNode)
+        .add(wallJoint.mul(0.08)),
+      0.42,
+      0.98
+    ) as TslNode
+    mat.roughnessNode = specularAARoughnessNode(roughVal, 0.44)
+    const bumpH = (relief.bumpHeight as TslNode)
+      .mul(0.65)
+      .add(bond.bevel.mul(0.35).mul(isSide))
+      .sub(wallJoint.mul(0.65)) as TslNode
+    mat.normalNode = bumpNormalFromHeight(bumpH, 0.085)
+    applyContactAO(mat, { space: 'local', height: 0.85, strength: 0.44, creviceStrength: 0.26, floor: 0.36 })
+    return mat
+  }
+
+  if (kind === 'trim') {
+    const relief = worldMicroReliefNode({
+      macroScale: 0.58,
+      grainScale: 10.0,
+      albedoContrast: 0.11,
+      roughnessContrast: 0.07,
+      fadeStart: 18,
+      fadeEnd: 130
+    })
+    const bond = runningBondMask(wallU, wallV, 1.2, 0.55, 0.008)
+    const litTrim = baseCol.mul(relief.albedoMod as TslNode).mul(bond.tone) as TslNode
+    mat.colorNode = mix(litTrim, baseCol.mul(0.65), bond.joint.mul(0.35))
+    const roughVal = clamp(float(roughness).add(relief.roughnessMod as TslNode), 0.32, 0.96) as TslNode
+    mat.roughnessNode = specularAARoughnessNode(roughVal, 0.42)
+    const bumpH = (relief.bumpHeight as TslNode).mul(0.85).sub(bond.joint.mul(0.25)) as TslNode
+    mat.normalNode = bumpNormalFromHeight(bumpH, 0.045)
+    applyContactAO(mat, { space: 'local', height: 0.75, strength: 0.32, creviceStrength: 0.28, floor: 0.42 })
+    return mat
+  }
+
+  if (kind === 'slate') {
+    const relief = worldMicroReliefNode({
+      macroScale: 0.6,
+      grainScale: 11.5,
+      albedoContrast: 0.15,
+      roughnessContrast: 0.12,
+      fadeStart: 18,
+      fadeEnd: 135
+    })
+    const slateV = (positionWorld.y as TslNode).mul(1.15) as TslNode
+    const bond = runningBondMask(wallU, slateV, 0.42, 0.32, 0.009)
+    const shingleGrad = fract(slateV.div(0.32)) as TslNode
+    const litSlate = baseCol
+      .mul(relief.albedoMod as TslNode)
+      .mul(bond.tone)
+      .mul(float(0.88).add(shingleGrad.mul(0.16))) as TslNode
+    mat.colorNode = mix(litSlate, baseCol.mul(0.46), bond.joint.mul(0.72))
+    const roughVal = clamp(
+      float(roughness)
+        .add(relief.roughnessMod as TslNode)
+        .add(bond.joint.mul(0.14)),
+      0.28,
+      0.95
+    ) as TslNode
+    mat.roughnessNode = specularAARoughnessNode(roughVal, 0.48)
+    const bumpH = (relief.bumpHeight as TslNode)
+      .mul(0.45)
+      .add(shingleGrad.mul(0.42))
+      .sub(bond.joint.mul(0.5)) as TslNode
+    mat.normalNode = bumpNormalFromHeight(bumpH, 0.075)
+    applyContactAO(mat, { space: 'local', height: 0.5, strength: 0.18, creviceStrength: 0.26, floor: 0.45 })
+    return mat
+  }
+
+  if (kind === 'courtyard') {
+    const relief = worldMicroReliefNode({
+      macroScale: 0.46,
+      grainScale: 9.0,
+      albedoContrast: 0.12,
+      roughnessContrast: 0.09,
+      fadeStart: 18,
+      fadeEnd: 130
+    })
+    const bond = runningBondMask(positionWorld.x as TslNode, positionWorld.z as TslNode, 0.9, 0.9, 0.014)
+    const paverMask = topMask
+    const litPaver = baseCol
+      .mul(relief.albedoMod as TslNode)
+      .mul(mix(float(1), bond.tone, paverMask))
+      .mul(mix(float(1), bond.bevel, paverMask)) as TslNode
+    mat.colorNode = mix(litPaver, baseCol.mul(0.55), bond.joint.mul(0.78).mul(paverMask))
+    const roughVal = clamp(
+      float(roughness)
+        .add(relief.roughnessMod as TslNode)
+        .add(bond.joint.mul(0.1).mul(paverMask)),
+      0.45,
+      0.98
+    ) as TslNode
+    mat.roughnessNode = specularAARoughnessNode(roughVal, 0.42)
+    const bumpH = (relief.bumpHeight as TslNode)
+      .mul(0.6)
+      .add(bond.bevel.mul(0.4).mul(paverMask))
+      .sub(bond.joint.mul(0.5).mul(paverMask)) as TslNode
+    mat.normalNode = bumpNormalFromHeight(bumpH, 0.05)
+    applyContactAO(mat, { space: 'local', height: 0.35, strength: 0.2, creviceStrength: 0.18, floor: 0.5 })
+    return mat
+  }
+
+  if (kind === 'metal') {
+    const relief = worldMicroReliefNode({
+      macroScale: 0.85,
+      grainScale: 16.0,
+      albedoContrast: 0.08,
+      roughnessContrast: 0.1,
+      fadeStart: 14,
+      fadeEnd: 100
+    })
+    mat.colorNode = baseCol.mul(relief.albedoMod as TslNode)
+    const roughVal = clamp(float(roughness).add(relief.roughnessMod as TslNode), 0.16, 0.92) as TslNode
+    mat.roughnessNode = specularAARoughnessNode(roughVal, 0.46)
+    mat.normalNode = bumpNormalFromHeight(relief.bumpHeight as TslNode, 0.025)
+    applyContactAO(mat, { space: 'local', height: 0.5, strength: 0.25, creviceStrength: 0.24, floor: 0.42 })
+    return mat
+  }
+
+  // 'roof' (granular EPDM / gravel ballast)
+  const relief = worldMicroReliefNode({
+    macroScale: 0.4,
+    grainScale: 14.0,
+    albedoContrast: 0.14,
+    roughnessContrast: 0.1,
+    fadeStart: 16,
+    fadeEnd: 120
+  })
+  mat.colorNode = baseCol.mul(relief.albedoMod as TslNode)
+  const roughVal = clamp(float(roughness).add(relief.roughnessMod as TslNode), 0.45, 0.98) as TslNode
+  mat.roughnessNode = specularAARoughnessNode(roughVal, 0.45)
+  mat.normalNode = bumpNormalFromHeight(relief.bumpHeight as TslNode, 0.055)
+  applyContactAO(mat, { space: 'local', height: 0.4, strength: 0.16, creviceStrength: 0.24, floor: 0.48 })
+  return mat
+}
+
+/** Build a physical Schlick Fresnel glazing material (or solar array glazing) backed by `threejs-sky`. */
+function createGrammarGlassMaterial(
+  interiorHex: string,
+  skyReflectHex = '#8fb4d8',
+  isSolar = false
+): MeshStandardNodeMaterial {
+  const mat = new MeshStandardNodeMaterial({
+    color: interiorHex,
+    roughness: isSolar ? 0.12 : 0.06,
+    metalness: isSolar ? 0.22 : 0.08
+  })
+  applyPhysicalGlass(mat, {
+    interiorColor: interiorHex,
+    skyReflectColor: skyReflectHex,
+    f0: isSolar ? 0.08 : 0.06,
+    roughness: isSolar ? 0.12 : 0.06,
+    metalness: isSolar ? 0.22 : 0.08,
+    reflectStrength: isSolar ? 1.05 : 1.18
+  })
+  if (isSolar) {
+    const cellU = fract((positionWorld.x as TslNode).mul(3.0)) as TslNode
+    const cellV = fract((positionWorld.z as TslNode).mul(3.0)) as TslNode
+    const gridEdge = min(min(cellU, float(1).sub(cellU)), min(cellV, float(1).sub(cellV))) as TslNode
+    const gridLine = float(1).sub(smoothstep(0.02, 0.045, gridEdge)) as TslNode
+    const fresnel = glassFresnelColorNode({
+      interiorColor: interiorHex,
+      skyReflectColor: skyReflectHex,
+      f0: 0.08,
+      reflectStrength: 1.05
+    }) as TslNode
+    mat.colorNode = mix(fresnel, vec3(0.45, 0.52, 0.6), gridLine.mul(0.55))
+  }
+  applyContactAO(mat, { space: 'local', height: 0.6, strength: 0.14, creviceStrength: 0.14, floor: 0.55 })
+  mat.envMapIntensity = 1.4
+  return mat
+}
+
 /** Build a procedural corner pilaster asset (`gram_corner_pilaster`) that bridges arbitrary continuous wall angles. */
 function buildCornerPilasterAsset(trimMat: Material, variantTrimMats?: Record<string, Material>): LoadedAsset {
   // Subtle octagonal architectural column spanning y ∈ [0, 3.2] with capital and base molding.
@@ -206,19 +541,19 @@ function buildCornerPilasterAsset(trimMat: Material, variantTrimMats?: Record<st
  * synthetic fallback and in Node tests).
  */
 export function createSyntheticGrammarAssetLibrary(): AssetLibrary {
-  const matWall = new MeshStandardNodeMaterial({ color: '#b79177', roughness: 0.88, metalness: 0.02 })
-  const matGround = new MeshStandardNodeMaterial({ color: '#8f887d', roughness: 0.9, metalness: 0.02 })
-  const matTrim = new MeshStandardNodeMaterial({ color: '#d5cdc0', roughness: 0.8, metalness: 0.03 })
-  const matFrame = new MeshStandardNodeMaterial({ color: '#393735', roughness: 0.55, metalness: 0.22 })
-  const matGlass = new MeshStandardNodeMaterial({ color: '#293e4f', roughness: 0.14, metalness: 0.35 })
-  const matMetal = new MeshStandardNodeMaterial({ color: '#787e84', roughness: 0.52, metalness: 0.55 })
-  const matSolar = new MeshStandardNodeMaterial({ color: '#1d2d45', roughness: 0.22, metalness: 0.45 })
+  const matWall = createGrammarSurfaceMaterial('masonry', '#b79177', 0.88, 0.02)
+  const matGround = createGrammarSurfaceMaterial('plinth', '#8f887d', 0.9, 0.02)
+  const matTrim = createGrammarSurfaceMaterial('trim', '#d5cdc0', 0.78, 0.03)
+  const matFrame = createGrammarSurfaceMaterial('metal', '#393735', 0.45, 0.35)
+  const matGlass = createGrammarGlassMaterial('#132230', '#8fb4d8', false)
+  const matMetal = createGrammarSurfaceMaterial('metal', '#787e84', 0.44, 0.62)
+  const matSolar = createGrammarGlassMaterial('#122038', '#7aa4d2', true)
 
   const variantWallMats: Record<string, Material> = {}
   const variantTrimMats: Record<string, Material> = {}
   for (const [name, pal] of Object.entries(VARIANT_PALETTES)) {
-    variantWallMats[name] = new MeshStandardNodeMaterial({ color: pal.masonry, roughness: 0.88, metalness: 0.02 })
-    variantTrimMats[name] = new MeshStandardNodeMaterial({ color: pal.trim, roughness: 0.8, metalness: 0.03 })
+    variantWallMats[name] = createGrammarSurfaceMaterial('masonry', pal.masonry, 0.88, 0.02)
+    variantTrimMats[name] = createGrammarSurfaceMaterial('trim', pal.trim, 0.78, 0.03)
   }
 
   const sharedMats: Material[] = [
@@ -446,7 +781,7 @@ export async function loadGrammarDecorationLibrary(
       // Add procedural corner pilaster matching each KHR_materials_variants palette.
       const variantTrimMats: Record<string, Material> = {}
       for (const [name, pal] of Object.entries(VARIANT_PALETTES)) {
-        variantTrimMats[name] = new MeshStandardNodeMaterial({ color: pal.trim, roughness: 0.82, metalness: 0.03 })
+        variantTrimMats[name] = createGrammarSurfaceMaterial('trim', pal.trim, 0.8, 0.03)
       }
       const baseTrimMat = variantTrimMats.default
       const pilaster = buildCornerPilasterAsset(baseTrimMat, variantTrimMats)
@@ -580,20 +915,27 @@ export function buildExtrudedShellGroup(
   group.name = 'ExtrudedBuildingShell'
   const geometries: BufferGeometry[] = []
 
-  const matMasonry = new MeshStandardNodeMaterial({ color: pal.masonry, roughness: 0.9, metalness: 0.02 })
-  const matPlinth = new MeshStandardNodeMaterial({ color: pal.plinth, roughness: 0.92, metalness: 0.03 })
-  const matTrim = new MeshStandardNodeMaterial({ color: pal.trim, roughness: 0.82, metalness: 0.03 })
-  const matRoof = new MeshStandardNodeMaterial({ color: pal.roof, roughness: 0.95, metalness: 0.04 })
-  const matMansard = new MeshStandardNodeMaterial({ color: pal.mansard, roughness: 0.65, metalness: 0.25 })
-  const matCourtyard = new MeshStandardNodeMaterial({ color: pal.courtyard, roughness: 0.94, metalness: 0.02 })
+  const matMasonry = createGrammarSurfaceMaterial('masonry', pal.masonry, 0.88, 0.02)
+  const matPlinth = createGrammarSurfaceMaterial('plinth', pal.plinth, 0.9, 0.03)
+  const matTrim = createGrammarSurfaceMaterial('trim', pal.trim, 0.78, 0.03)
+  const matRoof = createGrammarSurfaceMaterial('roof', pal.roof, 0.94, 0.04)
+  const matMansard = createGrammarSurfaceMaterial('slate', pal.mansard, 0.56, 0.12)
+  const matCourtyard = createGrammarSurfaceMaterial('courtyard', pal.courtyard, 0.92, 0.02)
   const materials: Material[] = [matMasonry, matPlinth, matTrim, matRoof, matMansard, matCourtyard]
 
-  const addExtruded = (shape: Shape, baseY: number, depth: number, material: Material, bevel = false): void => {
+  const addExtruded = (
+    shape: Shape,
+    baseY: number,
+    depth: number,
+    material: Material,
+    bevel = false,
+    bevelSize = 0.06
+  ): void => {
     const geo = new ExtrudeGeometry(shape, {
       depth,
       bevelEnabled: bevel,
-      bevelThickness: bevel ? 0.06 : 0,
-      bevelSize: bevel ? 0.06 : 0,
+      bevelThickness: bevel ? bevelSize : 0,
+      bevelSize: bevel ? bevelSize : 0,
       bevelSegments: 1,
       curveSegments: 1
     })
@@ -619,8 +961,16 @@ export function buildExtrudedShellGroup(
       continue
     }
 
-    // 1. Ground plinth.
-    addExtruded(shape, 0, building.plinthHeight, matPlinth, false)
+    // 1. Chamfered ground stone plinth (water-table ledge).
+    const plinthBevel = Math.min(0.04, Math.max(0.01, building.plinthHeight * 0.12))
+    addExtruded(
+      shape,
+      plinthBevel,
+      Math.max(0.12, building.plinthHeight - plinthBevel * 2),
+      matPlinth,
+      true,
+      plinthBevel
+    )
 
     // 2. Main watertight masonry core.
     const bodyHeight = Math.max(0.5, vol.height - building.plinthHeight)
@@ -648,21 +998,39 @@ export function buildExtrudedShellGroup(
     }
   }
 
-  // 5. Continuous parapet walls along every top roof perimeter segment (straight AND curved!),
-  //    with slightly extended overlap + corner coping posts so non-90° (45°/60°/120°) bends miter cleanly.
+  // 5. Continuous parapet walls + overhanging coping caps merged into a single draw call across
+  //    every top roof perimeter segment (straight AND curved, mitering cleanly at 45°/60°/120°).
   const parapetThick = 0.3
+  const copingH = 0.1
+  const copingThick = parapetThick + 0.12
+  const parapetEntries: { geometry: BufferGeometry; matrix: Matrix4 }[] = []
+  const tempParts: BufferGeometry[] = []
   for (const seg of building.facadeSegments) {
     const topY = seg.endFloor * building.floorHeight
-    const geo = new BoxGeometry(seg.length + 0.34, building.parapetHeight, parapetThick)
     const n3x = seg.outwardNormal[0]
     const n3z = -seg.outwardNormal[1]
     const ry = Math.atan2(n3x, n3z)
     const midX = (seg.start[0] + seg.end[0]) * 0.5 - n3x * (parapetThick * 0.25)
     const midZ = -((seg.start[1] + seg.end[1]) * 0.5) - n3z * (parapetThick * 0.25)
-    geo.rotateY(ry)
-    geo.translate(midX, topY + building.parapetHeight * 0.5, midZ)
-    geometries.push(geo)
-    const mesh = new Mesh(geo, matTrim)
+
+    const wallH = Math.max(0.12, building.parapetHeight - copingH)
+    const wallGeo = new BoxGeometry(seg.length + 0.34, wallH, parapetThick)
+    wallGeo.rotateY(ry)
+    wallGeo.translate(midX, topY + wallH * 0.5, midZ)
+    tempParts.push(wallGeo)
+    parapetEntries.push({ geometry: wallGeo, matrix: new Matrix4() })
+
+    const copingGeo = new BoxGeometry(seg.length + 0.44, copingH, copingThick)
+    copingGeo.rotateY(ry)
+    copingGeo.translate(midX, topY + wallH + copingH * 0.5, midZ)
+    tempParts.push(copingGeo)
+    parapetEntries.push({ geometry: copingGeo, matrix: new Matrix4() })
+  }
+  const mergedParapets = mergeBakedGeometries(parapetEntries)
+  for (const g of tempParts) g.dispose()
+  if (mergedParapets) {
+    geometries.push(mergedParapets)
+    const mesh = new Mesh(mergedParapets, matTrim)
     mesh.castShadow = shadowOpts.castShadow
     mesh.receiveShadow = shadowOpts.receiveShadow
     group.add(mesh)

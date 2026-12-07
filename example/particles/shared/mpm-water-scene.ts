@@ -147,9 +147,11 @@ export const puddleOptions = {
 /** The splashes' starting settings (the area follows the camera target). */
 export const splashOptions = (view: WaterView) => ({
   rain: view.rainRate,
-  splashes: 3,
+  splashes: 6,
   radius: 1.6,
-  center: [0.3, 1.1] as [number, number]
+  center: [0.3, 1.1] as [number, number],
+  particles: [4, 7] as [number, number],
+  speed: 1.45
 })
 
 /**
@@ -327,13 +329,14 @@ export const streaks = (capacity: number, life: number, size: number, opacity: n
   seed: capacity,
   emitter: { shape: 'box', position: [0, 5, 0], size: [3, 0.3, 3], velocity: [0.5, -7.5, 0.2], spread: 1.4 },
   forces: { gravity: 0, drag: 0, turbulence: 0 },
-  curves: { size: [1], opacity: [0, 1, 1, 1, 0.5], color: ['#d6dce1'] },
+  curves: { size: [1], opacity: [0, 1, 1, 1, 0.5], color: ['#eae6de', '#f4efe6'] },
   render: {
     shading: 'spark',
     blending: 'alpha',
     size,
     sizeRandom: [0.5, 1.8],
     stretch: 1 / 60,
+    intensity: 1.3,
     opacity,
     softness: 0.05,
     detail: 0
@@ -341,8 +344,8 @@ export const streaks = (capacity: number, life: number, size: number, opacity: n
 })
 /** The near and far rain: [capacity, life, size, opacity] of each. */
 export const RAIN: Record<'near' | 'far', [number, number, number, number]> = {
-  near: [6000, 0.9, 0.0011, 0.45],
-  far: [16000, 1.7, 0.0013, 0.3]
+  near: [6000, 0.9, 0.0022, 0.65],
+  far: [16000, 1.7, 0.0016, 0.38]
 }
 
 // Dam break: a 0.5 × 0.6 × 0.5 m column of water released on the ground.
@@ -370,8 +373,8 @@ export function waterfall(mpm: MPMSolver, view: WaterView) {
     while (fallClock >= layer) {
       fallClock -= layer
       const emit: MPMEmit = {
-        center: [0.6, height(0.6, z) + 0.04, z],
-        size: [0.06, 0.035, DX / 4],
+        center: [0.6, height(0.6, z) + 0.06, z],
+        size: [0.11, 0.055, DX / 4],
         velocity: [0, 0, view.flow],
         jitter: 0.4
       }

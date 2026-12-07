@@ -237,7 +237,7 @@ function Gallery({ night }: { night: number }) {
   return (
     <>
       <DemoWorld
-        omit={['vehicles', 'props']}
+        omit={['vehicles', 'props', 'water']}
         flatPad={{ radius: 340, falloff: 220, elevation: -0.15 }}
         clearRadius={360}
         night={night}

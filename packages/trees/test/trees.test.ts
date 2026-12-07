@@ -7,8 +7,10 @@ import { BIOMES } from 'threejs-biomes'
 import {
   applyImpostorWeather,
   createBarkMaterial,
+  createFruitMaterial,
   createGLBTreeMaterials,
   createLeafMaterial,
+  createRockMaterial,
   createVegetationLayers,
   drawBarkPBRTextures,
   drawLeafImage,
@@ -753,4 +755,66 @@ test('streetTrees clear trunk heights (2.5-3 m) and species-distinct silhouettes
     if (birchSk.positions[i * 3 + 1] < birchSk.positions[p * 3 + 1] - 0.05) weepingTips++
   }
   assert.ok(weepingTips >= 15, `birch has pendulous weeping tips (${weepingTips})`)
+})
+
+test('shared threejs-sky shading & contact AO primitives wire into leaf, bark, fruit, rock, and impostor materials', () => {
+  const leaf = createLeafMaterial(species.oak)
+  assert.ok(dependsOn(leaf.roughnessNode, normalWorld), 'leaf roughness uses specularAARoughnessNode (normalWorld)')
+  assert.ok(
+    dependsOn(leaf.emissiveNode, treeUniforms.sunDirection) &&
+      dependsOn(leaf.emissiveNode, treeUniforms.sunColor) &&
+      dependsOn(leaf.emissiveNode, treeUniforms.burn) &&
+      dependsOn(leaf.emissiveNode, normalWorld),
+    'leaf SSS uses backlitSSSNode with sunDirection, sunColor, burn gating, and normalWorld'
+  )
+
+  for (const barkMat of [createBarkMaterial(species.oak), createBarkMaterial(species.lilyPad)]) {
+    assert.ok(barkMat.aoNode !== null, `${barkMat.name} has contact/crevice AO`)
+    assert.ok(
+      dependsOn(barkMat.aoNode, positionGeometry) && dependsOn(barkMat.aoNode, normalWorld),
+      'bark AO uses local positionGeometry.y contact height and normalWorld crevices'
+    )
+    assert.ok(
+      dependsOn(barkMat.colorNode, positionWorld) &&
+        dependsOn(barkMat.roughnessNode, positionWorld) &&
+        dependsOn(barkMat.normalNode, positionWorld),
+      'bark integrates distance-faded worldMicroReliefNode across albedo, roughness, and bump'
+    )
+    assert.ok(dependsOn(barkMat.roughnessNode, normalWorld), 'bark roughness uses specularAARoughnessNode')
+  }
+
+  const rock = createRockMaterial()
+  assert.ok(rock.aoNode !== null, 'rock has contact/crevice AO')
+  assert.ok(
+    dependsOn(rock.aoNode, positionGeometry) && dependsOn(rock.aoNode, normalWorld),
+    'rock AO uses local positionGeometry.y contact height and normalWorld crevices'
+  )
+  assert.ok(
+    dependsOn(rock.colorNode, positionWorld) &&
+      dependsOn(rock.roughnessNode, positionWorld) &&
+      dependsOn(rock.normalNode, positionWorld),
+    'rock integrates worldMicroReliefNode across albedo, roughness, and bump'
+  )
+  assert.ok(dependsOn(rock.roughnessNode, normalWorld), 'rock roughness uses specularAARoughnessNode')
+
+  const fruit = createFruitMaterial(species.apple)
+  assert.ok(dependsOn(fruit.roughnessNode, normalWorld), 'fruit roughness uses specularAARoughnessNode')
+
+  const surface = {
+    color: vec3(0.2, 0.4, 0.1),
+    alpha: float(1),
+    normal: vec3(0, 1, 0),
+    mask: float(0.75),
+    roughness: float(0.6)
+  }
+  const imp = new MeshStandardNodeMaterial()
+  applyImpostorWeather(imp, surface)
+  assert.ok(dependsOn(imp.roughnessNode, normalWorld), 'impostor roughness uses specularAARoughnessNode')
+  assert.ok(
+    dependsOn(imp.emissiveNode, treeUniforms.sunDirection) &&
+      dependsOn(imp.emissiveNode, treeUniforms.sunColor) &&
+      dependsOn(imp.emissiveNode, normalWorld),
+    'impostor foliage emissive uses backlitSSSNode'
+  )
+  assert.ok(!dependsOn(imp.colorNode, positionWorld), 'impostor color stays locked to instance, not world coords')
 })

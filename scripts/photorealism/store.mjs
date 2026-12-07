@@ -1,21 +1,32 @@
-// Persistent per-package AND per-screenshot photorealism review & suggestion backlog store.
-// Stored under `.scratch/photorealism/packages/<pkg>/` so subsequent review passes on any package
-// or demo URL append scores and suggestions to the exact same package & screenshot records.
+// Persistent per-package photorealism review & photo store.
+// Organized by package folder (`.scratch/photorealism/<pkg>/`), where each review session
+// saves feedback, /50 scores, and ranked suggestions in `review-<timestamp>.json` right beside
+// its screenshot `review-<timestamp>-photo.jpg`, plus a package-level `history.json`.
+import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { dirname, join, resolve } from 'node:path'
 import { SHOT_CATALOG } from './catalog.mjs'
 import { computeScore, SUGGESTION_CATEGORIES } from './rubric.mjs'
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 export const DEFAULT_STORE_ROOT = join(ROOT, '.scratch/photorealism')
 
+const NON_PACKAGE_DIRS = new Set(['runs', 'patches', 'packages'])
+
 /** Safe filename slug for a `shotId` (e.g. `city/fg-town-street` -> `fg-town-street`). */
 export function shotFileSlug(shotId, pkg) {
   const prefix = `${pkg}/`
   const rest = shotId.startsWith(prefix) ? shotId.slice(prefix.length) : shotId
   return rest.replace(/[^a-z0-9._-]+/gi, '-').replace(/^-|-$/g, '') || 'shot'
+}
+
+/** Filesystem-safe sortable ISO timestamp for filenames (e.g. `2026-12-07T04-01-18-001Z`). */
+export function formatReviewTimestamp(dateOrIso = new Date()) {
+  const d = dateOrIso instanceof Date ? dateOrIso : new Date(dateOrIso)
+  const valid = Number.isNaN(d.getTime()) ? new Date() : d
+  return valid.toISOString().replace(/[:.]/g, '-')
 }
 
 /** Deterministic suggestion ID keyed by screenshot + target files + normalized title. */
@@ -44,22 +55,105 @@ function writeJson(path, data) {
   writeFileSync(path, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
 }
 
-export function packageDir(storeRoot, pkg) {
-  return join(storeRoot, 'packages', pkg)
+export function packageDir(storeRoot = DEFAULT_STORE_ROOT, pkg) {
+  return join(storeRoot, pkg)
 }
 
-export function screenshotRecordPath(storeRoot, pkg, shotId) {
-  return join(packageDir(storeRoot, pkg), 'screenshots', `${shotFileSlug(shotId, pkg)}.json`)
+export function reviewJsonPath(storeRoot = DEFAULT_STORE_ROOT, pkg, ts) {
+  return join(packageDir(storeRoot, pkg), `review-${ts}.json`)
 }
 
-export function packageHistoryPath(storeRoot, pkg) {
+export function reviewPhotoPath(storeRoot = DEFAULT_STORE_ROOT, pkg, ts) {
+  return join(packageDir(storeRoot, pkg), `review-${ts}-photo.jpg`)
+}
+
+/** Alias pointing to the latest review JSON matching `shotId` (or fallback filename) inside `<pkg>/`. */
+export function screenshotRecordPath(storeRoot = DEFAULT_STORE_ROOT, pkg, shotId) {
+  const recs = listPackageReviews(storeRoot, pkg).filter((r) => r.shotId === shotId)
+  if (recs.length > 0) return recs[recs.length - 1]._recordPath
+  return join(packageDir(storeRoot, pkg), `review-${shotFileSlug(shotId, pkg)}.json`)
+}
+
+export function packageHistoryPath(storeRoot = DEFAULT_STORE_ROOT, pkg) {
   return join(packageDir(storeRoot, pkg), 'history.json')
+}
+
+/** Discover all package directories directly inside `storeRoot` containing reviews or `history.json`. */
+export function listPackageDirs(storeRoot = DEFAULT_STORE_ROOT) {
+  if (!existsSync(storeRoot)) return []
+  return readdirSync(storeRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !NON_PACKAGE_DIRS.has(d.name) && !d.name.startsWith('.'))
+    .map((d) => d.name)
+    .filter((name) => {
+      const dir = join(storeRoot, name)
+      const entries = readdirSync(dir)
+      return entries.some((f) => f === 'history.json' || (f.startsWith('review-') && f.endsWith('.json')))
+    })
+    .sort()
+}
+
+/** Load all `review-*.json` records inside `<storeRoot>/<pkg>/` sorted chronologically. */
+export function listPackageReviews(storeRoot = DEFAULT_STORE_ROOT, pkg) {
+  const dir = packageDir(storeRoot, pkg)
+  if (!existsSync(dir)) return []
+  const files = readdirSync(dir)
+    .filter((f) => f.startsWith('review-') && f.endsWith('.json') && !f.endsWith('-photo.json'))
+    .sort()
+  const records = []
+  for (const f of files) {
+    const full = join(dir, f)
+    const rec = readJson(full, null)
+    if (rec?.shotId) records.push({ ...rec, _recordPath: full, _fileName: f })
+  }
+  return records
+}
+
+/** Allocate a unique `YYYY-MM-DDTHH-MM-SS-mmmZ` timestamp inside `<storeRoot>/<pkg>/`. */
+export function allocateReviewTimestamp(storeRoot = DEFAULT_STORE_ROOT, pkg, preferredIso = new Date().toISOString()) {
+  const baseMs = Number.isNaN(new Date(preferredIso).getTime()) ? Date.now() : new Date(preferredIso).getTime()
+  for (let offset = 0; offset < 10_000; offset++) {
+    const ts = formatReviewTimestamp(new Date(baseMs + offset))
+    if (!existsSync(reviewJsonPath(storeRoot, pkg, ts)) && !existsSync(reviewPhotoPath(storeRoot, pkg, ts))) {
+      return ts
+    }
+  }
+  return formatReviewTimestamp(new Date())
+}
+
+/** Convert/copy any captured image (`.png` or `.jpg`) to `<pkg>/review-<ts>-photo.jpg` cleanly. */
+export function ensureReviewPhotoJpg(srcPath, destJpgPath, quality = 86) {
+  if (!destJpgPath) return false
+  if (srcPath && resolve(srcPath) === resolve(destJpgPath) && existsSync(destJpgPath)) return true
+  if (!srcPath || !existsSync(srcPath)) return existsSync(destJpgPath)
+
+  mkdirSync(dirname(destJpgPath), { recursive: true })
+  const ext = extname(srcPath).toLowerCase()
+  if (ext === '.jpg' || ext === '.jpeg') {
+    copyFileSync(srcPath, destJpgPath)
+    return true
+  }
+
+  const py = spawnSync(
+    'python3',
+    [
+      '-c',
+      'import sys; from PIL import Image; im = Image.open(sys.argv[1]).convert("RGB"); im.save(sys.argv[2], "JPEG", quality=int(sys.argv[3]), optimize=True)',
+      srcPath,
+      destJpgPath,
+      String(quality)
+    ],
+    { stdio: 'pipe', timeout: 15_000 }
+  )
+  if (py.status === 0 && existsSync(destJpgPath)) return true
+  copyFileSync(srcPath, destJpgPath)
+  return true
 }
 
 function normalizeModelId(modelId) {
   const m = String(modelId ?? '')
     .trim()
     .toLowerCase()
+  if (m.includes('opus')) return 'claude-opus-5-5'
   if (m.includes('fable')) return 'claude-fable-5-2'
   if (m.includes('neon')) return 'gemini-4-neon'
   return String(modelId ?? 'unknown').trim()
@@ -87,7 +181,9 @@ function normalizeSuggestion(raw, shotId, roundId, modelId, timestamp) {
     status: 'open',
     rank: null,
     fileGroup: null,
-    implementedInCommit: null
+    mergedIntoId: null,
+    implementedInCommit: null,
+    implementedInRound: null
   }
 }
 
@@ -106,9 +202,17 @@ function findShotMeta(shotId, extraShotMeta) {
   )
 }
 
+function extractTsFromPhotoFilename(photoPath) {
+  if (!photoPath) return null
+  const m = String(photoPath).match(/review-([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9-]+Z)-photo\.jpg$/i)
+  return m ? m[1] : null
+}
+
 /**
- * Ingest an array of structured model reviews for a given `roundId` and `modelId`
- * into the persistent per-package & per-screenshot store, merging cleanly with any existing rounds/suggestions.
+ * Ingest structured model reviews for a `roundId` and `modelId` into `.scratch/photorealism/<pkg>/`,
+ * placing each review as `review-<timestamp>.json` right alongside `review-<timestamp>-photo.jpg`.
+ * Dual-model reviews (e.g. Gemini 4 Neon + Claude Fable 5.2) for the same `(shotId, roundId)` merge
+ * into the same `review-<timestamp>.json` + `review-<timestamp>-photo.jpg` pair.
  */
 export function ingestReviews({
   storeRoot = DEFAULT_STORE_ROOT,
@@ -129,71 +233,101 @@ export function ingestReviews({
     const pkg = meta.pkg || shotId.split('/')[0]
     touchedPkgs.add(pkg)
 
-    const scored = computeScore(rawReview)
-    const recPath = screenshotRecordPath(storeRoot, pkg, shotId)
-    const record = readJson(recPath, {
-      shotId,
-      pkg,
-      scene: meta.scene,
-      url: meta.url,
-      kind: meta.kind,
-      subject: meta.subject,
-      sourceFiles: meta.sourceFiles ?? [],
-      latestRoundId: roundId,
-      latestScoreOutOf50: scored.scoreOutOf50,
-      latestByModel: {},
-      rounds: [],
-      suggestions: []
-    })
-
-    record.scene = record.scene || meta.scene
-    record.url = record.url || meta.url
-    record.subject = record.subject || meta.subject
-    if (meta.sourceFiles?.length) record.sourceFiles = meta.sourceFiles
-
-    let roundEntry = record.rounds.find((r) => r.roundId === roundId)
-    if (!roundEntry) {
-      roundEntry = {
-        roundId,
-        timestamp,
-        imagePath: rawReview.imagePath ?? meta.imagePath ?? null,
-        reviewsByModel: {}
+    const existingForPkg = listPackageReviews(storeRoot, pkg)
+    const priorSameShot = existingForPkg.filter((r) => r.shotId === shotId && r.roundId !== roundId)
+    const priorDoneById = new Map()
+    for (const prev of priorSameShot) {
+      for (const s of prev.suggestions ?? []) {
+        if (s.status === 'done') priorDoneById.set(s.id, s)
       }
-      record.rounds.push(roundEntry)
-    } else if (rawReview.imagePath && !roundEntry.imagePath) {
-      roundEntry.imagePath = rawReview.imagePath
     }
 
-    const modelReview = {
+    const existingSameRound = existingForPkg.find((r) => r.shotId === shotId && r.roundId === roundId)
+    const srcImage = rawReview.imagePath ?? meta.imagePath ?? null
+    const preferredTs =
+      existingSameRound?.reviewTimestamp ??
+      meta.reviewTimestamp ??
+      extractTsFromPhotoFilename(srcImage) ??
+      allocateReviewTimestamp(storeRoot, pkg, timestamp)
+
+    const jsonPath = existingSameRound?._recordPath ?? reviewJsonPath(storeRoot, pkg, preferredTs)
+    const photoName = existingSameRound?.photo ?? `review-${preferredTs}-photo.jpg`
+    const destJpgPath = join(packageDir(storeRoot, pkg), photoName)
+    const hasPhoto = ensureReviewPhotoJpg(srcImage, destJpgPath)
+
+    const scored = computeScore(rawReview)
+    const baseRecord = existingSameRound
+      ? { ...existingSameRound }
+      : {
+          shotId,
+          pkg,
+          scene: meta.scene ?? '',
+          url: meta.url ?? '',
+          kind: meta.kind ?? 'foreground',
+          subject: meta.subject ?? '',
+          sourceFiles: meta.sourceFiles ?? [],
+          roundId,
+          timestamp,
+          reviewTimestamp: preferredTs,
+          photo: hasPhoto || existsSync(destJpgPath) ? photoName : null,
+          averageScoreOutOf50: scored.scoreOutOf50,
+          averageSpecificOutOf10: scored.specificScoreOutOf10,
+          averageTotalOutOf60: scored.totalScoreOutOf60,
+          reviewsByModel: {},
+          suggestions: []
+        }
+
+    delete baseRecord._recordPath
+    delete baseRecord._fileName
+
+    baseRecord.scene = baseRecord.scene || meta.scene || ''
+    baseRecord.url = baseRecord.url || meta.url || ''
+    baseRecord.subject = baseRecord.subject || meta.subject || ''
+    if (meta.sourceFiles?.length) baseRecord.sourceFiles = meta.sourceFiles
+    if (hasPhoto || existsSync(destJpgPath)) baseRecord.photo = photoName
+    baseRecord.reviewsByModel = baseRecord.reviewsByModel ?? {}
+    baseRecord.suggestions = baseRecord.suggestions ?? []
+
+    baseRecord.reviewsByModel[normModel] = {
       model: normModel,
       timestamp,
       scoreOutOf50: scored.scoreOutOf50,
+      specificScoreOutOf10: scored.specificScoreOutOf10,
+      totalScoreOutOf60: scored.totalScoreOutOf60,
       maxScore: scored.maxScore,
+      maxSpecificScore: scored.maxSpecificScore,
+      maxTotalScore: scored.maxTotalScore,
       percent: scored.percent,
+      totalPercent: scored.totalPercent,
       questions: scored.questions,
-      specificQuestions: Array.isArray(rawReview.specificQuestions) ? rawReview.specificQuestions : [],
+      specificQuestions: scored.specificQuestions,
       summary: String(rawReview.summary ?? ''),
       defectsObserved: Array.isArray(rawReview.defectsObserved) ? rawReview.defectsObserved : []
     }
-    roundEntry.reviewsByModel[normModel] = modelReview
-    record.latestByModel[normModel] = {
-      roundId,
-      scoreOutOf50: scored.scoreOutOf50,
-      percent: scored.percent,
-      timestamp
-    }
 
-    // Update latest combined score across models for this round
-    const roundScores = Object.values(roundEntry.reviewsByModel).map((r) => r.scoreOutOf50)
-    const roundAvg = Math.round((roundScores.reduce((a, b) => a + b, 0) / Math.max(1, roundScores.length)) * 10) / 10
-    roundEntry.averageScoreOutOf50 = roundAvg
-    record.latestRoundId = roundId
-    record.latestScoreOutOf50 = roundAvg
+    const roundRevs = Object.values(baseRecord.reviewsByModel)
+    const roundAvg50 =
+      Math.round((roundRevs.reduce((a, r) => a + r.scoreOutOf50, 0) / Math.max(1, roundRevs.length)) * 10) / 10
+    const roundAvg10 =
+      Math.round(
+        (roundRevs.reduce((a, r) => a + (r.specificScoreOutOf10 ?? computeScore(r).specificScoreOutOf10), 0) /
+          Math.max(1, roundRevs.length)) *
+          10
+      ) / 10
+    const roundAvg60 = Math.round((roundAvg50 + roundAvg10) * 10) / 10
+    baseRecord.averageScoreOutOf50 = roundAvg50
+    baseRecord.averageSpecificOutOf10 = roundAvg10
+    baseRecord.averageTotalOutOf60 = roundAvg60
 
-    // Merge suggestions onto this exact screenshot record (appending new, refreshing recurring ones)
     for (const rawSugg of rawReview.suggestions ?? []) {
       const candidate = normalizeSuggestion(rawSugg, shotId, roundId, normModel, timestamp)
-      const existing = record.suggestions.find((s) => s.id === candidate.id)
+      const prevDone = priorDoneById.get(candidate.id)
+      if (prevDone) {
+        candidate.firstSeenRound = prevDone.firstSeenRound ?? candidate.firstSeenRound
+        candidate.seenCount = (prevDone.seenCount ?? 1) + 1
+        candidate.reopenedFromRound = prevDone.implementedInRound ?? prevDone.lastSeenRound
+      }
+      const existing = baseRecord.suggestions.find((s) => s.id === candidate.id)
       if (existing) {
         if (!existing.proposedByModels.includes(normModel)) existing.proposedByModels.push(normModel)
         existing.lastSeenRound = roundId
@@ -207,19 +341,26 @@ export function ingestReviews({
           existing.description = candidate.description
         }
         if (existing.status === 'done' && roundId !== existing.implementedInRound) {
-          // Keep recurring findings flagged in the notes without silently erasing completion history
           existing.reopenedInRound = roundId
         }
       } else {
-        record.suggestions.push(candidate)
+        baseRecord.suggestions.push(candidate)
       }
     }
 
-    writeJson(recPath, record)
-    results.push({ shotId, pkg, scoreOutOf50: scored.scoreOutOf50, roundAvg, path: recPath })
+    writeJson(jsonPath, baseRecord)
+    results.push({
+      shotId,
+      pkg,
+      scoreOutOf50: scored.scoreOutOf50,
+      specificScoreOutOf10: scored.specificScoreOutOf10,
+      totalScoreOutOf60: scored.totalScoreOutOf60,
+      roundAvg: roundAvg50,
+      path: jsonPath,
+      photoPath: baseRecord.photo ? destJpgPath : null
+    })
   }
 
-  // Refresh per-package history ledger
   for (const pkg of touchedPkgs) {
     updatePackageHistory(storeRoot, pkg)
   }
@@ -227,63 +368,99 @@ export function ingestReviews({
   return results
 }
 
-/** Recompute `<storeRoot>/packages/<pkg>/history.json` from all screenshot records in that package. */
+/** Recompute `<storeRoot>/<pkg>/history.json` from all `review-<ts>.json` files in `<pkg>/`. */
 export function updatePackageHistory(storeRoot = DEFAULT_STORE_ROOT, pkg) {
-  const shotsDir = join(packageDir(storeRoot, pkg), 'screenshots')
-  const files = existsSync(shotsDir)
-    ? readdirSync(shotsDir)
-        .filter((f) => f.endsWith('.json'))
-        .sort()
-    : []
-  const records = files.map((f) => readJson(join(shotsDir, f), null)).filter(Boolean)
-
+  const records = listPackageReviews(storeRoot, pkg)
   const roundMap = new Map()
+  const latestByShot = new Map()
+
   for (const rec of records) {
-    for (const r of rec.rounds ?? []) {
-      let agg = roundMap.get(r.roundId)
-      if (!agg) {
-        agg = { roundId: r.roundId, timestamp: r.timestamp, shotCount: 0, scores: [], byModel: {} }
-        roundMap.set(r.roundId, agg)
+    let agg = roundMap.get(rec.roundId)
+    if (!agg) {
+      agg = {
+        roundId: rec.roundId,
+        timestamp: rec.timestamp,
+        shotCount: 0,
+        scores: [],
+        specScores: [],
+        totalScores: [],
+        byModel: {}
       }
-      agg.shotCount += 1
-      if (typeof r.averageScoreOutOf50 === 'number') agg.scores.push(r.averageScoreOutOf50)
-      for (const [m, mr] of Object.entries(r.reviewsByModel ?? {})) {
-        if (!agg.byModel[m]) agg.byModel[m] = []
-        agg.byModel[m].push(mr.scoreOutOf50)
-      }
+      roundMap.set(rec.roundId, agg)
     }
+    agg.shotCount += 1
+    if (typeof rec.averageScoreOutOf50 === 'number') agg.scores.push(rec.averageScoreOutOf50)
+    const specAvg =
+      typeof rec.averageSpecificOutOf10 === 'number'
+        ? rec.averageSpecificOutOf10
+        : (() => {
+            const revs = Object.values(rec.reviewsByModel ?? {})
+            if (!revs.length) return null
+            const s = revs.reduce((a, r) => a + (r.specificScoreOutOf10 ?? computeScore(r).specificScoreOutOf10), 0)
+            return Math.round((s / revs.length) * 10) / 10
+          })()
+    if (typeof specAvg === 'number') agg.specScores.push(specAvg)
+    const totAvg =
+      typeof rec.averageTotalOutOf60 === 'number'
+        ? rec.averageTotalOutOf60
+        : typeof rec.averageScoreOutOf50 === 'number' && typeof specAvg === 'number'
+          ? Math.round((rec.averageScoreOutOf50 + specAvg) * 10) / 10
+          : null
+    if (typeof totAvg === 'number') agg.totalScores.push(totAvg)
+    for (const [m, mr] of Object.entries(rec.reviewsByModel ?? {})) {
+      if (!agg.byModel[m]) agg.byModel[m] = []
+      agg.byModel[m].push(mr.scoreOutOf50)
+    }
+
+    // Chronological order ensures later reviews become latest for that shotId
+    latestByShot.set(rec.shotId, rec)
   }
 
-  const rounds = [...roundMap.values()].map((r) => {
-    const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null)
+  const avg = (arr) => (arr.length ? Math.round((arr.reduce((a, b) => a + b, 0) / arr.length) * 10) / 10 : null)
+  const rounds = [...roundMap.values()].map((r) => ({
+    roundId: r.roundId,
+    timestamp: r.timestamp,
+    shotCount: r.shotCount,
+    averageScoreOutOf50: avg(r.scores),
+    averageSpecificOutOf10: avg(r.specScores),
+    averageTotalOutOf60: avg(r.totalScores),
+    averageByModel: Object.fromEntries(Object.entries(r.byModel).map(([m, arr]) => [m, avg(arr)]))
+  }))
+
+  let openSuggestions = 0
+  let doneSuggestions = 0
+  const reviewsList = records.map((rec) => {
+    const open = (rec.suggestions ?? []).filter((s) => s.status !== 'done').length
+    const done = (rec.suggestions ?? []).filter((s) => s.status === 'done').length
+    openSuggestions += open
+    doneSuggestions += done
     return {
-      roundId: r.roundId,
-      timestamp: r.timestamp,
-      shotCount: r.shotCount,
-      averageScoreOutOf50: avg(r.scores),
-      averageByModel: Object.fromEntries(Object.entries(r.byModel).map(([m, arr]) => [m, avg(arr)]))
+      shotId: rec.shotId,
+      roundId: rec.roundId,
+      timestamp: rec.timestamp,
+      reviewFile: rec._fileName,
+      photoFile: rec.photo ?? null,
+      scoreOutOf50: rec.averageScoreOutOf50,
+      models: Object.keys(rec.reviewsByModel ?? {}).sort(),
+      openSuggestions: open,
+      doneSuggestions: done
     }
   })
 
-  const openSuggestions = records.reduce(
-    (sum, rec) => sum + (rec.suggestions ?? []).filter((s) => s.status !== 'done').length,
-    0
-  )
-  const doneSuggestions = records.reduce(
-    (sum, rec) => sum + (rec.suggestions ?? []).filter((s) => s.status === 'done').length,
-    0
-  )
+  const screenshots = [...latestByShot.values()].map((rec) => ({
+    shotId: rec.shotId,
+    latestRoundId: rec.roundId,
+    latestReviewFile: rec._fileName,
+    latestPhotoFile: rec.photo ?? null,
+    latestScoreOutOf50: rec.averageScoreOutOf50,
+    openSuggestions: (rec.suggestions ?? []).filter((s) => s.status !== 'done').length
+  }))
 
   const history = {
     pkg,
     updatedAt: new Date().toISOString(),
-    screenshots: records.map((rec) => ({
-      shotId: rec.shotId,
-      file: `screenshots/${shotFileSlug(rec.shotId, pkg)}.json`,
-      latestRoundId: rec.latestRoundId,
-      latestScoreOutOf50: rec.latestScoreOutOf50,
-      openSuggestions: (rec.suggestions ?? []).filter((s) => s.status !== 'done').length
-    })),
+    screenshots,
+    reviews: reviewsList,
     rounds,
     totals: { openSuggestions, doneSuggestions }
   }
@@ -291,7 +468,7 @@ export function updatePackageHistory(storeRoot = DEFAULT_STORE_ROOT, pkg) {
   return history
 }
 
-/** Mark specific suggestion IDs (or merged group member IDs) as `done` inside their per-screenshot records. */
+/** Mark specific suggestion IDs (or merged group member IDs) as `done` across `<storeRoot>/<pkg>/review-*.json`. */
 export function markSuggestionsDone({
   storeRoot = DEFAULT_STORE_ROOT,
   pkg = 'all',
@@ -301,20 +478,13 @@ export function markSuggestionsDone({
   roundId = null
 }) {
   const wanted = new Set(ids)
-  const pkgRoot = join(storeRoot, 'packages')
-  if (!existsSync(pkgRoot)) return []
-  const pkgs = pkg === 'all' ? readdirSync(pkgRoot) : [pkg]
+  const pkgs = pkg === 'all' ? listPackageDirs(storeRoot) : [pkg]
   const updated = []
 
   for (const p of pkgs) {
-    const shotsDir = join(pkgRoot, p, 'screenshots')
-    if (!existsSync(shotsDir)) continue
+    const records = listPackageReviews(storeRoot, p)
     let pkgChanged = false
-    for (const f of readdirSync(shotsDir)) {
-      if (!f.endsWith('.json')) continue
-      const full = join(shotsDir, f)
-      const rec = readJson(full, null)
-      if (!rec) continue
+    for (const rec of records) {
       let changed = false
       for (const s of rec.suggestions ?? []) {
         if (wanted.has(s.id) || (s.mergedIntoId && wanted.has(s.mergedIntoId))) {
@@ -327,13 +497,88 @@ export function markSuggestionsDone({
         }
       }
       if (changed) {
-        writeJson(full, rec)
+        const cleanRec = { ...rec }
+        delete cleanRec._recordPath
+        delete cleanRec._fileName
+        writeJson(rec._recordPath, cleanRec)
         pkgChanged = true
       }
     }
     if (pkgChanged) updatePackageHistory(storeRoot, p)
   }
   return updated
+}
+
+/**
+ * Migrate legacy `<storeRoot>/packages/<pkg>/screenshots/*.json` + `rounds/<r>/shots/*.png` records
+ * directly into `<storeRoot>/<pkg>/review-<ts>.json` and `<storeRoot>/<pkg>/review-<ts>-photo.jpg`.
+ */
+export function migrateLegacyStore(storeRoot = DEFAULT_STORE_ROOT) {
+  const legacyRoot = join(storeRoot, 'packages')
+  if (!existsSync(legacyRoot)) return { migrated: 0, packages: [] }
+
+  const pkgs = readdirSync(legacyRoot, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name)
+    .sort()
+
+  let migrated = 0
+  for (const pkg of pkgs) {
+    const shotsDir = join(legacyRoot, pkg, 'screenshots')
+    if (!existsSync(shotsDir)) continue
+    const files = readdirSync(shotsDir)
+      .filter((f) => f.endsWith('.json'))
+      .sort()
+    const existing = listPackageReviews(storeRoot, pkg)
+
+    for (const f of files) {
+      const legacyRec = readJson(join(shotsDir, f), null)
+      if (!legacyRec?.shotId) continue
+
+      for (const round of legacyRec.rounds ?? []) {
+        if (existing.some((r) => r.shotId === legacyRec.shotId && r.roundId === round.roundId)) continue
+
+        const modelTimestamps = Object.values(round.reviewsByModel ?? {})
+          .map((m) => m.timestamp)
+          .filter(Boolean)
+          .sort()
+        const tsIso = modelTimestamps[0] ?? round.timestamp ?? new Date().toISOString()
+        const ts = allocateReviewTimestamp(storeRoot, pkg, tsIso)
+        const photoName = `review-${ts}-photo.jpg`
+        const destJpg = reviewPhotoPath(storeRoot, pkg, ts)
+        const hasPhoto = ensureReviewPhotoJpg(round.imagePath, destJpg)
+
+        const roundSuggestions = (legacyRec.suggestions ?? []).filter(
+          (s) =>
+            s.lastSeenRound === round.roundId ||
+            s.firstSeenRound === round.roundId ||
+            (legacyRec.rounds?.length ?? 1) === 1
+        )
+
+        const migratedRecord = {
+          shotId: legacyRec.shotId,
+          pkg,
+          scene: legacyRec.scene ?? '',
+          url: legacyRec.url ?? '',
+          kind: legacyRec.kind ?? 'foreground',
+          subject: legacyRec.subject ?? '',
+          sourceFiles: legacyRec.sourceFiles ?? [],
+          roundId: round.roundId,
+          timestamp: tsIso,
+          reviewTimestamp: ts,
+          photo: hasPhoto ? photoName : null,
+          averageScoreOutOf50: round.averageScoreOutOf50 ?? legacyRec.latestScoreOutOf50 ?? null,
+          reviewsByModel: round.reviewsByModel ?? {},
+          suggestions: roundSuggestions
+        }
+        writeJson(reviewJsonPath(storeRoot, pkg, ts), migratedRecord)
+        migrated += 1
+      }
+    }
+    updatePackageHistory(storeRoot, pkg)
+  }
+
+  return { migrated, packages: pkgs }
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -364,7 +609,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       for (const s of man.shots ?? []) shotMetaMap.set(s.shotId, s)
     }
     const res = ingestReviews({ storeRoot, roundId, modelId, reviews, shotMetaMap })
-    console.log(`store ingest: updated ${res.length} screenshot record(s) for model=${modelId} round=${roundId}`)
+    console.log(`store ingest: updated ${res.length} review(s) for model=${modelId} round=${roundId}`)
   } else if (cmd === 'mark-done') {
     const pkg = flag('package', 'all')
     const idsCsv = flag('ids', '')
@@ -376,8 +621,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       .filter(Boolean)
     const res = markSuggestionsDone({ storeRoot, pkg, ids, commit, roundId })
     console.log(`store mark-done: updated ${res.length} suggestion(s)`)
+  } else if (cmd === 'migrate-legacy') {
+    const res = migrateLegacyStore(storeRoot)
+    console.log(`store migrate-legacy: migrated ${res.migrated} review(s) across ${res.packages.length} package(s)`)
   } else {
-    console.error('Unknown command. Use `ingest` or `mark-done`.')
+    console.error('Unknown command. Use `ingest`, `mark-done`, or `migrate-legacy`.')
     process.exit(1)
   }
 }

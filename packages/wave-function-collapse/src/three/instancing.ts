@@ -13,6 +13,7 @@ import {
   BufferGeometry,
   Euler,
   Group,
+  InstancedBufferAttribute,
   InstancedMesh,
   Matrix3,
   Matrix4,
@@ -100,11 +101,56 @@ interface SynthesisChunkEntry {
 }
 
 const VOLUME_ATTR_TAG = '__wfcVolumeInstanceAttrsApplied'
+const VERTEX_AO_ATTR = 'aAo'
+
+function createInstancedShell(source: BufferGeometry): BufferGeometry {
+  const shell = new BufferGeometry()
+  const index = source.getIndex()
+  if (index) shell.setIndex(index)
+  for (const name of Object.keys(source.attributes)) {
+    shell.setAttribute(name, source.attributes[name])
+  }
+  shell.groups = source.groups.map((g) => ({ ...g }))
+  if (!source.boundingBox) source.computeBoundingBox()
+  if (!source.boundingSphere) source.computeBoundingSphere()
+  shell.boundingBox = source.boundingBox ? source.boundingBox.clone() : null
+  shell.boundingSphere = source.boundingSphere ? source.boundingSphere.clone() : null
+  return shell
+}
+
+function resolvePlacementVariation(p: SynthesisPlacement) {
+  const meta = p.meta
+  if (typeof meta?.tintR === 'number') {
+    return {
+      tR: meta.tintR,
+      tG: typeof meta.tintG === 'number' ? meta.tintG : 1,
+      tB: typeof meta.tintB === 'number' ? meta.tintB : 1,
+      wear: typeof meta.wear === 'number' ? meta.wear : 0,
+      emission: typeof meta.emission === 'number' ? meta.emission : 0
+    }
+  }
+  const hx = Math.imul(Math.round(p.position[0] * 10 + 37), 73856093)
+  const hy = Math.imul(Math.round(p.position[1] * 10 + 13), 19349663)
+  const hz = Math.imul(Math.round(p.position[2] * 10 + 53), 83492791)
+  const h0 = (hx ^ hy ^ hz) >>> 0
+  const nTint = (h0 & 0xffff) / 65535 - 0.5
+  const nWear = ((h0 >>> 16) & 0xff) / 255
+  const groundWear = Math.max(0, 1 - Math.abs(p.position[1]) / 3.5) * 0.14
+  return {
+    tR: 1 + nTint * 0.06,
+    tG: 1 + nTint * 0.05,
+    tB: 1 - nTint * 0.03,
+    wear: typeof meta?.wear === 'number' ? meta.wear : 0.08 + nWear * 0.22 + groundWear,
+    emission: typeof meta?.emission === 'number' ? meta.emission : 0.35 + 0.65 * nWear
+  }
+}
 
 function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
   const posAttr = source.getAttribute('position')
   const normAttr = source.getAttribute('normal')
   const uvAttr = source.getAttribute('uv')
+  const uv1Attr = source.getAttribute('uv1')
+  const tanAttr = source.getAttribute('tangent')
   const index = source.getIndex()
   const out = new BufferGeometry()
 
@@ -126,6 +172,17 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
       out.setAttribute('normal', new BufferAttribute(normArr, 3))
     }
     if (uvAttr) out.setAttribute('uv', uvAttr)
+    if (uv1Attr) out.setAttribute('uv1', uv1Attr)
+    if (tanAttr) {
+      const tanArr = new Float32Array(tanAttr.count * 4)
+      for (let i = 0; i < tanAttr.count; i++) {
+        tanArr[i * 4] = -tanAttr.getX(i)
+        tanArr[i * 4 + 1] = tanAttr.getY(i)
+        tanArr[i * 4 + 2] = tanAttr.getZ(i)
+        tanArr[i * 4 + 3] = -tanAttr.getW(i)
+      }
+      out.setAttribute('tangent', new BufferAttribute(tanArr, 4))
+    }
 
     const idxCount = index.count
     const nextIdx = posAttr.count > 65535 ? new Uint32Array(idxCount) : new Uint16Array(idxCount)
@@ -140,6 +197,8 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
     const posArr = new Float32Array(count * 3)
     const normArr = normAttr ? new Float32Array(count * 3) : null
     const uvArr = uvAttr ? new Float32Array(count * 2) : null
+    const uv1Arr = uv1Attr ? new Float32Array(count * 2) : null
+    const tanArr = tanAttr ? new Float32Array(count * 4) : null
 
     for (let i = 0; i + 2 < count; i += 3) {
       const order = [i, i + 2, i + 1]
@@ -158,11 +217,23 @@ function buildMirroredGeometry(source: BufferGeometry): BufferGeometry {
           uvArr[dst * 2] = uvAttr.getX(src)
           uvArr[dst * 2 + 1] = uvAttr.getY(src)
         }
+        if (uv1Arr && uv1Attr) {
+          uv1Arr[dst * 2] = uv1Attr.getX(src)
+          uv1Arr[dst * 2 + 1] = uv1Attr.getY(src)
+        }
+        if (tanArr && tanAttr) {
+          tanArr[dst * 4] = -tanAttr.getX(src)
+          tanArr[dst * 4 + 1] = tanAttr.getY(src)
+          tanArr[dst * 4 + 2] = tanAttr.getZ(src)
+          tanArr[dst * 4 + 3] = -tanAttr.getW(src)
+        }
       }
     }
     out.setAttribute('position', new BufferAttribute(posArr, 3))
     if (normArr) out.setAttribute('normal', new BufferAttribute(normArr, 3))
     if (uvArr) out.setAttribute('uv', new BufferAttribute(uvArr, 2))
+    if (uv1Arr) out.setAttribute('uv1', new BufferAttribute(uv1Arr, 2))
+    if (tanArr) out.setAttribute('tangent', new BufferAttribute(tanArr, 4))
   }
 
   out.computeBoundingBox()
@@ -530,6 +601,8 @@ export class InstancedSynthesisView {
       let totalVerts = 0
       let totalIndices = 0
       let anyUv = false
+      let anyUv1 = false
+      let anyTan = false
 
       for (let i = 0; i < entryCount; i++) {
         const geo = entries[i].geometry
@@ -538,6 +611,8 @@ export class InstancedSynthesisView {
         totalVerts += posAttr.count
         totalIndices += idxAttr ? idxAttr.count : posAttr.count
         if (geo.getAttribute('uv')) anyUv = true
+        if (geo.getAttribute('uv1')) anyUv1 = true
+        if (geo.getAttribute('tangent')) anyTan = true
       }
       if (totalVerts === 0 || totalIndices === 0) continue
 
@@ -545,9 +620,12 @@ export class InstancedSynthesisView {
       const positions = new Float32Array(totalVerts * 3)
       const normals = new Float32Array(totalVerts * 3)
       const uvs = anyUv ? new Float32Array(totalVerts * 2) : null
+      const uv1s = anyUv1 ? new Float32Array(totalVerts * 2) : null
+      const tangents = anyTan ? new Float32Array(totalVerts * 4) : null
       const tintArr = needsVolumeAttrs ? new Float32Array(totalVerts * 3) : null
       const wearArr = needsVolumeAttrs ? new Float32Array(totalVerts) : null
       const emissionArr = needsVolumeAttrs ? new Float32Array(totalVerts) : null
+      const aoArr = needsVolumeAttrs ? new Float32Array(totalVerts) : null
       const indices = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices)
 
       const batchPlacements: SynthesisPlacement[] = new Array(entryCount)
@@ -571,6 +649,8 @@ export class InstancedSynthesisView {
         const posAttr = geo.getAttribute('position')
         const normAttr = geo.getAttribute('normal')
         const uvAttr = geo.getAttribute('uv')
+        const uv1Attr = geo.getAttribute('uv1')
+        const tanAttr = geo.getAttribute('tangent')
         const idxAttr = geo.getIndex()
         const vCount = posAttr.count
         const iCount = idxAttr ? idxAttr.count : vCount
@@ -580,12 +660,7 @@ export class InstancedSynthesisView {
         vertStarts[eIdx] = vertCursor
         triStarts[eIdx] = (idxCursor / 3) | 0
 
-        const meta = entry.placement.meta
-        const tR = typeof meta?.tintR === 'number' ? meta.tintR : 1
-        const tG = typeof meta?.tintG === 'number' ? meta.tintG : 1
-        const tB = typeof meta?.tintB === 'number' ? meta.tintB : 1
-        const wear = typeof meta?.wear === 'number' ? meta.wear : 0
-        const emission = typeof meta?.emission === 'number' ? meta.emission : 0
+        const { tR, tG, tB, wear, emission } = resolvePlacementVariation(entry.placement)
 
         const mo = entry.matOffset
         const m0 = matBuf[mo]
@@ -618,6 +693,9 @@ export class InstancedSynthesisView {
         const posArr = posAttr.array
         const normArr = normAttr?.array
         const uvSrcArr = uvAttr?.array
+        const uv1SrcArr = uv1Attr?.array
+        const tanSrcArr = tanAttr?.array
+        const flipTangentW = tmpMat4.determinant() < 0 ? -1 : 1
 
         for (let i = 0; i < vCount; i++) {
           const s3 = i * 3
@@ -676,6 +754,43 @@ export class InstancedSynthesisView {
               uvs[d2 + 1] = 0
             }
           }
+          if (uv1s) {
+            const d2 = vertCursor * 2
+            const s2 = i * 2
+            if (uv1SrcArr) {
+              uv1s[d2] = uv1SrcArr[s2]
+              uv1s[d2 + 1] = uv1SrcArr[s2 + 1]
+            } else if (uvSrcArr) {
+              uv1s[d2] = uvSrcArr[s2]
+              uv1s[d2 + 1] = uvSrcArr[s2 + 1]
+            } else {
+              uv1s[d2] = 0
+              uv1s[d2 + 1] = 0
+            }
+          }
+          if (tangents) {
+            const d4 = vertCursor * 4
+            if (tanSrcArr) {
+              const s4 = i * 4
+              const tx = tanSrcArr[s4]
+              const ty = tanSrcArr[s4 + 1]
+              const tz = tanSrcArr[s4 + 2]
+              const rtx = m0 * tx + m4 * ty + m8 * tz
+              const rty = m1 * tx + m5 * ty + m9 * tz
+              const rtz = m2 * tx + m6 * ty + m10 * tz
+              const tlen = Math.hypot(rtx, rty, rtz)
+              const tinv = tlen > 1e-8 ? 1 / tlen : 1
+              tangents[d4] = rtx * tinv
+              tangents[d4 + 1] = rty * tinv
+              tangents[d4 + 2] = rtz * tinv
+              tangents[d4 + 3] = tanSrcArr[s4 + 3] * flipTangentW
+            } else {
+              tangents[d4] = 1
+              tangents[d4 + 1] = 0
+              tangents[d4 + 2] = 0
+              tangents[d4 + 3] = flipTangentW
+            }
+          }
 
           if (tintArr && wearArr && emissionArr) {
             tintArr[d3] = tR
@@ -702,14 +817,29 @@ export class InstancedSynthesisView {
       vertStarts[entryCount] = vertCursor
       triStarts[entryCount] = (idxCursor / 3) | 0
 
+      if (aoArr) {
+        const baseY = Number.isFinite(minY) ? minY : 0
+        for (let vIdx = 0; vIdx < vertCursor; vIdx++) {
+          const wy = positions[vIdx * 3 + 1]
+          const ny = normals[vIdx * 3 + 1]
+          const hRel = Math.max(0, Math.min(1, (wy - baseY) / 1.25))
+          const plinth = 0.62 + 0.38 * (hRel * hRel * (3 - 2 * hRel))
+          const hemi = Math.max(0.68, Math.min(1, 0.86 + 0.14 * ny))
+          aoArr[vIdx] = plinth * hemi
+        }
+      }
+
       const mergedGeo = new BufferGeometry()
       mergedGeo.setAttribute('position', new BufferAttribute(positions, 3))
       mergedGeo.setAttribute('normal', new BufferAttribute(normals, 3))
       if (uvs) mergedGeo.setAttribute('uv', new BufferAttribute(uvs, 2))
+      if (uv1s) mergedGeo.setAttribute('uv1', new BufferAttribute(uv1s, 2))
+      if (tangents) mergedGeo.setAttribute('tangent', new BufferAttribute(tangents, 4))
       if (tintArr && wearArr && emissionArr) {
         mergedGeo.setAttribute('aTint', new BufferAttribute(tintArr, 3))
         mergedGeo.setAttribute('aWear', new BufferAttribute(wearArr, 1))
         mergedGeo.setAttribute('aEmission', new BufferAttribute(emissionArr, 1))
+        if (aoArr) mergedGeo.setAttribute(VERTEX_AO_ATTR, new BufferAttribute(aoArr, 1))
       }
       mergedGeo.setIndex(new BufferAttribute(indices, 1))
 
@@ -790,6 +920,7 @@ export class InstancedSynthesisView {
     const group = new Group()
     group.name = `SynthesisChunk(${key})`
     const meshes: Mesh[] = []
+    const ownedGeometries: BufferGeometry[] = []
     const placementMap = new Map<Mesh, readonly SynthesisPlacement[]>()
     const batchMetaMap = new Map<Mesh, SynthesisMergedBatchMeta>()
     let totalInstances = 0
@@ -812,7 +943,31 @@ export class InstancedSynthesisView {
         const part = loaded.parts[partIdx]
         const baseGeo = bucket.mirrored ? this.getMirroredGeometry(part.geometry) : part.geometry
         const mat = resolvePartMaterial(part, bucket.variant)
-        const mesh = new InstancedMesh(baseGeo, mat, list.length)
+        const needsVolumeAttrs = Boolean((mat.userData as Record<string, unknown>)[VOLUME_ATTR_TAG])
+        let instGeo = baseGeo
+        if (needsVolumeAttrs) {
+          const shell = createInstancedShell(baseGeo)
+          const tintArr = new Float32Array(list.length * 3)
+          const wearArr = new Float32Array(list.length)
+          const emissionArr = new Float32Array(list.length)
+          const aoArr = new Float32Array(list.length)
+          for (let i = 0; i < list.length; i++) {
+            const v = resolvePlacementVariation(list[i])
+            tintArr[i * 3] = v.tR
+            tintArr[i * 3 + 1] = v.tG
+            tintArr[i * 3 + 2] = v.tB
+            wearArr[i] = v.wear
+            emissionArr[i] = v.emission
+            aoArr[i] = list[i].position[1] < 0.5 ? 0.85 : 1.0
+          }
+          shell.setAttribute('aTint', new InstancedBufferAttribute(tintArr, 3))
+          shell.setAttribute('aWear', new InstancedBufferAttribute(wearArr, 1))
+          shell.setAttribute('aEmission', new InstancedBufferAttribute(emissionArr, 1))
+          shell.setAttribute(VERTEX_AO_ATTR, new InstancedBufferAttribute(aoArr, 1))
+          ownedGeometries.push(shell)
+          instGeo = shell
+        }
+        const mesh = new InstancedMesh(instGeo, mat, list.length)
         mesh.name = `${bucket.assetId}${bucket.mirrored ? '#M' : ''}#${partIdx}`
         mesh.castShadow = this.viewOptions.castShadow
         mesh.receiveShadow = this.viewOptions.receiveShadow
@@ -861,7 +1016,7 @@ export class InstancedSynthesisView {
     this.chunks.set(key, {
       group,
       meshes,
-      ownedGeometries: [],
+      ownedGeometries,
       placementMap,
       batchMetaMap,
       placementRanges: [],
