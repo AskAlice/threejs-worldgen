@@ -43,14 +43,14 @@ def build_clutter(P, coll):
     import bmesh
     from mathutils import Matrix
 
-    galv = mat("AC Grey", (0.58, 0.60, 0.62), rough=0.40, metal=0.82, archetype="metal", weathering=0.42)
-    galv_dark = mat("Clutter Steel Dark", (0.28, 0.30, 0.33), rough=0.48, metal=0.78, archetype="metal", weathering=0.45)
+    galv = mat("AC Grey", (0.58, 0.60, 0.62), rough=0.40, metal=0.82, archetype="painted_metal", weathering=0.42)
+    galv_dark = mat("Clutter Steel Dark", (0.28, 0.30, 0.33), rough=0.48, metal=0.78, archetype="painted_metal", weathering=0.45)
     dark = P["charcoal"]
     rubber = P["rubber"]
-    copper = mat("Clutter Copper Pipe", (0.56, 0.31, 0.19), rough=0.36, metal=0.90, archetype="metal", weathering=0.30)
+    copper = mat("Clutter Copper Pipe", (0.56, 0.31, 0.19), rough=0.36, metal=0.90, archetype="brushed_metal", weathering=0.30)
     concrete = mat("Clutter Ballast Concrete", (0.46, 0.45, 0.42), rough=0.88, archetype="concrete", weathering=0.40)
-    dish_white = mat("Dish Reflector", (0.64, 0.65, 0.66), rough=0.42, metal=0.22, archetype="metal", weathering=0.28)
-    sky_frame = mat("Skylight Frame", (0.12, 0.13, 0.14), rough=0.40, metal=0.75, archetype="metal", weathering=0.25)
+    dish_white = mat("Dish Reflector", (0.64, 0.65, 0.66), rough=0.42, metal=0.22, archetype="painted_metal", weathering=0.28)
+    sky_frame = mat("Skylight Frame", (0.12, 0.13, 0.14), rough=0.40, metal=0.75, archetype="painted_metal", weathering=0.25)
     sky_glass = mat("Skylight Glass", (0.045, 0.068, 0.088), rough=0.04, coat=0.75, archetype="glass", transmission=0.62, ior=1.52)
     well_dark = mat("Skylight Well Dark", (0.032, 0.034, 0.038), rough=0.92, archetype="stucco", weathering=0.10)
 
@@ -344,6 +344,13 @@ def build_street_group(mats):
     for c in cutters:
         t.links.new(c, boolean.inputs["Mesh 2"])
     sidewalk = t.node("GeometryNodeSetMaterial", {"Geometry": boolean.outputs["Mesh"], "Material": mats["sidewalk"]}).outputs[0]
+    sw_pos = t.sep(t.pos())
+    sw_n = t.sep(t.field_on(t.node("GeometryNodeInputNormal").outputs["True Normal"], domain="FACE", kind="FLOAT_VECTOR"))
+    sw_top = t.gt(t.abs(sw_n["Z"]), 0.5)
+    sw_xface = t.gt(t.abs(sw_n["X"]), t.abs(sw_n["Y"]))
+    sw_u = t.mix(sw_top, sw_pos["X"], t.mix(sw_xface, sw_pos["Y"], sw_pos["X"]))
+    sw_v = t.mix(sw_top, sw_pos["Y"], sw_pos["Z"])
+    sidewalk = t.store(sidewalk, "UVMap", t.xyz(sw_u, sw_v, 0.0), kind="FLOAT2", domain="CORNER")
     asphalt = cube(t.xyz(L, t.mul(E, 2.0), 0.2), t.xyz(z=-0.1), mats["asphalt"])
     asph_sep = t.node("ShaderNodeSeparateXYZ", {0: t.node("GeometryNodeInputPosition").outputs[0]}).outputs
     asphalt = t.store(asphalt, "UVMap", t.xyz(asph_sep["X"], asph_sep["Y"], 0.0), kind="FLOAT2", domain="CORNER")

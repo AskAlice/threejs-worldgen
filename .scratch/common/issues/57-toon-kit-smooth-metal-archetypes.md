@@ -1,6 +1,6 @@
 # 57: toon_kit smooth painted/brushed metal and rubber archetypes; glass-box opt-out
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** none (run together with 54, same files)
 **Found:** 2026-12-06, ticket 55 agent report, confirmed in coordinator review
 **Files:** `scripts/blender/toon_kit.py`, `scripts/blender/bake.py`
@@ -12,7 +12,7 @@
 
 ## Acceptance
 
-- [ ] New archetypes `gelcoat`, `painted_metal`, `brushed_metal`, `rubber` with smooth baked textures; existing callers that are painted/smooth switched over (AC units, carts, silos, rooftop clutter)
+- [x] New archetypes `gelcoat`, `painted_metal`, `brushed_metal`, `rubber` with smooth baked textures; existing callers that are painted/smooth switched over (AC units, carts, silos, rooftop clutter)
 - [x] Case C applies only to building modules (scope check or `Part` opt-out flag)
 - [ ] Optional: move ticket 55's local RV materials onto the new archetypes if the look holds
 - [x] Before/after renders of every affected asset; GLB round trip; `world.py --seed 3 --check` ok
@@ -47,3 +47,5 @@
       - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/54-57/glb/farm-silo-harvestore-src.png`
       - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/54-57/glb/farm-silo-harvestore-glb.png`
 - 2026-12-06 (coordinator review): Accepted and committed. Remaining box: switch rooftop clutter in `city_street.py:45-52` (`AC Grey`, `Clutter Steel Dark`, `Dish Reflector`, `Skylight Frame` → `painted_metal`; `Clutter Copper Pipe` → `brushed_metal`) after ticket 59 lands.
+- 2026-12-06 (ticket 60): Switched rooftop clutter in `scripts/blender/city_street.py` (`AC Grey`, `Clutter Steel Dark`, `Dish Reflector`, `Skylight Frame` -> `painted_metal`; `Clutter Copper Pipe` -> `brushed_metal`), verified with 3 m rooftop renders and `clutter-ac.glb` round trip; box 1 closed.
+- 2026-12-06 (coordinator): closed with ticket 60 (rooftop clutter switched).

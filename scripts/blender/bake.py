@@ -24,6 +24,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import zlib
 
 import bpy
@@ -35,7 +36,7 @@ CC0_DIR = os.path.join(HERE, "assets", "cc0")
 CC0_MANIFEST = os.path.join(CC0_DIR, "manifest.json")
 BAKED_DIR = os.path.join(HERE, "assets", "baked")
 
-BAKE_VERSION = 3
+BAKE_VERSION = 4
 
 # Default real-world tile size (metres) when a CC0 asset manifest is unavailable.
 DEFAULT_TILE = {
@@ -49,7 +50,7 @@ DEFAULT_TILE = {
     "corrugated_metal": (2.7, 2.7),
     "concrete": (2.5, 2.5),
     "concrete_panel": (2.5, 2.5),
-    "asphalt": (3.0, 3.0),
+    "asphalt": (6.0, 6.0),
     "gravel": (1.9, 1.9),
     "wood": (1.2, 1.2),
     "wood_batten": (1.2, 1.2),
@@ -238,6 +239,8 @@ def ensure_cc0():
 
 def tile_for_archetype(archetype):
     """Return physical (tile_u, tile_v) size in metres for an archetype."""
+    if archetype == "asphalt":
+        return DEFAULT_TILE["asphalt"]
     cc0_cat = ARCHETYPE_TO_CC0.get(archetype)
     manifest = ensure_cc0()
     if cc0_cat and cc0_cat in manifest:
@@ -678,11 +681,19 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
 
     # Gentle vertical weathering / rain-wash variation (kept subtle & micro-scale — NEVER camo noise!)
     if weathering > 0.0 and archetype not in ("glass", "bulb", "sign", "poster"):
-        streaks = _tileable_fbm(size, base_freq=4, octaves=3, seed=seed + 31, stretch=(2.0, 0.5))
-        micro = _tileable_fbm(size, base_freq=16, octaves=3, seed=seed + 47)
-        w_factor = 1.0 - weathering * (0.09 * (streaks - 0.5) + 0.06 * (micro - 0.5))
-        tone_mult = tone_mult * np.clip(w_factor, 0.86, 1.12)
-        rough_delta = rough_delta + weathering * (streaks - 0.5) * 0.08
+        if archetype == "asphalt":
+            # Horizontal roof/pavement surfaces: subtle isotropic weathering (no vertical rain streaks or tile blobs)
+            meso = _tileable_fbm(size, base_freq=6, octaves=3, seed=seed + 31)
+            micro = _tileable_fbm(size, base_freq=24, octaves=3, seed=seed + 47)
+            w_factor = 1.0 - weathering * (0.045 * (meso - 0.5) + 0.055 * (micro - 0.5))
+            tone_mult = tone_mult * np.clip(w_factor, 0.90, 1.10)
+            rough_delta = rough_delta + weathering * (meso - 0.5) * 0.05
+        else:
+            streaks = _tileable_fbm(size, base_freq=4, octaves=3, seed=seed + 31, stretch=(2.0, 0.5))
+            micro = _tileable_fbm(size, base_freq=16, octaves=3, seed=seed + 47)
+            w_factor = 1.0 - weathering * (0.09 * (streaks - 0.5) + 0.06 * (micro - 0.5))
+            tone_mult = tone_mult * np.clip(w_factor, 0.86, 1.12)
+            rough_delta = rough_delta + weathering * (streaks - 0.5) * 0.08
 
     return joint_mask, tone_mult, height, ao_mult, rough_delta
 
@@ -747,6 +758,33 @@ def _bake_smooth_maps(archetype, size, tile_u, tile_v, cal_rgb, rough, metal, we
         base_lin = np.clip(base_lin, 0.015, 0.94)
     normal = _height_to_normal(height, tile_u, tile_v, strength=1.0)
     return base_lin, ao, rough_map, metal_map, normal
+
+
+def _synthesize_asphalt_cc0(size, tile_u, tile_v, seed):
+    """Synthesize a seamless, crack-free CC0 asphalt PBR set from the crack-free band of `asphalt_02`."""
+    raw = _load_cc0_set("asphalt", 1024)
+    if raw is None:
+        return None
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import roads as R
+
+    # CC0 asphalt_02 (1024px = 3.0m x 3.0m) has a continuous vertical crack outside x in [205, 585] (1.113m x 3.0m).
+    ppm = float(size) / max(0.5 * (float(tile_u) + float(tile_v)), 0.25)
+    crop_w = int(round(max(48, min(380, 1.1133 * ppm * 1.10))))
+    crop_h = int(round(max(128, min(1024, 3.0 * ppm * 1.10))))
+    crop = {}
+    for k in ("color", "normal", "ao", "rough"):
+        arr = raw.get(k)
+        crop[k] = R._downsample_array(arr[:, 205:585], crop_h, crop_w) if arr is not None else None
+    if crop["normal"] is not None:
+        crop["normal"] /= np.maximum(np.linalg.norm(crop["normal"], axis=-1, keepdims=True), 1e-5)
+
+    patch_px = max(32, min(crop_w - 16, crop_h - 16, size // 4, int(round(crop_w * 0.72))))
+    patch_px = max(32, patch_px - (patch_px % 2))
+    out = R._synthesize_seamless_cc0(crop, size, size, patch_px=patch_px, seed=seed)
+    out["metal"] = None
+    return out
 
 
 # ---- main bake entrypoint --------------------------------------------------------------------------------------------
@@ -820,7 +858,10 @@ def bake_material_textures(
             archetype, size, tile_u, tile_v, cal_rgb, rough, metal, weathering, seed
         )
     else:
-        cc0 = _load_cc0_set(archetype, size)
+        if archetype == "asphalt":
+            cc0 = _synthesize_asphalt_cc0(size, tile_u, tile_v, seed)
+        else:
+            cc0 = _load_cc0_set(archetype, size)
 
         # 1. Start from scanned CC0 albedo (or micro-grain procedural base if scan not used/missing)
         target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
