@@ -41,6 +41,8 @@ export type ShapeId =
   | 'u-channel'
   | 'picket'
   | 'foliage'
+  | 'bin-body'
+  | 'bin-lid'
 
 /** Every shape id. */
 export const SHAPES: readonly ShapeId[] = [
@@ -61,7 +63,9 @@ export const SHAPES: readonly ShapeId[] = [
   'bevel-box',
   'u-channel',
   'picket',
-  'foliage'
+  'foliage',
+  'bin-body',
+  'bin-lid'
 ]
 
 class Builder {
@@ -829,6 +833,348 @@ function foliage(w = 18, h = 12): MeshData {
   return b.build()
 }
 
+interface BinRingSpec {
+  y: number
+  hw: number
+  zBack: number
+  zFront: number
+  r: number
+  /** Sculpt function adjusting radial offset along each wall for subtle molded flutes/pockets. */
+  sculpt?: (x: number, z: number, hw: number, zBack: number, zFront: number, r: number) => [number, number]
+  /** Optional vertical y offset on the ring (e.g. slight rain-shedding slope or shallow lid flutes). */
+  yMod?: (x: number, z: number) => number
+}
+
+/** Samples a counter-clockwise (viewed from +y) rounded-rectangle perimeter with fixed point count for smooth lofting. */
+function sampleRoundedRect(
+  hw: number,
+  zBack: number,
+  zFront: number,
+  rIn: number,
+  sculpt?: BinRingSpec['sculpt']
+): [number, number][] {
+  const halfD = (zFront - zBack) * 0.5
+  const r = Math.min(rIn, hw * 0.88, halfD * 0.88)
+  const ix = Math.max(0, hw - r)
+  const zf = zFront - r
+  const zb = zBack + r
+  const pts: [number, number][] = []
+  const segHalf = 6
+  const segSide = 10
+  const segBack = 8
+  const segCorner = 6
+
+  const pushPt = (x: number, z: number) => {
+    if (sculpt) {
+      const [dx, dz] = sculpt(x, z, hw, zBack, zFront, r)
+      x = Math.max(-0.5, Math.min(0.5, x + dx))
+      z = Math.max(-0.5, Math.min(0.5, z + dz))
+    }
+    pts.push([x, z])
+  }
+
+  // Front-right half: (0, zFront) -> (ix, zFront)
+  for (let i = 0; i < segHalf; i++) pushPt((i / segHalf) * ix, zFront)
+  // Front-right corner arc: angle 0 -> pi/2
+  for (let i = 0; i < segCorner; i++) {
+    const a = (i / segCorner) * (Math.PI * 0.5)
+    pushPt(ix + Math.sin(a) * r, zf + Math.cos(a) * r)
+  }
+  // Right wall: (+hw, zf) -> (+hw, zb)
+  for (let i = 0; i < segSide; i++) {
+    const t = i / segSide
+    pushPt(hw, zf + (zb - zf) * t)
+  }
+  // Back-right corner arc: pi/2 -> pi
+  for (let i = 0; i < segCorner; i++) {
+    const a = Math.PI * 0.5 + (i / segCorner) * (Math.PI * 0.5)
+    pushPt(ix + Math.sin(a) * r, zb + Math.cos(a) * r)
+  }
+  // Back wall: (+ix, zBack) -> (-ix, zBack)
+  for (let i = 0; i < segBack; i++) {
+    const t = i / segBack
+    pushPt(ix * (1 - 2 * t), zBack)
+  }
+  // Back-left corner arc: pi -> 3pi/2
+  for (let i = 0; i < segCorner; i++) {
+    const a = Math.PI + (i / segCorner) * (Math.PI * 0.5)
+    pushPt(-ix + Math.sin(a) * r, zb + Math.cos(a) * r)
+  }
+  // Left wall: (-hw, zb) -> (-hw, zf)
+  for (let i = 0; i < segSide; i++) {
+    const t = i / segSide
+    pushPt(-hw, zb + (zf - zb) * t)
+  }
+  // Front-left corner arc: 3pi/2 -> 2pi
+  for (let i = 0; i < segCorner; i++) {
+    const a = Math.PI * 1.5 + (i / segCorner) * (Math.PI * 0.5)
+    pushPt(-ix + Math.sin(a) * r, zf + Math.cos(a) * r)
+  }
+  // Front-left half: (-ix, zFront) -> (0, zFront)
+  for (let i = 0; i < segHalf; i++) {
+    const t = i / segHalf
+    pushPt(-ix * (1 - t), zFront)
+  }
+  return pts
+}
+
+/** Lofts a closed smooth rounded-rectangle shell with area-weighted vertex normals and clean top/bottom caps. */
+function loftRoundedShell(rings: readonly BinRingSpec[], splitAt: readonly number[] = []): MeshData {
+  const splitSet = new Set(splitAt)
+  const samples = rings.map((rg) => {
+    const xz = sampleRoundedRect(rg.hw, rg.zBack, rg.zFront, rg.r, rg.sculpt)
+    return xz.map(([x, z]): [number, number, number] => {
+      const y = Math.max(0, Math.min(1, rg.y + (rg.yMod ? rg.yMod(x, z) : 0)))
+      return [x, y, z]
+    })
+  })
+  const nPer = samples[0].length
+  const b = new Builder()
+
+  // Group contiguous smooth ring bands separated at crease indices in `splitSet`.
+  const bands: [number, number][] = []
+  let start = 0
+  for (let ri = 1; ri < rings.length - 1; ri++) {
+    if (splitSet.has(ri)) {
+      bands.push([start, ri])
+      start = ri
+    }
+  }
+  bands.push([start, rings.length - 1])
+
+  for (const [r0, r1] of bands) {
+    const nRows = r1 - r0 + 1
+    const vCount = nRows * (nPer + 1)
+    const pos: [number, number, number][] = new Array(vCount)
+    const uvs: [number, number][] = new Array(vCount)
+    const nx = new Float64Array(vCount)
+    const ny = new Float64Array(vCount)
+    const nz = new Float64Array(vCount)
+
+    for (let row = 0; row < nRows; row++) {
+      const ringPts = samples[r0 + row]
+      const v = rings[r0 + row].y
+      for (let i = 0; i <= nPer; i++) {
+        const pt = ringPts[i % nPer]
+        const idx = row * (nPer + 1) + i
+        pos[idx] = pt
+        uvs[idx] = [i / nPer, v]
+      }
+    }
+
+    const tris: [number, number, number][] = []
+    for (let row = 0; row < nRows - 1; row++) {
+      for (let i = 0; i < nPer; i++) {
+        const a = row * (nPer + 1) + i
+        const b0 = a + 1
+        const c = (row + 1) * (nPer + 1) + i
+        const d = c + 1
+        tris.push([a, b0, d], [a, d, c])
+      }
+    }
+
+    for (const [ia, ib, ic] of tris) {
+      const pa = pos[ia],
+        pb = pos[ib],
+        pc = pos[ic]
+      const e1x = pb[0] - pa[0],
+        e1y = pb[1] - pa[1],
+        e1z = pb[2] - pa[2]
+      const e2x = pc[0] - pa[0],
+        e2y = pc[1] - pa[1],
+        e2z = pc[2] - pa[2]
+      const fnx = e1y * e2z - e1z * e2y
+      const fny = e1z * e2x - e1x * e2z
+      const fnz = e1x * e2y - e1y * e2x
+      for (const k of [ia, ib, ic]) {
+        nx[k] += fnx
+        ny[k] += fny
+        nz[k] += fnz
+      }
+    }
+
+    // Stitch u = 0 / u = 1 seam normals cleanly.
+    for (let row = 0; row < nRows; row++) {
+      const k0 = row * (nPer + 1)
+      const kw = k0 + nPer
+      const sx = nx[k0] + nx[kw],
+        sy = ny[k0] + ny[kw],
+        sz = nz[k0] + nz[kw]
+      nx[k0] = nx[kw] = sx
+      ny[k0] = ny[kw] = sy
+      nz[k0] = nz[kw] = sz
+    }
+
+    const base = b.p.length / 3
+    for (let k = 0; k < vCount; k++) {
+      const l = Math.hypot(nx[k], ny[k], nz[k]) || 1
+      b.vertex(pos[k][0], pos[k][1], pos[k][2], nx[k] / l, ny[k] / l, nz[k] / l, uvs[k][0], uvs[k][1])
+    }
+    for (const [ia, ib, ic] of tris) b.tri(base + ia, base + ib, base + ic)
+  }
+
+  // Bottom cap (-y) and top cap (+y) with clean flat normals.
+  const cap = (ringPts: [number, number, number][], top: boolean) => {
+    const nyVal = top ? 1 : -1
+    let cx = 0,
+      cy = 0,
+      cz = 0
+    for (const [x, y, z] of ringPts) {
+      cx += x
+      cy += y
+      cz += z
+    }
+    cx /= nPer
+    cy /= nPer
+    cz /= nPer
+    const cIdx = b.vertex(cx, cy, cz, 0, nyVal, 0, cx + 0.5, cz + 0.5)
+    const rimIdx: number[] = []
+    for (const [x, y, z] of ringPts) rimIdx.push(b.vertex(x, y, z, 0, nyVal, 0, x + 0.5, z + 0.5))
+    for (let i = 0; i < nPer; i++) {
+      const i0 = rimIdx[i],
+        i1 = rimIdx[(i + 1) % nPer]
+      if (top) b.tri(cIdx, i0, i1)
+      else b.tri(cIdx, i1, i0)
+    }
+  }
+  cap(samples[0], false)
+  cap(samples[samples.length - 1], true)
+  return b.build()
+}
+
+const sstep = (e0: number, e1: number, x: number) => {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+  return t * t * (3 - 2 * t)
+}
+
+/**
+ * Molded 240 L wheeled curbside bin tub inside x, z ∈ [−0.5, 0.5], y ∈ [0, 1]:
+ * smooth rounded vertical corners, authentic base-to-rim taper, recessed lower rear wheel-well kick-in,
+ * subtle contoured stiffening flutes, recessed front automated-lift pocket, and flared top rim collar.
+ */
+function binBody(): MeshData {
+  const gauss = (d: number, w: number) => {
+    const u = d / w
+    return Math.exp(-u * u)
+  }
+  const sculptBody = (y: number): BinRingSpec['sculpt'] => {
+    const ribEnv = sstep(0.14, 0.25, y) * (1 - sstep(0.79, 0.89, y))
+    const pocketY = sstep(0.45, 0.5, y) * (1 - sstep(0.62, 0.67, y))
+    const waistBead = gauss(y - 0.56, 0.032) * 0.0075
+    return (x, z, hw, zBack, zFront, r) => {
+      let dx = 0,
+        dz = 0
+      const zMid = (zFront + zBack) * 0.5
+      const zSpan = Math.max(0.1, (zFront - zBack) * 0.5 - r)
+      const xSpan = Math.max(0.1, hw - r)
+      // Subtle molded waist contour around full perimeter.
+      if (waistBead > 1e-4) {
+        const len = Math.hypot(x, z) || 1
+        dx += (x / len) * waistBead
+        dz += (z / len) * waistBead
+      }
+      // Subtle molded vertical flutes along left & right walls (~7 mm relief, smoothly tapered).
+      if (Math.abs(x) >= hw - 1e-4 && ribEnv > 1e-4) {
+        const zn = (z - zMid) / zSpan
+        const f1 = gauss(zn - 0.42, 0.21)
+        const f2 = gauss(zn + 0.42, 0.21)
+        const relief = (f1 + f2) * 0.0125 * ribEnv
+        dx += Math.sign(x) * relief
+      }
+      // Front wall: gentle recessed lift pocket in the middle + subtle flanking molded flutes.
+      if (z >= zFront - 1e-4) {
+        const xn = x / xSpan
+        if (pocketY > 1e-4) {
+          const pocketX = 1 - sstep(0.4, 0.66, Math.abs(xn))
+          dz -= 0.026 * pocketY * pocketX
+        }
+        if (ribEnv > 1e-4) {
+          const fl = gauss(Math.abs(xn) - 0.7, 0.19)
+          dz += 0.0115 * fl * ribEnv
+        }
+      }
+      // Rear wall: two subtle vertical stiffening ribs.
+      if (z <= zBack + 1e-4 && ribEnv > 1e-4) {
+        const xn = x / xSpan
+        const rb = gauss(Math.abs(xn) - 0.48, 0.21)
+        dz -= 0.011 * rb * ribEnv
+      }
+      return [dx, dz]
+    }
+  }
+
+  // Interpolate smooth tapered body from narrower base (y=0.06) to wider top throat (y=0.925), with rear wheel-well kick-in below y=0.26.
+  const bodyRing = (y: number): BinRingSpec => {
+    const t = Math.max(0, Math.min(1, (y - 0.06) / (0.925 - 0.06)))
+    const hw = 0.368 + t * (0.456 - 0.368)
+    const zFront = 0.355 + t * (0.456 - 0.355)
+    // Rear wall tucks inward near bottom (y < 0.26) so rear wheels nest cleanly under the bin's silhouette.
+    const wheelRecess = (1 - sstep(0.14, 0.30, y)) * 0.048
+    const zBack = -(0.328 + t * (0.452 - 0.328)) + wheelRecess
+    const r = 0.144 - t * 0.008
+    return { y, hw, zBack, zFront, r, sculpt: sculptBody(y) }
+  }
+
+  const rings: BinRingSpec[] = [
+    { y: 0.0, hw: 0.32, zBack: -0.245, zFront: 0.312, r: 0.122 },
+    { y: 0.025, hw: 0.356, zBack: -0.272, zFront: 0.344, r: 0.138 },
+    bodyRing(0.06),
+    bodyRing(0.14),
+    bodyRing(0.22),
+    bodyRing(0.30),
+    bodyRing(0.40),
+    bodyRing(0.48),
+    bodyRing(0.56),
+    bodyRing(0.64),
+    bodyRing(0.74),
+    bodyRing(0.84),
+    bodyRing(0.925),
+    // Subtle molded upper collar rim flare (crisp shadow crease under the lip where lid seats flush).
+    { y: 0.946, hw: 0.494, zBack: -0.49, zFront: 0.496, r: 0.142 },
+    { y: 0.954, hw: 0.5, zBack: -0.496, zFront: 0.5, r: 0.142 },
+    { y: 0.992, hw: 0.498, zBack: -0.494, zFront: 0.498, r: 0.142 },
+    { y: 1.0, hw: 0.478, zBack: -0.474, zFront: 0.478, r: 0.138 }
+  ]
+  // Crease split at the collar underside (index 12) and collar top shoulder (index 15) for crisp molded edges.
+  return loftRoundedShell(rings, [12, 15])
+}
+
+/**
+ * Thin molded 240 L wheelie-bin lid inside x, z ∈ [−0.5, 0.5], y ∈ [0, 1]:
+ * flush-fitting thin wrap-around skirt, smooth rounded corners, gentle rain-shedding crowned top,
+ * and two very subtle shallow crown flutes.
+ */
+function binLid(): MeshData {
+  const gauss = (d: number, w: number) => {
+    const u = d / w
+    return Math.exp(-u * u)
+  }
+  const crownMod = (strength: number): BinRingSpec['yMod'] => (x, z) => {
+    // Gentle forward runoff slope (rear slightly higher than front) + two subtle shallow rain flutes.
+    const slope = -z * 0.055 * strength
+    const flute =
+      (gauss(x - 0.19, 0.065) + gauss(x + 0.19, 0.065)) *
+      (1 - sstep(0.3, 0.42, Math.abs(z))) *
+      0.045 *
+      strength
+    return slope + flute
+  }
+
+  const rings: BinRingSpec[] = [
+    // Thin skirt bottom lip & outer wrap-around rim (sits flush over the body collar with small overhang).
+    { y: 0.0, hw: 0.486, zBack: -0.486, zFront: 0.486, r: 0.142 },
+    { y: 0.05, hw: 0.5, zBack: -0.498, zFront: 0.5, r: 0.142 },
+    { y: 0.34, hw: 0.496, zBack: -0.494, zFront: 0.496, r: 0.142 },
+    // Smooth rolled lid shoulder curving into the thin crowned top deck.
+    { y: 0.48, hw: 0.474, zBack: -0.472, zFront: 0.474, r: 0.136, yMod: crownMod(0.25) },
+    { y: 0.62, hw: 0.436, zBack: -0.436, zFront: 0.436, r: 0.126, yMod: crownMod(0.6) },
+    { y: 0.78, hw: 0.362, zBack: -0.372, zFront: 0.354, r: 0.106, yMod: crownMod(0.9) },
+    { y: 0.91, hw: 0.255, zBack: -0.272, zFront: 0.242, r: 0.08, yMod: crownMod(0.7) },
+    { y: 0.97, hw: 0.135, zBack: -0.15, zFront: 0.125, r: 0.045, yMod: crownMod(0.25) }
+  ]
+  return loftRoundedShell(rings, [1])
+}
+
 const cache = new Map<ShapeId, MeshData>()
 
 /** The unit mesh of a shape (built once, shared). */
@@ -889,6 +1235,12 @@ export function shapeData(id: ShapeId): MeshData {
         break
       case 'foliage':
         m = foliage()
+        break
+      case 'bin-body':
+        m = binBody()
+        break
+      case 'bin-lid':
+        m = binLid()
         break
     }
     cache.set(id, m)

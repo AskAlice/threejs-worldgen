@@ -751,54 +751,46 @@ function buildStreetNameSign(k: Kit, r: () => number, cross: boolean) {
   if (cross) blade(nameB, h + 0.37, Math.PI / 2)
 }
 
-/** Shared residential 96-gallon wheeled curbside cart builder (used by `curbside-bin` and `bin/wheelie`). */
+/** Shared residential 240 L wheeled curbside cart builder (used by `curbside-bin` and `bin/wheelie`). */
 function buildCurbsideBin(k: Kit, r: () => number, palette: readonly string[], lidTint?: string) {
   const body = pick(r, palette)
-  const lid = lidTint ?? shade(body, 0.9)
+  const lid = lidTint ?? shade(body, 0.94)
   const dark = '#1d1f22'
   const metal = '#7c8288'
-  const lidOpen = r() < 0.25 ? 0.03 + r() * 0.04 : 0.015 // occasional slightly ajar lid
 
-  // Smoothly tapered molded HDPE body (gradual flare from base to rim with integrated mid-waist reinforcement band).
-  k.add('bevel-box', 'plastic', body, [0, 0.08, 0.02], [0.54, 0.29, 0.62])
-  k.add('bevel-box', 'plastic', body, [0, 0.33, 0.02], [0.56, 0.28, 0.64])
-  k.add('bevel-box', 'plastic', body, [0, 0.57, 0.02], [0.58, 0.37, 0.66])
-  // Molded horizontal waist stiffening belt at grabber-arm height.
-  k.add('bevel-box', 'plastic', shade(body, 0.91), [0, 0.52, 0.02], [0.592, 0.042, 0.672])
-  // Upper reinforcement lip collar around the top rim.
-  k.add('bevel-box', 'plastic', shade(body, 0.88), [0, 0.93, 0.02], [0.62, 0.055, 0.7])
-  // Vertical molded stiffening ribs along front and sides.
-  for (const x of [-0.18, 0, 0.18]) k.add('bevel-box', 'plastic', shade(body, 0.94), [x, 0.16, 0.345], [0.038, 0.72, 0.025])
-  for (const sx of [-1, 1])
-    for (const z of [-0.12, 0.14])
-      k.add('bevel-box', 'plastic', shade(body, 0.94), [sx * 0.295, 0.18, z], [0.022, 0.68, 0.045])
-  // Front recessed steel lifter catch bar (for automated garbage truck arm).
-  k.centred('box', 'plastic', shade(body, 0.75), [0, 0.55, 0.345], [0.28, 0.14, 0.025])
-  k.lying('steel', metal, [0, 0.54, 0.365], 0.24, 0.022)
-  for (const sx of [-1, 1]) k.centred('box', 'plastic', shade(body, 0.82), [sx * 0.13, 0.55, 0.35], [0.03, 0.14, 0.055])
-  // Lower front wear skirt & foot-tilt recess at rear.
-  k.add('bevel-box', 'plastic', shade(body, 0.78), [0, 0.04, 0.06], [0.5, 0.06, 0.52])
+  // Smoothly tapered molded HDPE tub with rounded vertical corners, recessed rear wheel well, subtle molded flutes & flared rim collar.
+  k.add('bin-body', 'plastic', body, [0, 0.022, 0], [0.58, 0.953, 0.68])
 
-  // Hinged overhanging molded lid (sloped slightly forward for water runoff, with subtle molded crown channels).
-  k.add('bevel-box', 'plastic', lid, [0, 0.985, 0.01], [0.64, 0.055, 0.74], lidOpen)
-  k.add('bevel-box', 'plastic', shade(lid, 0.95), [0, 1.03, 0.01], [0.54, 0.03, 0.62], lidOpen)
-  for (const lx of [-0.16, 0.16])
-    k.add('bevel-box', 'plastic', shade(lid, 0.9), [lx, 1.052, 0.01], [0.045, 0.012, 0.52], lidOpen)
-  // Front overhanging grab lip on lid.
-  k.centred('bevel-box', 'plastic', shade(lid, 0.86), [0, 0.995, 0.385], [0.24, 0.032, 0.045], lidOpen)
-  // Rear twin hinge knuckles + tubular push-handle bar.
+  // Low molded front wear skids tucked neatly beneath the rounded front base, resting on y = 0.
   for (const sx of [-1, 1]) {
-    k.centred('bevel-box', 'plastic', shade(body, 0.82), [sx * 0.22, 0.97, -0.345], [0.055, 0.07, 0.09])
-    k.centred('bevel-box', 'plastic', shade(body, 0.85), [sx * 0.26, 0.95, -0.39], [0.04, 0.055, 0.11])
+    k.add('bevel-box', 'plastic', shade(body, 0.84), [sx * 0.115, 0, 0.105], [0.048, 0.028, 0.085])
   }
-  k.lying('plastic', dark, [0, 0.955, -0.43], 0.56, 0.034)
 
-  // Galvanized steel rear axle + 2 rubber wheels with recessed hubcaps resting squarely on y = 0.
-  k.lying('steel', metal, [0, 0.11, -0.26], 0.62, 0.022)
+  // Clean horizontal galvanized steel lifter catch bar seated inside the shallow recessed front pocket.
+  k.lying('steel', metal, [0, 0.54, 0.282], 0.19, 0.018)
   for (const sx of [-1, 1]) {
-    k.lying('plastic', dark, [sx * 0.305, 0.11, -0.26], 0.058, 0.22)
-    k.lying('plastic', '#44484d', [sx * 0.326, 0.11, -0.26], 0.026, 0.115)
-    k.lying('steel', metal, [sx * 0.338, 0.11, -0.26], 0.012, 0.035)
+    k.centred('bevel-box', 'plastic', shade(body, 0.86), [sx * 0.096, 0.54, 0.272], [0.016, 0.095, 0.026])
+  }
+
+  // Thin flush-fitting molded HDPE lid with small clean overhang, rounded corners & subtle rain-shedding crown.
+  k.add('bin-lid', 'plastic', lid, [0, 0.952, 0.004], [0.6, 0.066, 0.7])
+  // Subtle integrated front finger-lift lip under the lid edge.
+  k.centred('bevel-box', 'plastic', shade(lid, 0.92), [0, 0.96, 0.356], [0.18, 0.013, 0.022])
+
+  // Compact molded rear handle brackets, rounded hinge knuckles & ergonomic push-handle bar.
+  for (const sx of [-1, 1]) {
+    k.centred('bevel-box', 'plastic', shade(body, 0.9), [sx * 0.195, 0.95, -0.362], [0.028, 0.032, 0.064])
+    k.lying('plastic', shade(lid, 0.9), [sx * 0.14, 0.958, -0.362], 0.046, 0.028)
+  }
+  k.lying('plastic', shade(body, 0.82), [0, 0.952, -0.39], 0.44, 0.026)
+
+  // Galvanized steel rear axle & 200 mm rubber-tired wheels tucked snugly into the lower rear wheel-well, resting on y = 0.
+  k.lying('steel', metal, [0, 0.1, -0.215], 0.48, 0.018)
+  for (const sx of [-1, 1]) {
+    k.lying('plastic', dark, [sx * 0.23, 0.1, -0.215], 0.048, 0.2)
+    k.lying('plastic', '#3d4146', [sx * 0.242, 0.1, -0.215], 0.026, 0.128)
+    k.lying('plastic', '#2b2e32', [sx * 0.251, 0.1, -0.215], 0.016, 0.046)
+    k.lying('steel', metal, [sx * 0.258, 0.1, -0.215], 0.008, 0.022)
   }
 }
 
@@ -1351,7 +1343,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
   // R44: Municipal slatted-steel litter bin with hooded rain dome & open trash chute (plus detailed wheelie variant).
   bin(k, r, v) {
     if (v === 'wheelie') {
-      buildCurbsideBin(k, r, ['#285932', '#35393e', '#1f4978', '#52565b'])
+      buildCurbsideBin(k, r, ['#324938', '#3c4045', '#3c5468', '#484c50'])
       return
     }
     const c = pick(r, ['#233a2c', '#2b2e33', '#1f334a', '#3a322b'])
@@ -1850,14 +1842,14 @@ const BUILDERS: Record<PropKind, BuildFn> = {
 
   'curbside-bin'(k, r, v) {
     if (v === 'recycling') {
-      buildCurbsideBin(k, r, ['#1d4978', '#225285', '#1b416b'], '#183d66')
+      buildCurbsideBin(k, r, ['#3c5468', '#425b70', '#374d60'], '#384f62')
       return
     }
     if (v === 'compost') {
-      buildCurbsideBin(k, r, ['#275734', '#2e613b', '#224c2e'], '#20472a')
+      buildCurbsideBin(k, r, ['#324938', '#38513e', '#2d4232'], '#2e4434')
       return
     }
-    buildCurbsideBin(k, r, ['#34383d', '#2d3136', '#3e4247'], '#292c30')
+    buildCurbsideBin(k, r, ['#3c4045', '#363a3f', '#43474c'], '#34383d')
   },
 
   'hedge-block'(k, r, v, p) {
@@ -2030,8 +2022,8 @@ const BUILDERS: Record<PropKind, BuildFn> = {
             'foliage',
             'foliage',
             pick(r, flowerPalette),
-            [px + Math.cos(a) * rad, wallH + ph * 0.58 + r() * 0.06, pz + Math.sin(a) * rad],
-            [0.105, 0.095, 0.105],
+            [px + Math.cos(a) * rad, wallH + ph * 0.58 + r() * 0.05, pz + Math.sin(a) * rad],
+            [0.088, 0.078, 0.088],
             0,
             r() * Math.PI * 2,
             0

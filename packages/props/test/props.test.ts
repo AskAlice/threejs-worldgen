@@ -434,6 +434,19 @@ test('ticket 02 street-clutter props: all new kinds, variants, transformer pole,
   assert.ok(poleX.parts.some((p) => p.material === 'cable'), 'transformer pole missing jumper cables')
   assert.ok(poleX.parts.some((p) => p.shape === 'taper'), 'transformer pole missing HV bushings')
 
+  // Curbside bin uses tapered molded body & thin flush lid with muted weathered HDPE colours.
+  for (const variant of ['trash', 'recycling', 'compost'] as const) {
+    const bin = buildProp({ kind: 'curbside-bin', variant, seed: 1 })
+    const bodyPart = bin.parts.find((p) => p.shape === 'bin-body')
+    const lidPart = bin.parts.find((p) => p.shape === 'bin-lid')
+    assert.ok(bodyPart && lidPart, `curbside-bin/${variant}: missing molded bin-body or bin-lid`)
+    assert.ok(lidPart.s[1] < 0.08, `curbside-bin/${variant}: lid too thick (${lidPart.s[1]})`)
+    const maxC = Math.max(...bodyPart.color)
+    const minC = Math.min(...bodyPart.color)
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0
+    assert.ok(sat < 0.55, `curbside-bin/${variant}: HDPE colour too saturated (${sat.toFixed(2)})`)
+  }
+
   // Hedge block and garden bed honour length and use foliage/soil materials.
   const hedgeShort = buildProp({ kind: 'hedge-block', variant: 'trimmed', seed: 2, length: 1.5 })
   const hedgeLong = buildProp({ kind: 'hedge-block', variant: 'trimmed', seed: 2, length: 4.0 })

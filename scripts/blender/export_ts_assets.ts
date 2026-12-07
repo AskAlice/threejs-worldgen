@@ -843,18 +843,29 @@ function weatherPropVertex(
     if (stain > 0) c = lerp3(c, [0.085, 0.08, 0.072], stain)
   }
 
-  // Curbside wheeled bin (HDPE plastic): horizontal truck-grabber scuff band, under-lid crease AO & slight sun-chalked crown.
+  // Curbside wheeled bin (HDPE plastic): color-agnostic grabber scuff band, under-lid crease AO & slight sun-chalked crown.
   if (kind === 'curbside-bin' && key === 'bin_plastic') {
-    const grabBand = clamp01(1 - Math.abs(bz - 0.54) / 0.13) * (Math.abs(nz) < 0.45 ? 1 : 0)
+    const lum = c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+    const chalk: [number, number, number] = [
+      clamp01(c[0] * 0.55 + lum * 0.45 + 0.055),
+      clamp01(c[1] * 0.55 + lum * 0.45 + 0.055),
+      clamp01(c[2] * 0.55 + lum * 0.45 + 0.055)
+    ]
+    const grabBand = clamp01(1 - Math.abs(bz - 0.54) / 0.14) * (Math.abs(nz) < 0.48 ? 1 : 0)
     if (grabBand > 0) {
-      const scuff = grabBand * clamp01(0.38 + 0.45 * fHi) * 0.24
-      c = lerp3(c, [0.18, 0.23, 0.29], scuff)
+      const scuff = grabBand * clamp01(0.32 + 0.48 * fHi) * 0.26
+      c = lerp3(c, chalk, scuff)
     }
-    const underLid = clamp01(1 - Math.abs(bz - 0.945) / 0.045) * (nz < 0.4 ? 1 : 0)
-    if (underLid > 0) c = lerp3(c, [0.015, 0.025, 0.038], underLid * 0.34)
-    if (bz > 0.98 && nz > 0.65) {
-      const sunFade = clamp01(0.45 + 0.4 * f) * 0.14
-      c = lerp3(c, [0.22, 0.28, 0.36], sunFade)
+    // Soft shadow crease tucked right under the upper rim lip and lid overhang.
+    const underLip = clamp01(1 - Math.abs(bz - 0.925) / 0.04) * (nz < 0.35 ? 1 : 0)
+    if (underLip > 0) {
+      const darkLip = 1 - underLip * 0.32
+      c = [c[0] * darkLip, c[1] * darkLip, c[2] * darkLip]
+    }
+    // Slight UV sun-faded chalkiness across the exposed top lid crown.
+    if (bz > 0.97 && nz > 0.55) {
+      const sunFade = clamp01(0.42 + 0.42 * f) * 0.2
+      c = lerp3(c, chalk, sunFade)
     }
   }
 
@@ -1082,10 +1093,473 @@ function emitSignFaceQuad(
 }
 
 /**
+ * Emits a photoreal manicured privet/boxwood trimmed hedge (`hedge-block` `trimmed` variant):
+ *   1. Recessed dark-green rounded-top AO boxwood core (`foliage_core`) + hidden woody basal shadow core.
+ *   2. Dense sheared surface shingling of fine 2–4 cm leaf cards (`foliage_card`) hugging the flat clipped
+ *      vertical faces, flat clipped top, and gently rounded top shoulders with zero shaggy oak-leaf protrusions.
+ */
+function emitTrimmedHedge(
+  acc: Acc,
+  L: number,
+  h: number,
+  d: number,
+  baseLin: [number, number, number],
+  seed: number
+) {
+  const rng = mulberry(seed * 73856093 ^ 0x4b91e2)
+  const halfL = L * 0.5
+  const halfD = d * 0.5
+  const leafBase: [number, number, number] = [
+    clamp01(baseLin[0] * 2.15),
+    clamp01(baseLin[1] * 2.38),
+    clamp01(baseLin[2] * 1.88)
+  ]
+
+  // 1. Subtle recessed woody basal stem core tucked underneath (completely inside foliage volume).
+  {
+    const woodShape = shapeData('bevel-box')
+    const wm = new Matrix4().compose(
+      new Vector3(0, 0, 0),
+      new Quaternion(),
+      new Vector3(L * 0.84, 0.075, d * 0.42)
+    )
+    const wnm = new Matrix3().getNormalMatrix(wm)
+    const wMat = acc.mat('wood')
+    const wCol: [number, number, number] = [lin(0x28 / 255), lin(0x20 / 255), lin(0x18 / 255)]
+    const tv = new Vector3(),
+      tn = new Vector3()
+    const nv = woodShape.position.length / 3
+    const bp: [number, number, number][] = new Array(nv)
+    const bn: [number, number, number][] = new Array(nv)
+    const bu: [number, number][] = new Array(nv)
+    for (let i = 0; i < nv; i++) {
+      tv.set(woodShape.position[i * 3], woodShape.position[i * 3 + 1], woodShape.position[i * 3 + 2]).applyMatrix4(wm)
+      bp[i] = propAxes(tv)
+      tn.set(woodShape.normal[i * 3], woodShape.normal[i * 3 + 1], woodShape.normal[i * 3 + 2]).applyMatrix3(wnm).normalize()
+      bn[i] = propAxes(tn)
+      bu[i] = [woodShape.uv[i * 2], woodShape.uv[i * 2 + 1]]
+    }
+    const ix = woodShape.index
+    for (let t = 0; t < ix.length; t += 3) {
+      emitPropTri(acc, wMat, 'hedge-block', 'wood', wCol, bp[ix[t]], bp[ix[t + 1]], bp[ix[t + 2]], bn[ix[t]], bn[ix[t + 1]], bn[ix[t + 2]], bu[ix[t]], bu[ix[t + 1]], bu[ix[t + 2]], false, 1.4, false, 0)
+    }
+  }
+
+  // 2. Smooth rounded-edge clipped dark-AO boxwood core (`foliage_core`), inset ~3.2 cm inside outer clip envelope.
+  {
+    const coreMat = acc.mat('foliage_core')
+    const coreL = halfL - 0.032
+    const coreD = halfD - 0.032
+    const coreH = h - 0.032
+    const coreR = 0.085
+    const coreZ0 = 0.014
+
+    // Loft a clean rounded-rectangle core with gently rounded top shoulders in Blender space (x: length, y: depth, z: height).
+    const profileZ = [
+      { z: coreZ0, inset: 0.028 },
+      { z: coreZ0 + 0.05, inset: 0.01 },
+      { z: coreH - coreR, inset: 0.0 },
+      { z: coreH - coreR * 0.55, inset: coreR * 0.14 },
+      { z: coreH - coreR * 0.18, inset: coreR * 0.45 },
+      { z: coreH, inset: coreR * 0.92 }
+    ]
+    const cSeg = 4
+    const ringLoop = (hl: number, hd: number, rIn: number): [number, number][] => {
+      const r = Math.min(rIn, hl * 0.8, hd * 0.8)
+      const ix = Math.max(0, hl - r),
+        iy = Math.max(0, hd - r)
+      const pts: [number, number][] = []
+      const pushArc = (cx: number, cy: number, a0: number, a1: number) => {
+        for (let i = 0; i <= cSeg; i++) {
+          const a = a0 + (i / cSeg) * (a1 - a0)
+          pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r])
+        }
+      }
+      pushArc(ix, iy, 0, Math.PI * 0.5)
+      pushArc(-ix, iy, Math.PI * 0.5, Math.PI)
+      pushArc(-ix, -iy, Math.PI, Math.PI * 1.5)
+      pushArc(ix, -iy, Math.PI * 1.5, Math.PI * 2)
+      return pts
+    }
+
+    const rings3: [number, number, number][][] = profileZ.map(({ z, inset }) =>
+      ringLoop(Math.max(0.06, coreL - inset), Math.max(0.05, coreD - inset), Math.max(0.02, coreR - inset * 0.5)).map(
+        ([x, y]): [number, number, number] => [x, y, z]
+      )
+    )
+    const nPer = rings3[0].length
+    const baseIdx = acc.pos.length / 3
+    for (let rIdx = 0; rIdx < rings3.length; rIdx++) {
+      const ring = rings3[rIdx]
+      const z = profileZ[rIdx].z
+      const hFrac = clamp01(z / h)
+      const ao = 0.34 + 0.24 * hFrac
+      for (let i = 0; i < nPer; i++) {
+        const [x, y, pz] = ring[i]
+        // Smooth rounded-box outward normal.
+        const sx = Math.max(0, Math.abs(x) - (coreL - coreR)) * Math.sign(x)
+        const sy = Math.max(0, Math.abs(y) - (coreD - coreR)) * Math.sign(y)
+        const sz = Math.max(0, pz - (coreH - coreR))
+        let nx = sx,
+          ny = sy,
+          nz = sz
+        const nl = Math.hypot(nx, ny, nz)
+        if (nl > 1e-5) {
+          nx /= nl
+          ny /= nl
+          nz /= nl
+        } else {
+          const ax = Math.abs(x) / coreL,
+            ay = Math.abs(y) / coreD
+          if (pz >= coreH - 0.005) {
+            nx = 0
+            ny = 0
+            nz = 1
+          } else if (ax > ay) {
+            nx = Math.sign(x)
+            ny = 0
+            nz = 0
+          } else {
+            nx = 0
+            ny = Math.sign(y)
+            nz = 0
+          }
+        }
+        const f = field3(x * 1.8, y * 1.8, pz * 1.8)
+        const cm = ao * (0.92 + 0.16 * f)
+        acc.pos.push(x, y, pz)
+        acc.nor.push(nx, ny, nz)
+        acc.col.push(leafBase[0] * cm, leafBase[1] * cm, leafBase[2] * cm)
+        acc.uv.push((x + y) * 3.2, (pz + y) * 3.2)
+      }
+    }
+    for (let rIdx = 0; rIdx < rings3.length - 1; rIdx++) {
+      for (let i = 0; i < nPer; i++) {
+        const i1 = (i + 1) % nPer
+        const a = baseIdx + rIdx * nPer + i
+        const b = baseIdx + rIdx * nPer + i1
+        const c = baseIdx + (rIdx + 1) * nPer + i
+        const d0 = baseIdx + (rIdx + 1) * nPer + i1
+        acc.idx.push(a, b, d0, a, d0, c)
+        acc.tri.push(coreMat, coreMat)
+      }
+    }
+    // Top cap of core (+z) and bottom cap (-z).
+    const topRing = rings3[rings3.length - 1]
+    const topC = acc.pos.length / 3
+    acc.pos.push(0, 0, coreH)
+    acc.nor.push(0, 0, 1)
+    acc.col.push(leafBase[0] * 0.52, leafBase[1] * 0.52, leafBase[2] * 0.52)
+    acc.uv.push(0, 0)
+    const topStart = acc.pos.length / 3
+    for (const [x, y, pz] of topRing) {
+      acc.pos.push(x, y, pz)
+      acc.nor.push(0, 0, 1)
+      acc.col.push(leafBase[0] * 0.5, leafBase[1] * 0.5, leafBase[2] * 0.5)
+      acc.uv.push(x * 3.2, y * 3.2)
+    }
+    for (let i = 0; i < nPer; i++) {
+      acc.idx.push(topC, topStart + i, topStart + ((i + 1) % nPer))
+      acc.tri.push(coreMat)
+    }
+  }
+
+  // 3. Dense fine-leaf privet/boxwood card shingling over all 5 clipped faces + rounded shoulders & vertical corners.
+  const cardMat = acc.mat('foliage_card')
+  const roundR = 0.085
+  const clipSlack = 0.018 // razor-clean clipped micro-relief tolerance (~1.8 cm max leaf protrusion past shear plane)
+
+  // Smooth rounded-box outward normal at any Blender point (x, y, z) on the clipped hedge envelope.
+  const hedgeNormal = (x: number, y: number, z: number): [number, number, number] => {
+    const ix = Math.max(0, halfL - roundR)
+    const iy = Math.max(0, halfD - roundR)
+    const izTop = Math.max(0.1, h - roundR)
+    const dx = Math.abs(x) > ix ? x - Math.sign(x) * ix : 0
+    const dy = Math.abs(y) > iy ? y - Math.sign(y) * iy : 0
+    const dz = z > izTop ? z - izTop : 0
+    const dl = Math.hypot(dx, dy, dz)
+    if (dl > 1e-4) return [dx / dl, dy / dl, dz / dl]
+    const tx = halfL - Math.abs(x)
+    const ty = halfD - Math.abs(y)
+    const tz = h - z
+    if (tz <= tx && tz <= ty) return [0, 0, 1]
+    if (tx <= ty) return [x >= 0 ? 1 : -1, 0, 0]
+    return [0, y >= 0 ? 1 : -1, 0]
+  }
+
+  // Softly project/clamp a card vertex inside the sheared rounded-box hedge envelope + clipSlack.
+  const clampToShearedBox = (p: [number, number, number]): [number, number, number] => {
+    let [x, y, z] = p
+    // Keep right at ground plane with lush grounded foliage skirt.
+    if (z < 0.008) z = 0.008
+    const ix = Math.max(0, halfL - roundR)
+    const iy = Math.max(0, halfD - roundR)
+    const izTop = Math.max(0.1, h - roundR)
+    const cx = Math.max(-ix, Math.min(ix, x))
+    const cy = Math.max(-iy, Math.min(iy, y))
+    const cz = Math.min(izTop, z)
+    const dx = x - cx
+    const dy = y - cy
+    const dz = Math.max(0, z - cz)
+    const dist = Math.hypot(dx, dy, dz)
+    const maxR = roundR + clipSlack
+    if (dist > maxR) {
+      const s = maxR / dist
+      x = cx + dx * s
+      y = cy + dy * s
+      if (z > izTop) z = cz + dz * s
+    }
+    return [x, y, z]
+  }
+
+  const emitCard = (
+    px: number,
+    py: number,
+    pz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    isInner: boolean
+  ) => {
+    // Subtle low-frequency shear undulation so the clipped face feels botanical rather than concrete-flat.
+    const undul = field3(px * 2.4, py * 2.4, pz * 2.4) * 0.009 + (rng() - 0.5) * 0.01
+    const depthOff = isInner ? -0.028 - rng() * 0.012 : -0.01 + undul
+    const ax = px + nx * depthOff
+    const ay = py + ny * depthOff
+    const az = Math.max(0.022, pz + nz * depthOff)
+
+    // Orthonormal tangent basis (T1, T2) perpendicular to surface normal N.
+    const refX = Math.abs(nz) < 0.85 ? 0 : 1
+    const refY = 0
+    const refZ = Math.abs(nz) < 0.85 ? 1 : 0
+    let t1x = ny * refZ - nz * refY
+    let t1y = nz * refX - nx * refZ
+    let t1z = nx * refY - ny * refX
+    const t1l = Math.hypot(t1x, t1y, t1z) || 1
+    t1x /= t1l
+    t1y /= t1l
+    t1z /= t1l
+    const t2x = ny * t1z - nz * t1y
+    const t2y = nz * t1x - nx * t1z
+    const t2z = nx * t1y - ny * t1x
+
+    // Random 360° in-plane spin + gentle shingle pitch (14°–34° outer, 34°–54° inner parallax fill).
+    const spin = rng() * Math.PI * 2
+    const cs = Math.cos(spin),
+      ss = Math.sin(spin)
+    const ux = t1x * cs + t2x * ss
+    const uy = t1y * cs + t2y * ss
+    const uz = t1z * cs + t2z * ss
+    const vx = -t1x * ss + t2x * cs
+    const vy = -t1y * ss + t2y * cs
+    const vz = -t1z * ss + t2z * cs
+
+    const tilt = isInner ? 0.58 + rng() * 0.36 : 0.24 + rng() * 0.34
+    const ct = Math.cos(tilt),
+      st = Math.sin(tilt)
+    // Growth axis G lies mostly tangent to the clipped face, pitching gently outward by `tilt`.
+    const gx = vx * ct + nx * st
+    const gy = vy * ct + ny * st
+    const gz = vz * ct + nz * st
+    // Card face normal N0 is tilted slightly away from surface normal N.
+    const n0x = nx * ct - vx * st
+    const n0y = ny * ct - vy * st
+    const n0z = nz * ct - vz * st
+
+    // Compact fine-leaf sprig card (~14–17 cm square, carrying ~34 distinct 2–3 cm privet/boxwood leaves).
+    const cardLen = isInner ? 0.135 + rng() * 0.032 : 0.142 + rng() * 0.034
+    const cardW = cardLen * (0.92 + rng() * 0.18)
+    const hw = cardW * 0.5
+    const back = -cardLen * 0.44
+    const tip = cardLen * 0.56
+    const cup = cardW * 0.11
+
+    const pAt = (uOff: number, gOff: number, nOff: number): [number, number, number] =>
+      clampToShearedBox([
+        ax + ux * uOff + gx * gOff + n0x * nOff,
+        ay + uy * uOff + gy * gOff + n0y * nOff,
+        az + uz * uOff + gz * gOff + n0z * nOff
+      ])
+
+    const pts: [number, number, number][] = [
+      pAt(-hw, back, cup),
+      pAt(0, back, 0),
+      pAt(hw, back, cup),
+      pAt(-hw, tip, cup * 0.8),
+      pAt(0, tip, -cup * 0.25),
+      pAt(hw, tip, cup * 0.8)
+    ]
+    const uvs: [number, number][] = [
+      [0, 0],
+      [0.5, 0],
+      [1, 0],
+      [0, 1],
+      [0.5, 1],
+      [1, 1]
+    ]
+
+    // Outward-blended shading normal: 82% smooth sheared-hedge normal + 18% card face normal.
+    const nSign = n0x * nx + n0y * ny + n0z * nz >= 0 ? 1 : -1
+    let snx = nx * 0.82 + n0x * nSign * 0.18
+    let sny = ny * 0.82 + n0y * nSign * 0.18
+    let snz = nz * 0.82 + n0z * nSign * 0.18 + 0.08
+    const snl = Math.hypot(snx, sny, snz) || 1
+    snx /= snl
+    sny /= snl
+    snz /= snl
+
+    // Realistic privet/boxwood tonal variation: calm mottled chlorophyll patches + ground-contact AO + subtle sunlit crown.
+    const patchF = field3(ax * 2.1, ay * 2.1, az * 2.1)
+    const heightFac = 0.74 + 0.36 * clamp01(az / h)
+    const cardTone = (isInner ? 0.64 : 0.9) + rng() * 0.26 + patchF * 0.1
+    const warmShift = (rng() - 0.5) * 0.14 + patchF * 0.06
+    const colAt = (vScale: number): [number, number, number] => {
+      const m0 = cardTone * heightFac * vScale
+      return [
+        clamp01(leafBase[0] * m0 * (1 + warmShift)),
+        clamp01(leafBase[1] * m0 * (1 + warmShift * 0.35)),
+        clamp01(leafBase[2] * m0 * (1 - warmShift * 0.55))
+      ]
+    }
+    const baseC = colAt(0.76)
+    const tipC = colAt(1.12)
+
+    const base = acc.pos.length / 3
+    for (let k = 0; k < 6; k++) {
+      const bp = pts[k]
+      const vc = k < 3 ? baseC : tipC
+      acc.pos.push(bp[0], bp[1], bp[2])
+      acc.nor.push(snx, sny, snz)
+      acc.col.push(vc[0], vc[1], vc[2])
+      acc.uv.push(uvs[k][0], uvs[k][1])
+    }
+    acc.idx.push(
+      base + 0,
+      base + 1,
+      base + 4,
+      base + 0,
+      base + 4,
+      base + 3,
+      base + 1,
+      base + 2,
+      base + 5,
+      base + 1,
+      base + 5,
+      base + 4
+    )
+    acc.tri.push(cardMat, cardMat, cardMat, cardMat)
+  }
+
+  // Helper to populate a clipped rectangular face with jittered outer + sparser inner parallax cards.
+  const populateFace = (
+    uMin: number,
+    uMax: number,
+    vMin: number,
+    vMax: number,
+    stepOuter: number,
+    stepInner: number,
+    evalPt: (u: number, v: number) => [number, number, number]
+  ) => {
+    const nu = Math.max(2, Math.round((uMax - uMin) / stepOuter))
+    const nv = Math.max(2, Math.round((vMax - vMin) / stepOuter))
+    const du = (uMax - uMin) / nu
+    const dv = (vMax - vMin) / nv
+    for (let iu = 0; iu < nu; iu++) {
+      for (let iv = 0; iv < nv; iv++) {
+        const u = uMin + (iu + 0.15 + rng() * 0.7) * du
+        const v = vMin + (iv + 0.15 + rng() * 0.7) * dv
+        const [x, y, z] = evalPt(u, v)
+        const [nx, ny, nz] = hedgeNormal(x, y, z)
+        emitCard(x, y, z, nx, ny, nz, false)
+      }
+    }
+    const niu = Math.max(2, Math.round((uMax - uMin) / stepInner))
+    const niv = Math.max(2, Math.round((vMax - vMin) / stepInner))
+    const diu = (uMax - uMin) / niu
+    const div = (vMax - vMin) / niv
+    for (let iu = 0; iu < niu; iu++) {
+      for (let iv = 0; iv < niv; iv++) {
+        const u = uMin + (iu + 0.15 + rng() * 0.7) * diu
+        const v = vMin + (iv + 0.15 + rng() * 0.7) * div
+        const [x, y, z] = evalPt(u, v)
+        const [nx, ny, nz] = hedgeNormal(x, y, z)
+        emitCard(x, y, z, nx, ny, nz, true)
+      }
+    }
+  }
+
+  const sOut = 0.078
+  const sIn = 0.122
+  const zMin = 0.042
+  const zTopEdge = h - roundR * 0.42
+
+  // Front (-y) and back (+y) clipped vertical faces.
+  for (const sy of [-1, 1]) {
+    populateFace(-halfL + 0.04, halfL - 0.04, zMin, zTopEdge, sOut, sIn, (x, z) => {
+      const yBase = sy * halfD
+      // Slight rounded tuck near the very top shoulder.
+      const sh = Math.max(0, (z - (h - roundR)) / roundR)
+      const y = yBase - sy * sh * sh * roundR * 0.35
+      return [x, y, z]
+    })
+  }
+  // Left (-x) and right (+x) clipped vertical ends.
+  for (const sx of [-1, 1]) {
+    populateFace(-halfD + 0.04, halfD - 0.04, zMin, zTopEdge, sOut, sIn, (y, z) => {
+      const xBase = sx * halfL
+      const sh = Math.max(0, (z - (h - roundR)) / roundR)
+      const x = xBase - sx * sh * sh * roundR * 0.35
+      return [x, y, z]
+    })
+  }
+  // Flat clipped top face (+z) with gently rounded top perimeter.
+  populateFace(-halfL + 0.04, halfL - 0.04, -halfD + 0.04, halfD - 0.04, sOut, sIn, (x, y) => {
+    const ex = Math.max(0, Math.abs(x) - (halfL - roundR)) / roundR
+    const ey = Math.max(0, Math.abs(y) - (halfD - roundR)) / roundR
+    const drop = Math.min(1, ex * ex + ey * ey) * roundR * 0.32
+    return [x, y, h - drop]
+  })
+  // Extra dense shoulder-wrapping cards along the 4 rounded top edges so the clipped shoulder never shows bare core.
+  const nShoulderX = Math.max(6, Math.round(L / 0.095))
+  for (const sy of [-1, 1]) {
+    for (let i = 0; i < nShoulderX; i++) {
+      const x = -halfL + 0.05 + ((i + 0.2 + rng() * 0.6) / nShoulderX) * (L - 0.1)
+      const y = sy * (halfD - roundR * 0.28)
+      const z = h - roundR * 0.28
+      const [nx, ny, nz] = hedgeNormal(x, y, z)
+      emitCard(x, y, z, nx, ny, nz, false)
+    }
+  }
+  const nShoulderY = Math.max(4, Math.round(d / 0.085))
+  for (const sx of [-1, 1]) {
+    for (let i = 0; i < nShoulderY; i++) {
+      const x = sx * (halfL - roundR * 0.28)
+      const y = -halfD + 0.04 + ((i + 0.2 + rng() * 0.6) / nShoulderY) * (d - 0.08)
+      const z = h - roundR * 0.28
+      const [nx, ny, nz] = hedgeNormal(x, y, z)
+      emitCard(x, y, z, nx, ny, nz, false)
+    }
+  }
+  // Extra dense vertical corner-wrapping cards along all 4 rounded vertical corners so zero core strips show at corners.
+  const nCornerZ = Math.max(8, Math.round((h - 0.08) / 0.078))
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) {
+      for (let i = 0; i < nCornerZ; i++) {
+        const z = 0.045 + ((i + 0.18 + rng() * 0.64) / nCornerZ) * (h - roundR * 0.45 - 0.045)
+        const x = sx * (halfL - roundR * 0.28)
+        const y = sy * (halfD - roundR * 0.28)
+        const [nx, ny, nz] = hedgeNormal(x, y, z)
+        emitCard(x, y, z, nx, ny, nz, false)
+      }
+    }
+  }
+}
+
+/**
  * Emits a photoreal clustered 3D leaf-card (or flower-card) bouquet for a `foliage` prop part:
  *   1. Compact darkened inner core nub (`foliage_core`) so there are zero see-through holes.
  *   2. Dense Fibonacci-distributed cupped 4-triangle botanical sprig cards (`foliage_card` or `flower_card`)
- *      with outward-blended smooth normals, core-to-tip ambient occlusion, and natural tonal variation.
+ *      at authentic 2–4 cm boxwood/privet leaf scale, imbricated tangentially around each shrub mound.
  */
 function emitFoliageCluster(
   acc: Acc,
@@ -1106,70 +1580,72 @@ function emitFoliageCluster(
   const rz = partScale[2] * 0.5
   const avgR = (rx + ry + rz) / 3
 
-  // Lift foliage linear albedo into realistic sunlit chlorophyll reflectance (avoid over-darkening under AgX).
+  // Calibrated sunlit chlorophyll reflectance (avoid over-darkening under AgX).
   const leafBase: [number, number, number] = isFlower
-    ? [clamp01(baseLin[0] * 1.45), clamp01(baseLin[1] * 1.45), clamp01(baseLin[2] * 1.45)]
-    : [clamp01(baseLin[0] * 2.15), clamp01(baseLin[1] * 2.35), clamp01(baseLin[2] * 1.85)]
+    ? [clamp01(baseLin[0] * 1.48), clamp01(baseLin[1] * 1.48), clamp01(baseLin[2] * 1.48)]
+    : [clamp01(baseLin[0] * 2.18), clamp01(baseLin[1] * 2.4), clamp01(baseLin[2] * 1.9)]
 
-  // 1. Compact recessed shaded interior core octahedron (leaf bushes only) so zero gaps or bare facets show through.
+  // 1. Compact recessed smooth rounded interior core sphere (leaf bushes only) so zero pointy facets or gaps show through.
   if (!isFlower) {
     const coreMat = acc.mat('foliage_core')
-    const cr = 0.42
-    const octV: [number, number, number][] = [
-      [0, 0.5 + cr, 0],
-      [0, 0.5 - cr, 0],
-      [cr, 0.5, 0],
-      [-cr, 0.5, 0],
-      [0, 0.5, cr],
-      [0, 0.5, -cr]
-    ]
-    const octF: [number, number, number][] = [
-      [0, 4, 2],
-      [0, 2, 5],
-      [0, 5, 3],
-      [0, 3, 4],
-      [1, 2, 4],
-      [1, 5, 2],
-      [1, 3, 5],
-      [1, 4, 3]
-    ]
-    const bPts: [number, number, number][] = octV.map(([x, y, z]) => {
-      tv.set(x, y, z).applyMatrix4(m)
-      return propAxes(tv)
-    })
-    const coreDark = 0.42 + 0.18 * clamp01(centerB[2] / 0.9)
+    const cr = 0.34
+    const segU = 10
+    const segV = 6
+    const coreDark = 0.34 + 0.16 * clamp01(centerB[2] / 0.9)
     const coreCol: [number, number, number] = [
       leafBase[0] * coreDark,
       leafBase[1] * coreDark,
       leafBase[2] * coreDark
     ]
     const base = acc.pos.length / 3
-    for (const bp of bPts) {
-      const dx = bp[0] - centerB[0],
-        dy = bp[1] - centerB[1],
-        dz = bp[2] - centerB[2]
-      const dl = Math.hypot(dx, dy, dz) || 1
-      acc.pos.push(bp[0], bp[1], bp[2])
-      acc.nor.push(dx / dl, dy / dl, dz / dl)
-      acc.col.push(coreCol[0], coreCol[1], coreCol[2])
-      acc.uv.push((bp[0] + bp[1]) * 2.4, (bp[2] + bp[1]) * 2.4)
+    for (let j = 0; j <= segV; j++) {
+      const phi = (j / segV) * Math.PI
+      const sp = Math.sin(phi),
+        cp = Math.cos(phi)
+      for (let i = 0; i <= segU; i++) {
+        const th = (i / segU) * Math.PI * 2
+        const lx = sp * Math.cos(th) * cr
+        const ly = 0.5 + cp * cr
+        const lz = sp * Math.sin(th) * cr
+        tv.set(lx, ly, lz).applyMatrix4(m)
+        const bp = propAxes(tv)
+        const dx = bp[0] - centerB[0],
+          dy = bp[1] - centerB[1],
+          dz = bp[2] - centerB[2]
+        const dl = Math.hypot(dx, dy, dz) || 1
+        acc.pos.push(bp[0], bp[1], bp[2])
+        acc.nor.push(dx / dl, dy / dl, dz / dl)
+        acc.col.push(coreCol[0], coreCol[1], coreCol[2])
+        acc.uv.push((bp[0] + bp[1]) * 3.4, (bp[2] + bp[1]) * 3.4)
+      }
     }
-    for (const [i0, i1, i2] of octF) {
-      acc.idx.push(base + i0, base + i1, base + i2)
-      acc.tri.push(coreMat)
+    for (let j = 0; j < segV; j++) {
+      for (let i = 0; i < segU; i++) {
+        const a = base + j * (segU + 1) + i
+        const b = a + 1
+        const c = a + (segU + 1)
+        const d0 = c + 1
+        if (j > 0) {
+          acc.idx.push(a, c, b)
+          acc.tri.push(coreMat)
+        }
+        if (j < segV - 1) {
+          acc.idx.push(b, c, d0)
+          acc.tri.push(coreMat)
+        }
+      }
     }
   }
 
-  // 2. Dense two-shell outward-radiating cupped 4-triangle botanical leaf-sprig / blossom cards.
+  // 2. Dense two-shell imbricated fine-leaf boxwood/shrub cards (`foliage_card` or `flower_card`).
   const cardKey = isFlower ? 'flower_card' : 'foliage_card'
   const cardMat = acc.mat(cardKey)
-  const cardCount = isFlower ? 16 : kind === 'hedge-block' ? 42 : 54
+  const cardCount = isFlower ? 16 : kind === 'hedge-block' ? 58 : 82
   const golden = Math.PI * (3 - Math.sqrt(5))
 
   for (let i = 0; i < cardCount; i++) {
-    // Fibonacci distribution over two interleaved radial shells (inner dense foliage fill + outer leafy crown).
     const t = (i + 0.5) / cardCount
-    const sy = isFlower ? 1 - t * 1.45 : 1 - t * 1.84
+    const sy = isFlower ? 1 - t * 1.45 : 1 - t * 1.78
     const rHoriz = Math.sqrt(Math.max(0, 1 - sy * sy))
     const theta = i * golden + (rng() - 0.5) * 0.42
     const dx = Math.cos(theta) * rHoriz
@@ -1178,16 +1654,15 @@ function emitFoliageCluster(
 
     const isInnerShell = !isFlower && i % 3 === 0
     const shell = isFlower
-      ? 0.1 + rng() * 0.22
+      ? 0.08 + rng() * 0.16
       : isInnerShell
-        ? 0.24 + rng() * 0.12
-        : 0.36 + rng() * 0.14
+        ? 0.25 + rng() * 0.09
+        : 0.36 + rng() * 0.09
     tv.set(dx * shell, 0.5 + dy * shell, dz * shell).applyMatrix4(m)
-    // For trimmed hedges, softly hug the manicured hedge silhouette while allowing realistic protruding leaf tips.
     if (hedgeBounds) {
-      const tipSlack = 0.045
+      const tipSlack = 0.03
       tv.x = Math.max(-hedgeBounds.halfL - tipSlack, Math.min(hedgeBounds.halfL + tipSlack, tv.x))
-      tv.y = Math.max(0.05, Math.min(hedgeBounds.h + tipSlack * 0.7, tv.y))
+      tv.y = Math.max(0.05, Math.min(hedgeBounds.h + tipSlack * 0.6, tv.y))
       tv.z = Math.max(-hedgeBounds.halfD - tipSlack, Math.min(hedgeBounds.halfD + tipSlack, tv.z))
     }
     const anchorB = propAxes(tv)
@@ -1211,63 +1686,64 @@ function emitFoliageCluster(
       oz /= l2
     }
 
-    // Build sprig tangent frame: card length runs outward + tilted slightly up/sideways so foliage catches grazing light.
-    let gx = ox + (rng() - 0.5) * 0.6
-    let gy = oy + (rng() - 0.5) * 0.6
-    let gz = oz + (isFlower ? 0.65 : 0.24) + (rng() - 0.5) * 0.45
-    const gl = Math.hypot(gx, gy, gz) || 1
-    gx /= gl
-    gy /= gl
-    gz /= gl
-
-    // Side vector perpendicular to growth axis, rolled randomly so cards interlock organically from every angle.
-    const refX = Math.abs(gz) < 0.85 ? 0 : 1
+    // Orthonormal tangent basis perpendicular to radial outward vector O, so cards shingle cleanly over the shrub crown.
+    const refX = Math.abs(oz) < 0.85 ? 0 : 1
     const refY = 0
-    const refZ = Math.abs(gz) < 0.85 ? 1 : 0
-    let sx = gy * refZ - gz * refY
-    let sy2 = gz * refX - gx * refZ
-    let sz = gx * refY - gy * refX
-    const sl = Math.hypot(sx, sy2, sz) || 1
-    sx /= sl
-    sy2 /= sl
-    sz /= sl
-    let bx = gy * sz - gz * sy2
-    let by = gz * sx - gx * sz
-    let bz2 = gx * sy2 - gy * sx
+    const refZ = Math.abs(oz) < 0.85 ? 1 : 0
+    let t1x = oy * refZ - oz * refY
+    let t1y = oz * refX - ox * refZ
+    let t1z = ox * refY - oy * refX
+    const t1l = Math.hypot(t1x, t1y, t1z) || 1
+    t1x /= t1l
+    t1y /= t1l
+    t1z /= t1l
+    const t2x = oy * t1z - oz * t1y
+    const t2y = oz * t1x - ox * t1z
+    const t2z = ox * t1y - oy * t1x
 
-    const roll = (rng() - 0.5) * Math.PI * 1.15
-    const cr = Math.cos(roll),
-      sr = Math.sin(roll)
-    const ux = sx * cr + bx * sr,
-      uy = sy2 * cr + by * sr,
-      uz = sz * cr + bz2 * sr
-    const nx0 = bx * cr - sx * sr,
-      ny0 = by * cr - sy2 * sr,
-      nz0 = bz2 * cr - sz * sr
+    const spin = rng() * Math.PI * 2
+    const cs = Math.cos(spin),
+      ss = Math.sin(spin)
+    const ux = t1x * cs + t2x * ss
+    const uy = t1y * cs + t2y * ss
+    const uz = t1z * cs + t2z * ss
+    const vx = -t1x * ss + t2x * cs
+    const vy = -t1y * ss + t2y * cs
+    const vz = -t1z * ss + t2z * cs
 
-    // Card dimensions in metres: lush boxwood branchlet (~17-26 cm) or perennial blossom sprig (~10-15 cm).
+    // Imbricated shrub pitch: gently shingled (18°–40°) so small leaves form dense rounded shrubs with zero wispy peaks.
+    const tilt = isFlower ? 0.52 + rng() * 0.4 : isInnerShell ? 0.48 + rng() * 0.3 : 0.24 + rng() * 0.32
+    const ct = Math.cos(tilt),
+      st = Math.sin(tilt)
+    const gx = vx * ct + ox * st
+    const gy = vy * ct + oy * st
+    const gz = vz * ct + oz * st
+    const nx0 = ox * ct - vx * st
+    const ny0 = oy * ct - vy * st
+    const nz0 = oz * ct - vz * st
+
+    // Fine-scale card dimensions: ~11.5–15 cm small-leaf sprig (~2–3.5 cm leaves) or ~7.5–10.5 cm perennial blossom cluster.
     const cardLen = isFlower
-      ? 0.1 + rng() * 0.048
-      : Math.max(0.165, Math.min(0.26, avgR * (0.72 + rng() * 0.32)))
-    const cardW = cardLen * (isFlower ? 0.92 : 0.94 + rng() * 0.22)
-    const cup = cardW * 0.16 // gentle 3D V-cup fold along the central stem rib
+      ? 0.075 + rng() * 0.032
+      : Math.max(0.115, Math.min(0.152, avgR * (0.48 + rng() * 0.2)))
+    const cardW = cardLen * (isFlower ? 0.92 : 0.92 + rng() * 0.18)
+    const cup = cardW * 0.13
 
-    // 6-vertex cupped card (bottom-left, bottom-mid, bottom-right, top-left, top-mid, top-right) -> 4 triangles.
     const hw = cardW * 0.5
-    const back = -cardLen * 0.18 // anchor stem inside cluster so zero gaps appear between leaves
-    const tip = cardLen * 0.82
+    const back = -cardLen * 0.42
+    const tip = cardLen * 0.58
     const pAt = (uOff: number, gOff: number, nOff: number): [number, number, number] => [
       anchorB[0] + ux * uOff + gx * gOff + nx0 * nOff,
       anchorB[1] + uy * uOff + gy * gOff + ny0 * nOff,
       anchorB[2] + uz * uOff + gz * gOff + nz0 * nOff
     ]
     const pts: [number, number, number][] = [
-      pAt(-hw, back, cup), // 0: bottom-left
-      pAt(0, back, 0), // 1: bottom-mid (stem base)
-      pAt(hw, back, cup), // 2: bottom-right
-      pAt(-hw, tip, cup * 0.82), // 3: top-left
-      pAt(0, tip, -cup * 0.3), // 4: top-mid (slight arch)
-      pAt(hw, tip, cup * 0.82) // 5: top-right
+      pAt(-hw, back, cup),
+      pAt(0, back, 0),
+      pAt(hw, back, cup),
+      pAt(-hw, tip, cup * 0.82),
+      pAt(0, tip, -cup * 0.25),
+      pAt(hw, tip, cup * 0.82)
     ]
     const uvs: [number, number][] = [
       [0, 0],
@@ -1278,25 +1754,25 @@ function emitFoliageCluster(
       [1, 1]
     ]
 
-    // Outward-blended shading normal (78% spherical cluster outward + 22% card face normal) for smooth sunlit foliage without harsh plane glints.
+    // Outward-blended shading normal (80% spherical cluster outward + 20% card face normal).
     const blendN = (nSign: number): [number, number, number] => {
-      const fx = ox * 0.78 + nx0 * nSign * 0.22
-      const fy = oy * 0.78 + ny0 * nSign * 0.22
-      const fz = oz * 0.78 + nz0 * nSign * 0.22 + 0.18
+      const fx = ox * 0.8 + nx0 * nSign * 0.2
+      const fy = oy * 0.8 + ny0 * nSign * 0.2
+      const fz = oz * 0.8 + nz0 * nSign * 0.2 + 0.15
       const fl = Math.hypot(fx, fy, fz) || 1
       return [fx / fl, fy / fl, fz / fl]
     }
     const nCard = blendN(nx0 * ox + ny0 * oy + nz0 * oz >= 0 ? 1 : -1)
 
     // Natural chlorophyll tonal variation + core-to-tip ambient occlusion + sun-exposed height gradient.
-    const sprigTone = (isInnerShell ? 0.68 : 0.92) + rng() * 0.34
-    const warmShift = (rng() - 0.5) * 0.18
+    const sprigTone = (isInnerShell ? 0.64 : 0.9) + rng() * 0.3
+    const warmShift = (rng() - 0.5) * 0.16
     const heightFac =
       kind === 'hedge-block'
-        ? 0.72 + 0.42 * clamp01(anchorB[2] / 1.05)
-        : 0.84 + 0.32 * clamp01((anchorB[2] - 0.18) / 0.42)
-    const tipBoost = isFlower ? 1.12 : 1.24
-    const baseAO = isFlower ? 0.82 : 0.62
+        ? 0.72 + 0.38 * clamp01(anchorB[2] / 1.05)
+        : 0.82 + 0.32 * clamp01((anchorB[2] - 0.18) / 0.42)
+    const tipBoost = isFlower ? 1.12 : 1.18
+    const baseAO = isFlower ? 0.82 : 0.66
     const sprigCol = (vScale: number): [number, number, number] => {
       const m0 = sprigTone * heightFac * vScale
       return [
@@ -1317,7 +1793,6 @@ function emitFoliageCluster(
       acc.col.push(vc[0], vc[1], vc[2])
       acc.uv.push(uvs[k][0], uvs[k][1])
     }
-    // 4 triangles forming the cupped sprig card.
     acc.idx.push(
       base + 0,
       base + 1,
@@ -1345,8 +1820,18 @@ function props() {
     let streetBladeIdx = 0
     const hedgeBounds =
       kind === 'hedge-block' && variant !== 'natural'
-        ? { halfL: (length ?? 2.5) * 0.49, h: 1.08, halfD: 0.38 }
+        ? { halfL: (length ?? 2.5) * 0.49, h: 1.08, halfD: 0.36 }
         : null
+
+    // For manicured trimmed hedges, emit a crisp sheared rounded-top privet/boxwood hedge directly.
+    if (kind === 'hedge-block' && variant !== 'natural') {
+      const firstLeaf = model.parts.find((p) => p.material === 'foliage' && p.shape === 'foliage')
+      const baseLin: [number, number, number] = firstLeaf
+        ? [lin(firstLeaf.color[0]), lin(firstLeaf.color[1]), lin(firstLeaf.color[2])]
+        : [lin(0.22), lin(0.32), lin(0.16)]
+      emitTrimmedHedge(acc, length ?? 2.5, 1.08, 0.7, baseLin, seed)
+      return acc.done(name)
+    }
 
     for (let partIdx = 0; partIdx < model.parts.length; partIdx++) {
       const part = model.parts[partIdx]

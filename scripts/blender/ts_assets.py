@@ -52,7 +52,7 @@ LOOKS = {
     "adobe": dict(rough=0.95, metal=0.0, coat=0.0),
     "hay": dict(rough=0.95, metal=0.0, coat=0.0),
     "plastic": dict(rough=0.50, metal=0.0, coat=0.10, coat_rough=0.28, pbr="plastic"),
-    "bin_plastic": dict(rough=0.52, metal=0.0, coat=0.08, coat_rough=0.32, pbr="bin_plastic"),
+    "bin_plastic": dict(rough=0.58, metal=0.0, coat=0.04, coat_rough=0.38, pbr="bin_plastic"),
     "bin_rubber": dict(rough=0.88, metal=0.0, coat=0.0, pbr="bin_rubber"),
     "cast_iron": dict(rough=0.58, metal=0.62, coat=0.0, pbr="cast_iron"),
     "ceramic": dict(rough=0.14, metal=0.0, coat=0.72, coat_rough=0.06, ior=1.54),
@@ -179,7 +179,7 @@ def _prop_pbr_maps(kind):
         "wood": 0.44,
         "concrete": 0.34,
         "plastic": 0.18,
-        "bin_plastic": 0.24,
+        "bin_plastic": 0.14,
         "bin_rubber": 0.32,
         "cast_iron": 0.44,
         "soil": 0.58,
@@ -465,21 +465,21 @@ def _prop_pbr_maps(kind):
         nscale = scales[kind]
 
     elif kind == "bin_plastic":
-        # Rotational-molded HDPE curbside cart plastic: fine tactile pebble grain + organic localized scuff wear (no banding).
-        grain = _fbm_tile(sz, [(56, 56, 0.45), (144, 144, 0.35), (224, 224, 0.20)], 607)
+        # Rotational/injection-molded HDPE curbside cart plastic: fine matte pebble stipple + subtle chalky rub scuffs.
+        grain = _fbm_tile(sz, [(72, 72, 0.45), (160, 160, 0.35), (240, 240, 0.20)], 607)
         broad = _fbm_tile(sz, [(5, 5, 0.60), (14, 14, 0.40)], 619)
         scuff_patch = _fbm_tile(sz, [(6, 8, 0.55), (18, 22, 0.45)], 631)
-        micro_scuff = _fbm_tile(sz, [(18, 48, 0.55), (48, 128, 0.45)], 637)
-        scuff = np.clip((scuff_patch - 0.54) / 0.22, 0.0, 1.0) * np.clip((micro_scuff - 0.46) / 0.28, 0.0, 1.0)
-        v = 0.96 + (broad - 0.5) * 0.075 + (grain - 0.5) * 0.038
-        alb[..., 0] = np.clip(v + 0.11 * scuff, 0.0, 1.0)
-        alb[..., 1] = np.clip(v + 0.105 * scuff, 0.0, 1.0)
-        alb[..., 2] = np.clip(v + 0.095 * scuff, 0.0, 1.0)
-        orm[..., 0] = np.clip(0.97 - 0.04 * (1.0 - grain) - 0.03 * scuff, 0.84, 1.0)
-        orm[..., 1] = np.clip(0.46 + (broad - 0.5) * 0.15 + 0.28 * scuff + (grain - 0.5) * 0.05, 0.36, 0.82)
+        micro_scuff = _fbm_tile(sz, [(16, 48, 0.55), (44, 128, 0.45)], 637)
+        scuff = np.clip((scuff_patch - 0.56) / 0.22, 0.0, 1.0) * np.clip((micro_scuff - 0.48) / 0.28, 0.0, 1.0)
+        v = 0.96 + (broad - 0.5) * 0.065 + (grain - 0.5) * 0.028
+        alb[..., 0] = np.clip(v + 0.075 * scuff, 0.0, 1.0)
+        alb[..., 1] = np.clip(v + 0.072 * scuff, 0.0, 1.0)
+        alb[..., 2] = np.clip(v + 0.068 * scuff, 0.0, 1.0)
+        orm[..., 0] = np.clip(0.97 - 0.03 * (1.0 - grain) - 0.025 * scuff, 0.86, 1.0)
+        orm[..., 1] = np.clip(0.54 + (broad - 0.5) * 0.13 + 0.24 * scuff + (grain - 0.5) * 0.04, 0.44, 0.84)
         orm[..., 2] = 0.0
-        height = grain * 0.45 + broad * 0.12 - scuff * 0.24
-        nrm_arr = _height_to_normal(height, strength=2.6)
+        height = grain * 0.42 + broad * 0.10 - scuff * 0.20
+        nrm_arr = _height_to_normal(height, strength=1.9)
         nscale = scales[kind]
 
     elif kind == "bin_rubber":
@@ -549,22 +549,22 @@ def _prop_pbr_maps(kind):
         nscale = scales[kind]
 
     elif kind == "foliage_core":
-        # Dense overlapping shadowed boxwood leaf-bed texture for opaque hedge/shrub cores (rich forest-green depth).
+        # Dense deeply shadowed fine boxwood/privet leaf-mat for opaque hedge/shrub AO cores (~2 cm leaf scale).
         from PIL import Image as PILImage, ImageDraw as PILDraw
 
         rng = np.random.default_rng(751)
-        c_im = PILImage.new("RGB", (sz, sz), (78, 96, 62))
-        h_im = PILImage.new("L", (sz, sz), 34)
+        c_im = PILImage.new("RGB", (sz, sz), (40, 54, 30))
+        h_im = PILImage.new("L", (sz, sz), 22)
         cd = PILDraw.Draw(c_im)
         hd = PILDraw.Draw(h_im)
         for layer in range(3):
-            n_leaves = 240 if layer < 2 else 200
+            n_leaves = 440 if layer < 2 else 360
             for _ in range(n_leaves):
                 cx = float(rng.uniform(0, sz))
                 cy = float(rng.uniform(0, sz))
                 ang = float(rng.uniform(0, np.pi * 2.0))
-                rx = float(rng.uniform(8.0, 16.0))
-                ry = float(rng.uniform(4.5, 9.0))
+                rx = float(rng.uniform(5.2, 10.5))
+                ry = float(rng.uniform(3.0, 6.2))
                 ca, sa = np.cos(ang), np.sin(ang)
                 poly = []
                 for k in range(8):
@@ -572,28 +572,29 @@ def _prop_pbr_maps(kind):
                     lx = np.cos(a) * rx
                     ly = np.sin(a) * ry * (1.0 - 0.22 * abs(np.cos(a)))
                     poly.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
-                lift = 0.62 + layer * 0.18 + float(rng.uniform(-0.08, 0.12))
+                lift = 0.42 + layer * 0.19 + float(rng.uniform(-0.08, 0.10))
                 warm = float(rng.uniform(0.92, 1.12))
                 col = (
-                    int(np.clip(222 * lift * warm, 72, 250)),
-                    int(np.clip(236 * lift, 86, 255)),
-                    int(np.clip(198 * lift / warm, 56, 232)),
+                    int(np.clip(204 * lift * warm, 46, 224)),
+                    int(np.clip(224 * lift, 58, 240)),
+                    int(np.clip(178 * lift / warm, 36, 200)),
                 )
-                hv = int(np.clip(65 + layer * 55 + rng.uniform(0, 50), 50, 250))
+                edge_col = (max(24, col[0] - 28), max(32, col[1] - 32), max(18, col[2] - 22))
+                hv = int(np.clip(48 + layer * 58 + rng.uniform(0, 48), 40, 240))
                 for ox in (-sz, 0, sz):
                     for oy in (-sz, 0, sz):
                         spts = [(x + ox, y + oy) for x, y in poly]
-                        cd.polygon(spts, fill=col)
+                        cd.polygon(spts, fill=col, outline=edge_col)
                         hd.polygon(spts, fill=hv)
         leaf_rgb = np.asarray(c_im, dtype=np.float32) / 255.0
         leaf_h = np.asarray(h_im, dtype=np.float32) / 255.0
         alb[..., 0] = leaf_rgb[..., 0]
         alb[..., 1] = leaf_rgb[..., 1]
         alb[..., 2] = leaf_rgb[..., 2]
-        orm[..., 0] = np.clip(0.38 + 0.58 * leaf_h, 0.34, 0.98)
-        orm[..., 1] = np.clip(0.84 - 0.20 * leaf_h, 0.58, 0.90)
+        orm[..., 0] = np.clip(0.24 + 0.64 * leaf_h, 0.20, 0.92)
+        orm[..., 1] = np.clip(0.88 - 0.18 * leaf_h, 0.64, 0.94)
         orm[..., 2] = 0.0
-        nrm_arr = _height_to_normal(leaf_h, strength=4.8)
+        nrm_arr = _height_to_normal(leaf_h, strength=5.0)
         nscale = scales[kind]
 
     else:  # plastic
@@ -654,95 +655,117 @@ def _foliage_card_maps(kind):
     rng = np.random.default_rng(1237 if kind == "foliage_card" else 2347)
 
     if kind == "foliage_card":
-        # Lush branching boxwood / privet leafy sprig: woody stem splitting into 7 sub-twigs with ~64 crisp ovate leaves.
-        # PIL y=ss is UV v=0 (stem base), y=0 is UV v=1 (sprig tip).
+        # Fine privet / boxwood leaf cluster (~52 crisp, individually separated 2-3.2 cm ovate leaves on compact shoots).
+        # Rich cohesive interior fullness (~68% fill) with clean inner margin, dark leaf rims & crisp inter-leaf gaps.
         twigs = [
-            ((0.50, 0.96), (0.50, 0.12)),
-            ((0.50, 0.84), (0.18, 0.54)),
-            ((0.50, 0.82), (0.82, 0.52)),
-            ((0.50, 0.66), (0.20, 0.30)),
-            ((0.50, 0.64), (0.80, 0.32)),
-            ((0.50, 0.44), (0.28, 0.16)),
-            ((0.50, 0.42), (0.72, 0.16)),
+            ((0.50, 0.88), (0.50, 0.18)),
+            ((0.50, 0.78), (0.24, 0.56)),
+            ((0.50, 0.76), (0.76, 0.54)),
+            ((0.50, 0.60), (0.22, 0.36)),
+            ((0.50, 0.58), (0.78, 0.36)),
+            ((0.50, 0.42), (0.30, 0.22)),
+            ((0.50, 0.40), (0.70, 0.22)),
         ]
-        # Draw woody twigs first.
         for (x0, y0), (x1, y1) in twigs:
-            cd.line([(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)], fill=(122, 108, 82, 255), width=10)
-            hd.line([(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)], fill=85, width=10)
+            cd.line([(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)], fill=(78, 70, 50, 255), width=6)
+            hd.line([(x0 * ss, y0 * ss), (x1 * ss, y1 * ss)], fill=60, width=6)
 
-        def _draw_leaf(cx, cy, ang, length, width, tone, warm, hv):
+        def _leaf_poly(cx, cy, ang, length, width):
             ca, sa = np.cos(ang), np.sin(ang)
             pts = []
             for k in range(14):
                 t = (k / 14.0) * np.pi * 2.0
                 lx = np.cos(t) * length * 0.5
-                taper = 1.0 - 0.30 * max(0.0, np.cos(t)) - 0.16 * max(0.0, -np.cos(t))
+                # Smooth oval boxwood/privet lamina (gently pointed tip, rounded base, zero jagged lobes).
+                taper = 1.0 - 0.24 * max(0.0, np.cos(t)) - 0.12 * max(0.0, -np.cos(t))
                 ly = np.sin(t) * width * 0.5 * taper
                 pts.append((cx + lx * ca - ly * sa, cy + lx * sa + ly * ca))
-            # Bright neutral-tinted chlorophyll multiplier so vertex color drives realistic sunlit boxwood greens.
-            r_c = int(np.clip(236 * tone * warm, 128, 255))
-            g_c = int(np.clip(248 * tone, 146, 255))
-            b_c = int(np.clip(218 * tone / warm, 108, 248))
-            cd.polygon(pts, fill=(r_c, g_c, b_c, 255))
-            hd.polygon(pts, fill=int(np.clip(hv, 100, 248)))
-            m0 = (cx - ca * length * 0.40, cy - sa * length * 0.40)
-            m1 = (cx + ca * length * 0.36, cy + sa * length * 0.36)
-            cd.line([m0, m1], fill=(min(255, r_c + 14), min(255, g_c + 12), min(255, b_c + 8), 255), width=4)
-            hd.line([m0, m1], fill=min(255, int(hv) + 26), width=5)
+            return pts, ca, sa
 
+        def _draw_leaf(cx, cy, ang, length, width, tone, warm, hv):
+            pts, ca, sa = _leaf_poly(cx, cy, ang, length, width)
+            # Subtle darkened outer edge + inner sunlit lamina so overlapping small leaves stay crisply separated.
+            r_c = int(np.clip(228 * tone * warm, 82, 255))
+            g_c = int(np.clip(244 * tone, 100, 255))
+            b_c = int(np.clip(206 * tone / warm, 66, 242))
+            edge_c = (max(32, int(r_c * 0.58)), max(44, int(g_c * 0.62)), max(24, int(b_c * 0.54)), 255)
+            cd.polygon(pts, fill=edge_c)
+            pts_in, _, _ = _leaf_poly(cx + ca * 2.0, cy + sa * 2.0, ang, length * 0.87, width * 0.83)
+            cd.polygon(pts_in, fill=(r_c, g_c, b_c, 255))
+            hd.polygon(pts, fill=int(np.clip(hv * 0.70, 64, 208)))
+            hd.polygon(pts_in, fill=int(np.clip(hv, 94, 246)))
+            m0 = (cx - ca * length * 0.38, cy - sa * length * 0.38)
+            m1 = (cx + ca * length * 0.34, cy + sa * length * 0.34)
+            cd.line([m0, m1], fill=(min(255, r_c + 20), min(255, g_c + 18), min(255, b_c + 10), 255), width=3)
+            hd.line([m0, m1], fill=min(255, int(hv) + 28), width=4)
+
+        # Collect leaves across 3 depth layers (dark interior leaves under sunlit top leaves) with clean card margin.
+        leaves = []
         for ti, ((x0, y0), (x1, y1)) in enumerate(twigs):
             dx, dy = (x1 - x0) * ss, (y1 - y0) * ss
             base_ang = np.arctan2(dy, dx)
-            n_pairs = 6 if ti == 0 else 4
+            n_pairs = 4 if ti == 0 else 3
             for p in range(n_pairs):
-                frac = 0.14 + (p / max(1, n_pairs - 1)) * 0.76
+                frac = 0.14 + (p / max(1, n_pairs - 1)) * 0.78
                 px = x0 * ss + dx * frac
                 py = y0 * ss + dy * frac
-                size_mul = 1.12 - 0.22 * frac
+                size_mul = 1.06 - 0.16 * frac
                 for side in (-1, 1):
-                    ang = base_ang + side * float(rng.uniform(0.48, 0.90)) + float(rng.uniform(-0.14, 0.14))
-                    ln = float(rng.uniform(135.0, 188.0)) * size_mul
-                    wd = ln * float(rng.uniform(0.54, 0.68))
-                    lx = px + np.cos(ang) * ln * 0.40
-                    ly = py + np.sin(ang) * ln * 0.40
-                    tip_lift = 0.78 + 0.25 * (1.0 - ly / ss) + float(rng.uniform(-0.08, 0.08))
-                    warm = float(rng.uniform(0.92, 1.12))
-                    hv = 115 + (1.0 - ly / ss) * 95 + rng.uniform(0, 35)
-                    _draw_leaf(lx, ly, ang, ln, wd, tip_lift, warm, hv)
-            t_ln = float(rng.uniform(128.0, 165.0))
-            t_wd = t_ln * 0.58
-            _draw_leaf(
-                x1 * ss + np.cos(base_ang) * t_ln * 0.24,
-                y1 * ss + np.sin(base_ang) * t_ln * 0.24,
-                base_ang + float(rng.uniform(-0.15, 0.15)),
-                t_ln,
-                t_wd,
-                1.0 + float(rng.uniform(-0.05, 0.08)),
-                float(rng.uniform(0.96, 1.12)),
-                220.0,
-            )
+                    ang = base_ang + side * float(rng.uniform(0.54, 1.02)) + float(rng.uniform(-0.16, 0.16))
+                    # 118-168 px on 1024px canvas => ~1.8-2.7 cm leaves on a ~15 cm card!
+                    ln = float(rng.uniform(118.0, 168.0)) * size_mul
+                    wd = ln * float(rng.uniform(0.53, 0.65))
+                    lx = px + np.cos(ang) * ln * 0.48
+                    ly = py + np.sin(ang) * ln * 0.48
+                    lx = float(np.clip(lx, 118.0, ss - 118.0))
+                    ly = float(np.clip(ly, 118.0, ss - 118.0))
+                    layer = int(rng.integers(0, 3))
+                    base_tone = (0.54, 0.80, 1.04)[layer] + float(rng.uniform(-0.08, 0.10))
+                    warm = float(rng.uniform(0.90, 1.14))
+                    hv = 102.0 + layer * 50.0 + float(rng.uniform(0.0, 36.0))
+                    leaves.append((layer, lx, ly, ang, ln, wd, base_tone, warm, hv))
+            t_ln = float(rng.uniform(112.0, 146.0))
+            t_wd = t_ln * 0.57
+            tx = float(np.clip(x1 * ss + np.cos(base_ang) * t_ln * 0.28, 116.0, ss - 116.0))
+            ty = float(np.clip(y1 * ss + np.sin(base_ang) * t_ln * 0.28, 116.0, ss - 116.0))
+            leaves.append((2, tx, ty, base_ang + float(rng.uniform(-0.15, 0.15)), t_ln, t_wd, 1.04 + float(rng.uniform(-0.06, 0.08)), float(rng.uniform(0.95, 1.14)), 228.0))
+
+        # Add 8 deep-shaded interior fill leaves near the cluster heart so shrubs & hedges never show sparse gaps.
+        for _ in range(8):
+            lx = float(rng.uniform(0.28, 0.72) * ss)
+            ly = float(rng.uniform(0.28, 0.76) * ss)
+            ang = float(rng.uniform(0.0, np.pi * 2.0))
+            ln = float(rng.uniform(122.0, 162.0))
+            wd = ln * float(rng.uniform(0.55, 0.66))
+            leaves.append((0, lx, ly, ang, ln, wd, float(rng.uniform(0.46, 0.64)), float(rng.uniform(0.92, 1.10)), float(rng.uniform(92.0, 128.0))))
+
+        leaves.sort(key=lambda item: item[0])
+        for _, lx, ly, ang, ln, wd, tone, warm, hv in leaves:
+            _draw_leaf(lx, ly, ang, ln, wd, tone, warm, hv)
 
     else:  # flower_card
-        # Delicate cluster of 13 five-petal perennial florets (neutral bright petals so vertex color tints cleanly).
+        # Delicate cluster of 15 fine five-petal perennial florets (~1.5-2.2 cm) with slender stems & small green sepals.
         florets = [
-            (0.50, 0.36, 118.0),
-            (0.32, 0.46, 108.0),
-            (0.68, 0.44, 110.0),
-            (0.42, 0.24, 102.0),
-            (0.60, 0.26, 98.0),
-            (0.24, 0.62, 96.0),
-            (0.76, 0.60, 96.0),
-            (0.50, 0.58, 114.0),
-            (0.36, 0.72, 92.0),
-            (0.64, 0.70, 92.0),
-            (0.50, 0.16, 86.0),
-            (0.20, 0.38, 84.0),
-            (0.80, 0.36, 84.0),
+            (0.50, 0.38, 76.0),
+            (0.32, 0.44, 70.0),
+            (0.68, 0.42, 72.0),
+            (0.42, 0.24, 68.0),
+            (0.60, 0.25, 66.0),
+            (0.24, 0.60, 64.0),
+            (0.76, 0.58, 64.0),
+            (0.50, 0.58, 74.0),
+            (0.36, 0.72, 62.0),
+            (0.64, 0.70, 62.0),
+            (0.50, 0.16, 58.0),
+            (0.22, 0.36, 56.0),
+            (0.78, 0.36, 56.0),
+            (0.46, 0.48, 64.0),
+            (0.58, 0.50, 62.0),
         ]
         # Slender shadowed calyx stems below the cluster.
         for fx, fy, _ in florets:
-            cd.line([(0.50 * ss, 0.94 * ss), (fx * ss, fy * ss)], fill=(120, 128, 116, 255), width=7)
-            hd.line([(0.50 * ss, 0.94 * ss), (fx * ss, fy * ss)], fill=85, width=7)
+            cd.line([(0.50 * ss, 0.94 * ss), (fx * ss, fy * ss)], fill=(78, 94, 66, 255), width=5)
+            hd.line([(0.50 * ss, 0.94 * ss), (fx * ss, fy * ss)], fill=72, width=5)
 
         for fx, fy, rad in florets:
             cx, cy = fx * ss, fy * ss
@@ -755,15 +778,15 @@ def _foliage_card_maps(kind):
                 for k in range(10):
                     t = (k / 10.0) * np.pi * 2.0
                     px_l = (0.55 + 0.45 * np.cos(t)) * rad
-                    py_l = np.sin(t) * rad * 0.44
+                    py_l = np.sin(t) * rad * 0.42
                     pts.append((cx + px_l * ca - py_l * sa, cy + px_l * sa + py_l * ca))
-                tone = float(rng.uniform(0.88, 1.02))
-                c_val = int(np.clip(246 * tone, 195, 255))
-                cd.polygon(pts, fill=(c_val, c_val, max(185, c_val - 4), 255))
+                tone = float(rng.uniform(0.84, 1.02))
+                c_val = int(np.clip(246 * tone, 185, 255))
+                edge_v = max(130, int(c_val * 0.78))
+                cd.polygon(pts, fill=(c_val, c_val, max(175, c_val - 4), 255), outline=(edge_v, edge_v, max(125, edge_v - 4), 255))
                 hd.polygon(pts, fill=int(np.clip(175 + rng.uniform(-15, 50), 140, 240)))
-            # Warm sunlit center disk/stamen.
-            cr = rad * 0.24
-            cd.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=(242, 214, 132, 255))
+            cr = rad * 0.25
+            cd.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=(238, 206, 120, 255))
             hd.ellipse([cx - cr, cy - cr, cx + cr, cy + cr], fill=248)
 
     c_ds = c_im.resize((sz, sz), PILImage.Resampling.LANCZOS)
