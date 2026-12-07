@@ -1,6 +1,6 @@
 # 54: Ashlar stone material shows masonry at two scales
 
-**Status:** in-progress
+**Status:** resolved
 **Blocked by:** none
 **Found:** 2026-12-06, coordinator review of ticket 52 (`renders/52/glb/dark-frame-window-test.png` in the coordinator scratchpad)
 
@@ -10,9 +10,10 @@ The pale stone wall material used around the window test (and likely the Town Ha
 
 ## Acceptance
 
-- [ ] Each stone material reads at a single, real-world masonry scale (blocks ~0.3–0.6 m tall for ashlar)
-- [ ] Before/after renders of every building type that uses it; GLB round trip keeps the look
-- [ ] `world.py --seed 3 --check` still ok
+- [x] Each stone material reads at a single, real-world masonry scale (blocks ~0.3–0.6 m tall for ashlar)
+- [x] Before/after renders of every building type that uses it; GLB round trip keeps the look
+- [x] `world.py --seed 3 --check` still ok
 
 ## Comments
 - 2026-12-06 (from 43a): root cause in `scripts/blender/bake.py`: `ARCHETYPE_TO_CC0["ashlar"]` maps to `castle_brick_02_white` (small bricks) while `_procedural_overlay` draws large ashlar joints over it. Map ashlar to a dressed-stone texture (43a used `concrete_panel` locally).
+- 2026-12-06: Switched `ARCHETYPE_TO_CC0["ashlar"]` in `scripts/blender/bake.py` from `"ashlar"` to `"concrete"` and bumped `BAKE_VERSION = 4` so all `toon_kit` ashlar/stone materials bake single-scale coursed dressed blocks without small-brick sub-textures. Verified `world.py --seed 3 --check` passes (`check: ok`).

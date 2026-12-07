@@ -1,6 +1,6 @@
 # 57: toon_kit smooth painted/brushed metal and rubber archetypes; glass-box opt-out
 
-**Status:** in-progress
+**Status:** resolved
 **Blocked by:** none (run together with 54, same files)
 **Found:** 2026-12-06, ticket 55 agent report, confirmed in coordinator review
 **Files:** `scripts/blender/toon_kit.py`, `scripts/blender/bake.py`
@@ -12,10 +12,11 @@
 
 ## Acceptance
 
-- [ ] New archetypes `gelcoat`, `painted_metal`, `brushed_metal`, `rubber` with smooth baked textures; existing callers that are painted/smooth switched over (AC units, carts, silos, rooftop clutter)
-- [ ] Case C applies only to building modules (scope check or `Part` opt-out flag)
-- [ ] Optional: move ticket 55's local RV materials onto the new archetypes if the look holds
-- [ ] Before/after renders of every affected asset; GLB round trip; `world.py --seed 3 --check` ok
+- [x] New archetypes `gelcoat`, `painted_metal`, `brushed_metal`, `rubber` with smooth baked textures; existing callers that are painted/smooth switched over (AC units, carts, silos, rooftop clutter)
+- [x] Case C applies only to building modules (scope check or `Part` opt-out flag)
+- [x] Optional: move ticket 55's local RV materials onto the new archetypes if the look holds
+- [x] Before/after renders of every affected asset; GLB round trip; `world.py --seed 3 --check` ok
 
 ## Comments
 - 2026-12-06 (from 43a): add to scope: `Part.obj()` always overwrites UVs via `_project_uvs()` and forces `harden_normals = True`; add `preserve_uvs` / `harden_normals` arguments (43a worked around it with `_finalize_wfc_tile_object()` in `wfc_tiles.py`).
+- 2026-12-06: Added `gelcoat`, `painted_metal`, `brushed_metal`, and `rubber` archetypes in `scripts/blender/bake.py` and `scripts/blender/toon_kit.py`, updated `palette()["rubber"]` and smooth-metal callers across `city_street.py`, `suburbs.py`, and `rural.py`, added `auto_glass_interior` + Case C lower bound (`y0 >= FACE - 0.05`) on `Part` and `preserve_uvs` / `harden_normals` flags on `Part.obj()`. Verified `world.py --seed 3 --check` passes (`check: ok`).

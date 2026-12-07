@@ -42,9 +42,10 @@ def build_world(seed, with_rural=True):
     # One ground for the whole world.
     bpy.data.objects.remove(bpy.data.objects["Ground"])
     p = Part()
-    p.box((-500, -700, -0.4), (RURAL_END + 200, 700, -0.03), mat("Lawn", (0.42, 0.62, 0.3), rough=0.9), bevel=False)
+    p.box((-500, -700, -0.4), (RURAL_END + 200, 700, -0.03), K.world_lawn_material(), bevel=False)
     ground = bpy.data.objects.new("Ground", bpy.data.meshes.new("Ground"))
     p.bm.to_mesh(ground.data)
+    p.bm.free()
     ground.data.materials.append(p.mats[0])
     bpy.context.scene.collection.objects.link(ground)
 

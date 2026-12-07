@@ -42,14 +42,14 @@ def build_clutter(P, coll):
     import bmesh
     from mathutils import Matrix
 
-    galv = mat("AC Grey", (0.58, 0.60, 0.62), rough=0.40, metal=0.82, archetype="metal", weathering=0.42)
-    galv_dark = mat("Clutter Steel Dark", (0.28, 0.30, 0.33), rough=0.48, metal=0.78, archetype="metal", weathering=0.45)
+    galv = mat("AC Grey", (0.58, 0.60, 0.62), rough=0.40, metal=0.82, archetype="brushed_metal", weathering=0.30)
+    galv_dark = mat("Clutter Steel Dark", (0.28, 0.30, 0.33), rough=0.46, metal=0.72, archetype="painted_metal", weathering=0.30)
     dark = P["charcoal"]
     rubber = P["rubber"]
-    copper = mat("Clutter Copper Pipe", (0.56, 0.31, 0.19), rough=0.36, metal=0.90, archetype="metal", weathering=0.30)
+    copper = mat("Clutter Copper Pipe", (0.56, 0.31, 0.19), rough=0.36, metal=0.90, archetype="brushed_metal", weathering=0.25)
     concrete = mat("Clutter Ballast Concrete", (0.46, 0.45, 0.42), rough=0.88, archetype="concrete", weathering=0.40)
-    dish_white = mat("Dish Reflector", (0.64, 0.65, 0.66), rough=0.42, metal=0.22, archetype="metal", weathering=0.28)
-    sky_frame = mat("Skylight Frame", (0.12, 0.13, 0.14), rough=0.40, metal=0.75, archetype="metal", weathering=0.25)
+    dish_white = mat("Dish Reflector", (0.64, 0.65, 0.66), rough=0.42, metal=0.18, archetype="painted_metal", weathering=0.20)
+    sky_frame = mat("Skylight Frame", (0.12, 0.13, 0.14), rough=0.40, metal=0.75, archetype="painted_metal", weathering=0.20)
     sky_glass = mat("Skylight Glass", (0.045, 0.068, 0.088), rough=0.04, coat=0.75, archetype="glass", transmission=0.62, ior=1.52)
     well_dark = mat("Skylight Well Dark", (0.032, 0.034, 0.038), rough=0.92, archetype="stucco", weathering=0.10)
 
@@ -324,9 +324,24 @@ def build_street_group(mats):
     half_r, half_c = t.mul(RW, 0.5), t.mul(RC, 0.5)
     E = t.add(t.add(half_r, SW), g["Block Depth"])  # half-depth of the whole street block
 
-    def cube(size, at, m=None):
+    pos = t.node("GeometryNodeInputPosition").outputs[0]
+    sep = t.node("ShaderNodeSeparateXYZ", {0: pos}).outputs
+    px, py, pz = sep["X"], sep["Y"], sep["Z"]
+    nrm = t.node("GeometryNodeInputNormal").outputs[0]
+    nsep = t.node("ShaderNodeSeparateXYZ", {0: nrm}).outputs
+    anx = t.math("ABSOLUTE", nsep["X"])
+    anz = t.math("ABSOLUTE", nsep["Z"])
+
+    def metric_uv(geo):
+        u = t.mix(t.gt(anx, 0.5), py, px)
+        v = t.mix(t.gt(anz, 0.5), py, pz)
+        return t.store(geo, "UVMap", t.xyz(u, v, 0.0), kind="FLOAT2", domain="CORNER")
+
+    def cube(size, at, m=None, with_uv=False):
         geo = t.node("GeometryNodeTransform", {"Geometry": t.node("GeometryNodeMeshCube", {"Size": size}).outputs[0],
                                                "Translation": at}).outputs[0]
+        if with_uv:
+            geo = metric_uv(geo)
         return t.node("GeometryNodeSetMaterial", {"Geometry": geo, "Material": m}).outputs[0] if m else geo
 
     def join(geos):
@@ -342,15 +357,11 @@ def build_street_group(mats):
     boolean = t.node("GeometryNodeMeshBoolean", {"Mesh 1": platform}, operation="DIFFERENCE", solver="MANIFOLD")
     for c in cutters:
         t.links.new(c, boolean.inputs["Mesh 2"])
-    sidewalk = t.node("GeometryNodeSetMaterial", {"Geometry": boolean.outputs["Mesh"], "Material": mats["sidewalk"]}).outputs[0]
-    asphalt = cube(t.xyz(L, t.mul(E, 2.0), 0.2), t.xyz(z=-0.1), mats["asphalt"])
+    sidewalk = t.node("GeometryNodeSetMaterial", {"Geometry": metric_uv(boolean.outputs["Mesh"]), "Material": mats["sidewalk"]}).outputs[0]
+    asphalt = cube(t.xyz(L, t.mul(E, 2.0), 0.2), t.xyz(z=-0.1), mats["asphalt"], with_uv=True)
 
     def line(count, start, offset):
         return t.node("GeometryNodeMeshLine", {"Count": count, "Start Location": start, "Offset": offset}).outputs[0]
-
-    pos = t.node("GeometryNodeInputPosition").outputs[0]
-    sep = t.node("ShaderNodeSeparateXYZ", {0: pos}).outputs
-    px, py = sep["X"], sep["Y"]
 
     def clear_of_crossings(margin):
         """1 where |x - X_i| > half cross width + margin for both crossings."""
@@ -378,18 +389,18 @@ def build_street_group(mats):
 
     paint = []
     period = 6.0  # dash + gap
-    dash = cube((3.0, 0.16, 0.012), (0, 0, 0), mats["yellow"])
+    dash = cube((3.0, 0.16, 0.012), (0, 0, 0), mats["yellow"], with_uv=True)
     centre = line(t.math("FLOOR", t.math("DIVIDE", L, period)), t.xyz(t.fma(L, -0.5, period / 2), 0, 0.006), (period, 0, 0))
     paint.append(scatter(centre, dash, clear_of_crossings(t.add(CD, 1.5))))
-    cdash = cube((0.16, 3.0, 0.012), (0, 0, 0), mats["white"])
+    cdash = cube((0.16, 3.0, 0.012), (0, 0, 0), mats["white"], with_uv=True)
     for x in X:
         pts = line(t.math("FLOOR", t.math("DIVIDE", t.mul(E, 2.0), period)), t.xyz(x, t.fma(E, -1.0, period / 2), 0.006), (0, period, 0))
         paint.append(scatter(pts, cdash, t.gt(t.math("ABSOLUTE", py), t.add(half_r, t.add(CD, 1.5)))))
 
     # Zebra crosswalks on all four arms of both crossings.
     step = 1.1
-    bar_main = cube(t.xyz(CD, 0.55, 0.012), (0, 0, 0), mats["white"])
-    bar_cross = cube(t.xyz(0.55, CD, 0.012), (0, 0, 0), mats["white"])
+    bar_main = cube(t.xyz(CD, 0.55, 0.012), (0, 0, 0), mats["white"], with_uv=True)
+    bar_cross = cube(t.xyz(0.55, CD, 0.012), (0, 0, 0), mats["white"], with_uv=True)
     n_main = t.add(t.math("FLOOR", t.math("DIVIDE", t.sub(RW, 1.4), step)), 1)
     n_cross = t.add(t.math("FLOOR", t.math("DIVIDE", t.sub(RC, 1.4), step)), 1)
     arm = t.add(t.mul(CD, 0.5), 0.6)
@@ -489,9 +500,10 @@ def build_city(seed):
     TS.load_cars(cars)
     TS.load_props(props)
 
-    mats = {"asphalt": mat("Asphalt", (0.17, 0.18, 0.21), rough=0.85),
-            "sidewalk": mat("Sidewalk", (0.78, 0.76, 0.72), rough=0.8, paving=((0.62, 0.6, 0.57), 0.6)),
-            "white": mat("Paint White", (0.95, 0.95, 0.92), rough=0.6), "yellow": mat("Paint Yellow", (0.98, 0.78, 0.15), rough=0.6)}
+    import roads as R  # noqa: E402
+    rmats = R.road_materials()
+    mats = {"asphalt": rmats["asphalt"], "sidewalk": rmats["sidewalk"],
+            "white": rmats["white"], "yellow": rmats["yellow"]}
     street = bpy.data.objects.new("Street", bpy.data.meshes.new("Street"))
     bpy.context.scene.collection.objects.link(street)
     smod = street.modifiers.new("Street", "NODES")
@@ -513,8 +525,9 @@ def build_city(seed):
 
     ground = bpy.data.objects.new("Ground", bpy.data.meshes.new("Ground"))
     p = Part()
-    p.box((-400, -400, -0.4), (400, 400, -0.02), mat("Lawn", (0.42, 0.62, 0.3), rough=0.9), bevel=False)
+    p.box((-400, -400, -0.4), (400, 400, -0.02), K.world_lawn_material(), bevel=False)
     p.bm.to_mesh(ground.data)
+    p.bm.free()
     ground.data.materials.append(p.mats[0])
     bpy.context.scene.collection.objects.link(ground)
     return street, buildings

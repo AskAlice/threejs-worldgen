@@ -113,6 +113,10 @@ _NORMAL_STRENGTH = {
     "stucco": 0.45,
     "grass": 0.75,
     "metal": 0.40,
+    "gelcoat": 0.08,
+    "painted_metal": 0.14,
+    "brushed_metal": 0.25,
+    "rubber": 0.35,
     "glass": 0.04,
     "bulb": 0.05,
     "sign": 0.25,
@@ -157,8 +161,12 @@ def _infer_archetype(name, rough, metal, emit, brick, ashlar, paving, siding, ba
         return "poster"
     if any(k in lo for k in ("neon", "sign glow", "beacon")):
         return "sign"
-    if any(k in lo for k in ("asphalt", "roof tar", "rubber")):
+    if any(k in lo for k in ("asphalt", "roof tar")):
         return "asphalt"
+    if any(k in lo for k in ("rubber", "tire", "gasket", "weatherstrip")):
+        return "rubber"
+    if "gelcoat" in lo:
+        return "gelcoat"
     if "gravel" in lo:
         return "gravel"
     if any(k in lo for k in ("concrete", "sidewalk", "driveway", "walkway", "panel joint")):
@@ -181,8 +189,12 @@ def _infer_archetype(name, rough, metal, emit, brick, ashlar, paving, siding, ba
         return "wood"
     if any(k in lo for k in ("stone", "granite", "marble", "limestone")):
         return "ashlar"
-    if metal >= 0.4 or any(k in lo for k in ("copper", "bronze", "chrome", "gold", "steel", "aluminium", "iron",
-                                              "fire escape", "cupola green", "ac grey", "silo band", "silo dome",
+    if any(k in lo for k in ("brushed", "stainless", "alclad", "chrome", "galvan")):
+        return "brushed_metal"
+    if any(k in lo for k in ("enamel", "anodized", "powdercoat", "painted metal", "dish reflector", "skylight frame", "ac grey")):
+        return "painted_metal"
+    if metal >= 0.4 or any(k in lo for k in ("copper", "bronze", "steel", "aluminium", "iron",
+                                              "fire escape", "cupola green", "silo band", "silo dome",
                                               "silo blue")):
         return "metal"
     return "stucco"
@@ -214,6 +226,11 @@ def _tune_surface_params(name, archetype, rough, metal, emit, coat, transmission
     elif archetype == "corrugated_metal":
         metal = max(metal, 0.72)
         rough = 0.42
+    elif archetype == "rubber":
+        rough = max(rough, 0.78)
+        metal = min(metal, 0.05)
+    elif archetype == "gelcoat":
+        coat = max(coat, 0.65)
     elif archetype == "glass":
         rough = min(rough, 0.03)
         ior = 1.5 if ior in (1.45, 1.52) else ior
@@ -627,8 +644,21 @@ def palette():
         "wood": mat("Wood Brown", (0.24, 0.14, 0.075), rough=0.72, archetype="wood"),
         "bulb": mat("Bulb Glow", (0.74, 0.70, 0.60), rough=0.25, emit=6.0, archetype="bulb", transmission=0.65, ior=1.48),
         "red": mat("Signal Red", (0.38, 0.065, 0.055), rough=0.42, coat=0.25),
-        "rubber": mat("Rubber", (0.042, 0.043, 0.045), rough=0.86, archetype="asphalt"),
+        "rubber": mat("Rubber", (0.042, 0.043, 0.045), rough=0.86, archetype="rubber"),
     }
+
+
+def world_lawn_material():
+    """Shared 18 m x 18 m non-repeating baked world ground lawn material (city_street & world)."""
+    return mat(
+        "Lawn",
+        (0.42, 0.62, 0.3),
+        rough=0.90,
+        archetype="grass",
+        weathering=0.28,
+        tile=(18.0, 18.0),
+        tex_size=1024,
+    )
 
 
 def _is_glass_mat(m):
@@ -741,11 +771,12 @@ def _infer_metric_uv_scale(name):
 class Part:
     """bmesh accumulator. Every primitive takes a material, bevel flag, and receives box-projected metric UVs."""
 
-    def __init__(self, uv_scale=None):
+    def __init__(self, uv_scale=None, auto_glass_interior=True):
         self.bm = bmesh.new()
         self.bw = self.bm.edges.layers.float.new("bevel_weight_edge")
         self.uv = self.bm.loops.layers.uv.new("UVMap")
         self.uv_scale = tuple(uv_scale) if uv_scale is not None else None
+        self.auto_glass_interior = bool(auto_glass_interior)
         self.mats = []
         self.slabs, self.holes = [], []  # walls are built at the end, with every registered opening cut through
         self._interiors = []
@@ -823,8 +854,9 @@ class Part:
         self._project_uvs([f])
         return f
 
-    def box(self, lo, hi, m, bevel=True):
-        if not self._building_interior and _is_glass_mat(m):
+    def box(self, lo, hi, m, bevel=True, glass_interior=None):
+        use_auto = self.auto_glass_interior if glass_interior is None else bool(glass_interior)
+        if use_auto and not self._building_interior and _is_glass_mat(m):
             x0, y0, z0 = lo
             x1, y1, z1 = hi
             dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
@@ -847,7 +879,7 @@ class Part:
                 return
             # Case C: Thin surface-mounted glazing pane in front of an opaque wall/door/tower
             # (Supermarket sliding doors, Fire Station garage strip, School stair tower, carriage garage lights, dormers)
-            if dy <= 0.04 and (y0 < FACE + REVEAL + 0.01 or (z0 > 0.95 and y0 < FACE + 0.15)) and dx >= 0.05 and dz >= 0.05:
+            if dy <= 0.04 and y0 >= FACE - 0.05 and (y0 < FACE + REVEAL + 0.01 or (z0 > 0.95 and y0 < FACE + 0.15)) and dx >= 0.05 and dz >= 0.05:
                 self.quad([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], m)
                 yb = y0 + min(dy * 0.42, 0.006)
                 self.quad([(x0, yb, z0), (x1, yb, z0), (x1, yb, z1), (x0, yb, z1)], interior_palette()["slab_dark"])
@@ -1097,15 +1129,16 @@ class Part:
         finally:
             self._building_interior = False
 
-    def obj(self, name, coll, bevel=0.012, segments=3, uv_scale=None):
+    def obj(self, name, coll, bevel=0.012, segments=3, uv_scale=None, preserve_uvs=False, harden_normals=True):
         self._build_slabs()
         self._build_interiors(name)
         self.bm.normal_update()
         # Resolve real-world metric UV scale (explicit > instance uv_scale > known unit-cell building module > 1m)
-        final_scale = tuple(uv_scale) if uv_scale is not None else (
-            self.uv_scale if self.uv_scale is not None else _infer_metric_uv_scale(name)
-        )
-        self._project_uvs(self.bm.faces, scale=final_scale)
+        if not preserve_uvs:
+            final_scale = tuple(uv_scale) if uv_scale is not None else (
+                self.uv_scale if self.uv_scale is not None else _infer_metric_uv_scale(name)
+            )
+            self._project_uvs(self.bm.faces, scale=final_scale)
         me = bpy.data.meshes.new(name)
         self.bm.to_mesh(me)
         self.bm.free()
@@ -1114,7 +1147,7 @@ class Part:
         ob = bpy.data.objects.new(name, me)
         coll.objects.link(ob)
         bv = ob.modifiers.new("Bevel", "BEVEL")
-        bv.limit_method, bv.width, bv.segments, bv.harden_normals = "WEIGHT", bevel, segments, True
+        bv.limit_method, bv.width, bv.segments, bv.harden_normals = "WEIGHT", bevel, segments, bool(harden_normals)
         bv.use_clamp_overlap = True
         return ob
 

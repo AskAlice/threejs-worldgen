@@ -885,7 +885,7 @@ def rv_models(P, coll):
         )
         stripe = _rv_smooth_mat(f"{name} Stripe", stripe_rgb, rough=0.18, metal=0.05, coat=0.88, coat_rough=0.035, seed=m_seed + 1)
         accent = _rv_smooth_mat(f"{name} Accent", accent_rgb, rough=0.20, metal=0.08, coat=0.82, coat_rough=0.04, seed=m_seed + 2)
-        p = Part()
+        p = Part(auto_glass_interior=False)
 
         fx, rx, wr = 3.35, -2.95, 0.48
         p.box((-5.42, -0.58, 0.38), (5.05, 0.58, 1.10), chassis_m, bevel=False)
@@ -1091,7 +1091,7 @@ def rv_models(P, coll):
         out.append(ob)
 
     # ---- 3: Travel Trailer (R49) -----------------------------------------------------------------------------------
-    p = Part()
+    p = Part(auto_glass_interior=False)
     tt_curb_wins = [(-2.85, -1.45, 1.46, 2.26), (-0.70, 0.58, 1.56, 2.24), (1.30, 1.76, 1.66, 2.30)]
     tt_driver_wins = [(-2.85, -1.15, 1.46, 2.26), (1.10, 2.38, 1.56, 2.24)]
     t_body = _rv_gelcoat_atlas_mat(
@@ -1228,7 +1228,7 @@ def rv_models(P, coll):
     out.append(ob_tt)
 
     # ---- 4: Aluminium Caravan — Smooth Brushed/Polished Alclad Panels, Rivet Rows, Seams & Flush Panoramic Glass (R50) ---
-    p = Part()
+    p = Part(auto_glass_interior=False)
     alu = _rv_airstream_alu_mat("Airstream Riveted Alclad", seed=303)
     alu_seam = _rv_smooth_mat("Airstream Seam Alu", (0.76, 0.78, 0.81), rough=0.20, metal=0.93, brushed=True, seed=305)
     alu_rivet = _rv_smooth_mat("Airstream Rivet", (0.88, 0.90, 0.92), rough=0.12, metal=0.96, grain=0.004, seed=307)
@@ -1708,12 +1708,12 @@ def cart_corral(P, coll):
     import bmesh
     from mathutils import Matrix, Vector
 
-    galv = mat("Corral Galvanized Steel", (0.62, 0.64, 0.66), rough=0.34, metal=0.88, archetype="metal", weathering=0.30)
-    steel_dark = mat("Corral Anchor Steel", (0.22, 0.24, 0.26), rough=0.52, metal=0.78, archetype="metal", weathering=0.45)
-    green = mat("Corral Green", (0.09, 0.28, 0.15), rough=0.38, coat=0.35, metal=0.10, archetype="metal", weathering=0.22)
-    cart_wire = mat("Cart Chrome Wire", (0.76, 0.78, 0.80), rough=0.20, metal=0.95, archetype="metal", weathering=0.15)
-    cart_red = mat("Cart Handle Red", (0.40, 0.07, 0.06), rough=0.42, coat=0.30, archetype="stucco", weathering=0.15)
-    sign_white = mat("Corral Sign White", (0.70, 0.69, 0.66), rough=0.42, archetype="stucco", weathering=0.15)
+    galv = mat("Corral Galvanized Steel", (0.62, 0.64, 0.66), rough=0.34, metal=0.88, archetype="brushed_metal", weathering=0.22)
+    steel_dark = mat("Corral Anchor Steel", (0.22, 0.24, 0.26), rough=0.52, metal=0.78, archetype="painted_metal", weathering=0.30)
+    green = mat("Corral Green", (0.09, 0.28, 0.15), rough=0.38, coat=0.35, metal=0.10, archetype="painted_metal", weathering=0.18)
+    cart_wire = mat("Cart Chrome Wire", (0.76, 0.78, 0.80), rough=0.20, metal=0.95, archetype="brushed_metal", weathering=0.12)
+    cart_red = mat("Cart Handle Red", (0.40, 0.07, 0.06), rough=0.42, coat=0.30, archetype="painted_metal", weathering=0.12)
+    sign_white = mat("Corral Sign White", (0.70, 0.69, 0.66), rough=0.42, archetype="painted_metal", weathering=0.12)
 
     def _tube(p, a, b, r, m, seg=8, bevel=False):
         va, vb = Vector(a), Vector(b)
