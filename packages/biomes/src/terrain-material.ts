@@ -2,7 +2,8 @@ import {
   Color,
   DataTexture,
   LinearFilter,
-  MeshStandardNodeMaterial,
+  MeshPhysicalNodeMaterial,
+  type MeshStandardNodeMaterial,
   RGBAFormat,
   Vector2,
   Vector3,
@@ -25,6 +26,7 @@ import {
   float,
   log2,
   max,
+  min,
   mix,
   modelWorldMatrix,
   mx_noise_float,
@@ -39,6 +41,7 @@ import {
   pow,
   sin,
   smoothstep,
+  sqrt,
   texture,
   time,
   uniform,
@@ -50,6 +53,7 @@ import {
 import { CURVATURE_NORMAL_SCALE } from './chunk.ts'
 import { FAR_DETAIL_OCTAVES, MID_DETAIL_BAND, OCTAVE_FULL, OCTAVE_ZERO } from './detail.ts'
 import { SEA_BANDS } from './seabed.ts'
+import { getTerrainDetailTextures } from './terrain-detail-textures.ts'
 
 /** How the terrain is coloured. */
 export type TerrainDebug = 'none' | 'biomes' | 'lod' | 'splat'
@@ -201,13 +205,16 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
 } {
   const o = { ...DEFAULT_TERRAIN_MATERIAL, ...input }
   const u = createTerrainUniforms(o)
-  const material = new MeshStandardNodeMaterial({ wireframe: o.wireframe })
+  const material = new MeshPhysicalNodeMaterial({ wireframe: o.wireframe })
   material.name = 'WorldTerrain'
+  material.envMapIntensity = 0.34
+  material.ior = 1.28
 
   // Continuous detail coordinates: chunk-local position + the chunk's centre modulo a period (float32-safe at planet scale).
   const offset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.detailOffset)
   const level = uniform(0).onObjectUpdate(({ object }) => object?.userData.level ?? 0)
-  const p = positionLocal.add(offset).mul(u.detailScale)
+  const pRaw = positionLocal.add(offset)
+  const p = pRaw.mul(u.detailScale)
 
   const base = attribute<'vec3'>('color', 'vec3')
   const climate = attribute<'vec4'>('climate', 'vec4')
@@ -237,18 +244,26 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   material.positionNode = positionLocal.add(morph.mul(refine.oneMinus()))
 
   const camDist = distance(positionWorld, cameraPosition)
-  const fade = smoothstep(u.detailDistance, u.detailDistance.mul(0.25), camDist).mul(u.detail)
+  const nearRaw = smoothstep(u.detailDistance, u.detailDistance.mul(0.25), camDist)
+  const nearMix = clamp(nearRaw.mul(u.detail), 0, 1)
+  const detailCap = clamp(u.detail, 0, 1)
 
-  // Screen-space pixel footprint (metres) and planetary direction derivatives evaluated once in
-  // uniform control flow so WGSL fragment rules are always satisfied.
-  const pxFootprint = dFdx(positionLocal).length().max(dFdy(positionLocal).length())
+  // Screen-space pixel footprint (metres), geometric-mean grazing footprint, and planetary direction
+  // derivatives evaluated once in uniform control flow so WGSL fragment rules are always satisfied.
+  const dxLocal = dFdx(positionLocal).length()
+  const dyLocal = dFdy(positionLocal).length()
+  const pxFootprint = dxLocal.max(dyLocal)
+  const effFootprint = sqrt(max(dxLocal, 1e-4).mul(max(dyLocal, 1e-4)))
+  const pxDetailFootprint = pxFootprint.mul(max(u.detailScale, 0.1))
+  const resolved = (wavelength: number) => smoothstep(2.4, 6.0, float(wavelength).div(max(pxDetailFootprint, 1e-4)))
   const bodyDir = normalize(positionWorld.sub(u.planetCenter))
   const dBody = dFdx(bodyDir).length().max(dFdy(bodyDir).length())
-  const triRaw = pow(abs(normalWorldGeometry), 4)
+  const triRaw = pow(abs(normalize(normalWorldGeometry)), 4)
   const triW = triRaw.div(max(triRaw.x.add(triRaw.y).add(triRaw.z), 1e-4))
+  const planetBlend = u.usePlanetMaps.mul(smoothstep(120, 320, pxFootprint))
 
-  // Mid-scale ground detail (~7 m, ~33 m, ~95 m features) that survives across 1-12 m footprints,
-  // with Nyquist-filtered octaves so ridges, gullies, and mottling never shimmer.
+  // Mid-scale non-repeating world-space detail (~4.5 m, ~12 m, ~42 m, ~118 m) using geometric-mean
+  // `effFootprint` so shallow grazing plains retain natural organic breakup without periodic stripes.
   const midBand = smoothstep(
     u.detailDistance.mul(MID_DETAIL_BAND.fadeEnd),
     u.detailDistance.mul(MID_DETAIL_BAND.fadeStart),
@@ -256,60 +271,183 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   )
   const farBand = midBand.oneMinus()
   const midFade = midBand.mul(u.detail)
-  const wMidFine = smoothstep(3.8, 1.3, pxFootprint)
-  const wMidCoarse = smoothstep(17, 5.5, pxFootprint)
-  const wMidMeso = smoothstep(50, 16, pxFootprint)
+  const midDetailMix = clamp(midFade, 0, 1)
+  const microMix = smoothstep(24, 4, camDist).mul(detailCap).mul(planetBlend.oneMinus())
+  const nearTexMix = smoothstep(520, 120, camDist)
+    .mul(smoothstep(22, 4.0, pxFootprint))
+    .mul(detailCap)
+    .mul(planetBlend.oneMinus())
+  const sandTexMix = smoothstep(135, 35, camDist).mul(detailCap).mul(planetBlend.oneMinus())
+  const texAnyMix = max(nearTexMix, microMix)
+  const activeDetailMix = max(texAnyMix, midDetailMix.mul(0.85)).mul(planetBlend.oneMinus())
+  const wMidTuft = smoothstep(1.1, 0.28, effFootprint).mul(smoothstep(2.6, 0.7, pxFootprint))
+  const wMidGrain = smoothstep(2.4, 0.55, effFootprint).mul(smoothstep(5.5, 1.5, pxFootprint))
+  const wMidClump = smoothstep(4.2, 1.0, effFootprint).mul(smoothstep(11.5, 2.8, pxFootprint))
+  const wMidFine = smoothstep(7.2, 1.8, effFootprint).mul(smoothstep(13.5, 3.6, pxFootprint))
+  const wMidCoarse = smoothstep(14, 3.8, effFootprint).mul(smoothstep(14, 4.5, pxFootprint))
+  const wMidMeso = smoothstep(42, 12, effFootprint).mul(smoothstep(26, 8.0, pxFootprint))
   const midVec = Fn(() => {
-    const out = vec3(0).toVar()
+    const out = vec4(0).toVar()
     If(midFade.greaterThan(0.002), () => {
-      out.assign(
-        vec3(
-          mx_noise_float(p.mul(0.03)).mul(wMidCoarse),
-          mx_noise_float(p.mul(0.14)).mul(wMidFine),
-          mx_noise_float(p.mul(0.0105)).mul(wMidMeso)
-        )
-      )
+      const mMeso = mx_noise_float(pRaw.mul(0.0085)).mul(wMidMeso)
+      const mCoarse = mx_noise_float(pRaw.mul(0.024).add(vec3(mMeso.mul(0.35), 0, mMeso.mul(-0.3)))).mul(wMidCoarse)
+      const mFine = mx_noise_float(pRaw.mul(0.085).add(vec3(mCoarse.mul(0.4), 0.7, mCoarse.mul(-0.35)))).mul(wMidFine)
+      const mGrain = mx_noise_float(pRaw.mul(0.35).add(vec3(mFine.mul(0.35), 2.1, mCoarse.mul(0.25)))).mul(wMidGrain)
+      out.assign(vec4(mCoarse, mFine, mMeso, mGrain))
     })
     return out
   })()
   const midCoarse = midVec.x
   const midFine = midVec.y
   const midMeso = midVec.z
-  const mid = midCoarse.mul(0.6).add(midFine.mul(0.45)).add(midMeso.mul(0.45))
+  const midGrain = midVec.w
+  const midDetailHigh = Fn(() => {
+    const out = vec2(0).toVar()
+    If(midFade.greaterThan(0.002), () => {
+      const mClump = mx_noise_float(pRaw.mul(0.19).add(vec3(midFine.mul(0.28), 1.9, midCoarse.mul(-0.22)))).mul(
+        wMidClump
+      )
+      const mTuft = mx_noise_float(pRaw.mul(0.85).add(vec3(midGrain.mul(0.35), 3.7, midFine.mul(-0.3)))).mul(wMidTuft)
+      out.assign(vec2(mClump, mTuft))
+    })
+    return out
+  })()
+  const midClump = midDetailHigh.x
+  const midTuft = midDetailHigh.y
+  const mid = midCoarse.mul(0.32).add(midFine.mul(0.42)).add(midMeso.mul(0.22))
 
-  // Close-range procedural detail: broad patches, rock grain, sand ripples, snow sparkle, and forest-floor litter/pebbles.
+  // Hardware-mipmapped triplanar PBR detail textures (Tier 1 Micro ~0.95 m + zero-warp irrational-ratio
+  // dual-rotation Tier 2 Near/Mid cross-faded out to 420 m with a pxFootprint horizon guard).
+  const { soilNormalMap, soilSurfaceMap, sandNormalMap } = getTerrainDetailTextures()
+  const rotUv = (uv: Node<'vec2'>) =>
+    vec2(uv.x.mul(0.9205).add(uv.y.mul(0.3907)).add(0.37), uv.y.mul(0.9205).sub(uv.x.mul(0.3907)).add(0.71))
+  const unrotNormal = (n: Node<'vec2'>) =>
+    vec2(n.x.mul(0.9205).sub(n.y.mul(0.3907)), n.y.mul(0.9205).add(n.x.mul(0.3907)))
+  const rotUvA = (uv: Node<'vec2'>) =>
+    vec2(uv.x.mul(0.9455).sub(uv.y.mul(0.3256)).add(0.13), uv.y.mul(0.9455).add(uv.x.mul(0.3256)).add(0.41))
+  const unrotNormalA = (n: Node<'vec2'>) =>
+    vec2(n.x.mul(0.9455).add(n.y.mul(0.3256)), n.y.mul(0.9455).sub(n.x.mul(0.3256)))
+  const rotUvB = (uv: Node<'vec2'>) =>
+    vec2(uv.x.mul(0.682).add(uv.y.mul(0.7314)).add(0.29), uv.y.mul(0.682).sub(uv.x.mul(0.7314)).add(0.61))
+  const unrotNormalB = (n: Node<'vec2'>) =>
+    vec2(n.x.mul(0.682).sub(n.y.mul(0.7314)), n.y.mul(0.682).add(n.x.mul(0.7314)))
+  const applyRot = (uv: Node<'vec2'>, rotMode: 'none' | 'micro' | 'a' | 'alt') =>
+    rotMode === 'micro' ? rotUv(uv) : rotMode === 'a' ? rotUvA(uv) : rotMode === 'alt' ? rotUvB(uv) : uv
+  const undoRot = (n: Node<'vec2'>, rotMode: 'none' | 'micro' | 'a' | 'alt') =>
+    rotMode === 'micro' ? unrotNormal(n) : rotMode === 'a' ? unrotNormalA(n) : rotMode === 'alt' ? unrotNormalB(n) : n
+  const sampleTriplanar = (
+    tex: DataTexture,
+    scaleUv: Node<'float'>,
+    rotMode: 'none' | 'micro' | 'a' | 'alt' = 'none',
+    drift: Node<'vec2'> | null = null
+  ) => {
+    const ux0 = pRaw.zy.mul(scaleUv)
+    const uy0 = pRaw.xz.mul(scaleUv)
+    const uz0 = pRaw.xy.mul(scaleUv)
+    const ux = drift ? ux0.add(drift) : ux0
+    const uy = drift ? uy0.add(drift) : uy0
+    const uz = drift ? uz0.add(drift) : uz0
+    return {
+      sx: texture(tex, applyRot(ux, rotMode)),
+      sy: texture(tex, applyRot(uy, rotMode)),
+      sz: texture(tex, applyRot(uz, rotMode))
+    }
+  }
+  const blendTri = (s: { sx: Node<'vec4'>; sy: Node<'vec4'>; sz: Node<'vec4'> }) =>
+    s.sx.mul(triW.x).add(s.sy.mul(triW.y)).add(s.sz.mul(triW.z))
+  const triNormalDeltaWorld = (
+    s: { sx: Node<'vec4'>; sy: Node<'vec4'>; sz: Node<'vec4'> },
+    rotMode: 'none' | 'micro' | 'a' | 'alt' = 'none'
+  ) => {
+    const rx = s.sx.rg.mul(2).sub(1)
+    const ry = s.sy.rg.mul(2).sub(1)
+    const rz = s.sz.rg.mul(2).sub(1)
+    const tnX = undoRot(rx, rotMode)
+    const tnY = undoRot(ry, rotMode)
+    const tnZ = undoRot(rz, rotMode)
+    return vec3(
+      tnY.x.mul(triW.y).add(tnZ.x.mul(triW.z)),
+      tnX.y.mul(triW.x).add(tnZ.y.mul(triW.z)),
+      tnX.x.mul(triW.x).add(tnY.y.mul(triW.y))
+    )
+  }
+
+  const tileScale = clamp(u.detailScale, 0.5, 1.35)
+  const uvScaleMicro = float(1.45).mul(tileScale)
+  const uvScaleA = float(0.275).mul(tileScale)
+  const uvScaleB = float(0.132).mul(tileScale)
+  const tileBlend = smoothstep(-0.22, 0.22, midFine.mul(0.6).add(midCoarse.mul(0.4)))
+  const soilNormMicro = sampleTriplanar(soilNormalMap, uvScaleMicro, 'micro')
+  const soilNormA = sampleTriplanar(soilNormalMap, uvScaleA, 'a')
+  const soilNormB = sampleTriplanar(soilNormalMap, uvScaleB, 'alt')
+  const soilSurfMicro = sampleTriplanar(soilSurfaceMap, uvScaleMicro, 'micro')
+  const soilSurfA = sampleTriplanar(soilSurfaceMap, uvScaleA, 'a')
+  const soilSurfB = sampleTriplanar(soilSurfaceMap, uvScaleB, 'alt')
+  const soilNormScalarMicro = blendTri(soilNormMicro)
+  const soilNormScalarMid = mix(blendTri(soilNormA), blendTri(soilNormB), tileBlend)
+  const soilSurfScalarMicro = blendTri(soilSurfMicro)
+  const soilSurfScalarMid = mix(blendTri(soilSurfA), blendTri(soilSurfB), tileBlend)
+  const soilNormDeltaMid = mix(triNormalDeltaWorld(soilNormA, 'a'), triNormalDeltaWorld(soilNormB, 'alt'), tileBlend)
+
+  const soilAlbedoDelta = soilSurfScalarMid.r
+    .sub(0.5)
+    .mul(nearTexMix.mul(0.56))
+    .add(soilSurfScalarMicro.r.sub(0.5).mul(microMix.mul(0.68)))
+  const soilMicroAO = clamp(
+    mix(float(1), soilNormScalarMid.b, nearTexMix.mul(0.48)).mul(
+      mix(float(1), soilNormScalarMicro.b, microMix.mul(0.68))
+    ),
+    0.58,
+    1
+  )
+  const soilRoughSample = mix(
+    soilSurfScalarMid.g,
+    soilSurfScalarMid.g.mul(0.55).add(soilSurfScalarMicro.g.mul(0.45)),
+    microMix
+  )
+  const soilRough = mix(float(0.88), clamp(soilRoughSample.mul(0.32).add(0.66), 0.76, 0.98), texAnyMix)
+  const soilMineralSpec = max(soilSurfScalarMid.b.mul(nearTexMix), soilSurfScalarMicro.b.mul(microMix))
+  const pebbleMask = max(soilSurfScalarMid.a.mul(nearTexMix), soilSurfScalarMicro.a.mul(microMix))
+  const soilNormalDeltaWorld = soilNormDeltaMid
+    .mul(nearTexMix.mul(0.5))
+    .add(triNormalDeltaWorld(soilNormMicro, 'micro').mul(microMix.mul(0.6)))
+
+  const sandMicro = sampleTriplanar(sandNormalMap, float(0.65).mul(tileScale), 'micro')
+  const sandA = sampleTriplanar(sandNormalMap, float(0.18).mul(tileScale), 'none', vec2(midCoarse, midFine).mul(0.12))
+  const sandScalarMicro = blendTri(sandMicro)
+  const sandScalarA = blendTri(sandA)
+  const sandCrest = mix(
+    float(0.5),
+    mix(sandScalarA.b, sandScalarMicro.b.mul(0.5).add(sandScalarA.b.mul(0.5)), microMix),
+    max(texAnyMix, sandTexMix)
+  )
+  const sandRoughTex = mix(
+    float(0.68),
+    mix(sandScalarA.a, sandScalarMicro.a, microMix.mul(0.5)),
+    max(texAnyMix, sandTexMix)
+  )
+  const sandNormalDeltaWorld = triNormalDeltaWorld(sandA, 'none')
+    .mul(max(nearTexMix, sandTexMix).mul(0.95))
+    .add(triNormalDeltaWorld(sandMicro, 'micro').mul(microMix.mul(0.8)))
+
+  // Close-range low-frequency macro patches, Nyquist-filtered rock grain, and snow sparkle.
+  const wRockGrain = resolved(0.85)
+  const wSnowSparkle = resolved(0.25)
   const noise = Fn(() => {
-    const n = vec4(0).toVar()
-    If(fade.greaterThan(0.002), () => {
-      const patch = mx_noise_float(p.mul(0.08))
-        .mul(0.5)
-        .add(mx_noise_float(p.mul(0.6)).mul(0.25))
-      const grainN = mx_noise_float(p.mul(3.1))
-      const rippleN = mx_noise_float(vec3(p.x.mul(0.9), patch.mul(3), p.z.mul(4.5)))
-      const sparkleN = smoothstep(0.82, 0.95, mx_noise_float(p.mul(37)))
-      n.assign(vec4(patch, grainN, rippleN, sparkleN))
+    const n = vec3(0).toVar()
+    If(nearMix.greaterThan(0.002), () => {
+      const patch = mx_noise_float(pRaw.mul(0.045))
+        .mul(0.6)
+        .add(mx_noise_float(pRaw.mul(0.13)).mul(0.25))
+      const grainN = mx_noise_float(p.mul(1.2)).mul(wRockGrain)
+      const sparkleN = smoothstep(0.62, 0.88, mx_noise_float(p.mul(12))).mul(wSnowSparkle)
+      n.assign(vec3(patch, grainN, sparkleN))
     })
     return n
   })()
   const patches = noise.x,
     grain = noise.y,
-    ripple = noise.z,
-    sparkle = noise.w
-
-  const floorDetail = Fn(() => {
-    const out = vec2(0).toVar()
-    If(fade.greaterThan(0.002), () => {
-      const lit = mx_noise_float(p.mul(1.35))
-        .mul(0.55)
-        .add(mx_noise_float(p.mul(4.6)).mul(0.35))
-        .add(mx_noise_float(p.mul(13.0)).mul(0.2))
-      const peb = smoothstep(0.32, 0.72, abs(mx_noise_float(p.mul(7.2)))).sub(0.35)
-      out.assign(vec2(lit, peb))
-    })
-    return out
-  })()
-  const litter = floorDetail.x,
-    pebble = floorDetail.y
+    sparkle = noise.z
 
   // Far detail: world-anchored octaves at 2.4 km / 760 m / 240 m, with both normalized scalar
   // (used for seabed/strata) and wavelength-scaled physical relief metres for aerial normal tilt.
@@ -350,8 +488,8 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   ).mul(smoothstep(1.8, 1.2, slope))
   // Talus scree aprons collect at cliff bases and steep gullies below the sheer rock threshold.
   const talusSlope = smoothstep(
-    u.rockSlope.mul(0.42),
-    u.rockSlope.mul(0.78),
+    u.rockSlope.mul(0.54),
+    u.rockSlope.mul(0.92),
     slope.add(cavity.mul(0.22)).add(patches.mul(0.16)).add(farDetail.mul(0.12))
   )
   const talus = talusSlope.mul(smoothstep(u.rockSlope.mul(1.35), u.rockSlope.mul(0.85), slope)).mul(snow.oneMinus())
@@ -364,22 +502,63 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     .mul(0.6)
     .add(midCoarse.mul(midFade).mul(u.sandBand.mul(0.45)))
     .add(farDetail.mul(u.sandBand.mul(0.8)))
-  const sandFade = smoothstep(35, 4, pxFootprint)
+  const sandFade = smoothstep(75, 6, pxFootprint)
   const sand = smoothstep(u.sandBand, u.sandBand.mul(0.3), aboveSea.abs().add(sandJitter))
     .mul(rock.oneMinus())
     .mul(sandFade)
-  const wet = river.mul(0.85)
+  const flatSand = sand.mul(smoothstep(0.32, 0.08, slope))
+  const wet = smoothstep(0.35, 0.85, river).mul(0.65)
 
   // Below the waterline the ground reads turquoise → blue-green → dark with depth. Depth is evaluated
   // per fragment from that fragment's height above the sea (negative = below) plus the same
   // range-independent noise, so the smoothsteps are never a pure function of the interpolated vertex
   // height (which would draw the bands along the triangle interpolation at coarse aerial LODs).
   // Mirrors `seabedWeights`.
-  const depth = aboveSea.negate().add(patches.mul(u.sandBand).add(farDetail.mul(2.5)))
+  const bedNoise = patches
+    .mul(u.sandBand)
+    .add(farDetail.mul(2.5))
+    .mul(smoothstep(2.5, 14, pxFootprint))
+  const depth = aboveSea.negate().add(bedNoise)
   const submerge = smoothstep(0, 1.5, depth)
-  const wetShore = smoothstep(0.68, -0.05, aboveSea.add(patches.mul(0.3)).add(midCoarse.mul(midFade).mul(0.25)))
+  const shoreHeight = aboveSea.add(patches.mul(0.24)).add(soilAlbedoDelta.mul(0.38))
+  const wetShore = smoothstep(u.sandBand.mul(1.25), -0.1, shoreHeight).mul(rock.oneMinus())
+  const wetDark = pow(wetShore, 0.72)
+  const wetSheenDist = smoothstep(42, 12, camDist)
+  const distantBeachDamp = smoothstep(u.sandBand.mul(2.4), 0.1, shoreHeight)
+    .mul(smoothstep(110, 220, camDist))
+    .mul(rock.oneMinus())
+  const underwaterBedDark = mix(
+    float(1),
+    float(0.28),
+    smoothstep(-0.02, 0.35, depth).mul(smoothstep(16, 4, pxFootprint))
+  )
+  const swashFilm = smoothstep(0.28, -0.02, shoreHeight)
     .mul(submerge.oneMinus())
     .mul(rock.oneMinus())
+    .mul(smoothstep(0.45, 0.12, slope))
+    .mul(smoothstep(34, 10, camDist))
+
+  const hillSlope = smoothstep(0.16, 0.42, slope).mul(submerge.oneMinus()).mul(snow.oneMinus())
+  const hillDist = smoothstep(28, 75, camDist)
+  const wHillBreak = smoothstep(42, 8.5, effFootprint).mul(smoothstep(52, 12, pxFootprint))
+  const hillBreak = Fn(() => {
+    const h = float(0).toVar()
+    If(hillSlope.mul(midDetailMix).greaterThan(0.002), () => {
+      const pHill = pRaw.mul(0.036).add(vec3(midCoarse, midFine, midMeso).mul(0.65))
+      const baseHill = mx_noise_float(pHill)
+        .mul(0.4)
+        .add(mx_noise_float(pHill.mul(2.7).add(7.1)).mul(0.35))
+      const ridgeHill = pow(clamp(float(1).sub(abs(mx_noise_float(pHill.mul(1.85).add(11.3)))), 0, 1), 1.6)
+        .mul(2)
+        .sub(1)
+        .mul(0.58)
+      const cragHill = mx_noise_float(pHill.mul(4.8).add(3.3))
+        .mul(smoothstep(18, 4.0, pxFootprint))
+        .mul(0.42)
+      h.assign(baseHill.add(ridgeHill).add(cragHill).mul(wHillBreak))
+    })
+    return h
+  })()
   const shelf = smoothstep(0, SEA_BANDS.shelf, depth)
   const abyss = smoothstep(SEA_BANDS.slope, SEA_BANDS.abyss, depth)
   const wShallow = submerge.mul(shelf.oneMinus())
@@ -422,7 +601,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
       const crack = smoothstep(0.18, 0.0, abs(crackField)).mul(smoothstep(18, 2.5, pxFootprint))
 
       const scree = float(0).toVar()
-      If(fade.mul(talus).greaterThan(0.002), () => {
+      If(nearMix.mul(talus).greaterThan(0.002), () => {
         const sp = p.mul(1.9)
         const sx = mx_noise_float(vec3(sp.z, sp.y, 13.7))
         const sy = mx_noise_float(vec3(sp.x, 17.1, sp.z))
@@ -442,22 +621,19 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     crack = strataDetail.z,
     scree = strataDetail.w
 
-  const warmRock = vec3(1.18, 1.03, 0.87).mul(u.rockColor)
-  const coolRock = vec3(0.79, 0.83, 0.89).mul(u.rockColor)
-  const seamRock = vec3(1.24, 1.2, 1.13).mul(u.rockColor)
+  const biomeRock = mix(u.rockColor, base.mul(1.45), 0.38)
+  const warmRock = vec3(1.16, 1.03, 0.88).mul(biomeRock)
+  const coolRock = vec3(0.86, 0.84, 0.81).mul(biomeRock)
+  const seamRock = vec3(1.22, 1.18, 1.11).mul(biomeRock)
   const strataMix = smoothstep(-0.4, 0.45, strata.add(farDetail.mul(0.25)))
   const seamMask = smoothstep(0.35, 0.82, strata)
   let stratifiedRock = mix(coolRock, warmRock, strataMix)
   stratifiedRock = mix(stratifiedRock, seamRock, seamMask.mul(0.45))
   stratifiedRock = stratifiedRock.mul(float(1).add(triBed.mul(0.24))).mul(float(1).sub(crack.mul(0.38)))
-  const shadedRock = mix(u.rockColor, stratifiedRock, u.detail)
+  const shadedRock = mix(biomeRock, stratifiedRock, clamp(u.detail, 0, 1))
 
-  const talusTone = mix(
-    u.rockColor.mul(0.74),
-    u.rockColor.mul(1.12),
-    smoothstep(-0.35, 0.45, scree.add(patches.mul(0.3)))
-  )
-  const talusMask = talus.mul(rock.oneMinus()).mul(u.detail)
+  const talusTone = mix(biomeRock.mul(0.74), biomeRock.mul(1.12), smoothstep(-0.35, 0.45, scree.add(patches.mul(0.3))))
+  const talusMask = talus.mul(rock.oneMinus()).mul(clamp(u.detail, 0, 1))
 
   const soilMask = rock.oneMinus().mul(snow.oneMinus()).mul(sand.oneMinus()).mul(submerge.oneMinus())
   const lushBiome = smoothstep(0.0, 0.05, base.g.sub(base.b)).mul(smoothstep(2.0, 12.0, temperature))
@@ -466,30 +642,126 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const mossySoil = mix(base.mul(vec3(0.78, 0.74, 0.63)), base.mul(vec3(0.86, 1.05, 0.74)), mossNoise)
   const forestFloorBase = mix(base, mossySoil, soilMask.mul(lushBiome).mul(pastGrass.mul(0.68).add(0.2)))
 
-  let ground = mix(forestFloorBase, u.mudColor, wet)
-  ground = mix(ground, u.sandColor.mul(float(1).add(pebble.mul(fade).mul(0.14))), sand)
+  // Linear-space-safe multi-hue earth: warm ochre/straw/loam/sage patches, pure 3D non-tiling midground & hillside
+  // breakup, hardware-mipmapped micro-albedo variation, and clustered rounded fieldstones & pebbles.
+  const baseLum = clamp(base.dot(vec3(0.2126, 0.7152, 0.0722)), 0.04, 0.45)
+  const warmSteppe = smoothstep(3.0, 12.0, temperature)
+    .mul(smoothstep(0.04, 0.16, base.g))
+    .mul(lushBiome.oneMinus())
+  const loamEarth = vec3(0.42, 0.31, 0.18).mul(baseLum.mul(1.85).add(0.032))
+  const dryStraw = vec3(0.86, 0.7, 0.32).mul(baseLum.mul(2.2).add(0.052))
+  const sageTurf = vec3(0.35, 0.45, 0.2).mul(baseLum.mul(1.95).add(0.036))
+
+  const strawMask = smoothstep(
+    -0.05,
+    0.48,
+    midMeso
+      .mul(0.3)
+      .add(midCoarse.mul(0.38))
+      .add(midFine.mul(0.36))
+      .add(midClump.mul(0.38))
+      .add(soilAlbedoDelta.mul(1.15))
+      .add(ridge.mul(0.2))
+  ).mul(soilMask)
+  const loamMask = smoothstep(
+    0.06,
+    0.56,
+    midCoarse
+      .negate()
+      .mul(0.32)
+      .add(midFine.mul(0.36))
+      .add(midClump.mul(0.42))
+      .add(midGrain.mul(0.38))
+      .add(soilAlbedoDelta.negate().mul(1.2))
+      .add(cavity.mul(0.28))
+  ).mul(soilMask)
+  const sageMask = smoothstep(
+    0.0,
+    0.52,
+    midMeso.negate().mul(0.32).add(midFine.negate().mul(0.36)).add(midClump.mul(0.35)).add(soilAlbedoDelta.mul(0.9))
+  )
+    .mul(soilMask)
+    .mul(warmSteppe)
+
+  const crustMask = smoothstep(-0.1, 0.45, patches.add(midFine.mul(0.5))).mul(soilMask)
+  let richSoil: Node<'vec3'> = mix(forestFloorBase, forestFloorBase.mul(vec3(1.12, 1.05, 0.94)), crustMask.mul(0.22))
+  richSoil = richSoil.mul(
+    float(1)
+      .add(soilAlbedoDelta.mul(0.76))
+      .add(midClump.mul(0.16).add(midGrain.mul(0.13)).add(midTuft.mul(0.09)).mul(midDetailMix))
+  )
+  richSoil = mix(richSoil, dryStraw, strawMask.mul(lushBiome.mul(0.38).add(warmSteppe.mul(0.2))).mul(midDetailMix))
+  richSoil = mix(richSoil, loamEarth, loamMask.mul(0.26).mul(midDetailMix))
+  richSoil = mix(richSoil, sageTurf, sageMask.mul(0.24).mul(midDetailMix))
+  richSoil = mix(
+    richSoil,
+    vec3(1.08, 1.03, 0.96).mul(biomeRock),
+    smoothstep(0.02, 0.48, hillBreak.add(midGrain.mul(0.3)))
+      .mul(hillSlope)
+      .mul(hillDist)
+      .mul(midDetailMix)
+      .mul(0.42)
+  )
+  richSoil = mix(
+    richSoil,
+    richSoil.mul(vec3(0.76, 0.74, 0.7)),
+    smoothstep(-0.04, -0.52, hillBreak).mul(hillSlope).mul(hillDist).mul(midDetailMix).mul(0.38)
+  )
+  richSoil = mix(
+    richSoil,
+    richSoil.mul(vec3(1.22, 1.16, 1.08)).add(vec3(0.016, 0.014, 0.012)),
+    pebbleMask.mul(0.46).mul(texAnyMix)
+  )
+  // Taper richSoil seamlessly to forestFloorBase using strictly clamped activeDetailMix.
+  richSoil = mix(forestFloorBase, richSoil, activeDetailMix)
+
+  const coastalSandColor = mix(
+    u.sandColor,
+    mix(forestFloorBase, u.sandColor, 0.28),
+    smoothstep(45, 130, camDist).mul(0.8)
+  )
+  let ground = mix(richSoil, u.mudColor, wet)
+  ground = mix(
+    ground,
+    coastalSandColor.mul(
+      float(1)
+        .add(sandCrest.sub(0.5).mul(0.52).mul(flatSand))
+        .add(midGrain.mul(0.14).mul(flatSand))
+        .add(soilAlbedoDelta.mul(0.18))
+    ),
+    sand
+  )
   ground = mix(ground, talusTone, talusMask.mul(0.72))
   ground = mix(ground, shadedRock, rock)
   ground = mix(ground, u.snowColor, snow)
-  ground = ground.mul(submerge.oneMinus()).add(seabed)
-  const variation = float(1)
-    .add(patches.mul(0.22))
-    .add(grain.mul(rock).mul(0.18))
-    .add(litter.mul(soilMask).mul(0.24))
-    .add(pebble.mul(soilMask).mul(0.14))
-    .add(ripple.mul(sand).mul(0.08))
-  let color = ground.mul(mix(float(1), variation, fade))
+  const deepShelfFade = max(smoothstep(1.8, 7.5, depth), smoothstep(4, 18, pxFootprint))
+  const wetBedColor = mix(forestFloorBase, coastalSandColor, sand).mul(0.26)
+  const littoralBed = mix(wetBedColor.mul(submerge), seabed, deepShelfFade)
+  ground = ground.mul(submerge.oneMinus()).add(littoralBed)
+  const variation = float(1).add(patches.mul(0.11)).add(grain.mul(rock).mul(0.18))
+  let color = ground.mul(mix(float(1), variation, nearMix))
   const midTone = mix(vec3(0.92, 0.94, 0.99), vec3(1.07, 1.02, 0.92), midMeso.mul(0.5).add(0.5).clamp(0, 1))
   color = color
-    .mul(mid.mul(midFade).mul(0.26).add(1))
-    .mul(mix(vec3(1), midTone, midFade.mul(submerge.oneMinus()).mul(0.45)))
+    .mul(mid.mul(midDetailMix).mul(0.11).add(1))
+    .mul(mix(vec3(1), midTone, midDetailMix.mul(submerge.oneMinus()).mul(0.22)))
   // Kilometre-scale brightness and biome-modulated hue variation; farDetail already carries the far-band opacity.
   const farHue = mix(vec3(0.93, 0.96, 1.03), vec3(1.07, 1.01, 0.91), smoothstep(-0.45, 0.45, farTone))
+  color = color.mul(farDetail.mul(0.22).add(1)).mul(
+    mix(
+      vec3(1),
+      farHue,
+      farBand
+        .mul(clamp(u.detail, 0, 1.25))
+        .mul(submerge.oneMinus())
+        .mul(0.5)
+    )
+  )
   color = color
-    .mul(farDetail.mul(0.22).add(1))
-    .mul(mix(vec3(1), farHue, farBand.mul(u.detail).mul(submerge.oneMinus()).mul(0.5)))
-  color = color.mul(mix(float(1), float(0.6), wet.mul(0.6))).mul(mix(float(1), float(0.68), wetShore))
-  color = color.add(vec3(sparkle.mul(snow).mul(fade).mul(0.6)))
+    .mul(mix(float(1), float(0.56), wet.mul(0.75)))
+    .mul(mix(float(1), float(0.28), wetDark))
+    .mul(mix(float(1), float(0.76), distantBeachDamp))
+    .mul(underwaterBedDark)
+  color = color.add(vec3(sparkle.mul(snow).mul(nearMix).mul(0.45)))
   const lum = color.dot(vec3(0.2126, 0.7152, 0.0722))
   color = mix(vec3(lum), color, u.saturation).mul(u.brightness)
 
@@ -507,13 +779,13 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const explicitLod = (width: Node<'float'>) => clamp(log2(max(dBody.mul(width).div(2 * Math.PI), 1e-4)), 0, 8)
   const planetUv = equirect(bodyDir)
   const planetLod = explicitLod(u.planetMapWidth).mul(u.usePlanetMaps)
-  const planetBlend = u.usePlanetMaps.mul(smoothstep(120, 320, pxFootprint))
 
-  // Ridge-valley cavity AO and sunlit ridge crest accentuation (tapered softly into orbital map range).
+  // Subtle direct-albedo macro relief accentuation paired with physical `aoNode` below to avoid double darkening.
   const cavityStrength = float(1).sub(planetBlend.mul(0.65))
-  const cavityAO = float(1).sub(cavity.mul(0.36).mul(cavityStrength))
+  const macroCavityStrength = cavityStrength.mul(smoothstep(5, 22, camDist))
+  const cavityAO = float(1).sub(cavity.mul(0.16).mul(macroCavityStrength))
   const ridgeLit = smoothstep(-0.08, 0.45, dot(normalWorldGeometry, u.sunDirection))
-  const ridgeAccent = float(1).add(ridge.mul(0.18).mul(ridgeLit).mul(cavityStrength))
+  const ridgeAccent = float(1).add(ridge.mul(0.18).mul(ridgeLit).mul(macroCavityStrength))
   color = color.mul(cavityAO).mul(ridgeAccent)
   const albedoTex = u.albedoMap.sample(planetUv).level(planetLod)
   const maskTex = u.surfaceMaskMap.sample(planetUv).level(planetLod)
@@ -577,32 +849,49 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const oceanSurfaceMask = smoothstep(0.1, 0.75, submerge)
     .mul(u.usePlanetMaps)
     .mul(smoothstep(1.2, 4.0, pxFootprint))
-  const soilRoughShift = soilMask.mul(patches.mul(0.06).add(litter.mul(0.08)).sub(0.05)).mul(fade)
   const farRoughShift = submerge.oneMinus().mul(farDetail.mul(0.08))
+  const soilDryRough = clamp(
+    mix(float(0.88), soilRough, texAnyMix).add(
+      midClump
+        .mul(0.08)
+        .add(midGrain.mul(0.12))
+        .add(midTuft.mul(0.08))
+        .add(hillBreak.mul(hillSlope).mul(0.08))
+        .mul(midDetailMix)
+    ),
+    0.78,
+    0.98
+  )
+  let roughBase = mix(float(0.88), soilDryRough, soilMask)
+  const sandRough = mix(
+    mix(float(0.78), float(0.66), wetSheenDist),
+    sandRoughTex,
+    max(texAnyMix, sandTexMix).mul(flatSand)
+  )
+  roughBase = mix(roughBase, sandRough, sand)
+  roughBase = mix(
+    roughBase,
+    float(0.84)
+      .sub(grain.mul(0.06).mul(nearMix))
+      .add(crack.mul(0.12).mul(clamp(u.detail, 0, 1))),
+    rock
+  )
   const baseRoughness = clamp(
-    float(0.94)
-      .add(soilRoughShift)
+    roughBase
       .add(farRoughShift)
-      .sub(wet.mul(0.45))
-      .sub(wetShore.mul(0.44))
+      .sub(wet.mul(0.22))
+      .sub(wetShore.mul(0.12).mul(wetSheenDist))
+      .sub(swashFilm.mul(0.12))
       .sub(snow.mul(0.2))
-      .sub(sparkle.mul(snow).mul(0.4))
-      .add(cavity.mul(0.06))
-      .add(crack.mul(rock).mul(0.05)),
-    0.15,
+      .sub(sparkle.mul(snow).mul(0.35))
+      .add(cavity.mul(0.05)),
+    0.12,
     1
   )
   const waterSpecMask = clamp(max(oceanSurfaceMask, maskTex.r.mul(planetBlend)), 0, 1)
   const withSubmergedWater = mix(baseRoughness, float(0.14), waterSpecMask)
-  material.roughnessNode = clamp(
-    mix(withSubmergedWater, mix(maskTex.g, float(0.14), maskTex.r.mul(0.25)), planetBlend),
-    0.1,
-    1
-  )
-  material.metalnessNode = float(0)
 
-  // Wavelength-normalized micro/mid/far relief bump, strata ledges, fractures, talus, and animated
-  // wind-wave normal perturbation on mid-to-orbital submerged planet ocean water.
+  // Macro relief bump via Mikkelsen screen-space gradient + hardware-mipmapped micro/mid tangent normal detail.
   const rockRelief = strata
     .mul(0.32)
     .add(triBed.mul(0.24))
@@ -610,15 +899,17 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     .mul(rock)
     .add(scree.mul(talus).mul(0.25))
     .mul(submerge.oneMinus())
-    .mul(u.detail)
-  const nearBump = patches
-    .mul(0.28)
-    .add(grain.mul(rock).mul(0.032))
-    .add(litter.mul(soilMask).mul(0.042))
-    .add(pebble.mul(soilMask).mul(0.028))
-    .add(ripple.mul(sand).mul(0.022))
-    .mul(fade)
-  const midBump = midFine.mul(0.26).add(midCoarse.mul(0.85)).add(midMeso.mul(2.1)).mul(midFade).mul(submerge.oneMinus())
+    .mul(clamp(u.detail, 0, 1.25))
+  const macroPatchBump = patches.mul(0.14).mul(nearMix)
+  const midBump = hillBreak
+    .mul(1.35)
+    .mul(hillSlope)
+    .mul(hillDist)
+    .add(midClump.mul(0.038))
+    .add(midGrain.mul(0.028))
+    .add(midTuft.mul(0.014))
+    .mul(midDetailMix)
+    .mul(submerge.oneMinus())
   const farNormalRelief = farBump.mul(submerge.oneMinus()).mul(float(1).sub(planetBlend.mul(0.75)))
 
   const waveFade = oceanSurfaceMask.mul(float(1).sub(planetBlend.mul(0.7)))
@@ -644,10 +935,70 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   })()
   const planetUpView = normalize(cameraViewMatrix.mul(vec4(bodyDir, 0)).xyz)
   const baseNormalView = normalize(mix(normalView, planetUpView, waterSpecMask.mul(float(1).sub(planetBlend.mul(0.5)))))
-  material.normalNode = perturbNormal(
-    nearBump.add(midBump).add(farNormalRelief).add(rockRelief).add(seaWave),
+  const calmSwashNormal = normalize(mix(baseNormalView, planetUpView, swashFilm.mul(0.32)))
+  const midBumpScale = min(u.bump, float(1.15)).div(max(u.bump, 1e-4))
+  const macroNormalView = perturbNormal(
+    macroPatchBump.add(midBump.mul(midBumpScale)).add(farNormalRelief).add(rockRelief).add(seaWave),
     u.bump,
-    baseNormalView
+    calmSwashNormal
+  )
+  const detailNormalDeltaWorld = mix(
+    soilNormalDeltaWorld.mul(soilMask.add(wet.mul(0.35))),
+    sandNormalDeltaWorld.mul(1.15),
+    flatSand
+  )
+  const detailNormalStrength = clamp(u.bump, 0, 1.4)
+    .mul(mix(texAnyMix, max(texAnyMix, sandTexMix), flatSand))
+    .mul(submerge.oneMinus())
+    .mul(float(1).sub(swashFilm.mul(0.35)))
+    .mul(1.1)
+  const rawDetailView = cameraViewMatrix.mul(vec4(detailNormalDeltaWorld, 0)).xyz
+  const tangentDetailView = rawDetailView.sub(macroNormalView.mul(dot(rawDetailView, macroNormalView)))
+  const perturbedNormal = normalize(macroNormalView.add(tangentDetailView.mul(detailNormalStrength)))
+  material.normalNode = perturbedNormal
+
+  // Kaplanyan-Hill specular AA from perturbed normal screen-space variance prevents crunchy grazing sparkles,
+  // while sparing active wave-washed swash film so wet shorelines retain crisp specular glint.
+  const dnDx = dFdx(perturbedNormal)
+  const dnDy = dFdy(perturbedNormal)
+  const normalVar = clamp(dot(dnDx, dnDx).add(dot(dnDy, dnDy)), 0, 1)
+  const glossyWet = swashFilm.mul(0.65)
+  const rawRoughness = mix(withSubmergedWater, mix(maskTex.g, float(0.14), maskTex.r.mul(0.25)), planetBlend)
+  material.roughnessNode = clamp(
+    sqrt(
+      rawRoughness
+        .mul(rawRoughness)
+        .add(min(normalVar.mul(0.25).mul(waterSpecMask.max(glossyWet).oneMinus()), float(0.14)))
+    ),
+    0.12,
+    1
+  )
+  material.metalnessNode = float(0)
+
+  const soilSpec = clamp(mix(float(0.2), soilMineralSpec.mul(0.28).add(0.08), texAnyMix), 0.12, 0.3)
+  let specLocal: Node<'float'> = mix(float(0.24), soilSpec, soilMask)
+  specLocal = mix(specLocal, mix(float(0.24), float(0.38), wetSheenDist), sand)
+  specLocal = mix(specLocal, float(0.26).add(grain.mul(0.08).mul(nearMix)), rock)
+  specLocal = mix(specLocal, float(0.56), snow)
+  specLocal = mix(specLocal, float(0.44), wetShore.mul(wetSheenDist))
+  specLocal = mix(specLocal, float(0.42), wet)
+  specLocal = mix(specLocal, float(0.42), swashFilm)
+  specLocal = specLocal.mul(mix(float(0.45), float(1), smoothstep(0.38, 1, shadowLight)))
+  specLocal = mix(specLocal, float(0.9), oceanSurfaceMask)
+  material.specularIntensityNode = mix(specLocal, float(0.5), planetBlend)
+
+  const wetOrOcean = clamp(max(oceanSurfaceMask, max(swashFilm, snow)), 0, 1)
+  material.specularColorNode = mix(vec3(0.62, 0.59, 0.55), vec3(1, 1, 1), max(wetOrOcean, planetBlend))
+
+  material.clearcoatNode = clamp(swashFilm.mul(0.08), 0, 0.12).mul(submerge.oneMinus()).mul(planetBlend.oneMinus())
+  material.clearcoatRoughnessNode = mix(float(0.24), float(0.14), swashFilm)
+  material.aoNode = clamp(
+    float(1)
+      .sub(cavity.mul(0.2).mul(macroCavityStrength))
+      .mul(mix(float(1), soilMicroAO, soilMask.mul(texAnyMix).mul(0.85)))
+      .mul(float(1).sub(crack.mul(rock).mul(0.22))),
+    0.42,
+    1
   )
 
   return { material, uniforms: u, setDebug }

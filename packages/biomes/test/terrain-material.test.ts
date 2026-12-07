@@ -5,19 +5,25 @@ import {
   BufferAttribute,
   BufferGeometry,
   GLSLNodeBuilder,
+  LinearFilter,
+  LinearMipmapLinearFilter,
   Mesh,
+  MeshPhysicalNodeMaterial,
   MeshStandardNodeMaterial,
   PerspectiveCamera,
+  RepeatWrapping,
   Scene,
   Vector3,
   WGSLNodeBuilder,
   WebGPURenderer
 } from 'three/webgpu'
+import { getTerrainDetailTextures } from '../src/terrain-detail-textures.ts'
 import { createTerrainMaterial, DEFAULT_TERRAIN_MATERIAL, type TerrainDebug } from '../src/terrain-material.ts'
 
 test('createTerrainMaterial wires TSL nodes and supports live debug view switching', () => {
   const { material, uniforms, setDebug } = createTerrainMaterial()
   assert.ok(material instanceof MeshStandardNodeMaterial)
+  assert.ok(material instanceof MeshPhysicalNodeMaterial)
   assert.equal(material.name, 'WorldTerrain')
   assert.equal(material.wireframe, false)
 
@@ -26,6 +32,9 @@ test('createTerrainMaterial wires TSL nodes and supports live debug view switchi
   assert.ok(material.normalNode, 'normalNode configured for triplanar rock & micro relief')
   assert.ok(material.roughnessNode, 'roughnessNode configured')
   assert.ok(material.metalnessNode, 'metalnessNode configured')
+  assert.ok(material.specularIntensityNode, 'specularIntensityNode configured')
+  assert.ok(material.clearcoatNode, 'clearcoatNode configured for wet shorelines')
+  assert.ok(material.aoNode, 'aoNode configured for macro cavities and pebble crevices')
   assert.ok(material.emissiveNode, 'emissiveNode configured for planet night lights')
 
   assert.equal(uniforms.detail.value, DEFAULT_TERRAIN_MATERIAL.detail)
@@ -111,4 +120,62 @@ test('createTerrainMaterial compiles clean WGSL and GLSL shaders and delays plan
   assert.ok(src.includes('float(0.38)'), 'cloud shadow minimum ambient floor protects overcast terrain')
   geo.dispose()
   material.dispose()
+})
+
+test('getTerrainDetailTextures produces cached seamless mipmapped soil and sand DataTextures', () => {
+  const first = getTerrainDetailTextures()
+  const second = getTerrainDetailTextures()
+  assert.equal(first, second, 'caches deterministic procedural textures')
+
+  for (const tex of [first.soilNormalMap, first.soilSurfaceMap, first.sandNormalMap]) {
+    assert.equal(tex.wrapS, RepeatWrapping)
+    assert.equal(tex.wrapT, RepeatWrapping)
+    assert.equal(tex.minFilter, LinearMipmapLinearFilter)
+    assert.equal(tex.magFilter, LinearFilter)
+    assert.equal(tex.generateMipmaps, true)
+  }
+
+  assert.equal(first.soilNormalMap.image.width, 512)
+  assert.equal(first.soilSurfaceMap.image.width, 512)
+  assert.equal(first.sandNormalMap.image.width, 256)
+
+  const channelStats = (data: Uint8Array, channel: number) => {
+    const n = data.length / 4
+    let sum = 0
+    let sumSq = 0
+    for (let i = channel; i < data.length; i += 4) {
+      const v = data[i]
+      sum += v
+      sumSq += v * v
+    }
+    const mean = sum / n
+    return { mean, sd: Math.sqrt(Math.max(0, sumSq / n - mean * mean)) }
+  }
+
+  const soilNorm = first.soilNormalMap.image.data as Uint8Array
+  const nxStat = channelStats(soilNorm, 0)
+  const nyStat = channelStats(soilNorm, 1)
+  const aoStat = channelStats(soilNorm, 2)
+  assert.ok(nxStat.sd >= 38, `soilNormal nx sd >= 38 (got ${nxStat.sd.toFixed(1)})`)
+  assert.ok(nyStat.sd >= 38, `soilNormal ny sd >= 38 (got ${nyStat.sd.toFixed(1)})`)
+  assert.ok(
+    aoStat.mean <= 228 && aoStat.sd >= 22,
+    `soil AO contrast (mean ${aoStat.mean.toFixed(1)}, sd ${aoStat.sd.toFixed(1)})`
+  )
+
+  const surf = first.soilSurfaceMap.image.data as Uint8Array
+  const albStat = channelStats(surf, 0)
+  const roughStat = channelStats(surf, 1)
+  const pebStat = channelStats(surf, 3)
+  const meanAlbedoVar = albStat.mean / 255
+  assert.ok(meanAlbedoVar > 0.44 && meanAlbedoVar < 0.56, `neutral soil albedo mean (got ${meanAlbedoVar.toFixed(3)})`)
+  assert.ok(albStat.sd >= 30, `soil albedo sd >= 30 (got ${albStat.sd.toFixed(1)})`)
+  assert.ok(roughStat.sd >= 22, `soil roughness sd >= 22 (got ${roughStat.sd.toFixed(1)})`)
+  assert.ok(pebStat.mean >= 25, `soil pebble coverage mean >= 25 (got ${pebStat.mean.toFixed(1)})`)
+
+  const sandNorm = first.sandNormalMap.image.data as Uint8Array
+  const sandX = channelStats(sandNorm, 0)
+  const sandY = channelStats(sandNorm, 1)
+  const sandRatio = Math.min(sandX.sd, sandY.sd) / Math.max(sandX.sd, sandY.sd)
+  assert.ok(sandRatio >= 0.7, `sand multi-directional isotropy ratio >= 0.70 (got ${sandRatio.toFixed(2)})`)
 })

@@ -1,5 +1,18 @@
 import * as THREE from 'three/webgpu'
-import { dot, float, max, mix, normalize, positionLocal, pow, smoothstep, uniform, vec3 } from 'three/tsl'
+import {
+  dot,
+  float,
+  max,
+  mix,
+  mx_noise_float,
+  normalize,
+  positionLocal,
+  positionWorld,
+  pow,
+  smoothstep,
+  uniform,
+  vec3
+} from 'three/tsl'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import {
   SurfaceControls,
@@ -14,7 +27,14 @@ import {
 } from 'threejs-biomes'
 import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky } from 'threejs-sky'
-import { Weather, WeatherAtmosphere, WeatherClouds } from 'threejs-weathering'
+import {
+  StateField,
+  StateLook,
+  Weather,
+  WeatherAtmosphere,
+  WeatherClouds,
+  applyMaterialStatesTo
+} from 'threejs-weathering'
 import {
   DEFAULT_LAKES,
   DEFAULT_OCEAN,
@@ -316,7 +336,7 @@ const locateCoast = (): CoastSite => {
 const coastSite = planet ? locateCoast() : null
 
 const coastDistanceFor = (name: PresetName) => (name === 'calm' ? 82 : name === 'storm' ? 145 : 132)
-const coastElevationFor = (name: PresetName) => (name === 'calm' ? 0.16 : name === 'storm' ? 0.16 : 0.175)
+const coastElevationFor = (name: PresetName) => (name === 'calm' ? 0.21 : name === 'storm' ? 0.16 : 0.175)
 const coastAzimuth = (site: CoastSite) => Math.PI - site.seawardAngle + site.quarterSign * 0.42
 
 if (planet && coastSite) {
@@ -369,11 +389,36 @@ const terrain = await WorldTerrain.create({
   viewDistance: planet ? 60_000 : 6_000,
   lodFactor: planet ? 2.5 : 3.2,
   minChunkSize: planet ? 1 : 4,
-  skirt: 0.05,
+  skirt: 0.2,
   jobsPerWorker: 4,
   buildBudget: 16,
-  material: { detail: 0.72, detailScale: 1.35, detailDistance: 360, bump: 0.65, saturation: 1.12, brightness: 1.0 }
+  material: { detail: 1.0, detailScale: 1.0, detailDistance: 380, bump: 1.05, saturation: 1.1, brightness: 1.02 }
 })
+
+let lakeShoreField: StateField | null = null
+if (!planet) {
+  lakeShoreField = new StateField({ center: [center[0], center[1]], size: 1400, resolution: 512 })
+  lakeShoreField.setOrigin(currentOrigin())
+  const shoreWet = lakeShoreField.node().wetness
+  const shoreNoise = mx_noise_float(positionWorld.mul(0.085))
+    .mul(0.55)
+    .add(mx_noise_float(positionWorld.mul(0.27)).mul(0.45))
+  const shoreMud = smoothstep(0.14, 0.84, shoreWet.add(shoreNoise.mul(0.22).mul(smoothstep(0.02, 0.22, shoreWet))))
+  const baseColorNode = terrain.material.colorNode as THREE.Node<'vec3'>
+  const bankTone = mix(vec3(0.22, 0.17, 0.095), vec3(0.11, 0.088, 0.052), smoothstep(0.42, 0.92, shoreWet)).mul(
+    float(1).add(shoreNoise.mul(0.16))
+  )
+  terrain.material.colorNode = mix(baseColorNode, bankTone, shoreMud.mul(0.68))
+  applyMaterialStatesTo(
+    terrain.material,
+    { wetness: shoreWet },
+    {
+      look: new StateLook({ wetDarkening: 0.34, wetSaturation: 0.88, wetRoughness: 0.72, puddles: 0 }),
+      streaks: false
+    }
+  )
+  addEventListener('beforeunload', () => lakeShoreField?.texture.dispose())
+}
 
 let sky: Sky | null = null
 let sun: THREE.DirectionalLight
@@ -487,9 +532,9 @@ if (planet) {
   // World-+Y HemisphereLight shines groundColor onto non-+Y latitudes; pair zenith skyFill with a gentle
   // horizon-level warm terrain/sky bounce fill so vertical tree bark stays naturally lit from all sides.
   hemi = new THREE.HemisphereLight('#a9cbff', '#2b241c', 0)
-  skyFill = new THREE.DirectionalLight('#b4d0f8', 0.72)
-  bounceFill = new THREE.DirectionalLight('#ccb79b', 0.56)
-  ambientFill = new THREE.AmbientLight('#9fb3c8', 0.68)
+  skyFill = new THREE.DirectionalLight('#bfd4f2', 0.55)
+  bounceFill = new THREE.DirectionalLight('#ccb79b', 0.42)
+  ambientFill = new THREE.AmbientLight('#b8b6ad', 0.58)
   const o0 = currentOrigin()
   const oLen = Math.hypot(o0[0], o0[1], o0[2]) || 1
   const upVec0 = new THREE.Vector3(o0[0] / oLen, o0[1] / oLen, o0[2] / oLen)
@@ -555,8 +600,8 @@ if (planet) {
     altitude: 1450,
     coverage: 0.18,
     opacity: 0.88,
-    mapWidth: 512,
-    mapHeight: 256
+    mapWidth: 1024,
+    mapHeight: 512
   })
   scene.add(clouds.object)
 }
@@ -847,7 +892,7 @@ const scatterLayers = await createVegetationLayers({
     sampleRaw(lx, lz, floraSample)
     const aboveSea = floraSample.elevation - seaElev
     const aboveWater = Number.isNaN(floraSample.waterLevel) ? Infinity : floraSample.elevation - floraSample.waterLevel
-    const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 4.5) : floraSample.river <= 0.012
+    const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 2.4) : floraSample.river <= 0.012
     if (!riverFree || aboveSea < 0.75 || aboveWater < 0.55) return 0
     if (floraSample.temperature < world.options.ground.snowTemperature) return 0
     if (Math.hypot(lx - boatLocalLx, lz - boatLocalLz) < 14) return 0
@@ -916,7 +961,7 @@ const floraGrassTerrain = (lx: number, lz: number) => {
   sampleRaw(lx, lz, grassSample)
   const aboveSea = grassSample.elevation - seaElev
   const aboveWater = Number.isNaN(grassSample.waterLevel) ? Infinity : grassSample.elevation - grassSample.waterLevel
-  const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 2.2) : grassSample.river <= 0.012
+  const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 1.2) : grassSample.river <= 0.012
   if (!riverFree || aboveSea < 0.9 || aboveWater < 0.55) return NaN
   if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
   return floraFrame.height(lx, lz)
@@ -930,11 +975,11 @@ const floraGrass = await Grass.create({
   terrain: floraGrassTerrain,
   sun,
   preset: 'utahSteppe',
-  type: planet ? 'billboards' : 'blades',
+  type: 'blades',
   detail: 'ambient',
   tileSize: 25,
   maxDistance: 135,
-  bladeWidth: planet ? 0.068 : 0.042,
+  bladeWidth: 0.048,
   maxBladeHeight: 0.34,
   cameraClearance: 2.8,
   maxSlope: 0.82,
@@ -943,7 +988,7 @@ const floraGrass = await Grass.create({
     sampleRaw(lx, lz, floraSample)
     const aboveSea = floraSample.elevation - seaElev
     const aboveWater = Number.isNaN(floraSample.waterLevel) ? Infinity : floraSample.elevation - floraSample.waterLevel
-    const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 2.2) : floraSample.river <= 0.012
+    const riverFree = activeHydrology ? !isNearHydrologyWater(lx, lz, 1.2) : floraSample.river <= 0.012
     if (!riverFree || aboveSea < 0.9 || aboveWater < 0.55) return 0
     const seaFade = THREE.MathUtils.smoothstep(aboveSea, 0.9, 2.5)
     const waterFade = Number.isNaN(floraSample.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.5)
@@ -1002,8 +1047,8 @@ let stormFogBoost = 1
 const spec = panels['threejs-water']
 const lakeOptions = structuredClone(DEFAULT_LAKES)
 lakeOptions.detail = 0.2
-lakeOptions.foam = 0.22
-lakeOptions.foamWidth = 0.35
+lakeOptions.foam = 0.34
+lakeOptions.foamWidth = 1.05
 
 function applyPreset(name: PresetName) {
   ui.preset = name
@@ -1051,16 +1096,16 @@ function applyPreset(name: PresetName) {
       sun.intensity = 3.2
       sun.color.set('#fff5e6')
       if (skyFill) {
-        skyFill.color.set('#b4d0f8')
-        skyFill.intensity = 0.74
+        skyFill.color.set('#bfd4f2')
+        skyFill.intensity = 0.56
       }
       if (bounceFill) {
         bounceFill.color.set('#ccb79b')
-        bounceFill.intensity = 0.64
+        bounceFill.intensity = 0.42
       }
       if (ambientFill) {
-        ambientFill.color.set('#9fb3c8')
-        ambientFill.intensity = 0.72
+        ambientFill.color.set('#b8b6ad')
+        ambientFill.intensity = 0.58
       }
       scene.environmentIntensity = 0.85
       planetSkyEnv?.update(focusUp, sunDir, false)
@@ -1197,7 +1242,7 @@ function applyPreset(name: PresetName) {
     })
     Object.assign(lakeOptions.waves, structuredClone(DEFAULT_LAKES.waves))
     lakeOptions.whitecaps = DEFAULT_LAKES.whitecaps
-    lakeOptions.roughness = DEFAULT_LAKES.roughness
+    lakeOptions.roughness = 0.1
     lakeOptions.detail = 0.2
     lakeOptions.skyColor = DEFAULT_LAKES.skyColor
     lakeOptions.horizonColor = DEFAULT_LAKES.horizonColor
@@ -1219,16 +1264,16 @@ function applyPreset(name: PresetName) {
       sun.intensity = 3.1
       sun.color.set('#fff5e6')
       if (skyFill) {
-        skyFill.color.set('#b4d0f8')
-        skyFill.intensity = 0.72
+        skyFill.color.set('#bfd4f2')
+        skyFill.intensity = 0.55
       }
       if (bounceFill) {
         bounceFill.color.set('#ccb79b')
-        bounceFill.intensity = 0.64
+        bounceFill.intensity = 0.42
       }
       if (ambientFill) {
-        ambientFill.color.set('#9fb3c8')
-        ambientFill.intensity = 0.72
+        ambientFill.color.set('#b8b6ad')
+        ambientFill.intensity = 0.58
       }
       scene.environmentIntensity = 0.85
       planetSkyEnv?.update(focusUp, sunDir, false)
@@ -1384,6 +1429,7 @@ renderer.setAnimationLoop(() => {
   ocean.setOrigin(origin)
   rivers.setOrigin(origin)
   lakes?.setOrigin(origin)
+  lakeShoreField?.setOrigin(origin)
   const nearCoast = !planet || (surfaceControls?.distance ?? 0) < 3500
   floraScatter.object.visible = nearCoast
   floraGrass.object.visible = nearCoast
@@ -1492,7 +1538,7 @@ async function runHydrology(): Promise<void> {
   hud.textContent = 'running hydrology…'
   world.set({ rivers: { enabled: false } })
   rivers.object.visible = false
-  const region = { x: center[0] - 700, z: center[1] - 700, width: 1400, depth: 1400, cellSize: 4 }
+  const region = { x: center[0] - 700, z: center[1] - 700, width: 1400, depth: 1400, cellSize: 3 }
   const hydrology = computeHydrology(world.height, region, {
     seaLevel: world.options.seaLevel,
     riverArea: 550_000,
@@ -1500,11 +1546,59 @@ async function runHydrology(): Promise<void> {
     widthFactor: 18,
     minDepth: 2.8,
     fill: 0.68,
-    bankFalloff: 1.6,
+    bankFalloff: 2.2,
+    smoothing: 4,
     minLakeArea: 2200,
     minLakeDepth: 0.9
   })
   activeHydrology = hydrology
+  if (lakeShoreField) {
+    const n = lakeShoreField.options.resolution
+    const texel = lakeShoreField.texel
+    const minX = lakeShoreField.minX
+    const minZ = lakeShoreField.minZ
+    const dist = new Float32Array(n * n)
+    dist.fill(1e6)
+    for (let j = 0; j < n; j++) {
+      const z = minZ + (j + 0.5) * texel
+      for (let i = 0; i < n; i++) {
+        const x = minX + (i + 0.5) * texel
+        if (hydrologyWaterAt(hydrology, x, z, hydroProbe).kind !== 'none') dist[j * n + i] = 0
+      }
+    }
+    for (let j = 0; j < n; j++) {
+      for (let i = 0; i < n; i++) {
+        const idx = j * n + i
+        let d = dist[idx]
+        if (d === 0) continue
+        if (i > 0) d = Math.min(d, dist[idx - 1] + 1)
+        if (j > 0) d = Math.min(d, dist[idx - n] + 1)
+        if (i > 0 && j > 0) d = Math.min(d, dist[idx - n - 1] + Math.SQRT2)
+        if (i + 1 < n && j > 0) d = Math.min(d, dist[idx - n + 1] + Math.SQRT2)
+        dist[idx] = d
+      }
+    }
+    for (let j = n - 1; j >= 0; j--) {
+      for (let i = n - 1; i >= 0; i--) {
+        const idx = j * n + i
+        let d = dist[idx]
+        if (d === 0) continue
+        if (i + 1 < n) d = Math.min(d, dist[idx + 1] + 1)
+        if (j + 1 < n) d = Math.min(d, dist[idx + n] + 1)
+        if (i + 1 < n && j + 1 < n) d = Math.min(d, dist[idx + n + 1] + Math.SQRT2)
+        if (i > 0 && j + 1 < n) d = Math.min(d, dist[idx + n - 1] + Math.SQRT2)
+        dist[idx] = d
+      }
+    }
+    lakeShoreField.data.fill(0)
+    const shoreBand = 10.5
+    for (let idx = 0; idx < n * n; idx++) {
+      const w = Math.max(0, Math.min(1, 1 - (dist[idx] * texel) / shoreBand))
+      lakeShoreField.data[idx * 4] = w ** 1.25
+    }
+    lakeShoreField.setOrigin(currentOrigin())
+    lakeShoreField.decay(0, {}).update()
+  }
   world.addModifier(...riverModifiers(hydrology, frame))
   lakes?.dispose()
   lakes = new Lakes({

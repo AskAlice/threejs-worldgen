@@ -351,9 +351,7 @@ function buildLakeGeometry(h: HydrologyResult, expand: number): BufferGeometry |
         let x = (c0 - e + c - 0.5) * cs
         let z = (r0 - e + r - 0.5) * cs
         if (e > 0) {
-          let sumAllH = 0,
-            countAll = 0,
-            sumDryH = 0,
+          let countAll = 0,
             countDry = 0,
             dx = 0,
             dz = 0
@@ -365,11 +363,8 @@ function buildLakeGeometry(h: HydrologyResult, expand: number): BufferGeometry |
                 gr = r0 - e + rr
               const isMasked = cc >= 0 && rr >= 0 && cc < w && rr < hgt && mask[rr * w + cc] === 1
               if (gc >= 0 && gr >= 0 && gc < cols && gr < rows) {
-                const ch = heights[gr * cols + gc]
-                sumAllH += ch
                 countAll++
                 if (!isMasked) {
-                  sumDryH += ch
                   countDry++
                   dx += dc - 0.5
                   dz += dr - 0.5
@@ -377,15 +372,11 @@ function buildLakeGeometry(h: HydrologyResult, expand: number): BufferGeometry |
               }
             }
           }
-          const hCorner = countAll > 0 ? sumAllH / countAll : lake.level
-          if (countDry > 0 && hCorner < lake.level + 0.02 && (dx !== 0 || dz !== 0)) {
-            const hDry = sumDryH / countDry
-            if (hDry > hCorner) {
-              const len = Math.hypot(dx, dz) || 1
-              const t = Math.min(0.45, ((lake.level + 0.02 - hCorner) / (hDry - hCorner)) * 0.5)
-              x += (dx / len) * t * cs
-              z += (dz / len) * t * cs
-            }
+          if (countDry > 0 && countDry < countAll && (dx !== 0 || dz !== 0)) {
+            const m = Math.max(Math.abs(dx), Math.abs(dz)) || 1
+            const t = 0.48
+            x += (dx / m) * t * cs
+            z += (dz / m) * t * cs
           }
         }
         pos.push(x, lake.level, z)

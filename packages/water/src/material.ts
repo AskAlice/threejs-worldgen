@@ -1081,7 +1081,7 @@ export function createWaterMaterial(
     const wetBed = smoothstep(max(band.mul(0.85), float(0.06)), max(band.mul(1.9), float(0.36)), depth).mul(
       exp(depth.negate().mul(0.32))
     )
-    const wetBehind = behind.mul(mix(float(1), float(0.72), wetBed))
+    const wetBehind = behind.mul(mix(float(1), float(0.62), wetBed))
     const baseCScale = clamp(u.detailScale.mul(0.95), float(0.4), float(1.1))
     const targetCScale = clamp(max(baseCScale, footprint.mul(2.8)), float(0.4), float(1.6))
     const cOct = max(log2(targetCScale.div(baseCScale)), float(0))
@@ -1261,7 +1261,8 @@ export function createWaterMaterial(
     const contactFoam = contactAvg.mul(flowBoost).clamp(0, 1).mul(contactDepthGate).mul(contactTex).mul(contactScale)
     const foam = max(max(shore, contactFoam), surfaceFoam).mul(u.foam).clamp(0, 1)
 
-    const lit = mix(body, reflection, F.mul(coverage)).add(glint.mul(coverage))
+    const reflShore = smoothstep(0.04, max(band.mul(3.2), float(0.42)), depth)
+    const lit = mix(body, reflection, F.mul(coverage).mul(reflShore)).add(glint.mul(coverage))
     const mistTerm = sprayMist
       .mul(pow(float(1).sub(NdotV), 1.7))
       .mul(0.42)

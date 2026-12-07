@@ -495,12 +495,25 @@ export class WeatherClouds {
     const wisp = mx_fractal_noise_float(dir.mul(42).add(vec3(u.time.mul(0.015), 0, 0)), 3, 2.2, 0.55)
     const puff = mx_noise_float(dir.mul(18).sub(vec3(0, u.time.mul(0.01), 0)))
 
-    // Planar clouds (used when surface === 'plane'): sample multi-octave advected 3D noise above camera.
-    const planeSamplePos = positionWorld.add(u.windOffset).mul(0.00028)
-    const planeMacro = mx_fractal_noise_float(planeSamplePos, 4, 2.1, 0.52)
-    const planeDetail = mx_noise_float(planeSamplePos.mul(3.4).add(vec3(0, u.time.mul(0.02), 0)))
-    const planeDensity = smoothstep(0.05, 0.65, planeMacro.add(planeDetail.mul(0.28)).add(u.coverage))
-    const planeDistFade = smoothstep(17_500, 5_500, length(positionWorld.xz.sub(cameraPosition.xz)))
+    // Planar clouds (used when surface === 'plane'): horizontal XZ advected multi-octave cumulus
+    // with domain warp and horizontal sun-direction self-shadowing (no north-pole equirectangular pinch).
+    const planeXZ = positionWorld.xz.add(u.windOffset.xz).mul(0.00024)
+    const planeT = u.time.mul(0.004)
+    const planeWarp = vec2(
+      mx_noise_float(vec3(planeXZ.x.mul(1.3), planeT, planeXZ.y.mul(1.3))),
+      mx_noise_float(vec3(planeXZ.x.mul(1.3).add(7.3), planeT, planeXZ.y.mul(1.3).sub(4.1)))
+    ).mul(0.32)
+    const pCloud = planeXZ.add(planeWarp)
+    const evalPlaneCloud = (p2: Node<'vec2'>) => {
+      const macro = mx_fractal_noise_float(vec3(p2.x, planeT, p2.y), 4, 2.05, 0.52)
+      const detail = mx_noise_float(vec3(p2.x.mul(3.2).add(3.1), planeT.mul(1.4), p2.y.mul(3.2).sub(1.9)))
+      return smoothstep(0.06, 0.68, macro.add(detail.mul(0.24)).add(u.coverage))
+    }
+    const planeDensity = evalPlaneCloud(pCloud)
+    const planeSunSample = evalPlaneCloud(pCloud.add(u.sunDirection.xz.mul(0.14)))
+    const planeThickness = smoothstep(0.08, 0.82, planeDensity)
+    const planeSelfShadow = clamp(float(1).sub(max(planeSunSample.sub(planeDensity).add(0.14), 0).mul(1.15)), 0.48, 1)
+    const planeDistFade = smoothstep(17_500, 4_500, length(positionWorld.xz.sub(cameraPosition.xz)))
 
     const sphereDensity = clamp(
       tex.r.add(wisp.mul(tex.r).mul(0.24).mul(u.detail)).add(puff.mul(0.08).mul(u.detail).mul(tex.r)),
@@ -519,8 +532,11 @@ export class WeatherClouds {
     const dayFactor = smoothstep(-0.04, 0.16, ndotl)
     const twilightBand = smoothstep(-0.1, 0.0, ndotl).mul(smoothstep(0.02, 0.22, ndotl).oneMinus())
 
-    const baseLit = mix(u.undersideTint, u.tint, tex.g.mul(0.55).add(0.45).mul(selfShadow))
-    const sunlit = mix(baseLit, u.stormTint, tex.b.mul(0.65))
+    const cloudThickness = u.isSphere.greaterThan(0.5).select(tex.g, planeThickness)
+    const cloudSelfShadow = u.isSphere.greaterThan(0.5).select(selfShadow, planeSelfShadow)
+    const cloudStorm = u.isSphere.greaterThan(0.5).select(tex.b, float(0))
+    const baseLit = mix(u.undersideTint, u.tint, cloudThickness.mul(0.55).add(0.45).mul(cloudSelfShadow))
+    const sunlit = mix(baseLit, u.stormTint, cloudStorm.mul(0.65))
     const twilightTint = vec3(1.0, 0.52, 0.26)
     const dayColor = mix(sunlit, twilightTint.mul(1.15), twilightBand.mul(0.62))
 
@@ -533,7 +549,7 @@ export class WeatherClouds {
 
     // Night clouds dim deeply so city lights show cleanly while storm tops catch lightning flashes.
     const nightBase = vec3(0.0008, 0.0014, 0.003)
-    const flashBoost = vec3(0.75, 0.85, 1.0).mul(u.lightningFlash).mul(tex.b.mul(0.85).add(0.15)).mul(1.9)
+    const flashBoost = vec3(0.75, 0.85, 1.0).mul(u.lightningFlash).mul(cloudStorm.mul(0.85).add(0.15)).mul(1.9)
     const finalColor = mix(nightBase, dayColor, dayFactor).add(u.tint.mul(silver).mul(dayFactor)).add(flashBoost)
 
     // Fade gently if the camera passes directly through the cloud layer altitude on a sphere.

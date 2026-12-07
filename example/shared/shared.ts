@@ -544,13 +544,13 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
 
     let color: THREE.Node<'vec3'> = mix(dirt, ground, covBlend).mul(float(1).sub(shoulder.mul(0.22)))
     let roughness: THREE.Node<'float'> = mix(
-      mix(float(0.93), float(0.76), pebbles),
-      mix(float(0.94).sub(shoulderPebbles.mul(0.12)), float(0.86), farBlend),
+      mix(float(0.92), float(0.54), pebbles),
+      mix(float(0.92).sub(shoulderPebbles.mul(0.2)), float(0.84), farBlend),
       covBlend
     )
     let specularIntensity: THREE.Node<'float'> = mix(
-      mix(float(0.14), float(0.22), pebbles),
-      mix(float(0.1), float(0.18), shoulderPebbles),
+      mix(float(0.28), float(0.58), pebbles),
+      mix(float(0.2), float(0.45), shoulderPebbles),
       covBlend
     )
     const dirtHeight = pebbles
@@ -567,7 +567,7 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
       .add(nMacro.mul(0.35))
       .add(shoulderPebbles.mul(0.2))
       .add(shoulderGrit.mul(shoulderZone).mul(0.12))
-    let normal = perturbNormal(mix(dirtHeight, meadowHeight, covBlend), mix(float(0.24), float(0.16), covBlend))
+    let normal = perturbNormal(mix(dirtHeight, meadowHeight, covBlend), mix(float(0.36), float(0.24), covBlend))
 
     if (weather && (weather.wetness || weather.snow || weather.burn)) {
       const w = applyGroundWeather(
@@ -657,9 +657,17 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
   color = mix(color, moss, mossWeight.mul(0.85))
   color = mix(color, stone, stoneWeight)
 
-  let roughness: THREE.Node<'float'> = mix(mix(float(0.92), float(0.86), litterWeight), float(0.82), stoneWeight)
-  roughness = mix(roughness, float(0.9), mossWeight.mul(0.85))
-  let specularIntensity: THREE.Node<'float'> = float(0.14)
+  let roughness: THREE.Node<'float'> = mix(
+    mix(float(0.9), float(0.82), litterWeight),
+    float(0.58).add(grit.mul(0.12)),
+    stoneWeight
+  )
+  roughness = mix(roughness, float(0.88), mossWeight.mul(0.85))
+  let specularIntensity: THREE.Node<'float'> = mix(
+    float(0.26),
+    float(0.52),
+    stoneWeight.mul(0.65).add(pebbles.mul(0.35))
+  )
 
   const height = nMacro
     .mul(0.4)
@@ -669,7 +677,7 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
     .add(nNeedle.mul(litterWeight).mul(0.2))
     .add(pebbles.mul(stoneWeight.mul(0.55).add(0.25)).mul(0.28))
     .add(grit.mul(0.14))
-  let normal = perturbNormal(height, 0.18)
+  let normal = perturbNormal(height, 0.28)
 
   if (weather && (weather.wetness || weather.snow || weather.burn)) {
     const w = applyGroundWeather(

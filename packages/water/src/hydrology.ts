@@ -523,7 +523,6 @@ export function lakeModifiers(result: HydrologyResult, frame?: ModifierFrame, cl
     const [c0, r0, bw, bh] = lake.bounds
     const centre = (r0 + ((bh - 1) >> 1)) * cols + c0 + ((bw - 1) >> 1)
     const topHead = result.geoid ? lake.level + result.geoid[centre] : lake.level
-    const boundary = new Uint8Array(bw * bh)
     const interior = new Uint8Array(bw * bh)
     for (let r = 0; r < bh; r++) {
       for (let c = 0; c < bw; c++) {
@@ -546,11 +545,30 @@ export function lakeModifiers(result: HydrologyResult, frame?: ModifierFrame, cl
           }
         }
         if (allNeighbors) interior[r * bw + c] = 1
-        else boundary[r * bw + c] = 1
       }
     }
-    emitRuns(bw, bh, c0, r0, boundary, lake.level - Math.max(0.18, cSafe * 0.85), cs * 0.52, cs * 0.62)
-    emitRuns(bw, bh, c0, r0, interior, lake.level - cSafe, cs * 0.64, cs * 0.44)
+    const outerRing = new Uint8Array(bw * bh)
+    const deepCore = new Uint8Array(bw * bh)
+    for (let r = 0; r < bh; r++) {
+      for (let c = 0; c < bw; c++) {
+        if (!interior[r * bw + c]) continue
+        let allInterior = true
+        for (let dr = -1; dr <= 1 && allInterior; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const rr = r + dr,
+              cc = c + dc
+            if (rr < 0 || cc < 0 || rr >= bh || cc >= bw || !interior[rr * bw + cc]) {
+              allInterior = false
+              break
+            }
+          }
+        }
+        if (allInterior) deepCore[r * bw + c] = 1
+        else outerRing[r * bw + c] = 1
+      }
+    }
+    emitRuns(bw, bh, c0, r0, outerRing, lake.level - Math.max(0.2, cSafe * 0.48), cs * 0.48, cs * 2.4)
+    emitRuns(bw, bh, c0, r0, deepCore, lake.level - cSafe, cs * 0.55, cs * 2.4)
   }
   return out
 }

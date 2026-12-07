@@ -242,7 +242,7 @@ const terrain = await WorldTerrain.create({
   buildBudget: 40,
   jobsPerWorker: 8,
   castShadow: true,
-  material: { detail: 1.6, detailScale: 1.8, detailDistance: 420, bump: 1.5 }
+  material: { detail: 1.2, detailScale: 1.25, detailDistance: 420, bump: 1.1 }
 })
 
 const buildPlanetSurfaceMaps = () => {
@@ -289,8 +289,8 @@ const createSkyEnvironment = () => {
   const upDot = dot(dir, uUp)
   const sunDot = dot(dir, uSun)
 
-  const dayZenith = vec3(0.2, 0.48, 0.9)
-  const dayHorizon = vec3(0.68, 0.82, 0.95)
+  const dayZenith = vec3(0.03, 0.16, 0.58)
+  const dayHorizon = vec3(0.32, 0.5, 0.72)
   const nightSky = vec3(0.012, 0.02, 0.045)
   const twilightHorizon = mix(vec3(0.55, 0.36, 0.42), vec3(0.95, 0.52, 0.24), pow(max(sunDot, 1e-4), 3))
 
@@ -372,9 +372,12 @@ const ocean = await Ocean.create({
   world,
   sun,
   origin: controls.origin,
-  skyColor: '#9ec3e6',
-  horizonColor: '#dfeaf2',
+  skyColor: '#5c93cf',
+  horizonColor: '#accceb',
   scatterColor: '#0b3247',
+  environmentIntensity: 0.75,
+  foam: 0.02,
+  foamWidth: 0.25,
   environment: skyEnv.texture,
   prepass
 })
@@ -1035,7 +1038,7 @@ const loop = () => {
     .lerp(skyTwilight, twilight * 0.55)
   const fog = scene.fog as THREE.FogExp2
   fog.color.copy(fogDayColor).lerp(space, thin)
-  const baseFogDensity = Math.min(0.0012, 1.1 / Math.max(650, controls.distance * 6))
+  const baseFogDensity = Math.min(0.00016, 0.45 / Math.max(2800, controls.distance * 8))
   fog.density = ui.fog ? (1 - veilBridge) * (1 - thin) * baseFogDensity : 0
 
   if (oceanOpacity > 0.005 || controls.distance < 3500) prepass.update(renderer, scene)

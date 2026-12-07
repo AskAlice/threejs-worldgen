@@ -363,8 +363,14 @@ export class RoadSurface {
       float(1.15).sub(u.cracks),
       (mx_noise_float(p.mul(0.09)) as N).mul(0.5).add(0.5)
     )
+    const crackWarp = vec3(mx_noise_float(p.mul(2.7)) as N, float(0), mx_noise_float(p.mul(2.7).add(11.3)) as N).mul(
+      0.32
+    )
+    const crackField = (mx_noise_float(p.mul(1.15).add(crackWarp)) as N).add(
+      (mx_noise_float(p.mul(3.1).add(crackWarp.mul(1.8))) as N).mul(0.35)
+    )
     const lines = float(1)
-      .sub(smoothstep(0, 0.03, abs(mx_noise_float(p.mul(0.6)) as N)))
+      .sub(smoothstep(0, 0.018, abs(crackField)))
       .mul(crackZone)
     const cells = mx_worley_noise_vec2(p.mul(2.2)) as N
     const alligator = smoothstep(0.06, 0, cells.y.sub(cells.x)).mul(
@@ -372,16 +378,18 @@ export class RoadSurface {
     )
     const crack = max(lines.mul(u.cracks.add(damage.mul(0.6)).min(1)), alligator)
     const patch = smoothstep(
-      0.55,
-      0.6,
-      (mx_noise_float(floor(p.mul(0.25)).add(0.5)) as N).add(float(0.5).sub(u.patches.mul(0.6)))
+      0.24,
+      0.56,
+      (mx_noise_float(p.mul(0.18).add(vec3(coarse, float(0), coarse.negate()).mul(6))) as N).add(
+        float(0.35).sub(u.patches.mul(0.55)).negate()
+      )
     ).mul(step(0.01, u.patches))
     let asphalt: N = mix(
       u.asphalt.mul(float(1).add(fine).add(coarse).add(track.mul(0.1))),
       u.patch.mul(float(1).add(fine)),
-      patch
+      patch.mul(0.42)
     )
-    asphalt = asphalt.mul(float(1).sub(crack.mul(0.65))).mul(pavementRelief.albedoMod)
+    asphalt = asphalt.mul(float(1).sub(crack.mul(0.42))).mul(pavementRelief.albedoMod)
     // Markings.
     const dashes = (period: number, duty: number) => step(fract(along.div(period)), duty)
     const clearZone = mix(float(1), smoothstep(4.3, 4.6, along), max(crosswalkOn, stopBarOn))
@@ -517,8 +525,8 @@ export class RoadSurface {
       .add(agg)
       .add(pavementBump.mul(0.008))
       .mul(asphaltSmooth)
-      .add(patch.mul(0.005).mul(midFade))
-      .sub(crack.mul(0.018).mul(midFade))
+      .add(patch.mul(0.0015).mul(midFade))
+      .sub(crack.mul(0.006).mul(midFade))
     const cobbleBump = sett.dome
       .mul(0.022)
       .sub(sett.joint.mul(0.018))
