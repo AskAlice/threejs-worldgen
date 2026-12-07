@@ -6,3 +6,4 @@
  */
 export * from './core/index.ts'
 export * from './volume/core-index.ts'
+export * from './grammar/core-index.ts'

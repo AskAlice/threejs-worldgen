@@ -291,6 +291,59 @@ import { WFCBuilding } from 'threejs-wave-function-collapse/react'
 - **Horizontal socket matching:** `"-1"` matches only `"-1"`; `"*s"` is symmetric; `"N"` matches `"Nf"`.
 - **Vertical socket matching:** `"-1"`, `"v<name>_i"` (invariant), or `"v<name>_<0..3>"` (oriented).
 
+## Grid-free procedural modeling with graph grammars (ticket 44)
+
+`threejs-wave-function-collapse` includes a second, grid-free procedural generator based on Paul Merrell's SIGGRAPH 2023 paper *"Example-Based Procedural Modeling Using Graph Grammars"* and EPC2024 talk *"Beyond Wave Function Collapse: Procedural Modeling without Tiles"*. It reuses the same base abstractions (`BaseSynthesisGenerator`, `SeededRng`, `SynthesisConstraint`, `SynthesisPlacement`, `AssetLibrary`, and `InstancedSynthesisView`) while removing the voxel/tile grid completely.
+
+### 2D planar graph grammar pipeline (complete)
+
+- **Half-edge primitives & DCEL (`createExampleFromPolygons`, `createExampleFromMesh`, `extractVertexPrimitives`):** slices planar example graphs or projected meshes along their edges into vertex-centered half-edge primitives carrying quantized edge directions, adjacent face labels/colors, and sector turning angles (with automatic T-junction splitting and inferred or explicit rotational symmetry folds such as 4-fold 90°, 6-fold 60°/120°, or 8-fold 45°/135°).
+- **Boundary strings & automatic rule generation (`buildGraphGrammar`):** constructs a multi-generation gluing hierarchy via branch-gluing and loop-gluing while enforcing exact `±360°` cumulative turning-angle invariants on every closed face cycle. Single-boundary subgraphs sharing an identical canonical cyclic boundary string (`∂A === ∂B`) automatically emit production rules `A → B` (including bare-edge wall bump-outs, chamfered corners, and stepped bays), while complete 0-stub closed graphs emit start rules `∅ → G_seed`.
+- **Closed-graph derivation (`derivePlanarGraph`, `validatePlanarGraph`):** starts from `∅` (or a custom planar graph) and applies seeded, weighted production rules filtered by optional `SynthesisConstraint<GraphGrammarConstraintContext>` hooks. Every intermediate and final derivation step remains a closed, valid planar graph with exact `±360°` turning-angle loops.
+- **Continuous null-space geometry solve (`computeGraphNullSpace`, `solveContinuousPositions`, `applyParallelMorph`):** builds the spanning-tree fundamental cycle-closure system `A · s = 0` on edge lengths, computes an exact orthonormal basis of `ker(A)` (Gauss-Jordan RREF + two-pass Modified Gram-Schmidt), finds a strictly positive interior solution via alternating projections, draws continuous hit-and-run samples (no grid snapping), supports live continuous **parallel morphs** (sliding parallel edge groups along `ker(A)` without altering topology or angles), and uses **rejection sampling** to eliminate self-intersections, clearance violations, and inverted faces.
+- **Curved-edge option (`buildCurvedEdges`, `curvedEdges`):** bends straight exterior or all edges into smooth quadratic Bézier arcs with automatic curvature damping to remain intersection-free.
+- **Building extrusion & tile/module decoration (`extrudePlanarBuilding`, `graphResultToPlacements`, `GraphGrammarGenerator`, `GraphGrammarModel`):** extrudes watertight multi-height building volumes (plinths, masonry cores, courtyards, continuous parapets, mansard/hip caps) and decorates straight, diagonal (45°/60°/120°), and curved facades with continuous-orientation `SynthesisPlacement[]` reusing `/assets/wfc/tileset.json` GLBs via `InstancedSynthesisView` (with automatic transient-load retry and synthetic architectural fallback).
+
+```ts
+import {
+  GraphGrammarGenerator,
+  GraphGrammarModel,
+  buildGraphGrammar,
+  createArchitecturalExample
+} from 'threejs-wave-function-collapse'
+
+// Pure-core synthesis (Node / Workers, zero three.js via 'threejs-wave-function-collapse/core'):
+const grammar = buildGraphGrammar(createArchitecturalExample('hex-pavilion'))
+const generator = new GraphGrammarGenerator(grammar, {
+  seed: 11,
+  targetSteps: 6,
+  curvedEdges: { mode: 'exterior', curvature: 0.16, segments: 6 }
+})
+const result = generator.solve()
+
+// Three.js imperative model loading real Blender WFC tiles for decoration (with synthetic fallback):
+const { model } = await GraphGrammarModel.createWithFallback(
+  'chamfered-manor',
+  ['/assets/wfc/tileset.json'],
+  { seed: 7, targetSteps: 6 }
+)
+scene.add(model.object)
+model.set({ parallelMorph: 0.5 }) // slide parallel edges continuously in the null space
+model.dispose()
+```
+
+Built-in planar architectural presets (`ARCHITECTURAL_EXAMPLE_PRESETS`): `'courtyard-house'` (90°), `'chamfered-manor'` (45°/135°), `'hex-pavilion'` (60°/120°), `'stepped-tower'`, and `'floor-plan'`. Interactive vanilla demo: `example/wave-function-collapse/vanilla/grammar.html`.
+
+### 3D extension status
+
+- **Implemented in 3D (`src/grammar/grammar-3d.ts`):**
+  - **3D half-face dihedral primitives (`extractPolyhedralPrimitives3D`):** extracts oriented 3D edge primitives with adjacent face labels, outward 3D face normals, and exact dihedral angles.
+  - **3D plane-coplanarity & edge-direction null-space solver (`solvePolyhedralNullSpace3D`):** solves `A_3D · v = 0` (`n_f · (v_i - v_0) = 0` per face plus edge-direction orthogonality, with global translation projected out) to obtain all continuous 3D shape DOFs (width, depth, storey heights, roof pitch heights) and morph 3D polyhedra continuously with `< 1e-10` coplanarity residual.
+  - **3D prismatic roof face-loop substitution (`buildPrismaticPolyhedron3D`, `buildPolyhedronFromBuilding`):** replaces flat polygonal roof faces with sloped `'mansard'` or `'hip'` 3D polyhedral caps matching the host roof's 3D boundary loop.
+  - **Coupled multi-storey 3D stack (`generateStackedBuilding3D`):** stacks vertically stepped 2D planar grammar tiers into a combined 3D building with 3D primitive extraction and 3D null-space verification.
+- **Not yet implemented in 3D:**
+  - Full arbitrary-genus 3D topological surface-boundary graph enumeration and automatic multi-generation 3D solid rule induction (generalizing 1D cyclic boundary strings to arbitrary open 2-manifold boundary graphs/meshes and general 3D non-manifold solid self-intersection rejection with non-convex CSG faces).
+
 ## Extension points for grid-free graph grammars (ticket 44)
 
 | Shared layer | Export | How tile/detail WFC (42/46) uses it | How graph grammars (44) extend it |
