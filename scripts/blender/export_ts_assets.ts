@@ -223,25 +223,407 @@ const CARS: [string, string, number][] = [
   ['Car Sedan Two', 'sedan', 12]
 ]
 
-/** Appends every part of `model` at every mount (shifted along vehicle +z by `zOffset`), tinted from its palette. */
-function appendVehicleParts(acc: Acc, model: VehicleModel, seed: number, zOffset = 0) {
+/** Classifies a vehicle triangle vertex into a GLB-safe PBR material key. */
+function vehicleMatKey(
+  paint: number,
+  glow: number,
+  finish: number,
+  col: [number, number, number],
+  isWheel: boolean,
+  isTractor: boolean,
+  isTrailer: boolean
+): string {
+  if (glow > 0.5) return 'glow'
+  const f = Math.round(finish)
+  if (f === FINISH.glass) {
+    if (glow > 0.425) return 'car_drl'
+    if (glow > 0.3) {
+      if (col[0] > 0.08 && col[1] < 0.03) return 'car_tail'
+      if (col[0] > 0.18 && col[1] >= 0.03 && col[2] < 0.06) return 'car_amber'
+      return 'car_lens'
+    }
+    return isTractor || glow <= 0.001 ? 'clear_glass' : 'car_glass'
+  }
+  if (f === FINISH.chrome) return 'chrome'
+  if (f === FINISH.brushed) return 'car_alloy'
+  if (f === FINISH.rubber) {
+    if (isWheel) return isTractor ? 'tractor_rubber' : 'car_rubber'
+    return 'car_plastic'
+  }
+  if (paint > 0.5) return isTractor ? 'tractor_paint' : 'car_paint'
+  // Plain unpainted surfaces: detect honeycomb grille mesh (#101218), hay bales, oak trailer planks, and cast iron.
+  if (col[0] < 0.0065 && col[1] < 0.007 && col[2] < 0.011 && col[2] > col[0] * 1.65) return 'car_grille'
+  if (isTrailer) {
+    if (col[0] > 0.32 && col[1] > 0.18 && col[2] < 0.14) return 'tractor_hay'
+    if (col[0] > 0.07 && col[0] < 0.25 && col[1] > 0.04 && col[2] < 0.06) return 'wood'
+  }
+  if (isTractor && !isWheel && col[0] > 0.032 && col[0] < 0.085 && Math.abs(col[0] - col[2]) < 0.015) {
+    return 'cast_paint'
+  }
+  return 'car_trim'
+}
+
+/** GLB-surviving per-vertex weathering for road cars (subtle sill/wheel-arch road dust & underbody AO). */
+function weatherCarVertex(
+  baseLin: [number, number, number],
+  key: string,
+  bx: number,
+  by: number,
+  bz: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  wheelXs: number[],
+  wheelR: number
+): [number, number, number] {
+  if (
+    key === 'car_glass' ||
+    key === 'clear_glass' ||
+    key === 'car_lens' ||
+    key === 'car_tail' ||
+    key === 'car_amber' ||
+    key === 'car_drl' ||
+    key === 'chrome' ||
+    key === 'car_grille' ||
+    key === 'glow'
+  ) {
+    return baseLin
+  }
+  // Keep white license plates crisp.
+  if (key === 'car_trim' && baseLin[0] > 0.65 && baseLin[1] > 0.65 && baseLin[2] > 0.65) return baseLin
+  // Keep recessed dark panel gaps crisp dark.
+  if (key === 'car_trim' && baseLin[0] < 0.012 && baseLin[1] < 0.012 && baseLin[2] < 0.012) return baseLin
+
+  let c: [number, number, number] = [baseLin[0], baseLin[1], baseLin[2]]
+  const f = field3(bx * 0.9, by * 0.9, bz * 1.1)
+
+  if (key === 'car_rubber') {
+    // Subtle dusty tread sheen near ground / outer tread while keeping sidewalls rich satin black.
+    const treadDust = clamp01((0.14 + 0.04 * f - bz) / 0.14) * 0.18 + clamp01(1 - Math.abs(ny)) * 0.12
+    c = lerp3(c, [0.052, 0.048, 0.043], treadDust)
+    return [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])]
+  }
+
+  // Gentle underbody / downward-facing ambient occlusion.
+  const aoMul = nz < -0.22 ? 0.88 + 0.12 * clamp01((nz + 1) / 0.78) : 1.0
+  c = [c[0] * aoMul, c[1] * aoMul, c[2] * aoMul]
+
+  // Light road-dust mist along lower sills (z = 0.10..0.38 m) and behind wheel arches.
+  const nearWheel = wheelXs.some((wx) => Math.abs(bx - wx) < wheelR * 1.65)
+  const dustTop = nearWheel ? 0.44 : 0.34
+  const hNorm = clamp01((dustTop + 0.045 * f - bz) / (dustTop - 0.08))
+  if (hNorm > 0 && (key === 'car_paint' || key === 'car_plastic' || key === 'car_alloy')) {
+    const strength =
+      key === 'car_plastic'
+        ? nearWheel
+          ? 0.34
+          : 0.24
+        : key === 'car_alloy'
+          ? 0.12
+          : nearWheel
+            ? 0.25
+            : 0.17
+    const dustCol: [number, number, number] = key === 'car_plastic' ? [0.085, 0.078, 0.068] : [0.155, 0.142, 0.124]
+    c = lerp3(c, dustCol, hNorm * hNorm * strength)
+  }
+
+  return [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])]
+}
+
+/** GLB-surviving per-vertex weathering for farm tractors & implements (worn paint, field mud on tyres & lower body). */
+function weatherTractorVertex(
+  baseLin: [number, number, number],
+  key: string,
+  bx: number,
+  by: number,
+  bz: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  isWheel: boolean,
+  isTrailer: boolean
+): [number, number, number] {
+  if (
+    key === 'clear_glass' ||
+    key === 'car_glass' ||
+    key === 'car_lens' ||
+    key === 'car_tail' ||
+    key === 'car_amber' ||
+    key === 'car_drl' ||
+    key === 'chrome' ||
+    key === 'car_grille' ||
+    key === 'glow'
+  ) {
+    return baseLin
+  }
+  let c: [number, number, number] = [baseLin[0], baseLin[1], baseLin[2]]
+  const f = field3(bx * 0.85, by * 0.85, bz * 0.95)
+  const fHi = field3(bx * 2.1 + 1.3, by * 2.1 - 0.7, bz * 2.4)
+
+  // Subtle underside AO and broad outdoor tonal variation (calm, no camo noise).
+  const aoMul = nz < -0.25 ? 0.86 + 0.14 * clamp01((nz + 1) / 0.75) : 1.0
+  const sunLift = nz > 0.6 && key === 'tractor_paint' ? 1.045 : 1.0
+  const tonal = aoMul * sunLift * (1 + f * 0.045)
+  c = [c[0] * tonal, c[1] * tonal, c[2] * tonal]
+
+  if (key === 'tractor_hay') {
+    const shade = 0.92 + 0.08 * clamp01((nz + 0.6) / 1.4) + 0.045 * f
+    return [clamp01(c[0] * shade), clamp01(c[1] * shade), clamp01(c[2] * shade)]
+  }
+
+  const mudCol: [number, number, number] = [0.095, 0.066, 0.042]
+  const dryDustCol: [number, number, number] = [0.145, 0.112, 0.078]
+
+  if (key === 'tractor_rubber') {
+    // Dried field mud & soil packed on tread lugs and splashed onto lower sidewalls.
+    const lowMud = clamp01((0.55 + 0.14 * f - bz) / 0.55)
+    const treadMask = clamp01(1 - Math.abs(ny) * 1.15)
+    const mudAmt = clamp01(treadMask * (0.42 + 0.22 * clamp01(fHi + 0.35)) + lowMud * lowMud * 0.32)
+    c = lerp3(c, mudCol, mudAmt * 0.72)
+    return [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])]
+  }
+
+  // Lower-body mud & dried earth splatter on axles, steps, chassis, ballast weights, mudguards, plough & trailer.
+  const mudTop = isTrailer ? 1.05 : 1.28
+  const hNorm = clamp01((mudTop + 0.14 * f + 0.06 * fHi - bz) / (mudTop - 0.1))
+  if (hNorm > 0) {
+    const strength =
+      key === 'tractor_paint'
+        ? 0.42
+        : key === 'car_plastic' || key === 'cast_paint' || key === 'car_trim'
+          ? 0.52
+          : key === 'car_alloy'
+            ? 0.38
+            : 0.32
+    const mixCol = bz < 0.55 ? mudCol : dryDustCol
+    c = lerp3(c, mixCol, hNorm * hNorm * strength)
+  }
+
+  // Tractor bonnet & fender wear: subtle sun-faded crown + slight edge/nose scuffing & engine-bay oil darkening.
+  if (key === 'tractor_paint' && !isTrailer) {
+    const hoodDust = clamp01((1.65 + 0.1 * f - bz) / 0.75) * 0.16
+    c = lerp3(c, dryDustCol, hoodDust)
+    // Subtle dark soot/oil grime along engine side vents and lower bonnet seams.
+    if (bx > 0.2 && bx < 2.2 && bz > 1.05 && bz < 1.75 && Math.abs(by) > 0.38) {
+      const ventGrime = clamp01((0.45 + fHi) * 0.45) * 0.16
+      c = lerp3(c, [0.04, 0.034, 0.028], ventGrime)
+    }
+  }
+
+  return [clamp01(c[0]), clamp01(c[1]), clamp01(c[2])]
+}
+
+/** Emits a vehicle triangle with optional subdivision (for smooth mud/dirt gradients) and metric/wheel UVs. */
+function emitVehicleTri(
+  acc: Acc,
+  matIdx: number,
+  key: string,
+  isWheel: boolean,
+  isTractor: boolean,
+  isTrailer: boolean,
+  wheelXs: number[],
+  wheelR: number,
+  v0: [number, number, number],
+  v1: [number, number, number],
+  v2: [number, number, number],
+  n0: [number, number, number],
+  n1: [number, number, number],
+  n2: [number, number, number],
+  c0: [number, number, number],
+  c1: [number, number, number],
+  c2: [number, number, number],
+  u0: [number, number] | null,
+  u1: [number, number] | null,
+  u2: [number, number] | null,
+  depth: number
+) {
+  const maxSubdiv = isWheel ? 0 : 2
+  if (depth < maxSubdiv) {
+    const d01 = Math.hypot(v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2])
+    const d12 = Math.hypot(v2[0] - v1[0], v2[1] - v1[1], v2[2] - v1[2])
+    const d20 = Math.hypot(v0[0] - v2[0], v0[1] - v2[1], v0[2] - v2[2])
+    const maxEdge = Math.max(d01, d12, d20)
+    const minZ = Math.min(v0[2], v1[2], v2[2])
+    const lowBand = isTractor ? 1.38 : 0.52
+    const limit = minZ < lowBand ? (isTractor ? 0.26 : 0.22) : 0.95
+    if (maxEdge > limit) {
+      const mid3 = (a: [number, number, number], b: [number, number, number]): [number, number, number] => [
+        (a[0] + b[0]) * 0.5,
+        (a[1] + b[1]) * 0.5,
+        (a[2] + b[2]) * 0.5
+      ]
+      const midN = (a: [number, number, number], b: [number, number, number]): [number, number, number] => {
+        const mx = a[0] + b[0],
+          my = a[1] + b[1],
+          mz = a[2] + b[2]
+        const l = Math.hypot(mx, my, mz) || 1
+        return [mx / l, my / l, mz / l]
+      }
+      if (d01 >= d12 && d01 >= d20) {
+        const vm = mid3(v0, v1),
+          nm = midN(n0, n1),
+          cm = mid3(c0, c1)
+        emitVehicleTri(acc, matIdx, key, isWheel, isTractor, isTrailer, wheelXs, wheelR, v0, vm, v2, n0, nm, n2, c0, cm, c2, null, null, null, depth + 1)
+        emitVehicleTri(acc, matIdx, key, isWheel, isTractor, isTrailer, wheelXs, wheelR, vm, v1, v2, nm, n1, n2, cm, c1, c2, null, null, null, depth + 1)
+        return
+      }
+      if (d12 >= d01 && d12 >= d20) {
+        const vm = mid3(v1, v2),
+          nm = midN(n1, n2),
+          cm = mid3(c1, c2)
+        emitVehicleTri(acc, matIdx, key, isWheel, isTractor, isTrailer, wheelXs, wheelR, v0, v1, vm, n0, n1, nm, c0, c1, cm, null, null, null, depth + 1)
+        emitVehicleTri(acc, matIdx, key, isWheel, isTractor, isTrailer, wheelXs, wheelR, v0, vm, v2, n0, nm, n2, c0, cm, c2, null, null, null, depth + 1)
+        return
+      }
+      const vm = mid3(v2, v0),
+        nm = midN(n2, n0),
+        cm = mid3(c2, c0)
+      emitVehicleTri(acc, matIdx, key, isWheel, isTractor, isTrailer, wheelXs, wheelR, v0, v1, vm, n0, n1, nm, c0, c1, cm, null, null, null, depth + 1)
+      emitVehicleTri(acc, matIdx, key, isWheel, isTractor, isTrailer, wheelXs, wheelR, vm, v1, v2, nm, n1, n2, cm, c1, c2, null, null, null, depth + 1)
+      return
+    }
+  }
+
+  let uvTri: [[number, number], [number, number], [number, number]]
+  if (u0 && u1 && u2) {
+    // Fix circumferential seam wraparound on cylindrical tyre UVs (period = 6.0).
+    let a0 = u0[0],
+      a1 = u1[0],
+      a2 = u2[0]
+    const mx = Math.max(a0, a1, a2)
+    if (mx - Math.min(a0, a1, a2) > 3.0) {
+      if (mx - a0 > 3.0) a0 += 6.0
+      if (mx - a1 > 3.0) a1 += 6.0
+      if (mx - a2 > 3.0) a2 += 6.0
+    }
+    uvTri = [
+      [a0, u0[1]],
+      [a1, u1[1]],
+      [a2, u2[1]]
+    ]
+  } else {
+    const uvScale =
+      key === 'car_grille'
+        ? 6.2
+        : key === 'car_plastic'
+          ? 4.6
+          : key === 'car_paint'
+            ? 2.4
+            : key === 'tractor_paint'
+              ? 1.8
+              : key === 'car_alloy'
+                ? 3.0
+                : key === 'tractor_hay'
+                  ? 1.5
+                  : key === 'wood'
+                    ? 1.35
+                    : 2.0
+    const fnx = Math.abs(n0[0] + n1[0] + n2[0])
+    const fny = Math.abs(n0[1] + n1[1] + n2[1])
+    const fnz = Math.abs(n0[2] + n1[2] + n2[2])
+    const proj = (v: [number, number, number]): [number, number] => {
+      if (key === 'wood') {
+        // Run wood grain lengthwise along trailer X (vehicle forward axis in Blender space).
+        if (fnz >= fnx && fnz >= fny) return [v[1] * uvScale, v[0] * uvScale]
+        if (fny >= fnx) return [v[2] * uvScale, v[0] * uvScale]
+        return [v[1] * uvScale, v[2] * uvScale]
+      }
+      if (key === 'tractor_hay') {
+        // Wrap straw fibers circumferentially around the Y-axis bales in Blender space.
+        if (fny >= fnx && fny >= fnz) return [v[0] * uvScale, v[2] * uvScale]
+        return [v[1] * uvScale, (v[0] + v[2]) * uvScale]
+      }
+      if (fnz >= fnx && fnz >= fny) return [v[0] * uvScale, v[1] * uvScale]
+      if (fnx >= fny) return [v[1] * uvScale, v[2] * uvScale]
+      return [v[0] * uvScale, v[2] * uvScale]
+    }
+    uvTri = [proj(v0), proj(v1), proj(v2)]
+  }
+
+  const base = acc.pos.length / 3
+  const verts: [[number, number, number], [number, number, number], [number, number, number], [number, number]][] = [
+    [v0, n0, c0, uvTri[0]],
+    [v1, n1, c1, uvTri[1]],
+    [v2, n2, c2, uvTri[2]]
+  ]
+  for (const [v, n, c, u] of verts) {
+    acc.pos.push(v[0], v[1], v[2])
+    acc.nor.push(n[0], n[1], n[2])
+    const wc = isTractor
+      ? weatherTractorVertex(c, key, v[0], v[1], v[2], n[0], n[1], n[2], isWheel, isTrailer)
+      : weatherCarVertex(c, key, v[0], v[1], v[2], n[0], n[1], n[2], wheelXs, wheelR)
+    acc.col.push(wc[0], wc[1], wc[2])
+    acc.uv.push(u[0], u[1])
+  }
+  acc.idx.push(base, base + 1, base + 2)
+  acc.tri.push(matIdx)
+}
+
+/** Appends every part of `model` at every mount (shifted along vehicle +z by `zOffset`), with PBR keys, UVs & weathering. */
+function appendVehicleParts(
+  acc: Acc,
+  model: VehicleModel,
+  seed: number,
+  zOffset = 0,
+  isTractor = false,
+  isTrailer = false
+) {
   const tint = rgb(model.palette[seed % model.palette.length])
+  // Collect wheel axle positions in Blender X (= vehicle z + zOffset) & tyre radius for wheel-arch spray weathering.
+  const wheelXs: number[] = []
+  let wheelR = 0.35
   for (const part of model.parts) {
-    const { position, normal, color, style: st, index } = part.mesh
-    const key = (i: number) => {
-      const [paint, glow, finish] = [st[i * 3], st[i * 3 + 1], st[i * 3 + 2]]
-      if (glow > 0.5) return 'glow'
-      const f = Math.round(finish)
-      if (f === FINISH.glass) return 'glass'
-      if (f === FINISH.chrome) return 'chrome'
-      if (f === FINISH.brushed) return 'brushed'
-      if (f === FINISH.rubber) return 'rubber'
-      return paint > 0.5 ? 'paint' : 'plain'
+    if (part.name === 'wheel' || part.name === 'frontWheel' || part.name === 'dual') {
+      wheelR = Math.max(wheelR, (part.mesh.bounds[4] - part.mesh.bounds[1]) * 0.5)
+      for (const mt of part.mounts) {
+        const wx = mt.position[2] + zOffset
+        if (!wheelXs.some((x) => Math.abs(x - wx) < 0.1)) wheelXs.push(wx)
+      }
     }
-    const col = (i: number): [number, number, number] => {
+  }
+
+  const tv = new Vector3()
+  const tn = new Vector3()
+  for (const part of model.parts) {
+    const { position, normal, color, style: st, index, bounds } = part.mesh
+    const isWheel = part.name === 'wheel' || part.name === 'frontWheel' || part.name === 'dual'
+    const nVerts = position.length / 3
+    const halfW = Math.max(0.05, (bounds[3] - bounds[0]) * 0.5)
+    const outerR = Math.max(0.12, (bounds[4] - bounds[1]) * 0.5)
+
+    // Precompute per-vertex wheel-local 2-zone tyre UVs (v in [0.04..0.48] sidewall, [0.54..0.96] tread).
+    let wheelUv: [number, number][] | null = null
+    if (isWheel) {
+      wheelUv = new Array(nVerts)
+      for (let i = 0; i < nVerts; i++) {
+        const lx = position[i * 3],
+          ly = position[i * 3 + 1],
+          lz = position[i * 3 + 2]
+        const lnx = normal[i * 3]
+        const rad = Math.hypot(ly, lz) / outerR
+        const ang = (Math.atan2(lz, ly) / (Math.PI * 2) + 1) % 1
+        const u = ang * 6.0
+        const isTread = Math.abs(lnx) < 0.45 && rad > 0.85
+        const v = isTread
+          ? 0.54 + clamp01(lx / (2 * halfW) + 0.5) * 0.42
+          : 0.04 + clamp01((rad - 0.46) / 0.5) * 0.44
+        wheelUv[i] = [u, v]
+      }
+    }
+
+    const vCol: [number, number, number][] = new Array(nVerts)
+    const vKey: string[] = new Array(nVerts)
+    for (let i = 0; i < nVerts; i++) {
       const p = st[i * 3]
-      return [0, 1, 2].map((k) => color[i * 3 + k] * (1 - p) + tint[k] * p) as [number, number, number]
+      const c: [number, number, number] = [
+        color[i * 3] * (1 - p) + tint[0] * p,
+        color[i * 3 + 1] * (1 - p) + tint[1] * p,
+        color[i * 3 + 2] * (1 - p) + tint[2] * p
+      ]
+      vCol[i] = c
+      vKey[i] = vehicleMatKey(p, st[i * 3 + 1], st[i * 3 + 2], c, isWheel, isTractor, isTrailer)
     }
+
     for (const mount of part.mounts) {
       const r = mount.rotation ?? [0, 0, 0]
       const m = new Matrix4().compose(
@@ -249,7 +631,48 @@ function appendVehicleParts(acc: Acc, model: VehicleModel, seed: number, zOffset
         new Quaternion().setFromEuler(new Euler(r[0], r[1], r[2], 'YXZ')),
         new Vector3(1, 1, 1)
       )
-      acc.add(position, index, m, col, key, undefined, normal)
+      const nm = new Matrix3().getNormalMatrix(m)
+      const bPos: [number, number, number][] = new Array(nVerts)
+      const bNor: [number, number, number][] = new Array(nVerts)
+      for (let i = 0; i < nVerts; i++) {
+        tv.set(position[i * 3], position[i * 3 + 1], position[i * 3 + 2]).applyMatrix4(m)
+        bPos[i] = carAxes(tv)
+        tn.set(normal[i * 3], normal[i * 3 + 1], normal[i * 3 + 2]).applyMatrix3(nm)
+        if (tn.lengthSq() > 1e-12) tn.normalize()
+        else tn.set(0, 1, 0)
+        bNor[i] = carAxes(tn)
+      }
+      for (let t = 0; t < index.length; t += 3) {
+        const i0 = index[t],
+          i1 = index[t + 1],
+          i2 = index[t + 2]
+        const key = vKey[i0]
+        const matIdx = acc.mat(key)
+        const useWheelUv = wheelUv !== null && (key === 'car_rubber' || key === 'tractor_rubber')
+        emitVehicleTri(
+          acc,
+          matIdx,
+          key,
+          isWheel,
+          isTractor,
+          isTrailer,
+          wheelXs,
+          wheelR,
+          bPos[i0],
+          bPos[i1],
+          bPos[i2],
+          bNor[i0],
+          bNor[i1],
+          bNor[i2],
+          vCol[i0],
+          vCol[i1],
+          vCol[i2],
+          useWheelUv ? wheelUv![i0] : null,
+          useWheelUv ? wheelUv![i1] : null,
+          useWheelUv ? wheelUv![i2] : null,
+          0
+        )
+      }
     }
   }
 }
@@ -257,7 +680,7 @@ function appendVehicleParts(acc: Acc, model: VehicleModel, seed: number, zOffset
 /** A vehicle baked into one mesh: every part at every mount, painted parts tinted from the model's palette. */
 function vehicle(name: string, model: VehicleModel, seed: number) {
   const acc = new Acc(carAxes)
-  appendVehicleParts(acc, model, seed)
+  appendVehicleParts(acc, model, seed, 0, false, false)
   return { ...acc.done(name), style: model.style, size: model.size }
 }
 
@@ -275,10 +698,10 @@ const tractors = () =>
   TRACTORS.map(([name, params, seed]) => {
     const model = buildVehicle('tractor', params, seed)
     const acc = new Acc(carAxes)
-    appendVehicleParts(acc, model, seed)
+    appendVehicleParts(acc, model, seed, 0, true, false)
     if (params.implement === 'trailer' && model.hitch?.coupling !== undefined) {
       const tr = buildVehicle('tractor', { ...params, piece: 'trailer' }, seed)
-      appendVehicleParts(acc, tr, seed, model.hitch.coupling - (tr.hitch?.kingpin ?? 0))
+      appendVehicleParts(acc, tr, seed, model.hitch.coupling - (tr.hitch?.kingpin ?? 0), true, true)
     }
     return { ...acc.done(name), style: model.style, size: model.size }
   })

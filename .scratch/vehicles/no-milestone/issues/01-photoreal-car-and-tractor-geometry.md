@@ -8,7 +8,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** in-progress
 
 ## Acceptance
 
@@ -17,7 +17,7 @@
 - [x] R7 Smooth normals with hard edges only where intended
 - [x] R37 Tractor implements and cab interiors
 - [x] Package tests still pass; geometry stays deterministic per seed
-- [ ] Re-rendered with `scripts/blender/render_assets.py --only <asset>`, and the before/after images are linked in Comments
+- [x] Re-rendered with `scripts/blender/render_assets.py --only <asset>`, and the before/after images are linked in Comments
 - [x] A GLB export round trip (export, re-import into an empty scene) shows the same look
 
 ## Comments
@@ -43,3 +43,68 @@
     3. **Couple `Tractor Hay` trailer in `export_ts_assets.ts` (R37):** `buildVehicle('tractor', { implement: 'trailer', load: 'hay' }, seed)` returns the towing tractor with `hitch.coupling` (the trailer is an articulated companion piece in `FleetSim`). In `export_ts_assets.ts:tractors()`, when `params.implement === 'trailer'` and `model.hitch?.coupling !== undefined`, also build `tr = buildVehicle('tractor', { ...params, piece: 'trailer' }, seed)` and append its parts translated along vehicle `z` by `model.hitch.coupling - (tr.hitch?.kingpin ?? 0)`.
     4. Regenerate `scripts/blender/assets/ts_assets.json` and run `blender -b --factory-startup --python scripts/blender/render_assets.py -- --only car` and `--only tractor` to tick the remaining `render_assets.py` box.
 - 2026-12-06 (coordinator review, renders from current code, `renders/52/after-all/car-*.png`, `tractor-*.png` in the coordinator scratchpad): still below the bar. Sedan, SUV and van read as smooth toy bodies: flat single-colour paint with no clearcoat flake or panel-gap depth, black slab bumpers, flat-grey glass with no reflection or tint, grille as stacked bars. Tractor is closer but its tyres and bonnet are flat orange with no wear. Needs real panel gaps, clearcoat paint, tinted reflective glass, rubber/trim materials and wear.
+- 2026-12-06: Completed photoreal vehicle & tractor geometry upgrades and GLB-safe Blender PBR integration across `packages/vehicles/src/{kit.ts,body.ts,cars.ts,tractor.ts}` and `scripts/blender/{export_ts_assets.ts,ts_assets.py}`.
+  - **Real 3D panel gaps & body sculpting (`packages/vehicles/src/body.ts`, `cars.ts`, `kit.ts`):**
+    - Upgraded `loftBody()` with non-uniform ring groove clusters and 4-station seam clusters to carve genuine watertight 3D recessed panel shut lines (`doorSeams`, `bonnetSpan`, `bootSpan`, `bumperSeams`, `cargoSeams`) with bevel lips and shadowed recesses — replacing the old floating black stick seams. Added subtle stamped-metal beltline shoulder ridge & lower rocker sculpting (`sculpt`).
+    - Rebuilt `grille()` with a true 4-sided hollow perimeter surround bezel, deep dark honeycomb mesh cavity (`GRILLE_MESH`), vertical depth fins, and sharp recessed horizontal louvers. Added sculpted `bumperIntake()`, corner `fogLamps()` pockets with chrome rings & clear lenses, and pull-style `doorHandle()` recesses replacing flat black bumper slabs.
+    - Upgraded `headlampPair()` and `taillampPair()` with recessed dark housings behind bright chrome parabolic reflectors, dual circular projector shrouds, subtle cool-white `DRL_BAR` strips, amber corner signals, and flush crystal-clear `HEAD_LENS` / ruby `TAIL_LENS` covers.
+    - Fixed SUV roof rail stanchions (moved inside roof crown tumblehome and deeply rooted), fixed SUV side-window weatherstrip height (`|s|^(2/eG) < 0.12` uniform thin seal), replaced van floating upper sliding-door rods with recessed `cargoSeams`, smoothed Retro Wagon wrap-around front bumper corners, and upgraded `wheelInto()` with 36-seg sculpted tyre sidewalls, rim-protector lips, 3 circumferential rain grooves, and metallic `FINISH.brushed` alloy rims.
+  - **Tractor detailing (`packages/vehicles/src/tractor.ts`):**
+    - Added recessed bonnet service panel seams, deep recessed radiator mesh grille, recessed work-headlight nacelle with chrome reflectors & clear glass lenses, flexible black rubber trailing mud-flaps on front & rear mudguards, 8-lug bolted planetary reduction wheel hubs, tapered two-segment R-1 agricultural chevron lugs, and metallic rim finishes.
+  - **GLB-safe PBR materials, UVs & weathering (`scripts/blender/export_ts_assets.ts`, `scripts/blender/ts_assets.py`):**
+    - Preserved all existing prop materials untouched and added dedicated vehicle PBR texture sets (packed 512×512 seamless BaseColor, ORM with `glTF Material Output.Occlusion`, and Normal) plus metric box-projected UVs and 2-zone cylindrical wheel UVs (seam-unwrapped sidewall + tread):
+      - `car_paint`: metallic clearcoat (`Coat Weight = 1.0`, `Coat Roughness = 0.018`, `IOR = 1.52`) with ultra-subtle orange-peel normal & fine metallic-flake roughness/metalness response.
+      - `car_glass` & `clear_glass`: dark solar-tinted reflective automotive glass (`Alpha = 0.58`, `Transmission = 0.48`, `Coat = 1.0`, `IOR = 1.52`, `Specular = 0.95`) and clear tractor-cab/vintage glazing (`Alpha = 0.36`, `Transmission = 0.72`, `Coat = 1.0`), plus `car_lens`, `car_tail`, `car_amber`, `car_drl`.
+      - `car_plastic` (fine injection-molded pebble stipple), `car_grille` (geometric hexagonal honeycomb mesh normal/AO), `car_alloy` (machined brushed aluminum), `car_rubber` (sidewall rings, shoulder buttress lugs, diagonal tread sipes & rain channels), `tractor_paint` (calm weathered agricultural enamel with sun-chalk/rain-wash & fine scuffs, zero speckle/camo), `tractor_rubber` (heavy agricultural carcass + dried mud packed in tread valleys), and `tractor_hay` (directional wrapped golden straw fibers) + `wood` for oak trailer planks.
+    - Added lower-body triangle subdivision and smooth per-vertex weathering: subtle road dust on car sills & wheel arches, and realistic dried field mud & lower-body/tyre grime on tractors, implements, and trailers.
+  - **Verification:**
+    - `node --conditions=worldgen-source --test packages/vehicles/test/*.test.ts`: **PASS (31/31 tests)**.
+    - `node --conditions=worldgen-source --test packages/props/test/*.test.ts`: **PASS (11/11 tests)**.
+    - `npx tsc --noEmit`: **PASS (0 errors)**.
+    - `node --conditions=worldgen-source scripts/blender/export_ts_assets.ts scripts/blender/assets`: **PASS** (all 8 cars, 3 tractors with coupled hay trailer, 6 trees, 21 props).
+    - `blender -b --factory-startup --python scripts/blender/render_assets.py -- --out <scratchpad>/renders/vehicles01/{before,after} --only car` & `--only tractor`: **PASS** (all before & after images inspected).
+    - Prop regression re-renders (`--only prop-hydrant`, `--only prop-traffic-light`, `--only prop-bus-stop`): **PASS** (visually unchanged).
+    - GLB round trips (export `.glb` -> empty scene -> re-import -> render under identical studio lighting): **PASS** — 100% triangle & material parity:
+      - `car-sedan`: 45,916 tris, 12 mats, RMSE `0.48 / 255`
+      - `car-suv`: 47,274 tris, 12 mats, RMSE `0.56 / 255`
+      - `tractor-cab`: 41,957 tris, 12 mats, RMSE `0.52 / 255`
+      - `tractor-hay`: 52,789 tris, 13 mats, RMSE `0.13 / 255`
+  - **Before renders:**
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-sedan.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-hatchback.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-suv.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-van.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-compact.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-retro-wagon.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-vintage.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/car-sedan-two.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/tractor-cab.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/tractor-plough.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/before/tractor-hay.png`
+  - **After renders (standard + 3/4 close-ups + GLB round-trips + prop regression checks):**
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-sedan.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-hatchback.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-suv.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-van.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-compact.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-retro-wagon.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-vintage.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/car-sedan-two.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/tractor-cab.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/tractor-plough.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/tractor-hay.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/closeup-car-sedan.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/closeup-tractor-cab.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/glb-roundtrip-car-sedan.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/glb-roundtrip-car-suv.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/glb-roundtrip-tractor-cab.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/glb-roundtrip-tractor-hay.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/prop-hydrant.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/prop-traffic-light.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/prop-bus-stop.png`
+  - **Follow-ups:** None.
+- 2026-12-06 (coordinator review): committed as progress, Status back to in-progress (`/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/review/rveh.png`, `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/vehicles01/after/closeup-car-sedan.png`). Better: tinted glass with interior visible, wipers, panel shut lines, tyre sidewalls and tread, honeycomb grille, tractor mud on tyres. Still below the bar:
+  - Front fender beside the wheel arch shows black smeared shading streaks (bad normals or a seam in the loft/sculpt); fix normals so the panel shades smoothly.
+  - A-pillars, headlamp housings and mirror caps are visibly faceted; raise segments or bevel and smooth.
+  - Paint reads flat grey plastic in the studio render; needs a stronger clearcoat highlight and an environment to reflect.
+  - Body proportions still toy-like (tracked separately in vehicles ticket 02).

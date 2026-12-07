@@ -11,14 +11,16 @@ export const RIM = paint('#a9aeb4')
 export const TRIM = paint('#2b2c30')
 export const DARK = paint('#141518')
 export const GLASS = paint('#1f2c36', 0, 0.05, FINISH.glass)
-export const CAR_GLASS = paint('#546874', 0, 0.05, FINISH.glass)
+export const CAR_GLASS = paint('#142026', 0, 0.05, FINISH.glass)
 export const LIT = paint('#2c3b46', 0, 0.4, FINISH.glass)
 export const HEAD = paint('#b4bbc1', 0, 1, FINISH.glass)
 export const TAIL = paint('#b0141c', 0, 0.8, FINISH.glass)
-export const HEAD_LENS = paint('#d8e2ea', 0, 0.38, FINISH.glass)
-export const TAIL_LENS = paint('#961018', 0, 0.42, FINISH.glass)
-export const AMBER_LENS = paint('#c87614', 0, 0.35, FINISH.glass)
-export const CLEAR_GLASS = paint('#b8cad4', 0, 0, FINISH.glass)
+export const HEAD_LENS = paint('#dce6f0', 0, 0.38, FINISH.glass)
+export const TAIL_LENS = paint('#8a0810', 0, 0.42, FINISH.glass)
+export const AMBER_LENS = paint('#c4680a', 0, 0.35, FINISH.glass)
+export const DRL_BAR = paint('#e8eff5', 0, 0.44, FINISH.glass)
+export const CLEAR_GLASS = paint('#24363c', 0, 0, FINISH.glass)
+export const GRILLE_MESH = paint('#101218', 0, 0, FINISH.plain)
 export const INTERIOR = paint('#222428')
 export const SEAT_DARK = paint('#2c2f36')
 export const PLATE_WHITE = paint('#dde0e4')
@@ -134,22 +136,37 @@ export function dualWheel(r: number, w: number, look: WheelLook, gap = 0.04): Me
 export function wheelInto(m: MeshBuilder, r: number, w: number, look: WheelLook): void {
   const rr = r * look.ratio,
     h = w / 2
-  // Tyre: tread, rounded shoulders, bulging sidewalls down to the rim bead lip.
+  // Tyre: bead rim-protector lip, sculpted sidewall with shoulder buttress ring, and 3 circumferential rain grooves.
   const prof: [number, number][] = []
-  const shoulder = Math.min(w * 0.24, (r - rr) * 0.48)
+  const shoulder = Math.min(w * 0.22, (r - rr) * 0.46)
   for (let k = 0; k <= 5; k++) {
     const a = ((k / 5) * Math.PI) / 2
     prof.push([r - shoulder + Math.cos(a) * shoulder, -h + shoulder - Math.sin(a) * shoulder])
   }
   prof.reverse()
-  const tyre: [number, number][] = [
-    [rr * 0.96, -h * 0.82],
-    [rr * 1.02, -h * 0.9],
-    [rr + (r - rr) * 0.38, -h * 1.03],
-    ...prof.slice(1)
+  const grooveDepth = Math.min(0.009, (r - rr) * 0.08)
+  const gOff = h * 0.36
+  const gHalf = Math.min(0.008, h * 0.075)
+  const treadHalf: [number, number][] = [
+    [r, -gOff - gHalf * 1.4],
+    [r - grooveDepth, -gOff - gHalf * 0.6],
+    [r - grooveDepth, -gOff + gHalf * 0.6],
+    [r, -gOff + gHalf * 1.4],
+    [r, -gHalf * 1.3],
+    [r - grooveDepth, -gHalf * 0.55]
   ]
-  const top = tyre.map(([a, b]) => [a, -b] as [number, number]).reverse()
-  m.lathe('x', [0, 0, 0], [...tyre, ...top], TYRE, 32)
+  const sideHalf: [number, number][] = [
+    [rr * 0.96, -h * 0.82],
+    [rr * 1.03, -h * 0.91],
+    [rr * 1.05, -h * 0.96],
+    [rr + (r - rr) * 0.34, -h * 1.035],
+    [rr + (r - rr) * 0.64, -h * 1.025],
+    [rr + (r - rr) * 0.74, -h * 1.042],
+    ...prof.slice(1),
+    ...treadHalf
+  ]
+  const top = sideHalf.map(([a, b]) => [a, -b] as [number, number]).reverse()
+  m.lathe('x', [0, 0, 0], [...sideHalf, [r - grooveDepth, 0], ...top], TYRE, 36)
   const hub = look.hub ?? DARK
   // Rim barrel (dark inside) and brake assembly (rotor + caliper) behind spoked alloy wheels.
   m.lathe(

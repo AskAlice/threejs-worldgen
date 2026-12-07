@@ -3,7 +3,7 @@
 // implements: a mounted plough or seeder, or a towed tipping trailer that articulates like a truck
 // trailer. Plus wheel footprints as plain data for grass and crop interaction, and field-row routes.
 import { Object3D } from 'three/webgpu'
-import { MeshBuilder, paint, type MeshData, type Paint, type Vec3 } from './mesh.ts'
+import { FINISH, MeshBuilder, paint, type MeshData, type Paint, type Vec3 } from './mesh.ts'
 import {
   AMBER_LENS,
   BODY,
@@ -11,6 +11,7 @@ import {
   CHROME,
   CLEAR_GLASS,
   DARK,
+  GRILLE_MESH,
   GREY,
   HEAD_LENS,
   INTERIOR,
@@ -27,7 +28,7 @@ import {
   wheelInto,
   type Rand
 } from './kit.ts'
-import { faceY, loftBody, onEnd } from './body.ts'
+import { faceY, grille, loftBody, onEnd } from './body.ts'
 import type { ExhaustVent, ModelPart, PartMount, VehicleModel, VehicleParams } from './models.ts'
 import type { FleetSim, RouteSpec } from './sim.ts'
 import type { Fleet } from './fleet.ts'
@@ -56,20 +57,51 @@ export const TRACTOR_SIZE = {
   track: 1.95
 }
 
-/** An agricultural tyre along x: a lathed carcass with sculpted chevron lugs across the tread, and a dished rim. */
+/** An agricultural tyre along x: a lathed carcass with sculpted chevron lugs, dished rim and planetary hub. */
 function lugWheel(r: number, w: number, rim: Paint, lugs: number): MeshData {
   const m = new MeshBuilder()
-  wheelInto(m, r - 0.04, w, { rim: 'dish', spokes: 8, ratio: 0.5, color: rim, hub: rim })
+  wheelInto(m, r - 0.042, w, { rim: 'dish', spokes: 8, ratio: 0.5, color: rim, hub: rim })
   const h = w / 2
+  const rr = (r - 0.042) * 0.5
+  // Heavy cast planetary reduction hub drum + 8 lug bolts on the outer rim face.
+  m.lathe(
+    'x',
+    [0, 0, 0],
+    [
+      [rr * 0.34, h * 0.42],
+      [rr * 0.32, h * 0.72],
+      [rr * 0.24, h * 0.78],
+      [0.001, h * 0.79]
+    ],
+    DARK,
+    18
+  )
+  for (let k = 0; k < 8; k++) {
+    const a = (k / 8) * Math.PI * 2
+    m.lathe(
+      'x',
+      [0, Math.cos(a) * rr * 0.44, Math.sin(a) * rr * 0.44],
+      [
+        [rr * 0.042, h * 0.48],
+        [rr * 0.038, h * 0.68],
+        [0.001, h * 0.69]
+      ],
+      TRIM,
+      8
+    )
+  }
   for (let k = 0; k < lugs; k++) {
     const a = (k / lugs) * Math.PI * 2
     for (const side of [-1, 1]) {
-      // Stagger left/right chevron lugs by half a pitch like real agricultural R-1 tread.
+      // Stagger left/right chevron lugs by half a pitch like real agricultural R-1 tread, with tapered shoulder block.
       const a0 = a + (side > 0 ? Math.PI / lugs : 0)
-      const a1 = a0 + 0.17
-      const p0: Vec3 = [side * 0.035, Math.cos(a0) * (r - 0.025), Math.sin(a0) * (r - 0.025)]
-      const p1: Vec3 = [side * h * 0.94, Math.cos(a1) * (r - 0.038), Math.sin(a1) * (r - 0.038)]
-      m.beam(p0, p1, 0.068, TYRE)
+      const a1 = a0 + 0.165
+      const a2 = a0 + 0.21
+      const p0: Vec3 = [side * 0.03, Math.cos(a0) * (r - 0.022), Math.sin(a0) * (r - 0.022)]
+      const p1: Vec3 = [side * h * 0.74, Math.cos(a1) * (r - 0.026), Math.sin(a1) * (r - 0.026)]
+      const p2: Vec3 = [side * h * 0.96, Math.cos(a2) * (r - 0.048), Math.sin(a2) * (r - 0.048)]
+      m.beam(p0, p1, 0.072, TYRE)
+      m.beam(p1, p2, 0.056, TYRE)
     }
   }
   return m.build()
@@ -115,7 +147,7 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
   let family = str(p, 'family')
   if (!(family in TRACTOR_FAMILIES)) family = pick(rand, Object.keys(TRACTOR_FAMILIES))
   const fam = TRACTOR_FAMILIES[family]
-  const rimPaint = paint(fam.rim)
+  const rimPaint = paint(fam.rim, 0, 0, FINISH.brushed)
   const rops = str(p, 'cab') === 'rops'
   const implement = str(p, 'implement')
   const m = new MeshBuilder()
@@ -154,23 +186,24 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
       eTop: 3.4,
       eBot: 6,
       tuck: [0.12, 0.04],
-      fillet: [0.02, 0.1]
+      fillet: [0.02, 0.1],
+      doorSeams: [0.18, 0.64],
+      bonnetSpan: [0.06, 0.9]
     })
-    // Recessed radiator grille mesh with horizontal slats and surround frame.
-    onEnd(m, b, 0, faceY(b, 1, 0.48), 1, [0.82, 0.66, 0.07], TRIM, 0.64, 7)
-    onEnd(m, b, 0, faceY(b, 1, 0.48), 1, [0.76, 0.6, 0.08], DARK, 0.56, 7)
-    for (let i = 0; i < 8; i++) onEnd(m, b, 0, faceY(b, 1, 0.2 + i * 0.075), 1, [0.72, 0.018, 0.095], TRIM, 0.48, 6)
-    for (let i = 0; i < 3; i++) onEnd(m, b, (i - 1) * 0.22, faceY(b, 1, 0.48), 1, [0.016, 0.56, 0.09], TRIM, 0.5, 6)
-    // Seated nose headlights: dark bezel + chrome reflector + clear glass lens.
+    // Deep recessed radiator grille mesh with outer guard frame & horizontal/vertical slats.
+    grille(m, b, faceY(b, 1, 0.44), 0.72, 0.52, 6, TRIM, DARK)
+    // Recessed nose work-headlight nacelle: dark housing pod, chrome parabolic reflectors, clear flush glass lenses.
+    onEnd(m, b, 0, faceY(b, 1, 0.84), 1, [0.76, 0.15, 0.08], PLASTIC, 0.72, 5)
     for (const s of [-1, 1]) {
-      onEnd(m, b, s * 0.3, faceY(b, 1, 0.85), 1, [0.24, 0.11, 0.09], DARK, 0.62, 5)
-      onEnd(m, b, s * 0.3, faceY(b, 1, 0.85), 1, [0.21, 0.085, 0.085], CHROME, 0.45, 4)
-      onEnd(m, b, s * 0.3, faceY(b, 1, 0.85), 1, [0.22, 0.095, 0.065], HEAD_LENS, 0.28, 5)
+      onEnd(m, b, s * 0.25, faceY(b, 1, 0.84), 1, [0.22, 0.11, 0.09], DARK, 0.72, 4.5)
+      onEnd(m, b, s * 0.25, faceY(b, 1, 0.84), 1, [0.18, 0.082, 0.085], CHROME, 0.58, 3.6)
+      onEnd(m, b, s * 0.25, faceY(b, 1, 0.84), 1, [0.195, 0.092, 0.06], HEAD_LENS, 0.44, 4.5)
     }
-    // Side engine cooling louvres framed in dark recessed vents.
+    // Side engine cooling louvres framed in dark recessed vents + hood access latch handles.
     for (const s of [-1, 1]) {
-      m.rounded([s * 0.485, 1.56, hoodL / 2 - 0.64], [0.02, 0.34, 0.52], DARK, 6, 10, 4)
-      for (let i = 0; i < 6; i++) m.box([s * 0.495, 1.56, hoodL / 2 - 0.43 - i * 0.082], [0.012, 0.28, 0.025], TRIM)
+      m.rounded([s * 0.482, 1.54, hoodL / 2 - 0.64], [0.024, 0.34, 0.56], GRILLE_MESH, 6, 10, 4)
+      for (let i = 0; i < 7; i++) m.box([s * 0.494, 1.54, hoodL / 2 - 0.4 - i * 0.076], [0.012, 0.28, 0.022], TRIM)
+      m.rounded([s * 0.488, 1.18, hoodL / 2 - 1.15], [0.026, 0.04, 0.14], PLASTIC, 4, 8, 4)
     }
   })
   // Chassis, engine block under-pan, front axle with steering knuckles & hydraulic cylinder, suitcase weights.
@@ -204,15 +237,17 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
   m.box([0, 0.88, zf + 1.15], [0.98, 0.16, 0.56], DARK)
   for (let i = 0; i < 8; i++)
     m.rounded([0, 0.96 + (i % 2) * 0.015, zf + 1.04 + i * 0.072], [0.9, 0.44, 0.062], paint('#3b3d40'), 7, 14, 5)
-  // Front mudguards anchored by support stays to the steering knuckles.
+  // Front mudguards anchored by support stays to the steering knuckles + rubber rear mud-flaps.
   for (const s of [-1, 1]) {
     mudguard(m, (s * S.track) / 2, zf, rF, rF + 0.1, S.frontWidth + 0.08, 0.35, 1.9, BODY)
     m.beam([s * (S.track / 2 - 0.28), rF + 0.04, zf], [s * (S.track / 2 - 0.08), rF + rF * 0.85, zf + 0.05], 0.045, DARK)
+    m.box([s * (S.track / 2), rF + 0.14, zf - (rF + 0.08)], [S.frontWidth + 0.06, 0.26, 0.022], PLASTIC)
   }
-  // Rear mudguards: big smooth arcs over the rear wheels, joined to the cab platform + inner liners.
+  // Rear mudguards: big smooth arcs over the rear wheels, joined to the cab platform + rubber edge extensions & mud-flaps.
   for (const s of [-1, 1]) {
     mudguard(m, (s * S.track) / 2, zr, rR, rR + 0.12, S.rearWidth + 0.12, 0.3, 2.6, BODY)
     m.beam([s * 0.62, 1.38, zr], [s * (S.track / 2 - 0.1), rR + rR * 0.85, zr], 0.06, DARK)
+    m.box([s * (S.track / 2), rR + 0.36, zr - (rR + 0.1)], [S.rearWidth + 0.1, 0.36, 0.026], PLASTIC)
   }
   const deck = 1.45
   m.box([0, deck - 0.05, zr + 0.2], [S.track - S.rearWidth - 0.04, 0.1, 1.88], DARK)

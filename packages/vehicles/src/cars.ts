@@ -10,6 +10,7 @@ import {
   CLEAR_GLASS,
   DARK,
   GLASS,
+  GRILLE_MESH,
   HEAD_LENS,
   PLASTIC,
   PLATE_WHITE,
@@ -25,10 +26,12 @@ import {
 } from './kit.ts'
 import {
   archFlares,
-  deckSeams,
+  bumperIntake,
+  doorHandle,
   doorSeams,
   exhaustTips,
   faceY,
+  fogLamps,
   grille,
   headlampPair,
   licensePlate,
@@ -232,38 +235,46 @@ const STANDARD_BUILDERS: Record<
       cPillar: 0.275,
       topW: 0.74,
       eGlass: 3.0,
-      pillarPaint: TRIM
+      pillarPaint: TRIM,
+      doorSeams: [0.67, 0.46, 0.25],
+      bonnetSpan: [0.745, 0.945],
+      bootSpan: [0.04, 0.172],
+      bumperSeams: [0.105, 0.895],
+      sculpt: 1.0
     })
-    // Front fascia: seated headlights, recessed slatted grille, lower air dam, fog bezels, plate.
-    headlampPair(m, b, W * 0.33, faceY(b, 1, 0.77), [0.34, 0.1, 0.12])
-    grille(m, b, faceY(b, 1, 0.66), W * 0.44, 0.18, sport ? 2 : 4, trim, sport ? TRIM : CHROME)
-    onEnd(m, b, 0, faceY(b, 1, 0.23), 1, [W * 0.62, 0.15, 0.08], PLASTIC, 0.62, 5)
-    for (const side of [-1, 1]) onEnd(m, b, side * W * 0.37, faceY(b, 1, 0.28), 1, [0.18, 0.11, 0.07], PLASTIC, 0.6, 4)
-    licensePlate(m, b, faceY(b, 1, 0.39), 1)
-    // Rear fascia: ruby taillights, chrome/trim boot bar, diffuser valence, optional lip spoiler, plate.
-    taillampPair(m, b, W * 0.34, faceY(b, -1, 0.78), [0.38, 0.12, 0.1])
-    onEnd(m, b, 0, faceY(b, -1, 0.8), -1, [W * 0.48, 0.024, 0.05], trim, 0.58, 6)
+    // Front fascia: flush multi-element headlights, deep mesh/slat grille, sculpted lower intake, fog pockets, plate.
+    headlampPair(m, b, W * 0.315, faceY(b, 1, 0.77), [0.33, 0.105, 0.12])
+    grille(m, b, faceY(b, 1, 0.66), W * 0.42, 0.18, sport ? 3 : 4, trim, sport ? PLASTIC : CHROME)
+    bumperIntake(m, b, faceY(b, 1, 0.25), W * 0.5, 0.11, 2, PLASTIC)
+    fogLamps(m, b, W * 0.35, faceY(b, 1, 0.28), [0.18, 0.095, 0.075], trim)
+    licensePlate(m, b, faceY(b, 1, 0.41), 1)
+    // Rear fascia: ruby taillights, chrome/trim boot bar, sculpted diffuser valence, optional lip spoiler, plate.
+    taillampPair(m, b, W * 0.34, faceY(b, -1, 0.78), [0.38, 0.12, 0.11])
+    onEnd(m, b, 0, faceY(b, -1, 0.8), -1, [W * 0.48, 0.022, 0.045], trim, 0.62, 6)
     if (sport) onEnd(m, b, 0, faceY(b, -1, 0.98), -1, [W * 0.76, 0.032, 0.07], BODY, 0.5, 5)
-    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [W * 0.72, 0.11, 0.08], PLASTIC, 0.62, 5)
+    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [W * 0.74, 0.105, 0.075], PLASTIC, 0.66, 5)
     licensePlate(m, b, faceY(b, -1, 0.55), -1)
-    // Trunk lid and bonnet shut seams so the three-box notchback reads cleanly.
-    deckSeams(m, b, 0.04, 0.175, 0.74)
-    deckSeams(m, b, 0.74, 0.94, 0.76)
-    // Flanks: anchored mirrors, door shut lines, handles, rocker trim, wipers, exhaust.
+    // Flanks: anchored mirrors, pull handles, rocker trim, subtle beltline trim, wipers, exhaust.
     mirrors(m, b, b.z(0.65), 0.99, sport ? PLASTIC : BODY)
-    doorSeams(m, b, [b.z(0.67), b.z(0.46), b.z(0.25)])
     for (const side of [-1, 1]) {
-      for (const u of [0.52, 0.32]) onSide(m, b, b.z(u), 0.85, side, [0.028, 0.026, 0.16], sport ? PLASTIC : BODY)
-      onSide(m, b, b.z(0.47), 0.22, side, [0.025, 0.06, L * 0.42], PLASTIC, 0.65, 6)
+      for (const u of [0.52, 0.32]) doorHandle(m, b, b.z(u), 0.85, side, sport ? PLASTIC : BODY, 0.16)
+      onSide(m, b, b.z(0.47), 0.21, side, [0.024, 0.055, L * 0.42], PLASTIC, 0.68, 6)
+      if (!sport) onSide(m, b, b.z(0.47), 0.935, side, [0.014, 0.015, L * 0.44], CHROME, 0.65, 6)
     }
     wipers(m, b, 0.73, W * 0.64)
     const ex = sport ? [-0.52, 0.52] : [0.52]
     exhaustTips(m, ex, 0.24, -L / 2 + 0.08)
     const rimStyle = pick(rand, ['spokes', 'split', 'mesh'] as const)
-    const rimHex = pick(rand, ['#c2c6cc', '#9da3aa', '#383b40'])
+    const rimHex = pick(rand, ['#c4c9d0', '#8d949d', '#40444b'])
     return {
       parts: [
-        wheels(r, 0.225, { rim: rimStyle, spokes: 5, ratio: 0.7, color: paint(rimHex) }, W / 2 - 0.14, ax)
+        wheels(
+          r,
+          0.225,
+          { rim: rimStyle, spokes: 5, ratio: 0.7, color: paint(rimHex, 0, 0, FINISH.brushed) },
+          W / 2 - 0.14,
+          ax
+        )
       ],
       vents: ex.map((x) => tailpipe(x, 0.24, -L / 2 - 0.01)),
       wheelBase: ax[0] - ax[1]
@@ -329,33 +340,39 @@ const STANDARD_BUILDERS: Record<
       cPillar: 0.13,
       topW: 0.78,
       eGlass: 3.1,
-      pillarPaint: TRIM
+      pillarPaint: TRIM,
+      doorSeams: [0.67, 0.43, 0.19],
+      bonnetSpan: [0.745, 0.94],
+      bumperSeams: [0.11, 0.895],
+      sculpt: 0.9
     })
     // Roof hatch spoiler lip seated flush with the steep trailing roof edge.
     const spZ = b.z(0.125)
     m.rounded([0, b.roof(spZ) - 0.02, spZ - 0.025], [W * 0.64, 0.04, 0.12], BODY, 4, 14, 5)
-    headlampPair(m, b, W * 0.33, faceY(b, 1, 0.76), [0.3, 0.11, 0.12])
-    grille(m, b, faceY(b, 1, 0.58), W * 0.44, 0.17, 3, CHROME, TRIM)
-    onEnd(m, b, 0, faceY(b, 1, 0.22), 1, [W * 0.58, 0.14, 0.08], PLASTIC, 0.62, 5)
-    licensePlate(m, b, faceY(b, 1, 0.35), 1)
-    taillampPair(m, b, W * 0.35, faceY(b, -1, 0.78), [0.28, 0.16, 0.1])
-    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [W * 0.7, 0.12, 0.08], PLASTIC, 0.62, 5)
+    headlampPair(m, b, W * 0.315, faceY(b, 1, 0.76), [0.29, 0.11, 0.12])
+    grille(m, b, faceY(b, 1, 0.58), W * 0.42, 0.17, 3, CHROME, PLASTIC)
+    bumperIntake(m, b, faceY(b, 1, 0.24), W * 0.5, 0.105, 2, PLASTIC)
+    fogLamps(m, b, W * 0.35, faceY(b, 1, 0.27), [0.16, 0.09, 0.075], CHROME)
+    licensePlate(m, b, faceY(b, 1, 0.38), 1)
+    taillampPair(m, b, W * 0.35, faceY(b, -1, 0.78), [0.28, 0.16, 0.11])
+    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [W * 0.7, 0.11, 0.08], PLASTIC, 0.66, 5)
     licensePlate(m, b, faceY(b, -1, 0.44), -1)
     // Rear hatch wiper.
     m.beam([0, 1.03, b.z(0.035)], [0.21, 1.1, b.z(0.042)], 0.015, DARK)
     mirrors(m, b, b.z(0.65), 1.0, BODY)
-    doorSeams(m, b, [b.z(0.67), b.z(0.43), b.z(0.19)])
-    for (const side of [-1, 1])
-      for (const u of [0.5, 0.27]) onSide(m, b, b.z(u), 0.86, side, [0.028, 0.026, 0.15], BODY)
+    for (const side of [-1, 1]) {
+      for (const u of [0.5, 0.27]) doorHandle(m, b, b.z(u), 0.86, side, BODY, 0.15)
+      onSide(m, b, b.z(0.43), 0.2, side, [0.022, 0.05, L * 0.44], PLASTIC, 0.68, 6)
+    }
     wipers(m, b, 0.73, W * 0.62)
     exhaustTips(m, [-0.46], 0.23, -L / 2 + 0.08, 0.032)
-    const rimHex = pick(rand, ['#c2c6cc', '#a4aab0', '#383b40'])
+    const rimHex = pick(rand, ['#c4c9d0', '#969da6', '#40444b'])
     return {
       parts: [
         wheels(
           r,
           0.21,
-          { rim: pick(rand, ['spokes', 'split'] as const), spokes: 5, ratio: 0.7, color: paint(rimHex) },
+          { rim: pick(rand, ['spokes', 'split'] as const), spokes: 5, ratio: 0.7, color: paint(rimHex, 0, 0, FINISH.brushed) },
           W / 2 - 0.135,
           ax
         )
@@ -426,50 +443,55 @@ const STANDARD_BUILDERS: Record<
       glassW: 0.94,
       topW: 0.86,
       eGlass: 4.2,
-      pillarPaint: TRIM
+      pillarPaint: TRIM,
+      doorSeams: [0.67, 0.47, 0.25],
+      bonnetSpan: [0.735, 0.945],
+      bumperSeams: [0.115, 0.895],
+      sculpt: 0.95
     })
     // Protective dark wheel-arch flare cladding around all four raised arches.
     archFlares(m, b, ax, r, 1.17, 0.062, 0.028, PLASTIC)
-    // Roof rails mounted solidly on stanchions spanning the long flat roof + flush rear roof spoiler.
+    // Roof rails firmly seated on the flat roof crown (x = 0.29*W well inside tumblehome, deep stanchion roots).
     for (const side of [-1, 1]) {
-      m.rounded([side * W * 0.35, H + 0.038, b.z(0.35)], [0.04, 0.032, L * 0.42], TRIM, 4, 10, 4)
+      const rx = side * W * 0.29
+      m.rounded([rx, H + 0.038, b.z(0.35)], [0.038, 0.03, L * 0.4], BRUSHED, 4, 10, 4)
       for (const u of [0.16, 0.35, 0.54]) {
         const rz = b.z(u),
           ry = b.roof(rz)
-        m.beam([side * W * 0.35, ry - 0.045, rz], [side * W * 0.35, H + 0.038, rz], 0.036, PLASTIC)
+        m.beam([rx, ry - 0.14, rz], [rx, H + 0.038, rz], 0.034, PLASTIC)
       }
     }
     const spZ = b.z(0.095)
-    m.rounded([0, b.roof(spZ) - 0.02, spZ - 0.04], [W * 0.76, 0.055, 0.15], BODY, 4, 14, 5)
-    // Front: bold tall upright grille, headlamps, black bumper apron + brushed skid plate, fog lamps.
-    headlampPair(m, b, W * 0.35, faceY(b, 1, 0.8), [0.34, 0.13, 0.12])
-    grille(m, b, faceY(b, 1, 0.67), W * 0.48, 0.3, 4, CHROME, CHROME)
-    onEnd(m, b, 0, faceY(b, 1, 0.22), 1, [W * 0.8, 0.2, 0.1], PLASTIC, 0.62, 5)
-    onEnd(m, b, 0, faceY(b, 1, 0.1), 1, [W * 0.5, 0.1, 0.11], BRUSHED, 0.55, 5)
-    for (const side of [-1, 1]) onEnd(m, b, side * W * 0.36, faceY(b, 1, 0.33), 1, [0.16, 0.1, 0.08], PLASTIC, 0.6, 4)
-    licensePlate(m, b, faceY(b, 1, 0.36), 1)
+    m.rounded([0, b.roof(spZ) - 0.02, spZ - 0.04], [W * 0.72, 0.055, 0.15], BODY, 4, 14, 5)
+    // Front: bold tall upright mesh/slat grille, flush headlamps, sculpted lower intake + brushed skid plate, fog lamps.
+    headlampPair(m, b, W * 0.335, faceY(b, 1, 0.8), [0.32, 0.13, 0.12])
+    grille(m, b, faceY(b, 1, 0.67), W * 0.45, 0.29, 4, CHROME, CHROME)
+    bumperIntake(m, b, faceY(b, 1, 0.25), W * 0.52, 0.13, 2, PLASTIC)
+    onEnd(m, b, 0, faceY(b, 1, 0.11), 1, [W * 0.46, 0.085, 0.1], BRUSHED, 0.62, 5)
+    fogLamps(m, b, W * 0.355, faceY(b, 1, 0.34), [0.17, 0.105, 0.08], CHROME)
+    licensePlate(m, b, faceY(b, 1, 0.41), 1)
     // Rear: upright wraparound taillights, bumper cladding + silver skid valence, rear wiper, plate.
-    taillampPair(m, b, W * 0.37, faceY(b, -1, 0.78), [0.3, 0.2, 0.1])
-    onEnd(m, b, 0, faceY(b, -1, 0.16), -1, [W * 0.84, 0.18, 0.1], PLASTIC, 0.62, 5)
-    onEnd(m, b, 0, faceY(b, -1, 0.08), -1, [W * 0.48, 0.09, 0.11], BRUSHED, 0.55, 5)
+    taillampPair(m, b, W * 0.37, faceY(b, -1, 0.78), [0.3, 0.2, 0.11])
+    onEnd(m, b, 0, faceY(b, -1, 0.16), -1, [W * 0.82, 0.17, 0.09], PLASTIC, 0.66, 5)
+    onEnd(m, b, 0, faceY(b, -1, 0.08), -1, [W * 0.48, 0.09, 0.1], BRUSHED, 0.6, 5)
     licensePlate(m, b, faceY(b, -1, 0.48), -1)
     m.beam([0, 1.24, b.z(0.025)], [0.24, 1.3, b.z(0.032)], 0.016, DARK)
-    // Lower side cladding, chunky mirrors, door shut lines, handles, wipers, twin exhausts.
+    // Lower side cladding, chunky mirrors, pull handles, chrome window sill trim, wipers, twin exhausts.
     mirrors(m, b, b.z(0.65), 1.26, BODY, [0.23, 0.16, 0.11])
-    doorSeams(m, b, [b.z(0.67), b.z(0.47), b.z(0.25)])
     for (const side of [-1, 1]) {
-      onSide(m, b, b.z(0.46), 0.35, side, [0.042, 0.13, L * 0.44], PLASTIC, 0.6, 6)
-      for (const u of [0.52, 0.32]) onSide(m, b, b.z(u), 1.07, side, [0.03, 0.032, 0.17], BODY)
+      onSide(m, b, b.z(0.46), 0.35, side, [0.04, 0.125, L * 0.44], PLASTIC, 0.64, 6)
+      for (const u of [0.52, 0.32]) doorHandle(m, b, b.z(u), 1.07, side, BODY, 0.17)
+      onSide(m, b, b.z(0.42), 1.185, side, [0.014, 0.016, L * 0.56], CHROME, 0.65, 6)
     }
     wipers(m, b, 0.72, W * 0.68)
     exhaustTips(m, [-0.54, 0.54], 0.36, -L / 2 + 0.08, 0.042)
-    const rimHex = pick(rand, ['#b8bdc4', '#8e949c', '#303338'])
+    const rimHex = pick(rand, ['#bcc2ca', '#8a919a', '#3d4148'])
     return {
       parts: [
         wheels(
           r,
           0.275,
-          { rim: pick(rand, ['spokes', 'split'] as const), spokes: 6, ratio: 0.58, color: paint(rimHex) },
+          { rim: pick(rand, ['spokes', 'split'] as const), spokes: 6, ratio: 0.58, color: paint(rimHex, 0, 0, FINISH.brushed) },
           W / 2 - 0.17,
           ax
         )
@@ -539,46 +561,46 @@ const STANDARD_BUILDERS: Record<
       topW: 0.88,
       eGlass: 4.8,
       pillarPaint: BODY,
-      seatRows: passenger ? 2 : 1
+      seatRows: passenger ? 2 : 1,
+      doorSeams: [0.78, 0.61, 0.37],
+      bonnetSpan: [0.85, 0.955],
+      bumperSeams: [0.095, 0.905],
+      cargoSeams: passenger ? [] : [0.61, 0.37],
+      sculpt: 0.55
     })
     // Subtle roof reinforcement ribs.
     for (const side of [-0.55, -0.2, 0.2, 0.55])
       m.rounded([side, H - 0.005, b.z(0.35)], [0.04, 0.02, L * 0.58], BODY, 4, 8, 4)
-    // Front: heavy black commercial bumper, wide slatted grille, large headlamps, license plate.
-    headlampPair(m, b, W * 0.36, faceY(b, 1, 0.72), [0.3, 0.2, 0.12])
-    grille(m, b, faceY(b, 1, 0.68), W * 0.46, 0.3, 4, PLASTIC, TRIM)
-    onEnd(m, b, 0, faceY(b, 1, 0.22), 1, [W * 0.9, 0.28, 0.12], PLASTIC, 0.58, 6)
-    licensePlate(m, b, faceY(b, 1, 0.26), 1)
+    // Front: sculpted textured black commercial bumper with recessed intake & fog pockets, wide mesh grille, headlamps, plate.
+    headlampPair(m, b, W * 0.355, faceY(b, 1, 0.72), [0.3, 0.2, 0.12])
+    grille(m, b, faceY(b, 1, 0.68), W * 0.45, 0.3, 4, PLASTIC, PLASTIC)
+    onEnd(m, b, 0, faceY(b, 1, 0.22), 1, [W * 0.88, 0.26, 0.1], PLASTIC, 0.66, 6)
+    bumperIntake(m, b, faceY(b, 1, 0.18), W * 0.44, 0.11, 2, DARK)
+    fogLamps(m, b, W * 0.36, faceY(b, 1, 0.25), [0.16, 0.1, 0.075], TRIM)
+    licensePlate(m, b, faceY(b, 1, 0.28), 1)
     // Rear: tall vertical corner taillights, black step bumper, barn-door center seam & handles, plate.
-    taillampPair(m, b, W * 0.41, 1.28, [0.14, 0.44, 0.09], 0.65, 5)
-    onEnd(m, b, 0, faceY(b, -1, 0.14), -1, [W * 0.9, 0.22, 0.12], PLASTIC, 0.58, 6)
+    taillampPair(m, b, W * 0.41, 1.28, [0.14, 0.44, 0.1], 0.72, 5)
+    onEnd(m, b, 0, faceY(b, -1, 0.14), -1, [W * 0.88, 0.21, 0.1], PLASTIC, 0.64, 6)
     // Rear barn-door vertical center seam and door handle.
-    m.beam([0, 0.46, -L / 2 - 0.004], [0, 2.2, -L / 2 - 0.004], 0.012, DARK)
-    onEnd(m, b, -0.14, 1.15, -1, [0.04, 0.16, 0.04], PLASTIC, 0.5, 5)
+    m.beam([0, 0.46, -L / 2 - 0.002], [0, 2.2, -L / 2 - 0.002], 0.009, DARK)
+    onEnd(m, b, -0.14, 1.15, -1, [0.04, 0.16, 0.04], PLASTIC, 0.52, 5)
     licensePlate(m, b, 0.88, -1)
     // Commercial wing mirrors, side protection rub-strips (kept cleanly between the wheel arches), and sliding-door tracks.
     mirrors(m, b, b.z(0.76), 1.48, PLASTIC, [0.17, 0.24, 0.1])
-    doorSeams(m, b, [b.z(0.78), b.z(0.61), b.z(0.37)])
     const rubZ = (ax[0] + ax[1]) / 2
     const rubLen = Math.max(1.2, ax[0] - ax[1] - 2 * (r * 1.15 + 0.08))
     for (const side of [-1, 1]) {
-      onSide(m, b, rubZ, 0.44, side, [0.04, 0.16, rubLen], PLASTIC, 0.6, 6)
-      // Front cab door handle.
-      onSide(m, b, b.z(0.65), 1.14, side, [0.032, 0.035, 0.18], PLASTIC)
+      onSide(m, b, rubZ, 0.44, side, [0.036, 0.15, rubLen], PLASTIC, 0.64, 6)
+      // Front cab door handle (recessed cup + grip).
+      doorHandle(m, b, b.z(0.65), 1.14, side, PLASTIC, 0.17)
       // Sliding-door mid-waist recessed track channel + brushed steel guide rail + roller carriage bracket.
-      onSide(m, b, b.z(0.205), 1.32, side, [0.032, 0.052, L * 0.34], DARK, 0.45, 7)
-      onSide(m, b, b.z(0.205), 1.32, side, [0.034, 0.016, L * 0.32], BRUSHED, 0.38, 7)
-      onSide(m, b, b.z(0.37), 1.32, side, [0.04, 0.06, 0.09], PLASTIC, 0.4, 5)
-      // Upper sliding-door shut seam continuing above the waist into the cargo wall (u = 0.37 and u = 0.61).
-      for (const uDoor of [0.37, 0.61]) {
-        const zd = b.z(uDoor)
-        const xd = (W / 2) * 0.94
-        m.beam([side * xd, 1.34, zd], [side * (xd - 0.04), H - 0.16, zd], 0.009, DARK)
-      }
+      onSide(m, b, b.z(0.205), 1.32, side, [0.028, 0.048, L * 0.34], DARK, 0.55, 7)
+      onSide(m, b, b.z(0.205), 1.32, side, [0.03, 0.015, L * 0.32], BRUSHED, 0.48, 7)
+      onSide(m, b, b.z(0.37), 1.32, side, [0.036, 0.055, 0.085], PLASTIC, 0.48, 5)
       // Lower sill track groove spanning the sliding door opening (u = 0.37..0.61, well clear of wheel arches).
-      onSide(m, b, b.z(0.49), 0.27, side, [0.028, 0.024, L * 0.23], DARK, 0.48, 6)
+      onSide(m, b, b.z(0.49), 0.27, side, [0.024, 0.022, L * 0.23], DARK, 0.56, 6)
       // Vertical sliding-door pull handle right behind the B-pillar seam.
-      onSide(m, b, b.z(0.575), 1.12, side, [0.038, 0.17, 0.045], PLASTIC, 0.45, 5)
+      onSide(m, b, b.z(0.575), 1.12, side, [0.036, 0.17, 0.044], PLASTIC, 0.48, 5)
     }
     wipers(m, b, 0.84, W * 0.72)
     exhaustTips(m, [-0.55], 0.3, -L / 2 + 0.1, 0.042)
@@ -587,7 +609,12 @@ const STANDARD_BUILDERS: Record<
         wheels(
           r,
           0.235,
-          { rim: 'steel', spokes: 6, ratio: 0.58, color: paint(pick(rand, ['#b0b5bc', '#888d94', '#c8ccd0'])) },
+          {
+            rim: 'steel',
+            spokes: 6,
+            ratio: 0.58,
+            color: paint(pick(rand, ['#b0b5bc', '#888d94', '#c4c8ce']), 0, 0, FINISH.brushed)
+          },
           W / 2 - 0.145,
           ax
         )
@@ -705,31 +732,37 @@ const BUILDERS: Record<Exclude<LookalikeStyle, 'vintage'>, Builder> = {
       topW: 0.8,
       eGlass: 3.1,
       pillarPaint: TRIM,
-      roofPaint: trimBlack && rand() < 0.4 ? paint('#151618', 0, 0, FINISH.plain) : BODY
+      roofPaint: trimBlack && rand() < 0.4 ? paint('#151618', 0, 0, FINISH.plain) : BODY,
+      doorSeams: [0.71, 0.39],
+      bonnetSpan: [0.77, 0.94],
+      bumperSeams: [0.11, 0.89],
+      sculpt: 0.85
     })
-    // Front: stubby upright city-car fascia with crisp oval-rounded headlamps, wide lower intake, plate.
-    headlampPair(m, b, W * 0.33, faceY(b, 1, 0.77), [0.24, 0.14, 0.12], 0.66, 3.0)
-    grille(m, b, faceY(b, 1, 0.56), W * 0.42, 0.16, 2, trimBlack ? PLASTIC : CHROME, TRIM)
-    onEnd(m, b, 0, faceY(b, 1, 0.22), 1, [W * 0.6, 0.14, 0.08], PLASTIC, 0.62, 5)
+    // Front: stubby upright city-car fascia with flush headlamps, deep mesh grille, sculpted lower intake, plate.
+    headlampPair(m, b, W * 0.325, faceY(b, 1, 0.77), [0.24, 0.14, 0.12], 0.74, 3.0)
+    grille(m, b, faceY(b, 1, 0.56), W * 0.41, 0.16, 2, trimBlack ? PLASTIC : CHROME, PLASTIC)
+    bumperIntake(m, b, faceY(b, 1, 0.21), W * 0.52, 0.115, 2, PLASTIC)
+    fogLamps(m, b, W * 0.36, faceY(b, 1, 0.26), [0.16, 0.09, 0.075], trimBlack ? PLASTIC : CHROME)
     licensePlate(m, b, faceY(b, 1, 0.36), 1)
     // Rear: upright corner taillights, short rear bumper valence, plate.
-    taillampPair(m, b, W * 0.36, faceY(b, -1, 0.72), [0.2, 0.24, 0.1], 0.66, 3.6)
-    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [W * 0.68, 0.11, 0.08], PLASTIC, 0.62, 5)
+    taillampPair(m, b, W * 0.36, faceY(b, -1, 0.72), [0.2, 0.24, 0.11], 0.74, 3.6)
+    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [W * 0.68, 0.11, 0.08], PLASTIC, 0.66, 5)
     licensePlate(m, b, faceY(b, -1, 0.44), -1)
-    // Mirrors anchored at A-pillar corner, wide 3-door shut seams, handles, wipers, exhaust.
+    // Mirrors anchored at A-pillar corner, pull handles, wipers, exhaust.
     mirrors(m, b, b.z(0.69), 0.99, trimBlack ? PLASTIC : BODY, [0.18, 0.12, 0.1])
-    doorSeams(m, b, [b.z(0.71), b.z(0.39)])
-    for (const side of [-1, 1])
-      onSide(m, b, b.z(0.45), 0.85, side, [0.028, 0.026, 0.15], trimBlack ? PLASTIC : BODY)
+    for (const side of [-1, 1]) {
+      doorHandle(m, b, b.z(0.45), 0.85, side, trimBlack ? PLASTIC : BODY, 0.15)
+      onSide(m, b, b.z(0.5), 0.2, side, [0.022, 0.048, L * 0.42], PLASTIC, 0.68, 6)
+    }
     wipers(m, b, 0.76, W * 0.62)
     exhaustTips(m, [0.38], 0.23, -L / 2 + 0.08, 0.03)
-    const rim = pick(rand, ['#2e3034', '#b4b8bd', '#1c1d20'])
+    const rim = pick(rand, ['#3c4047', '#bcc2ca', '#26282e'])
     return {
       parts: [
         wheels(
           r,
           0.205,
-          { rim: 'split', spokes: 5, ratio: 0.68, color: paint(rim, 0, 0, FINISH.plain) },
+          { rim: 'split', spokes: 5, ratio: 0.68, color: paint(rim, 0, 0, FINISH.brushed) },
           W / 2 - 0.13,
           ax
         )
@@ -797,43 +830,43 @@ const BUILDERS: Record<Exclude<LookalikeStyle, 'vintage'>, Builder> = {
       cPillar: 0.13,
       topW: 0.84,
       eGlass: 3,
-      pillarPaint: BODY
+      pillarPaint: BODY,
+      doorSeams: [0.63, 0.34, 0.15],
+      bonnetSpan: [0.70, 0.935],
+      sculpt: 0.55
     })
     // Front wings: smooth pods over the front wheels sweeping back into the doors; rear haunches.
     for (const side of [-1, 1]) {
       wing(m, side * (W / 2 - 0.2), ax[0], r, 0.21, 0.92, -1.05, 0.68)
       wing(m, side * (W / 2 - 0.19), ax[1], r, 0.2, 0.9, -0.45, 0.45)
     }
-    // Upright chrome grille between the wings, seated round-cornered headlamp housings tucked cleanly into the wing fronts.
-    onEnd(m, b, 0, faceY(b, 1, 0.56), 1, [0.6, 0.42, 0.08], DARK, 0.5, 4)
-    for (let i = 0; i < 4; i++) onEnd(m, b, 0, faceY(b, 1, 0.39 + i * 0.12), 1, [0.58, 0.024, 0.1], CHROME, 0.45, 6)
-    onEnd(m, b, 0, faceY(b, 1, 0.56), 1, [0.65, 0.47, 0.06], CHROME, 0.62, 4)
-    // Headlights seated cleanly in the rounded front face of each wing pod (chrome bezel + reflector + glass lens).
+    // Deep upright chrome grille between the wings with honeycomb backing & horizontal slats.
+    grille(m, b, faceY(b, 1, 0.56), 0.56, 0.42, 5, CHROME, CHROME)
+    // Headlights seated cleanly in the rounded front face of each wing pod (chrome bezel + projector + crystal lens).
     for (const side of [-1, 1]) {
       const hx = side * (W / 2 - 0.215)
-      const hz = ax[0] + 0.56
+      const hz = ax[0] + 0.55
       m.group([hx, 0.72, hz], [0.08, side * 0.12, 0], () => {
         m.rounded([0, 0, -0.02], [0.22, 0.175, 0.18], CHROME, 3.2, 16, 6)
-        m.rounded([0, 0, 0.03], [0.185, 0.14, 0.11], DARK, 3, 14, 5)
-        m.rounded([0, 0, 0.05], [0.165, 0.125, 0.08], CHROME, 2.8, 12, 5)
-        m.rounded([0, 0, 0.075], [0.19, 0.15, 0.06], HEAD_LENS, 3, 16, 6)
+        m.rounded([0, 0, 0.025], [0.185, 0.14, 0.11], DARK, 3, 14, 5)
+        m.rounded([0, 0, 0.045], [0.165, 0.125, 0.08], CHROME, 2.8, 12, 5)
+        m.rounded([0, 0, 0.068], [0.08, 0.08, 0.04], DARK, 2.2, 12, 5)
+        m.rounded([0, 0, 0.078], [0.19, 0.15, 0.05], HEAD_LENS, 3, 16, 6)
       })
     }
-    // Seated wrap-around front bumper anchored into the nose valence and front wings.
+    // Smooth wrap-around front bumper anchored into the nose valence and curved into the front wing pods.
     const fBumY = faceY(b, 1, 0.16)
-    onEnd(m, b, 0, fBumY, 1, [1.06, 0.16, 0.12], BODY, 0.62, 4)
+    onEnd(m, b, 0, fBumY, 1, [1.08, 0.155, 0.12], BODY, 0.64, 3.6)
     for (const side of [-1, 1]) {
-      m.beam([side * 0.48, fBumY, L / 2 - 0.08], [side * (W / 2 - 0.16), fBumY + 0.01, ax[0] + 0.46], 0.13, BODY)
-      m.beam([side * 0.34, fBumY, L / 2 - 0.24], [side * 0.34, fBumY, L / 2 - 0.06], 0.05, DARK)
+      m.rounded([side * (W / 2 - 0.28), fBumY, L / 2 - 0.24], [0.46, 0.14, 0.4], BODY, 3.2, 14, 6)
     }
     licensePlate(m, b, fBumY + 0.01, 1, 0.4, 0.1)
     // Rear: upright seated ruby lamps at the corners, wrap-around bumper, plate, exhaust.
-    taillampPair(m, b, 0.62, faceY(b, -1, 0.68), [0.18, 0.3, 0.1])
-    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [1.38, 0.16, 0.11], BODY, 0.62, 4)
+    taillampPair(m, b, 0.62, faceY(b, -1, 0.68), [0.18, 0.3, 0.11])
+    onEnd(m, b, 0, faceY(b, -1, 0.12), -1, [1.38, 0.16, 0.11], BODY, 0.64, 4)
     licensePlate(m, b, faceY(b, -1, 0.48), -1, 0.4, 0.1)
     mirrors(m, b, b.z(0.625), 1.07, BODY)
-    doorSeams(m, b, [b.z(0.63), b.z(0.34), b.z(0.15)])
-    for (const side of [-1, 1]) for (const z of [0.25, -0.55]) onSide(m, b, z, 0.9, side, [0.03, 0.03, 0.16], CHROME)
+    for (const side of [-1, 1]) for (const z of [0.25, -0.55]) doorHandle(m, b, z, 0.9, side, CHROME, 0.16)
     wipers(m, b, 0.69, W * 0.6)
     exhaustTips(m, [-0.5], 0.3, -L / 2 + 0.08, 0.03)
     return {
@@ -1259,8 +1292,8 @@ function vintage(m: MeshBuilder, rand: Rand): { parts: ModelPart[]; vents: Exhau
   // Radiator, bonnet, scuttle, starting crank and front license plate.
   const zR = ax[0] + 0.06
   m.rounded([0, 1.0, zR], [0.56, 0.66, 0.14], shell, 6, 20, 10)
-  m.box([0, 1.0, zR + 0.062], [0.44, 0.52, 0.035], paint('#16171a'))
-  for (let i = 0; i < 7; i++) m.box([0, 0.78 + i * 0.072, zR + 0.075], [0.42, 0.014, 0.015], TRIM)
+  m.box([0, 1.0, zR + 0.062], [0.44, 0.52, 0.035], GRILLE_MESH)
+  for (let i = 0; i < 9; i++) m.box([0, 0.77 + i * 0.056, zR + 0.075], [0.42, 0.011, 0.015], TRIM)
   m.lathe(
     'y',
     [0, 1.35, zR],
