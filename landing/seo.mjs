@@ -77,6 +77,16 @@ export const DEMOS = {
     'threejs-city demo · Procedural cities and road networks in three.js',
     'Live sandbox for threejs-city: procedural settlements with road networks, blocks, lots and buildings that flatten the terrain beneath them.'
   ],
+  'city/vanilla/gd-building.html': [
+    'city',
+    'threejs-city gradient-descent building demo · Parametric architecture in three.js',
+    'Live sandbox for threejs-city procedural gradient-descent buildings with sky IBL, soft shadows, GTAO and material palettes.'
+  ],
+  'city/react/gd-building-r3f.html': [
+    'city',
+    'threejs-city gradient-descent building React Three Fiber demo',
+    'The threejs-city gradient-descent building showcase in React Three Fiber with interactive controls, soft shadows, sky IBL and GTAO.'
+  ],
   'population.html': [
     'city',
     'threejs-city · settlement planner (now part of the city demo)',
