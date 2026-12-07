@@ -166,7 +166,9 @@ const BLENDER_ASSETS: Record<string, string> = {
   '/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
   '/demo/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
   '/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url)),
-  '/demo/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url))
+  '/demo/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url)),
+  '/assets/catalog': fileURLToPath(new URL('../scripts/blender/assets/catalog/', import.meta.url)),
+  '/demo/assets/catalog': fileURLToPath(new URL('../scripts/blender/assets/catalog/', import.meta.url))
 }
 const ASSET_TYPES: Record<string, string> = {
   '.json': 'application/json',
@@ -197,9 +199,11 @@ const copyBlenderAssets = (): Plugin => ({
   name: 'copy-blender-assets',
   apply: 'build',
   closeBundle() {
-    const srcDir = BLENDER_ASSETS['/assets/cfg']
-    if (existsSync(srcDir)) {
-      cpSync(srcDir, join(root, 'dist', 'assets', 'cfg'), { recursive: true })
+    for (const key of ['cfg', 'wfc', 'catalog']) {
+      const srcDir = BLENDER_ASSETS[`/assets/${key}`]
+      if (srcDir && existsSync(srcDir)) {
+        cpSync(srcDir, join(root, 'dist', 'assets', key), { recursive: true })
+      }
     }
   }
 })
