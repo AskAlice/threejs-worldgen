@@ -267,22 +267,22 @@ def build_cfg_material_variants(M):
     limestone_plinth = K.material_variants(M["plinth_granite"], variants=("cool",))["cool"]
     limestone_shutter = K.material_variants(M["shutter_green"], variants=("paint_slate",))["paint_slate"]
 
-    # Brownstone palette: dressed warm chocolate-brown sandstone walls and carved brownstone trim
-    bs_wall = K.mat(
-        "CFG Brownstone Sandstone", (0.24, 0.142, 0.092), rough=0.84,
-        ashlar=((0.15, 0.095, 0.065), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.34,
+    # Brownstone palette: dressed Triassic brownstone sandstone with real grain & running-bond block joints
+    bs_wall = CK.make_brownstone_sandstone_material(
+        "CFG Brownstone Sandstone", (0.245, 0.138, 0.088), mortar_rgb=(0.125, 0.082, 0.058),
+        blocks=True, rusticated=False, tile=(1.5, 1.6), size=512,
     )
-    bs_base = K.mat(
-        "CFG Brownstone Base", (0.19, 0.112, 0.072), rough=0.84,
-        ashlar=((0.12, 0.078, 0.055), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.36,
+    bs_base = CK.make_brownstone_sandstone_material(
+        "CFG Brownstone Base", (0.195, 0.112, 0.072), mortar_rgb=(0.102, 0.066, 0.046),
+        blocks=True, rusticated=True, tile=(1.5, 1.6), size=512,
     )
-    bs_trim = K.mat(
-        "CFG Brownstone Trim", (0.28, 0.172, 0.112), rough=0.80,
-        archetype="concrete", tile=(1.5, 1.6), weathering=0.28,
+    bs_trim = CK.make_brownstone_sandstone_material(
+        "CFG Brownstone Trim", (0.285, 0.168, 0.108),
+        blocks=False, tile=(1.5, 1.6), size=512,
     )
-    bs_plinth = K.mat(
-        "CFG Brownstone Plinth", (0.145, 0.095, 0.068), rough=0.82,
-        archetype="concrete", tile=(1.5, 1.6), weathering=0.34,
+    bs_plinth = CK.make_brownstone_sandstone_material(
+        "CFG Brownstone Plinth", (0.145, 0.092, 0.064),
+        blocks=False, tile=(1.5, 1.6), size=512,
     )
     bs_sash = K.mat(
         "CFG Brownstone Sash", (0.16, 0.105, 0.072), rough=0.46,

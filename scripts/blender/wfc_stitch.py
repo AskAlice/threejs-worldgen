@@ -317,6 +317,54 @@ def run_wfc_stitch(manifest_path, out_dir):
         )
         outputs.append(out_g)
 
+    # ---- Sheet 5: Pitched roof valley / hip / deck corner flashing close-up (Ticket 62) ----
+    if all(k in lib for k in ("roof_valley_corner", "roof_hip_deck", "roof_hip_peak", "roof_hip_ridge_end", "roof_eave_slope", "roof_hip_corner", "roof_ridge")):
+        cluster = [
+            (6, 6, "roof_valley_corner", 3),
+            (7, 6, "roof_hip_deck", 0),
+            (8, 6, "roof_eave_slope", 1),
+            (6, 5, "roof_eave_slope", 3),
+            (7, 5, "roof_hip_peak", 0),
+            (8, 5, "roof_eave_slope", 1),
+            (5, 6, "roof_eave_slope", 2),
+            (5, 7, "roof_ridge", 1),
+            (6, 7, "roof_hip_ridge_end", 3),
+            (7, 7, "roof_hip_peak", 0),
+            (8, 7, "roof_eave_slope", 1),
+            (6, 8, "roof_eave_slope", 0),
+            (7, 8, "roof_eave_slope", 0),
+            (8, 8, "roof_hip_corner", 1),
+        ]
+        CR._clear_collection(stage)
+        for gx, gz, tid, r in cluster:
+            _place_wfc(tid, r, ((gx - 6.5) * CELL_W, -(gz - 6.5) * CELL_W, 0.0), lib, stage)
+        vh_panels = []
+        p1 = os.path.join(tmp_dir, "vh_p1.png")
+        _render_closeup(cam, (-1.8, 1.9, 3.3), (0.0, 0.0, 1.68), p1, res_x=640, res_y=460, lens=48.0)
+        vh_panels.append(("1. Seed-4 4-way corner: valley + hip_deck + hip_peak + ridge_end", p1))
+        p2 = os.path.join(tmp_dir, "vh_p2.png")
+        _render_closeup(cam, (-0.75, 1.05, 2.45), (0.12, 0.12, 1.62), p2, res_x=640, res_y=460, lens=50.0)
+        vh_panels.append(("2. Tight close-up (1.1 m): valley_corner + hip_deck corner miter", p2))
+        p3 = os.path.join(tmp_dir, "vh_p3.png")
+        _render_closeup(cam, (5.2, -5.8, 5.2), (-0.4, 0.4, 1.85), p3, res_x=640, res_y=460, lens=42.0)
+        vh_panels.append(("3. Seed-4 oblique roof view (valley + hip_deck + hip_peak)", p3))
+
+        CR._clear_collection(stage)
+        _place_wfc("roof_valley_corner", 0, (-1.5, -1.5, 0.0), lib, stage)
+        _place_wfc("roof_hip_deck", 0, (1.5, -1.5, 0.0), lib, stage)
+        _place_wfc("roof_hip_deck", 0, (-1.5, 1.5, 0.0), lib, stage)
+        _place_wfc("roof_hip_corner", 2, (1.5, 1.5, 0.0), lib, stage)
+        p4 = os.path.join(tmp_dir, "vh_p4.png")
+        _render_closeup(cam, (-1.3, -1.3, 2.75), (0.0, 0.0, 1.62), p4, res_x=640, res_y=460, lens=48.0)
+        vh_panels.append(("4. Valley + two hip_decks + hip_corner 4-way corner", p4))
+
+        out_vh = os.path.join(out_dir, "wfc-valley-hip-closeup.png")
+        _compose_contact_sheet(
+            vh_panels, out_vh, cols=2,
+            title="WFC Pitched Roof Valley / Hip Corner Flashing Close-Up", tile_w=640, tile_h=460,
+        )
+        outputs.append(out_vh)
+
     for fn in os.listdir(tmp_dir):
         os.remove(os.path.join(tmp_dir, fn))
     os.rmdir(tmp_dir)

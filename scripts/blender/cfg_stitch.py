@@ -126,6 +126,13 @@ def _place_raw(sid, loc, lib, stage, rot_z=0.0, scale=(1.0, 1.0, 1.0)):
 
 def _render_tile_closeup(cam, eye, target, filepath, res_x=560, res_y=400, lens=45.0):
     sc = bpy.context.scene
+    # Keep the studio key sun in the same hemisphere as the camera so +Y-facing panels (H-01, H-04,
+    # H-05, H-06, H-07) receive identical 3/4 raking daylight to -Y-facing panels (H-09, H-11) rather
+    # than sitting in deep backlit wall shadow!
+    sun = bpy.data.objects.get("CFG Sun")
+    if sun is not None:
+        yaw_deg = 142.0 if (eye[1] > target[1] + 0.05) else -38.0
+        sun.rotation_euler = (math.radians(50.0), 0.0, math.radians(yaw_deg))
     cam.data.lens = lens
     cam.data.clip_start = 0.05
     cam.data.clip_end = 200.0

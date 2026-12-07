@@ -765,12 +765,19 @@ def add_eave_fascia_gutter_nx(p, M, y0=-HALF_W, y1=HALF_W):
     p.box((-HALF_W, y0, 0.03), (-HALF_W + 0.05, y1, 0.095), M["roof_flash"], bevel=False)
 
 
-def add_ridge_cap_beam(p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H, valley=False):
+def add_ridge_cap_beam(
+    p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H, valley=False,
+    taper_a=False, taper_b=False, taper_len=0.18, clip_xy=None,
+):
     """Sloped or horizontal zinc/slate ridge, hip, or valley flashing beam running from 3D `pt0` to `pt1`.
 
     For ridges and hips (`valley=False`), the cross-section forms a saddle-skirted flashing cap whose
     outer flanges follow the 6:12 roof pitch and embed cleanly below the shingle plane (eliminating
     the dark air slot under the cap on all `rridge` and hip joins!).
+    For valleys (`valley=True`), the sheet-metal valley channel follows the exact diagonal valley slope
+    (`ROOF_PITCH / sqrt(2)`) and embeds below the shingle plane so no raised side wings stick out.
+    When `taper_a` or `taper_b` is True, that end tapers cleanly flush to the roof plane over `taper_len`
+    (trimmed strictly inside `clip_xy` if given) so diagonal hip/valley corner miters never protrude.
     """
     a, b = Vector(pt0), Vector(pt1)
     d = b - a
@@ -785,39 +792,74 @@ def add_ridge_cap_beam(p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H, valley=False)
     else:
         side.normalize()
     up = Vector((0.0, 0.0, 1.0))
-    if valley or h <= 0.03:
-        # Flush valley flashing channel seated cleanly inside the concave valley crease
-        offsets = [
-            -side * half_w + up * (half_w * 0.45),
-            up * 0.005,
-            side * half_w + up * (half_w * 0.45),
-            side * half_w + up * (half_w * 0.45 + h),
-            up * (h + 0.012),
-            -side * half_w + up * (half_w * 0.45 + h),
-        ]
-    else:
+    is_valley = bool(valley or h <= 0.03)
+    slope_perp = ROOF_PITCH / math.sqrt(2.0)
+
+    def _ring_offsets(hw, hh):
+        if is_valley:
+            # Flush sheet-metal valley flashing hugging the exact 45-deg valley slope (embedded below shingles)
+            z_wing = hw * slope_perp
+            return [
+                -side * hw + up * (z_wing - 0.016),
+                up * (-0.018),
+                side * hw + up * (z_wing - 0.016),
+                side * hw + up * (z_wing + hh * 0.45),
+                up * (hh + 0.004),
+                -side * hw + up * (z_wing + hh * 0.45),
+            ]
         # Saddle-skirted ridge/hip cap: outer shoulder hugs the pitched roof and bottom skirt embeds
         # deep inside the roof solid (covers both 0.50 ridge slope and 0.707 diagonal hip slope!).
-        z_sh = -half_w * ROOF_PITCH * 0.65 + 0.022
-        z_bot = -(half_w * ROOF_PITCH * 1.65 + 0.028)
-        offsets = [
-            -side * half_w + up * z_bot,
-            side * half_w + up * z_bot,
-            side * half_w + up * z_sh,
-            side * (half_w * 0.52) + up * (h * 0.72),
-            up * h,
-            -side * (half_w * 0.52) + up * (h * 0.72),
-            -side * half_w + up * z_sh,
+        z_sh = -hw * ROOF_PITCH * 0.65 + min(0.022, hh * 0.45)
+        z_bot = -(hw * ROOF_PITCH * 1.65 + 0.028)
+        return [
+            -side * hw + up * z_bot,
+            side * hw + up * z_bot,
+            side * hw + up * z_sh,
+            side * (hw * 0.52) + up * (hh * 0.72),
+            up * hh,
+            -side * (hw * 0.52) + up * (hh * 0.72),
+            -side * hw + up * z_sh,
         ]
-    r0 = [p.bm.verts.new(a + o) for o in offsets]
-    r1 = [p.bm.verts.new(b + o) for o in offsets]
-    faces = [p.bm.faces.new(r0[::-1]), p.bm.faces.new(r1)]
-    n = len(offsets)
-    for i in range(n):
-        j = (i + 1) % n
-        faces.append(p.bm.faces.new((r0[i], r0[j], r1[j], r1[i])))
+
+    # Build stations along beam, smoothly tapering corner-miter ends flush to the roof plane
+    tl = min(float(taper_len), length * 0.35)
+    end_hw = min(half_w, 0.016 if is_valley else 0.014)
+    end_h = 0.003 if is_valley else 0.004
+    stations = []
+    if taper_a and tl > 1e-3:
+        stations.append((a, end_hw, end_h))
+        stations.append((a + u_dir * tl, half_w, h))
+    else:
+        stations.append((a, half_w, h))
+    if taper_b and tl > 1e-3:
+        stations.append((b - u_dir * tl, half_w, h))
+        stations.append((b, end_hw, end_h))
+    else:
+        stations.append((b, half_w, h))
+
+    def _clamp_pt(pt):
+        if clip_xy is None:
+            return pt
+        return Vector((
+            max(-clip_xy, min(clip_xy, pt.x)),
+            max(-clip_xy, min(clip_xy, pt.y)),
+            pt.z,
+        ))
+
+    rings = []
+    for st_pt, hw, hh in stations:
+        offs = _ring_offsets(hw, hh)
+        rings.append([p.bm.verts.new(_clamp_pt(st_pt + o)) for o in offs])
+
+    faces = [p.bm.faces.new(rings[0][::-1]), p.bm.faces.new(rings[-1])]
+    n = len(rings[0])
+    for ri in range(len(rings) - 1):
+        r0, r1 = rings[ri], rings[ri + 1]
+        for i in range(n):
+            j = (i + 1) % n
+            faces.append(p.bm.faces.new((r0[i], r0[j], r1[j], r1[i])))
     bmesh.ops.recalc_face_normals(p.bm, faces=faces)
-    p._finish(r0 + r1, M["roof_flash"], False)
+    p._finish([v for r in rings for v in r], M["roof_flash"], False)
 
 
 def add_pitched_roof_slab_over_grid(p, M, xs, ys, height_fn, wall_mat, wall_min_x=None, wall_min_y=None):

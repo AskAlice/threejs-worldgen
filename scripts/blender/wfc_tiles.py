@@ -34,6 +34,7 @@ import bpy
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import building_types as B  # noqa: E402
+import cfg_kit as CK  # noqa: E402
 import city_street as C  # noqa: E402
 import rural_types as R  # noqa: E402
 import suburban_types as S  # noqa: E402
@@ -285,8 +286,11 @@ def _build_roof_hip_corner(p, M, wall_mat):
     WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE], [WALL_FACE, HALF_W]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_base=ROOF_SOFFIT_Z)
     _add_eave_trim_pz(p, M)
     _add_eave_trim_nx(p, M)
-    # Sculpted zinc hip ridge cap along diagonal (-1.42, -1.42) -> (+1.42, +1.42) (stays cleanly inside +-1.48 m)
-    WP.add_ridge_cap_beam(p, M, (-1.42, -1.42, z_top(-1.42, -1.42)), (1.42, 1.42, z_top(1.42, 1.42)), half_w=0.075, h=0.055)
+    # Sculpted zinc hip ridge cap along diagonal, miter-tapered flush at both cell corners (stays strictly inside +-1.492 m)
+    WP.add_ridge_cap_beam(
+        p, M, (-1.488, -1.488, z_top(-1.488, -1.488)), (1.488, 1.488, z_top(1.488, 1.488)),
+        half_w=0.072, h=0.048, taper_a=True, taper_b=True, taper_len=0.20, clip_xy=1.492,
+    )
 
 
 def _build_roof_valley_corner(p, M, wall_mat):
@@ -303,8 +307,11 @@ def _build_roof_valley_corner(p, M, wall_mat):
     WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE], [WALL_FACE, HALF_W]), z_top, M["shingles"], wall_mat, M["interior_core"], z_base=0.0)
     # Corner eave notch [-1.50, -1.25]^2 with soffit bottom at ROOF_SOFFIT_Z = 0.02
     WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE], [-HALF_W, WALL_FACE]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_base=ROOF_SOFFIT_Z)
-    # Metal valley flashing channel along diagonal (-1.42, -1.42) -> (+1.42, +1.42)
-    WP.add_ridge_cap_beam(p, M, (-1.42, -1.42, z_top(-1.42, -1.42) - 0.005), (1.42, 1.42, z_top(1.42, 1.42) - 0.005), half_w=0.08, h=0.022, valley=True)
+    # Flush sheet-metal valley flashing channel along diagonal, miter-tapered cleanly at both corners
+    WP.add_ridge_cap_beam(
+        p, M, (-1.488, -1.488, z_top(-1.488, -1.488)), (1.488, 1.488, z_top(1.488, 1.488)),
+        half_w=0.075, h=0.014, valley=True, taper_a=True, taper_b=True, taper_len=0.22, clip_xy=1.492,
+    )
 
 
 def _add_rake_drip_pz(p, M, x0, x1, z_fn):
@@ -427,33 +434,50 @@ def _build_roof_hip_ridge_end(p, M):
 
     WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [-HALF_W, 0.0, HALF_W]), z_top, M["shingles"], M["interior_core"], M["interior_core"], z_base=0.0)
     WP.add_ridge_cap_beam(p, M, (0.0, -HALF_W, Z_RIDGE), (0.0, 0.0, Z_RIDGE))
-    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (-1.42, 1.42, z_top(-1.42, 1.42)), half_w=0.075, h=0.055)
-    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (1.42, 1.42, z_top(1.42, 1.42)), half_w=0.075, h=0.055)
+    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (-1.488, 1.488, z_top(-1.488, 1.488)), half_w=0.072, h=0.048, taper_b=True, taper_len=0.20, clip_xy=1.492)
+    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (1.488, 1.488, z_top(1.488, 1.488)), half_w=0.072, h=0.048, taper_b=True, taper_len=0.20, clip_xy=1.492)
 
 
 def _build_roof_hip_peak(p, M):
-    """Pyramidal 4-way hip peak over vfill_i (all 4 horiz = rslope1_s) with copper finial."""
+    """Pyramidal 4-way hip peak over vfill_i (all 4 horiz = rslope1_s) with low architectural hip-apex cap."""
     def z_top(x, y):
         return Z_RIDGE - ROOF_PITCH * max(abs(x), abs(y))
 
     WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [-HALF_W, 0.0, HALF_W]), z_top, M["shingles"], M["interior_core"], M["interior_core"], z_base=0.0)
-    for sx in (-1.42, 1.42):
-        for sy in (-1.42, 1.42):
-            WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (sx, sy, z_top(sx, sy)), half_w=0.075, h=0.055)
-    # Subtle copper finial crown at apex
-    p.cyl((0.0, 0.0, Z_RIDGE), 0.14, 0.10, M["copper"], seg=12, r2=0.06, bevel=True)
-    p.cyl((0.0, 0.0, Z_RIDGE + 0.10), 0.025, 0.28, M["copper"], seg=8, r2=0.01, bevel=False)
-    p.sphere((0.0, 0.0, Z_RIDGE + 0.40), 0.045, M["gold"], sub=2)
+    for sx in (-1.488, 1.488):
+        for sy in (-1.488, 1.488):
+            WP.add_ridge_cap_beam(
+                p, M, (0.0, 0.0, Z_RIDGE), (sx, sy, z_top(sx, sy)),
+                half_w=0.072, h=0.048, taper_b=True, taper_len=0.20, clip_xy=1.492,
+            )
+    # Clean low 4-way zinc/copper hip-apex junction cap (replaces tall thin vertical pin-point finial)
+    p.cyl((0.0, 0.0, Z_RIDGE - 0.025), 0.145, 0.078, M["roof_flash"], seg=8, r2=0.048, bevel=True)
+    p.cyl((0.0, 0.0, Z_RIDGE + 0.053), 0.048, 0.024, M["roof_flash"], seg=8, r2=0.018, bevel=True)
 
 
 def _build_roof_hip_deck(p, M):
     """Truncated flat-top gravel crown deck for wide (4+, 5+) hipped roofs (all 4 horiz = rslope1_s)."""
     p.box((-HALF_W, -HALF_W, 0.0), (HALF_W, HALF_W, Z_SLOPE1), M["roof_deck"], bevel=False)
-    # Low perimeter metal drip flashing inset inside cell
-    p.box((-1.42, -1.42, Z_SLOPE1), (1.42, -1.34, Z_SLOPE1 + 0.08), M["roof_flash"], bevel=False)
-    p.box((-1.42, 1.34, Z_SLOPE1), (1.42, 1.42, Z_SLOPE1 + 0.08), M["roof_flash"], bevel=False)
-    p.box((-1.42, -1.34, Z_SLOPE1), (-1.34, 1.34, Z_SLOPE1 + 0.08), M["roof_flash"], bevel=False)
-    p.box((1.34, -1.34, Z_SLOPE1), (1.42, 1.34, Z_SLOPE1 + 0.08), M["roof_flash"], bevel=False)
+    # Low, corner-mitered perimeter metal gravel-stop flashing (strictly inside +-1.492 m, trimmed cleanly
+    # at 45-deg corners so valley/hip corners never meet in chunky vertical blocks or pin-points!)
+    z0, z1 = Z_SLOPE1 - 0.004, Z_SLOPE1 + 0.026
+    o_ed, i_ed, c_cut = 1.488, 1.432, 1.418
+    p.box((-c_cut, -o_ed, z0), (c_cut, -i_ed, z1), M["roof_flash"], bevel=False)
+    p.box((-c_cut, i_ed, z0), (c_cut, o_ed, z1), M["roof_flash"], bevel=False)
+    p.box((-o_ed, -c_cut, z0), (-i_ed, c_cut, z1), M["roof_flash"], bevel=False)
+    p.box((i_ed, -c_cut, z0), (o_ed, c_cut, z1), M["roof_flash"], bevel=False)
+    # Four 45-deg chamfered corner miter bridges closing the perimeter curb cleanly back from (+-1.50, +-1.50)
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            poly = [
+                (sx * c_cut, sy * o_ed),
+                (sx * o_ed, sy * c_cut),
+                (sx * i_ed, sy * c_cut),
+                (sx * c_cut, sy * i_ed),
+            ]
+            if sx * sy < 0:
+                poly.reverse()
+            WP.add_poly_prism(p, poly, z0, z1, M["roof_flash"])
 
 
 def _build_roof_ridge_l(p, M):
@@ -470,9 +494,9 @@ def _build_roof_ridge_l(p, M):
     WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [-HALF_W, 0.0, HALF_W]), z_top, M["shingles"], M["interior_core"], M["interior_core"], z_base=0.0)
     WP.add_ridge_cap_beam(p, M, (0.0, -HALF_W, Z_RIDGE), (0.0, 0.0, Z_RIDGE))
     WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (HALF_W, 0.0, Z_RIDGE))
-    # Outer hip crease (-1.42, +1.42) and inner valley flashing (+1.42, -1.42)
-    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (-1.42, 1.42, z_top(-1.42, 1.42)), half_w=0.075, h=0.055)
-    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE - 0.005), (1.42, -1.42, z_top(1.42, -1.42) - 0.005), half_w=0.075, h=0.022, valley=True)
+    # Outer hip crease (-1.488, +1.488) and inner valley flashing (+1.488, -1.488), tapered cleanly at corner miters
+    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (-1.488, 1.488, z_top(-1.488, 1.488)), half_w=0.072, h=0.048, taper_b=True, taper_len=0.20, clip_xy=1.492)
+    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (1.488, -1.488, z_top(1.488, -1.488)), half_w=0.075, h=0.014, valley=True, taper_b=True, taper_len=0.22, clip_xy=1.492)
 
 
 def _build_roof_ridge_t(p, M):
@@ -485,8 +509,8 @@ def _build_roof_ridge_t(p, M):
     WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [-HALF_W, 0.0, HALF_W]), z_top, M["shingles"], M["interior_core"], M["interior_core"], z_base=0.0)
     WP.add_ridge_cap_beam(p, M, (-HALF_W, 0.0, Z_RIDGE), (HALF_W, 0.0, Z_RIDGE))
     WP.add_ridge_cap_beam(p, M, (0.0, -HALF_W, Z_RIDGE), (0.0, 0.0, Z_RIDGE))
-    for sx in (-1.42, 1.42):
-        WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE - 0.005), (sx, -1.42, z_top(sx, -1.42) - 0.005), half_w=0.075, h=0.022, valley=True)
+    for sx in (-1.488, 1.488):
+        WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (sx, -1.488, z_top(sx, -1.488)), half_w=0.075, h=0.014, valley=True, taper_b=True, taper_len=0.22, clip_xy=1.492)
 
 
 # ---- Complete 65-tile definition table -----------------------------------------------------------------------------
@@ -1391,18 +1415,18 @@ def _build_wfc_material_variants(M):
     limestone_siding = K.material_variants(M["clapboard"], variants=("paint_cream",))["paint_cream"]
     limestone_shutter = K.material_variants(M["shutter_green"], variants=("paint_slate",))["paint_slate"]
 
-    # Brownstone palette: genuine warm brown sandstone walls & carved brownstone trim
-    bs_wall = K.mat(
-        "WFC Brownstone Sandstone", (0.24, 0.142, 0.092), rough=0.84,
-        ashlar=((0.15, 0.095, 0.065), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.34,
+    # Brownstone palette: genuine Triassic brownstone sandstone with real grain & running-bond block joints
+    bs_wall = CK.make_brownstone_sandstone_material(
+        "WFC Brownstone Sandstone", (0.245, 0.138, 0.088), mortar_rgb=(0.125, 0.082, 0.058),
+        blocks=True, rusticated=False, tile=(1.5, 1.6), size=512,
     )
-    bs_base = K.mat(
-        "WFC Brownstone Base", (0.19, 0.112, 0.072), rough=0.84,
-        ashlar=((0.12, 0.078, 0.055), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.36,
+    bs_base = CK.make_brownstone_sandstone_material(
+        "WFC Brownstone Base", (0.195, 0.112, 0.072), mortar_rgb=(0.102, 0.066, 0.046),
+        blocks=True, rusticated=True, tile=(1.5, 1.6), size=512,
     )
-    bs_trim = K.mat(
-        "WFC Brownstone Trim", (0.28, 0.172, 0.112), rough=0.80,
-        archetype="concrete", tile=(1.5, 1.6), weathering=0.28,
+    bs_trim = CK.make_brownstone_sandstone_material(
+        "WFC Brownstone Trim", (0.285, 0.168, 0.108),
+        blocks=False, tile=(1.5, 1.6), size=512,
     )
     bs_siding = K.mat(
         "WFC Brownstone Clapboard", (0.34, 0.24, 0.17), rough=0.68,

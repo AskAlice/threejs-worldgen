@@ -66,13 +66,14 @@ DRIP_PROJ = 0.06
 OCT_HALF = HALF_W * 0.5     # 0.75 m
 
 
-# ---- Dark, low-contrast, larger-aggregate built-up roof gravel membrane (zero 30 m sparkle) ------------------------
+# ---- Dark, low-contrast, angular 1-3 cm crushed roof ballast membrane (zero 30 m sparkle) -------------------------
 
-def make_roof_ballast_material(name, tile=(3.0, 3.0), size=512):
-    """Build a GLB-safe baked PBR dark built-up tar-and-gravel roof membrane material.
+def make_roof_ballast_material(name, tile=(3.0, 3.0), size=1024):
+    """Build a GLB-safe baked PBR dark built-up tar-and-gravel roof ballast material.
 
-    Uses a larger mineral aggregate scale (~3-6 cm pebbles, band-limited so zero sub-pixel salt-and-pepper
-    speckle or 30 m shimmer) and a darker, lower-contrast bituminous slate-charcoal palette.
+    Uses irregular angular crushed mineral aggregate (~1-3 cm chips at 2.93 mm/px over a 3.0 m tile)
+    with flat cleaved fracture facets (not rounded cobbles) and a dark, neutral, low-contrast
+    charcoal-slate albedo (zero sub-pixel sparkle or moire at 30 m, stays neutral grey in shadow).
     Exports 1:1 to glTF 2.0 PBR (Base Color + ORM + OpenGL Normal + KHR_texture_transform).
     """
     if name in K._mats:
@@ -85,7 +86,13 @@ def make_roof_ballast_material(name, tile=(3.0, 3.0), size=512):
         K._mats.pop(name, None)
 
     tile_u, tile_v = float(tile[0]), float(tile[1])
-    spec = {"v": 5, "kind": "roof_ballast_v3_voronoi", "name": name, "tile": [round(tile_u, 3), round(tile_v, 3)], "size": int(size)}
+    spec = {
+        "v": 6,
+        "kind": "roof_ballast_v4_angular_ballast",
+        "name": name,
+        "tile": [round(tile_u, 3), round(tile_v, 3)],
+        "size": int(size),
+    }
     digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode("utf-8")).hexdigest()[:12]
     slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "roof_ballast"
     stem = f"{slug}_{digest}"
@@ -100,10 +107,16 @@ def make_roof_ballast_material(name, tile=(3.0, 3.0), size=512):
         v = (np.arange(size, dtype=np.float32) + 0.5) / size
         U, V = np.meshgrid(u, v)
 
-        def _tileable_pebbles(ncells, p_seed):
-            """Vectorized seamlessly tileable cellular rounded gravel aggregate (F1, F2-F1, cell_tone)."""
-            gx = U * ncells
-            gy = V * ncells
+        # Gentle tileable domain warp breaks grid regularity so crushed chips have irregular angular outlines
+        warp_u = (BAKE._tileable_fbm(size, base_freq=28, octaves=2, seed=seed + 13) - 0.5) * 0.0045
+        warp_v = (BAKE._tileable_fbm(size, base_freq=28, octaves=2, seed=seed + 29) - 0.5) * 0.0045
+        Uw = (U + warp_u) % 1.0
+        Vw = (V + warp_v) % 1.0
+
+        def _tileable_angular_chips(ncells, p_seed):
+            """Vectorized seamlessly tileable angular crushed-stone ballast (cleaved flat facets, irregular chips)."""
+            gx = Uw * ncells
+            gy = Vw * ncells
             ix = np.floor(gx).astype(np.int32)
             iy = np.floor(gy).astype(np.int32)
             fx = gx - ix
@@ -111,49 +124,72 @@ def make_roof_ballast_material(name, tile=(3.0, 3.0), size=512):
             d1 = np.full((size, size), 10.0, dtype=np.float32)
             d2 = np.full((size, size), 10.0, dtype=np.float32)
             tone = np.zeros((size, size), dtype=np.float32)
+            facet_h = np.zeros((size, size), dtype=np.float32)
             for oy in (-1, 0, 1):
                 ny = (iy + oy) % ncells
                 for ox in (-1, 0, 1):
                     nx = (ix + ox) % ncells
-                    jx = 0.14 + 0.72 * BAKE._cell_hash(nx, ny, p_seed)
-                    jy = 0.14 + 0.72 * BAKE._cell_hash(nx, ny, p_seed + 17)
+                    jx = 0.08 + 0.84 * BAKE._cell_hash(nx, ny, p_seed)
+                    jy = 0.08 + 0.84 * BAKE._cell_hash(nx, ny, p_seed + 17)
                     dx = (ox + jx) - fx
                     dy = (oy + jy) - fy
-                    d = np.sqrt(dx * dx + dy * dy)
+                    # Per-chip random orientation & elongation -> angular elongated crushed stone chips
+                    ang = BAKE._cell_hash(nx, ny, p_seed + 53) * math.pi
+                    ca, sa = np.cos(ang), np.sin(ang)
+                    aspect = 1.0 + 0.52 * BAKE._cell_hash(nx, ny, p_seed + 71)
+                    rx = dx * ca + dy * sa
+                    ry = (-dx * sa + dy * ca) * aspect
+                    # Slightly faceted Minkowski-like metric (mix of Euclidean + L1) for crisp polygonal corners
+                    d_euc = np.sqrt(rx * rx + ry * ry)
+                    d_oct = np.maximum(np.abs(rx), np.abs(ry)) * 0.72 + (np.abs(rx) + np.abs(ry)) * 0.28
+                    d = 0.65 * d_euc + 0.35 * d_oct
                     closer = d < d1
                     d2 = np.where(closer, d1, np.minimum(d2, d))
                     d1 = np.where(closer, d, d1)
                     ct = BAKE._cell_hash(nx, ny, p_seed + 41)
+                    # Flat tilted fracture plane per crushed stone chip
+                    sx = (BAKE._cell_hash(nx, ny, p_seed + 89) - 0.5) * 0.55
+                    sy = (BAKE._cell_hash(nx, ny, p_seed + 103) - 0.5) * 0.55
+                    base_elev = 0.64 + 0.26 * BAKE._cell_hash(nx, ny, p_seed + 127)
+                    plane = np.clip(base_elev + sx * dx + sy * dy, 0.32, 1.0)
                     tone = np.where(closer, ct, tone)
-            # Rounded pebble dome height (flat-topped river/crushed stone, zero needle spikes)
-            edge = np.clip((d2 - d1) / 0.28, 0.0, 1.0)
-            dome = np.clip(1.0 - (d1 / 0.68) ** 2, 0.0, 1.0) * (0.35 + 0.65 * edge)
-            return dome, edge, tone
+                    facet_h = np.where(closer, plane, facet_h)
+            # Crisp angular ridge drop-off between neighboring crushed chips (no smooth puffy domes!)
+            edge = np.clip((d2 - d1) / 0.16, 0.0, 1.0)
+            chip_h = facet_h * (0.18 + 0.82 * np.power(edge, 0.55))
+            return chip_h, edge, tone
 
-        # Larger crushed mineral ballast (~5.5 cm primary pebbles + ~3.2 cm secondary bed) — crisp at 1 m, zero sparkle at 30 m!
-        dome_lg, edge_lg, tone_lg = _tileable_pebbles(54, seed + 101)
-        dome_sm, _edge_sm, tone_sm = _tileable_pebbles(92, seed + 211)
+        # Crushed roof ballast: primary ~2.2 cm angular chips (136/3m) + secondary ~1.4 cm fine aggregate bed (216/3m)
+        h_pri, edge_pri, tone_pri = _tileable_angular_chips(136, seed + 101)
+        h_sec, _edge_sec, tone_sec = _tileable_angular_chips(216, seed + 211)
         macro = BAKE._tileable_fbm(size, base_freq=2, octaves=2, seed=seed + 1) - 0.5
         broad = BAKE._tileable_fbm(size, base_freq=6, octaves=2, seed=seed + 7) - 0.5
+        grit = BAKE._tileable_fbm(size, base_freq=96, octaves=2, seed=seed + 37) - 0.5
 
-        pebble_h = np.maximum(dome_lg, 0.62 * dome_sm)
-        pebble_tone = np.where(dome_lg >= 0.62 * dome_sm, tone_lg, tone_sm)
-        crevice = 1.0 - np.clip(pebble_h * 1.45, 0.0, 1.0)
+        use_pri = h_pri >= 0.72 * h_sec
+        ballast_h = np.where(use_pri, h_pri, 0.72 * h_sec)
+        ballast_tone = np.where(use_pri, tone_pri, tone_sec)
+        crevice = 1.0 - np.clip(ballast_h * 1.38, 0.0, 1.0)
 
-        # Calibrated dark charcoal-slate built-up gravel membrane (tight low contrast ~8% rel_std -> zero 30 m shimmer!)
-        target = np.array((0.118, 0.118, 0.123), dtype=np.float32).reshape(1, 1, 3)
-        stone_mod = (0.88 + 0.24 * pebble_tone) * (1.0 - 0.16 * crevice) * (1.0 + 0.10 * macro + 0.08 * broad)
-        # Muted warm/cool mineral variation across individual crushed stones (no harsh white pebbles!)
-        warm = 1.0 + 0.055 * (pebble_tone - 0.5)
-        cool = 1.0 - 0.055 * (pebble_tone - 0.5)
+        # Calibrated dark, neutral charcoal-slate roof ballast (tight low contrast -> calm & zero sparkle at 30 m,
+        # neutral hue -> never turns blue-black in cool sky shadow!).
+        target = np.array((0.124, 0.123, 0.122), dtype=np.float32).reshape(1, 1, 3)
+        stone_mod = (
+            (0.89 + 0.22 * ballast_tone)
+            * (1.0 - 0.20 * crevice)
+            * (1.0 + 0.08 * macro + 0.06 * broad + 0.05 * grit)
+        )
+        # Subtle muted basalt/granite mineral tint variation across crushed chips
+        warm = 1.0 + 0.038 * (ballast_tone - 0.5)
+        cool = 1.0 - 0.032 * (ballast_tone - 0.5)
         chroma = np.stack([warm, np.ones_like(warm), cool], axis=-1)
 
-        ao = np.clip(1.0 - 0.24 * crevice + 0.04 * broad, 0.72, 1.0).astype(np.float32)
-        base_lin = np.clip(target * stone_mod[:, :, None] * chroma * (0.80 + 0.20 * ao[:, :, None]), 0.042, 0.22)
-        rough_map = np.clip(0.92 + 0.05 * crevice - 0.04 * (pebble_tone - 0.5) + 0.04 * macro, 0.85, 0.98).astype(np.float32)
+        ao = np.clip(1.0 - 0.26 * crevice + 0.03 * broad, 0.72, 1.0).astype(np.float32)
+        base_lin = np.clip(target * stone_mod[:, :, None] * chroma * (0.82 + 0.18 * ao[:, :, None]), 0.052, 0.195)
+        rough_map = np.clip(0.93 + 0.04 * crevice - 0.03 * (ballast_tone - 0.5) + 0.03 * macro, 0.87, 0.98).astype(np.float32)
         metal_map = np.zeros((size, size), dtype=np.float32)
 
-        height = (0.0038 * pebble_h + 0.0010 * broad).astype(np.float32)
+        height = (0.0022 * ballast_h + 0.00055 * broad + 0.00025 * grit).astype(np.float32)
         normal = BAKE._height_to_normal(height, tile_u, tile_v, strength=1.0)
 
         base_u8 = np.clip(np.round(BAKE._linear_to_srgb(base_lin) * 255.0), 0, 255).astype(np.uint8)
@@ -213,7 +249,231 @@ def make_roof_ballast_material(name, tile=(3.0, 3.0), size=512):
     nmap = nt.nodes.new("ShaderNodeNormalMap")
     nmap.space = "TANGENT"
     nmap.location = (40, -300)
-    nmap.inputs["Strength"].default_value = 0.62
+    nmap.inputs["Strength"].default_value = 0.55
+    nt.links.new(tex_nor.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    K._mats[name] = m
+    return m
+
+
+# ---- Dressed Triassic brownstone sandstone PBR material (sandstone grain + running-bond block joints) -------------
+
+def make_brownstone_sandstone_material(
+    name,
+    base_rgb=(0.245, 0.138, 0.088),
+    mortar_rgb=(0.125, 0.082, 0.058),
+    blocks=True,
+    rusticated=False,
+    tile=(1.5, 1.6),
+    size=512,
+):
+    """Build a GLB-safe baked PBR brownstone sandstone material with real sedimentary grain & block joints.
+
+    Uses cell-periodic running-bond ashlar blocks (`tile=(1.5, 1.6)` -> 0.75 m wide x 0.40 m courses,
+    dividing 3.0 m x 3.2 m cleanly with zero tile-border UV seams), horizontal sandstone bedding,
+    fine quartz sandpaper grain, recessed mortar joints with drafted edge bevels, and matte roughness
+    (zero plastic sheen, zero camo noise).
+    """
+    if name in K._mats:
+        cached = K._mats[name]
+        try:
+            if cached.name in bpy.data.materials:
+                return cached
+        except ReferenceError:
+            pass
+        K._mats.pop(name, None)
+
+    tile_u, tile_v = float(tile[0]), float(tile[1])
+    spec = {
+        "v": 1,
+        "kind": "brownstone_sandstone_v1",
+        "name": name,
+        "base": [round(float(c), 4) for c in base_rgb],
+        "mortar": [round(float(c), 4) for c in mortar_rgb] if mortar_rgb else None,
+        "blocks": bool(blocks),
+        "rusticated": bool(rusticated),
+        "tile": [round(tile_u, 3), round(tile_v, 3)],
+        "size": int(size),
+    }
+    digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "brownstone"
+    stem = f"{slug}_{digest}"
+    os.makedirs(BAKE.BAKED_DIR, exist_ok=True)
+    p_base = os.path.join(BAKE.BAKED_DIR, f"{stem}_basecolor.png")
+    p_orm = os.path.join(BAKE.BAKED_DIR, f"{stem}_orm.png")
+    p_norm = os.path.join(BAKE.BAKED_DIR, f"{stem}_normal.png")
+
+    if not (os.path.exists(p_base) and os.path.exists(p_orm) and os.path.exists(p_norm)):
+        seed = int(digest[:8], 16)
+        u = (np.arange(size, dtype=np.float32) + 0.5) / size
+        v = (np.arange(size, dtype=np.float32) + 0.5) / size
+        U, V = np.meshgrid(u, v)
+
+        # Authentic arkosic brownstone sandstone texture:
+        # 1. Fine horizontal sedimentary bedding strata (stretched horizontally)
+        bedding = BAKE._tileable_fbm(size, base_freq=10, octaves=3, seed=seed + 11, stretch=(0.35, 3.2)) - 0.5
+        # 2. Fine mineral quartz/sandstone sandpaper micro-grain (tactile matte stone, never smooth plastic)
+        sand_med = BAKE._tileable_fbm(size, base_freq=36, octaves=2, seed=seed + 23) - 0.5
+        sand_fine = BAKE._tileable_fbm(size, base_freq=84, octaves=2, seed=seed + 41) - 0.5
+        # Subtle pixel-scale mineral sparkle-free speckle (very low amplitude +/-2.5%)
+        rng = np.random.default_rng(seed + 59)
+        micro_grit = rng.uniform(-0.5, 0.5, size=(size, size)).astype(np.float32)
+        # Gentle vertical architectural rain-wash (strictly restrained, zero camo blotches!)
+        wash = BAKE._tileable_fbm(size, base_freq=4, octaves=2, seed=seed + 73, stretch=(2.0, 0.5)) - 0.5
+
+        joint_mask = np.zeros((size, size), dtype=np.float32)
+        block_tone = np.ones((size, size), dtype=np.float32)
+        block_warm = np.zeros((size, size), dtype=np.float32)
+        block_h = np.zeros((size, size), dtype=np.float32)
+        ao_joint = np.ones((size, size), dtype=np.float32)
+
+        if blocks:
+            # Dressed brownstone ashlar: 4 courses per 1.6 m (0.40 m tall) x 2 blocks per 1.5 m (0.75 m wide)
+            rows = max(2, int(round(tile_v / 0.40)))
+            cols = max(2, int(round(tile_u / 0.75)))
+            rv = V * rows
+            iy = np.floor(rv).astype(np.int32) % rows
+            # Half-block running-bond stagger with subtle per-course phase offset (strictly tile-periodic!)
+            row_shift = (iy % 2) * 0.5 + (BAKE._cell_hash(np.zeros_like(iy), iy, seed + 5) - 0.5) * 0.10
+            ru = U * cols + row_shift
+            ix = np.floor(ru).astype(np.int32) % cols
+            fu = ru - np.floor(ru)
+            fv = rv - np.floor(rv)
+
+            # Recessed mortar joints (~10 mm on upper dressed ashlar, ~14 mm deeper V-channel on rusticated base)
+            jt_m = 0.0075 if rusticated else 0.0052
+            mw_u = jt_m / max(tile_u / cols, 0.25)
+            mw_v = jt_m / max(tile_v / rows, 0.20)
+            edge_u = np.minimum(fu, 1.0 - fu)
+            edge_v = np.minimum(fv, 1.0 - fv)
+
+            # Slight organic stone-edge chip irregularity along joints (~1.5 mm)
+            chip_n = (sand_med * 0.65 + sand_fine * 0.35) * (0.0030 / max(tile_v / rows, 0.20))
+            mu = np.clip((mw_u - (edge_u + chip_n * 0.5)) / max(mw_u * 0.42, 1e-4), 0.0, 1.0)
+            mv = np.clip((mw_v - (edge_v + chip_n)) / max(mw_v * 0.42, 1e-4), 0.0, 1.0)
+            joint_mask = np.maximum(mu, mv)
+
+            # Drafted stone bevel around every ashlar block (catches raking sunlight cleanly!)
+            bev_m = 0.026 if rusticated else 0.015
+            bw_u = bev_m / max(tile_u / cols, 0.25)
+            bw_v = bev_m / max(tile_v / rows, 0.20)
+            bu = np.clip((edge_u - mw_u) / max(bw_u, 1e-4), 0.0, 1.0)
+            bv = np.clip((edge_v - mw_v) / max(bw_v, 1e-4), 0.0, 1.0)
+            bevel_face = np.minimum(bu, bv)
+
+            # Per-block iron-oxide sandstone mineral variation (+/-10% value, subtle warm/cool russet shift)
+            bh = BAKE._cell_hash(ix, iy, seed + 17)
+            bh2 = BAKE._cell_hash(ix, iy, seed + 31)
+            block_tone = 0.90 + 0.20 * bh
+            block_warm = (bh2 - 0.5) * 0.09
+            # Subtle per-block horizontal bedding phase variation so strata don't run unbroken across joints
+            bed_phase = BAKE._cell_hash(ix, iy, seed + 47)
+            bedding_blk = BAKE._tileable_fbm(size, base_freq=14, octaves=2, seed=seed + 91, stretch=(0.40, 2.8)) - 0.5
+            bedding = np.where(bed_phase > 0.5, bedding, bedding_blk)
+
+            # Subtle quarry-faced pillowing on rusticated ground-floor brownstone base
+            if rusticated:
+                pillow = np.sin(np.clip(bu, 0.0, 1.0) * math.pi * 0.5) * np.sin(np.clip(bv, 0.0, 1.0) * math.pi * 0.5)
+                quarry = (BAKE._tileable_fbm(size, base_freq=18, octaves=3, seed=seed + 109) - 0.5) * 0.0024
+                block_h = (1.0 - joint_mask) * (0.0038 + 0.0052 * pillow + quarry * bevel_face)
+                ao_joint = 1.0 - joint_mask * 0.44 - (1.0 - bevel_face) * (1.0 - joint_mask) * 0.10
+            else:
+                block_h = (1.0 - joint_mask) * (0.0028 + 0.0028 * bevel_face)
+                ao_joint = 1.0 - joint_mask * 0.36 - (1.0 - bevel_face) * (1.0 - joint_mask) * 0.06
+            # Subtle soot/drip darkening right under each horizontal course joint
+            under_lip = np.clip((0.08 - fv) / 0.08, 0.0, 1.0) * (1.0 - joint_mask)
+            block_tone = block_tone * (1.0 - under_lip * 0.045)
+
+        stone_rgb = np.array(base_rgb, dtype=np.float32).reshape(1, 1, 3)
+        mort_rgb = np.array(mortar_rgb if mortar_rgb is not None else tuple(c * 0.56 for c in base_rgb), dtype=np.float32).reshape(1, 1, 3)
+
+        # Combine sandstone grain + bedding + per-block tone
+        grain_mod = 1.0 + 0.095 * bedding + 0.075 * sand_med + 0.055 * sand_fine + 0.030 * micro_grit - 0.055 * wash
+        chroma = np.stack([
+            1.0 + block_warm + 0.035 * bedding,
+            1.0 + 0.25 * block_warm,
+            1.0 - block_warm - 0.035 * bedding,
+        ], axis=-1)
+        stone_col = stone_rgb * (block_tone * grain_mod)[:, :, None] * chroma
+        mort_col = mort_rgb * (1.0 + 0.08 * sand_fine + 0.05 * micro_grit)[:, :, None]
+
+        jm = joint_mask[:, :, None]
+        base_lin = np.clip(stone_col * (1.0 - jm) + mort_col * jm, 0.035, 0.65)
+        ao = np.clip(ao_joint * (1.0 - 0.05 * np.maximum(0.0, -sand_med)), 0.52, 1.0).astype(np.float32)
+        base_lin = base_lin * (0.86 + 0.14 * ao[:, :, None])
+
+        # Matte natural sandstone roughness (0.80..0.95 — completely eliminates plastic specular sheen!)
+        base_rough = 0.87 if rusticated else 0.85
+        rough_map = np.clip(
+            base_rough + 0.09 * joint_mask - 0.04 * bedding + 0.04 * sand_med + 0.03 * wash,
+            0.78, 0.96,
+        ).astype(np.float32)
+        metal_map = np.zeros((size, size), dtype=np.float32)
+
+        # Tactile sandstone normal relief: block joints + horizontal bedding + fine quartz sand grain
+        grain_h = (0.00045 * bedding + 0.00050 * sand_med + 0.00032 * sand_fine + 0.00016 * micro_grit) * (1.0 - 0.7 * joint_mask)
+        height = (block_h + grain_h).astype(np.float32)
+        normal = BAKE._height_to_normal(height, tile_u, tile_v, strength=1.0)
+
+        base_u8 = np.clip(np.round(BAKE._linear_to_srgb(base_lin) * 255.0), 0, 255).astype(np.uint8)
+        orm_u8 = np.clip(np.round(np.stack([ao, rough_map, metal_map], axis=-1) * 255.0), 0, 255).astype(np.uint8)
+        norm_u8 = np.clip(np.round((normal * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+        BAKE._write_png_rgb(p_base, base_u8)
+        BAKE._write_png_rgb(p_orm, orm_u8)
+        BAKE._write_png_rgb(p_norm, norm_u8)
+
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (620, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (300, 0)
+    bsdf.inputs["IOR"].default_value = 1.46
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    tc.location = (-760, 0)
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.location = (-540, 0)
+    mp.inputs["Scale"].default_value = (1.0 / tile_u, 1.0 / tile_v, 1.0)
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+
+    tex_col = nt.nodes.new("ShaderNodeTexImage")
+    tex_col.name = "BaseColorTex"
+    tex_col.location = (-240, 260)
+    tex_col.image = K._load_baked_image(p_base, "sRGB")
+    nt.links.new(mp.outputs["Vector"], tex_col.inputs["Vector"])
+    nt.links.new(tex_col.outputs["Color"], bsdf.inputs["Base Color"])
+
+    tex_orm = nt.nodes.new("ShaderNodeTexImage")
+    tex_orm.name = "ORMTex"
+    tex_orm.location = (-240, -20)
+    tex_orm.image = K._load_baked_image(p_orm, "Non-Color")
+    nt.links.new(mp.outputs["Vector"], tex_orm.inputs["Vector"])
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    sep.mode = "RGB"
+    sep.location = (40, -20)
+    nt.links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    gltf_out = nt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = K._get_gltf_output_group()
+    gltf_out.location = (300, -340)
+    nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    tex_nor = nt.nodes.new("ShaderNodeTexImage")
+    tex_nor.name = "NormalTex"
+    tex_nor.location = (-240, -300)
+    tex_nor.image = K._load_baked_image(p_norm, "Non-Color")
+    nt.links.new(mp.outputs["Vector"], tex_nor.inputs["Vector"])
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.space = "TANGENT"
+    nmap.location = (40, -300)
+    nmap.inputs["Strength"].default_value = 0.82 if blocks else 0.65
     nt.links.new(tex_nor.outputs["Color"], nmap.inputs["Color"])
     nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
