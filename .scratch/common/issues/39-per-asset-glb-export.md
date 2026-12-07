@@ -66,3 +66,9 @@
   - **Follow-ups / leftovers:**
     - Re-run `export_glb.py` once livestock (ticket 36), street-clutter props (`props/02`), and trees (`trees/01`) are completed (remove those entries from `SKIPPED_TS_PROPS` / add livestock & tree builders).
     - Mount `'/assets/glb': '../scripts/blender/assets/glb/'` in `example/vite.config.ts` (outside this ticket's file scope) when wiring `packages/city` ticket 01.
+- 2026-12-06: Coordinator review: accepted this pass (commit 6fb9dec).
+  - The brownstone and sedan round-trip plates match the source renders.
+  - I re-ran `check_glb.ts` and it passes: 255 of 255 GLBs.
+  - No GLB is over 4 MB.
+  - `/assets/glb` is now mounted in `example/vite.config.ts`.
+  - The ticket stays in-progress until livestock (36), props 02 and trees 01 are exported. Props 02 is running now and re-runs the export.
