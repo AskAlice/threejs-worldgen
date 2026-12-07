@@ -1,4 +1,7 @@
-import { Suspense, useRef } from 'react'
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
+import * as THREE from 'three/webgpu'
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js'
+import { useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
 import {
   Building,
@@ -8,12 +11,14 @@ import {
   Fill,
   Volume,
   WFCBuilding,
+  applyTextureFilteringToLibrary,
   useVolume,
+  type ConfigSetResource,
   type VolumeBuildingHandle,
   type VolumeController,
   type VolumePickMode
 } from 'threejs-wave-function-collapse/react'
-import { Backdrop, Daylight, View, mount, useHud } from '../../shared/r3f-shared'
+import { Backdrop, View, mount, useHud } from '../../shared/r3f-shared'
 
 const NEIGHBOR_LOT: readonly (readonly [number, number])[] = [
   [0, 0],
@@ -58,8 +63,42 @@ function VolumeEditorBuilding({
 }
 
 function Scene() {
+  const gl = useThree((s) => s.gl)
+  const scene = useThree((s) => s.scene)
+  const sunRef = useRef<THREE.DirectionalLight>(null)
   const volumeRef = useRef<VolumeController | null>(null)
   const buildingRef = useRef<VolumeBuildingHandle | null>(null)
+
+  useLayoutEffect(() => {
+    const sun = sunRef.current
+    if (!sun) return
+    sun.shadow.bias = -0.0005
+    sun.shadow.normalBias = 0.04
+    Object.assign(sun.shadow.camera, { left: -42, right: 42, top: 42, bottom: -42, near: 2, far: 160 })
+    sun.shadow.camera.updateProjectionMatrix()
+  }, [])
+
+  useEffect(() => {
+    const pmrem = new THREE.PMREMGenerator(gl as unknown as THREE.WebGPURenderer)
+    const room = new RoomEnvironment()
+    const envTarget = pmrem.fromScene(room, 0.04)
+    room.dispose()
+    pmrem.dispose()
+    scene.environment = envTarget.texture
+    scene.environmentIntensity = 0.45
+    return () => {
+      if (scene.environment === envTarget.texture) scene.environment = null
+      envTarget.dispose()
+    }
+  }, [gl, scene])
+
+  const configSetLoaderOptions = useMemo(() => ({ renderer: gl }), [gl])
+  const handleConfigSetReady = useCallback(
+    (resource: ConfigSetResource) => {
+      applyTextureFilteringToLibrary(resource.library, gl)
+    },
+    [gl]
+  )
 
   const { seed, variant, tool, animateCollapse, showColliders } = useControls(
     'Volume Editor',
@@ -93,7 +132,17 @@ function Scene() {
 
   return (
     <>
-      <Daylight target={[4, 7, 0]} extent={55} />
+      <directionalLight
+        ref={sunRef}
+        position={[38, 56, 30]}
+        color="#fff5e6"
+        intensity={2.8}
+        castShadow
+        shadow-mapSize={[2048, 2048]}
+        shadow-bias={-0.0005}
+        shadow-normalBias={0.04}
+      />
+      <hemisphereLight color="#dce7f2" groundColor="#706d67" intensity={1.15} />
       <Backdrop color="#c7d5e2" fog={[95, 260]} />
       <View position={[38, 28, 42]} target={[6, 7.5, 0]} />
 
@@ -104,7 +153,7 @@ function Scene() {
       <gridHelper args={[120, 40, '#5a5f63', '#73787c']} position={[0, 0.015, 0]} />
 
       <Suspense fallback={null}>
-        <ConfigSet src={configSetUrl}>
+        <ConfigSet src={configSetUrl} loaderOptions={configSetLoaderOptions} onReady={handleConfigSetReady}>
           <Volume ref={volumeRef} cell={[3, 3.2, 3]} dims={[16, 10, 16]} seed={seed} origin={[-8, 0, 0]}>
             <Fill
               box={[
@@ -153,4 +202,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 44, near: 0.2, far: 500, position: [38, 28, 42] })
+mount(<Scene />, { fov: 44, near: 0.2, far: 500, position: [38, 28, 42] }, { toneMapping: THREE.ACESFilmicToneMapping })

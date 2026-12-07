@@ -38,7 +38,8 @@ export function buildFootprintPreset(preset: FootprintPreset, size: Vec3): Footp
         const inHole = nx >= 8 && nz >= 8 && relX > 0.3 && relX < 0.7 && relZ > 0.3 && relZ < 0.7
         if (!inHole) cells[idx] = ny
       } else if (preset === 'u-shape') {
-        const inNotch = relX > 0.28 && relX < 0.72 && relZ > 0.45
+        // Keep wings at least 3 cells wide when `nx >= 9` so wing ends have a straight-wall opening bay.
+        const inNotch = (nx >= 9 ? relX > 0.34 && relX < 0.66 : relX > 0.28 && relX < 0.72) && relZ > 0.45
         if (!inNotch) cells[idx] = ny
       }
     }
