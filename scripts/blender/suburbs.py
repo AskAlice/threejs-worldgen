@@ -1708,12 +1708,12 @@ def cart_corral(P, coll):
     import bmesh
     from mathutils import Matrix, Vector
 
-    galv = mat("Corral Galvanized Steel", (0.62, 0.64, 0.66), rough=0.34, metal=0.88, archetype="metal", weathering=0.30)
-    steel_dark = mat("Corral Anchor Steel", (0.22, 0.24, 0.26), rough=0.52, metal=0.78, archetype="metal", weathering=0.45)
-    green = mat("Corral Green", (0.09, 0.28, 0.15), rough=0.38, coat=0.35, metal=0.10, archetype="metal", weathering=0.22)
-    cart_wire = mat("Cart Chrome Wire", (0.76, 0.78, 0.80), rough=0.20, metal=0.95, archetype="metal", weathering=0.15)
-    cart_red = mat("Cart Handle Red", (0.40, 0.07, 0.06), rough=0.42, coat=0.30, archetype="stucco", weathering=0.15)
-    sign_white = mat("Corral Sign White", (0.70, 0.69, 0.66), rough=0.42, archetype="stucco", weathering=0.15)
+    galv = mat("Corral Galvanized Steel", (0.62, 0.64, 0.66), rough=0.34, metal=0.88, archetype="brushed_metal", weathering=0.30)
+    steel_dark = mat("Corral Anchor Steel", (0.22, 0.24, 0.26), rough=0.52, metal=0.78, archetype="painted_metal", weathering=0.45)
+    green = mat("Corral Green", (0.09, 0.28, 0.15), rough=0.38, coat=0.35, metal=0.10, archetype="painted_metal", weathering=0.22)
+    cart_wire = mat("Cart Chrome Wire", (0.76, 0.78, 0.80), rough=0.20, metal=0.95, archetype="brushed_metal", weathering=0.15)
+    cart_red = mat("Cart Handle Red", (0.40, 0.07, 0.06), rough=0.26, coat=0.60, archetype="gelcoat", weathering=0.15)
+    sign_white = mat("Corral Sign White", (0.70, 0.69, 0.66), rough=0.36, coat=0.25, archetype="painted_metal", weathering=0.15)
 
     def _tube(p, a, b, r, m, seg=8, bevel=False):
         va, vb = Vector(a), Vector(b)

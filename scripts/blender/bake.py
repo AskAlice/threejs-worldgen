@@ -58,6 +58,10 @@ DEFAULT_TILE = {
     "stucco": (2.0, 2.0),
     "grass": (2.51, 2.51),
     "metal": (2.0, 2.0),
+    "gelcoat": (2.0, 2.0),
+    "painted_metal": (2.0, 2.0),
+    "brushed_metal": (1.5, 1.5),
+    "rubber": (0.8, 0.8),
     "glass": (2.0, 2.0),
     "bulb": (1.0, 1.0),
     "sign": (1.0, 1.0),
@@ -67,7 +71,7 @@ DEFAULT_TILE = {
 # Map archetype -> CC0 manifest category name.
 ARCHETYPE_TO_CC0 = {
     "brick": "brick",
-    "ashlar": "ashlar",
+    "ashlar": "concrete",
     "stone": "stone",
     "lap_siding": "lap_siding",
     "board_and_batten": "board_and_batten",
@@ -85,11 +89,17 @@ ARCHETYPE_TO_CC0 = {
     "stucco": "stucco",
     "grass": "grass",
     "metal": "metal",
+    "gelcoat": None,
+    "painted_metal": None,
+    "brushed_metal": None,
+    "rubber": None,
     "glass": None,
     "bulb": None,
     "sign": "metal",
     "poster": "stucco",
 }
+
+SMOOTH_ARCHETYPES = frozenset(("gelcoat", "painted_metal", "brushed_metal", "rubber"))
 
 # Physically calibrated replacements for stylised/cartoon material colours from the toy-town palette (R4).
 # Values are linear RGB reflectance.
@@ -512,6 +522,8 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
         rough_delta = joint_mask * 0.18
 
     elif archetype == "ashlar":
+        # Dressed ashlar masonry (~0.42 m course height x ~0.83 m block width) with fine mineral grain
+        # from brushed_concrete (no conflicting small-brick sub-pattern) and ~14 mm recessed mortar joints.
         rows = max(4, int(round(tile_v / 0.42)))
         cols = max(2, int(round(tile_u / 0.85)))
         rv = V * rows
@@ -520,14 +532,20 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
         ix = np.floor(ru).astype(np.int32) % cols
         fu = ru - np.floor(ru)
         fv = rv - np.floor(rv)
-        mw_u, mw_v = 0.014, 0.028
-        mu = np.clip((mw_u - np.minimum(fu, 1.0 - fu)) / (mw_u * 0.5), 0.0, 1.0)
-        mv = np.clip((mw_v - np.minimum(fv, 1.0 - fv)) / (mw_v * 0.5), 0.0, 1.0)
-        joint_mask = np.maximum(mu, mv) * 0.9
+        mw_u = min(0.018, 0.007 / max(tile_u / cols, 0.25))
+        mw_v = min(0.036, 0.007 / max(tile_v / rows, 0.20))
+        edge_u = np.minimum(fu, 1.0 - fu)
+        edge_v = np.minimum(fv, 1.0 - fv)
+        mu = np.clip((mw_u - edge_u) / max(mw_u * 0.5, 1e-4), 0.0, 1.0)
+        mv = np.clip((mw_v - edge_v) / max(mw_v * 0.5, 1e-4), 0.0, 1.0)
+        joint_mask = np.maximum(mu, mv) * 0.90
+        bev_u = np.clip((edge_u - mw_u) / max(mw_u * 1.4, 1e-4), 0.0, 1.0)
+        bev_v = np.clip((edge_v - mw_v) / max(mw_v * 1.4, 1e-4), 0.0, 1.0)
+        block_face = np.minimum(bev_u, bev_v)
         bh = _cell_hash(ix, iy % rows, seed + 3)
-        tone_mult = 0.95 + bh * 0.10
-        height = (1.0 - joint_mask) * 0.0055
-        ao_mult = 1.0 - joint_mask * 0.30
+        tone_mult = 0.94 + bh * 0.12
+        height = (1.0 - joint_mask) * (0.0030 + 0.0028 * block_face)
+        ao_mult = 1.0 - joint_mask * 0.32
         rough_delta = joint_mask * 0.14
 
     elif archetype == "lap_siding":
@@ -669,6 +687,68 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
     return joint_mask, tone_mult, height, ao_mult, rough_delta
 
 
+# ---- smooth manufactured surface bakes (gelcoat, painted_metal, brushed_metal, rubber) ------------------------------
+
+def _bake_smooth_maps(archetype, size, tile_u, tile_v, cal_rgb, rough, metal, weathering, seed):
+    """Bake blotch-free PBR maps (base_lin, ao, rough_map, metal_map, normal) for smooth/manufactured archetypes."""
+    target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
+    w = min(max(float(weathering), 0.0), 1.0)
+
+    if archetype == "gelcoat":
+        broad = _tileable_fbm(size, base_freq=3, octaves=2, seed=seed + 5) - 0.5
+        fine = _tileable_fbm(size, base_freq=22, octaves=2, seed=seed + 13) - 0.5
+        pat = 0.65 * broad + 0.35 * fine
+        base_lin = target * (1.0 + pat[:, :, None] * (0.018 + 0.025 * w))
+        ao = np.clip(1.0 - np.abs(pat) * (0.02 + 0.02 * w), 0.94, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.022 + 0.025 * w), 0.08, 0.96).astype(np.float32)
+        metal_map = np.full((size, size), float(metal), dtype=np.float32)
+        height = (0.5 * broad + 0.5 * fine) * 0.00009
+
+    elif archetype == "painted_metal":
+        macro = _tileable_fbm(size, base_freq=3, octaves=2, seed=seed + 7) - 0.5
+        pebble = _tileable_fbm(size, base_freq=20, octaves=3, seed=seed + 19) - 0.5
+        pat = 0.55 * macro + 0.45 * pebble
+        base_lin = target * (1.0 + pat[:, :, None] * (0.028 + 0.045 * w))
+        ao = np.clip(1.0 - np.abs(pat) * (0.04 + 0.04 * w), 0.88, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.035 + 0.045 * w), 0.12, 0.96).astype(np.float32)
+        if metal > 0.01:
+            metal_map = np.clip(float(metal) * (1.0 - np.maximum(0.0, -macro) * 0.08 * w), 0.0, 1.0).astype(np.float32)
+        else:
+            metal_map = np.zeros((size, size), dtype=np.float32)
+        height = (0.35 * macro + 0.65 * pebble) * 0.00018
+
+    elif archetype == "brushed_metal":
+        streak = _tileable_fbm(size, base_freq=4, octaves=3, seed=seed + 3, stretch=(0.25, 6.0)) - 0.5
+        fine = _tileable_fbm(size, base_freq=18, octaves=2, seed=seed + 11, stretch=(0.35, 9.0)) - 0.5
+        pat = 0.62 * streak + 0.38 * fine
+        base_lin = target * (1.0 + pat[:, :, None] * (0.045 + 0.055 * w))
+        ao = np.clip(1.0 - np.abs(pat) * (0.07 + 0.05 * w), 0.84, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.055 + 0.050 * w), 0.08, 0.96).astype(np.float32)
+        if metal > 0.01:
+            metal_map = np.clip(float(metal) * (1.0 - np.abs(pat) * (0.04 + 0.08 * w)), 0.0, 1.0).astype(np.float32)
+        else:
+            metal_map = np.zeros((size, size), dtype=np.float32)
+        height = pat * 0.00016
+
+    else:  # "rubber"
+        stipple = _tileable_fbm(size, base_freq=24, octaves=3, seed=seed + 17) - 0.5
+        wear = _tileable_fbm(size, base_freq=4, octaves=2, seed=seed + 29) - 0.5
+        pat = 0.72 * stipple + 0.28 * wear
+        base_lin = target * (1.0 + pat[:, :, None] * (0.045 + 0.050 * w))
+        ao = np.clip(1.0 - np.abs(stipple) * 0.08, 0.86, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.045 + 0.040 * w), 0.52, 0.98).astype(np.float32)
+        metal_map = np.zeros((size, size), dtype=np.float32)
+        height = stipple * 0.00024
+
+    base_lin = base_lin * (0.78 + 0.22 * ao[:, :, None])
+    if metal < 0.5:
+        base_lin = np.clip(base_lin, 0.032, 0.87)
+    else:
+        base_lin = np.clip(base_lin, 0.015, 0.94)
+    normal = _height_to_normal(height, tile_u, tile_v, strength=1.0)
+    return base_lin, ao, rough_map, metal_map, normal
+
+
 # ---- main bake entrypoint --------------------------------------------------------------------------------------------
 
 def _slug(name):
@@ -734,93 +814,101 @@ def bake_material_textures(
         }
 
     seed = int(digest[:8], 16)
-    cc0 = _load_cc0_set(archetype, size)
 
-    # 1. Start from scanned CC0 albedo (or micro-grain procedural base if scan not used/missing)
-    target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
-    if cc0 is not None and cc0["color"] is not None:
-        scan = cc0["color"]
-        lum = 0.2126 * scan[:, :, 0] + 0.7152 * scan[:, :, 1] + 0.0722 * scan[:, :, 2]
-        mean_lum = float(np.maximum(np.mean(lum), 1e-4))
-        # Modulate target reflectance by the scan's natural surface value variation
-        detail_strength = 0.75 if archetype in ("brick", "stone", "gravel", "soil", "bark", "wood", "grass", "asphalt") else 0.45
-        val_ratio = 1.0 + (lum / mean_lum - 1.0) * detail_strength
-        val_ratio = np.clip(val_ratio, 0.55, 1.45)[:, :, None]
-        # Preserve subtle natural chromatic richness from the scan on natural materials
-        chroma_keep = 0.35 if archetype in ("brick", "stone", "gravel", "soil", "bark", "wood", "grass") else 0.10
-        scan_norm = scan / np.maximum(lum[:, :, None], 1e-4)
-        mean_chroma = np.mean(scan_norm, axis=(0, 1), keepdims=True)
-        chroma_dev = (scan_norm - mean_chroma) * chroma_keep
-        base_lin = target * val_ratio * np.clip(1.0 + chroma_dev, 0.75, 1.25)
+    if archetype in SMOOTH_ARCHETYPES:
+        base_lin, ao, rough_map, metal_map, normal = _bake_smooth_maps(
+            archetype, size, tile_u, tile_v, cal_rgb, rough, metal, weathering, seed
+        )
     else:
-        grain = _tileable_fbm(size, base_freq=8, octaves=3, seed=seed)
-        mod = 1.0 + (grain - 0.5) * (0.04 if is_glass else 0.10)
-        base_lin = target * mod[:, :, None]
+        cc0 = _load_cc0_set(archetype, size)
 
-    # 2. Procedural architectural detail overlay
-    joint_mask, tone_mult, proc_h, proc_ao, rough_delta = _procedural_overlay(
-        archetype, size, tile_u, tile_v, cal_joint, weathering, seed
-    )
-    base_lin = base_lin * tone_mult[:, :, None]
+        # 1. Start from scanned CC0 albedo (or micro-grain procedural base if scan not used/missing)
+        target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
+        if cc0 is not None and cc0["color"] is not None:
+            scan = cc0["color"]
+            lum = 0.2126 * scan[:, :, 0] + 0.7152 * scan[:, :, 1] + 0.0722 * scan[:, :, 2]
+            mean_lum = float(np.maximum(np.mean(lum), 1e-4))
+            # Modulate target reflectance by the scan's natural surface value variation
+            detail_strength = 0.75 if archetype in ("brick", "stone", "gravel", "soil", "bark", "wood", "grass", "asphalt") else (
+                0.55 if archetype == "ashlar" else 0.45
+            )
+            val_ratio = 1.0 + (lum / mean_lum - 1.0) * detail_strength
+            val_ratio = np.clip(val_ratio, 0.55, 1.45)[:, :, None]
+            # Preserve subtle natural chromatic richness from the scan on natural materials
+            chroma_keep = 0.35 if archetype in ("brick", "stone", "gravel", "soil", "bark", "wood", "grass") else 0.10
+            scan_norm = scan / np.maximum(lum[:, :, None], 1e-4)
+            mean_chroma = np.mean(scan_norm, axis=(0, 1), keepdims=True)
+            chroma_dev = (scan_norm - mean_chroma) * chroma_keep
+            base_lin = target * val_ratio * np.clip(1.0 + chroma_dev, 0.75, 1.25)
+        else:
+            grain = _tileable_fbm(size, base_freq=8, octaves=3, seed=seed)
+            mod = 1.0 + (grain - 0.5) * (0.04 if is_glass else 0.10)
+            base_lin = target * mod[:, :, None]
 
-    if cal_joint is not None and np.any(joint_mask > 1e-4):
-        j_arr = np.array(cal_joint, dtype=np.float32).reshape(1, 1, 3)
-        jm = joint_mask[:, :, None]
-        base_lin = base_lin * (1.0 - jm) + j_arr * jm
-    elif np.any(joint_mask > 1e-4):
-        # Darken joint/shadow lines naturally when no explicit joint colour was passed
-        base_lin = base_lin * (1.0 - joint_mask[:, :, None] * 0.35)
+        # 2. Procedural architectural detail overlay
+        joint_mask, tone_mult, proc_h, proc_ao, rough_delta = _procedural_overlay(
+            archetype, size, tile_u, tile_v, cal_joint, weathering, seed
+        )
+        base_lin = base_lin * tone_mult[:, :, None]
 
-    # 3. AO, Roughness, Metallic (glTF ORM packing)
-    if cc0 is not None and cc0["ao"] is not None:
-        scan_ao = np.clip(cc0["ao"], 0.25, 1.0)
-        ao = np.clip(scan_ao * proc_ao, 0.25, 1.0)
-    else:
-        ao = np.clip(proc_ao, 0.35, 1.0)
+        if cal_joint is not None and np.any(joint_mask > 1e-4):
+            j_arr = np.array(cal_joint, dtype=np.float32).reshape(1, 1, 3)
+            jm = joint_mask[:, :, None]
+            base_lin = base_lin * (1.0 - jm) + j_arr * jm
+        elif np.any(joint_mask > 1e-4):
+            # Darken joint/shadow lines naturally when no explicit joint colour was passed
+            base_lin = base_lin * (1.0 - joint_mask[:, :, None] * 0.35)
 
-    # Bake a gentle fraction of micro-AO into Base Color so EEVEE matches glTF occlusion nicely,
-    # while keeping full AO in ORM R channel for glTF occlusionTexture!
-    base_lin = base_lin * (0.72 + 0.28 * ao[:, :, None])
+        # 3. AO, Roughness, Metallic (glTF ORM packing)
+        if cc0 is not None and cc0["ao"] is not None:
+            scan_ao = np.clip(cc0["ao"], 0.25, 1.0)
+            ao = np.clip(scan_ao * proc_ao, 0.25, 1.0)
+        else:
+            ao = np.clip(proc_ao, 0.35, 1.0)
 
-    # Final R4 physical reflectance clamp on every pixel!
-    if not is_glass and metal < 0.5:
-        base_lin = np.clip(base_lin, 0.032, 0.87)
-    else:
-        base_lin = np.clip(base_lin, 0.015, 0.94)
+        # Bake a gentle fraction of micro-AO into Base Color so EEVEE matches glTF occlusion nicely,
+        # while keeping full AO in ORM R channel for glTF occlusionTexture!
+        base_lin = base_lin * (0.72 + 0.28 * ao[:, :, None])
 
-    # Roughness: center around caller's target `rough`, modulated by scanned roughness variation + procedural delta
-    if cc0 is not None and cc0["rough"] is not None:
-        sr = cc0["rough"]
-        sr_centered = sr - float(np.mean(sr))
-        rough_map = float(rough) + sr_centered * 0.55 + rough_delta
-    else:
-        rmicro = _tileable_fbm(size, base_freq=10, octaves=3, seed=seed + 59)
-        rough_map = float(rough) + (rmicro - 0.5) * (0.04 if is_glass else 0.14) + rough_delta
-    r_lo = 0.02 if is_glass else (0.12 if metal >= 0.5 else 0.22)
-    rough_map = np.clip(rough_map, r_lo, 0.98)
+        # Final R4 physical reflectance clamp on every pixel!
+        if not is_glass and metal < 0.5:
+            base_lin = np.clip(base_lin, 0.032, 0.87)
+        else:
+            base_lin = np.clip(base_lin, 0.015, 0.94)
 
-    # Metallic: target metallic with slight dust/seam attenuation on weathered metals
-    if metal > 0.01:
-        metal_map = np.full((size, size), float(metal), dtype=np.float32)
-        if cc0 is not None and cc0["metal"] is not None and float(np.max(cc0["metal"])) > 0.2:
-            # Blend subtle oxidation/rust from scan if scan carries real metallic mask
-            metal_map = metal_map * (0.75 + 0.25 * cc0["metal"])
-        metal_map = np.clip(metal_map * (1.0 - joint_mask * 0.35), 0.0, 1.0)
-    else:
-        metal_map = np.zeros((size, size), dtype=np.float32)
+        # Roughness: center around caller's target `rough`, modulated by scanned roughness variation + procedural delta
+        if cc0 is not None and cc0["rough"] is not None:
+            sr = cc0["rough"]
+            sr_centered = sr - float(np.mean(sr))
+            rough_map = float(rough) + sr_centered * 0.55 + rough_delta
+        else:
+            rmicro = _tileable_fbm(size, base_freq=10, octaves=3, seed=seed + 59)
+            rough_map = float(rough) + (rmicro - 0.5) * (0.04 if is_glass else 0.14) + rough_delta
+        r_lo = 0.02 if is_glass else (0.12 if metal >= 0.5 else 0.22)
+        rough_map = np.clip(rough_map, r_lo, 0.98)
 
-    # 4. Normal map: blend scanned OpenGL normal with procedural architectural heightfield normal
-    proc_n = _height_to_normal(proc_h, tile_u, tile_v, strength=1.0)
-    if cc0 is not None and cc0["normal"] is not None:
-        # Soften scanned normal slightly on painted/smooth surfaces so it doesn't overpower geometry
-        scan_strength = 0.85 if archetype in ("brick", "stone", "gravel", "bark", "soil", "asphalt", "wood", "shingles") else 0.45
-        sn = cc0["normal"].copy()
-        sn[:, :, 0] *= scan_strength
-        sn[:, :, 1] *= scan_strength
-        sn /= np.maximum(np.linalg.norm(sn, axis=-1, keepdims=True), 1e-5)
-        normal = _blend_normals_rnm(sn, proc_n)
-    else:
-        normal = proc_n
+        # Metallic: target metallic with slight dust/seam attenuation on weathered metals
+        if metal > 0.01:
+            metal_map = np.full((size, size), float(metal), dtype=np.float32)
+            if cc0 is not None and cc0["metal"] is not None and float(np.max(cc0["metal"])) > 0.2:
+                # Blend subtle oxidation/rust from scan if scan carries real metallic mask
+                metal_map = metal_map * (0.75 + 0.25 * cc0["metal"])
+            metal_map = np.clip(metal_map * (1.0 - joint_mask * 0.35), 0.0, 1.0)
+        else:
+            metal_map = np.zeros((size, size), dtype=np.float32)
+
+        # 4. Normal map: blend scanned OpenGL normal with procedural architectural heightfield normal
+        proc_n = _height_to_normal(proc_h, tile_u, tile_v, strength=1.0)
+        if cc0 is not None and cc0["normal"] is not None:
+            # Soften scanned normal slightly on painted/smooth surfaces so it doesn't overpower geometry
+            scan_strength = 0.85 if archetype in ("brick", "stone", "gravel", "bark", "soil", "asphalt", "wood", "shingles") else 0.45
+            sn = cc0["normal"].copy()
+            sn[:, :, 0] *= scan_strength
+            sn[:, :, 1] *= scan_strength
+            sn /= np.maximum(np.linalg.norm(sn, axis=-1, keepdims=True), 1e-5)
+            normal = _blend_normals_rnm(sn, proc_n)
+        else:
+            normal = proc_n
 
     # 5. Write exact PNGs
     base_u8 = np.clip(np.round(_linear_to_srgb(base_lin) * 255.0), 0, 255).astype(np.uint8)

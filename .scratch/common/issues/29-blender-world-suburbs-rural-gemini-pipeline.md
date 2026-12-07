@@ -80,3 +80,4 @@ Files: `scripts/blender/world.py` (entry), `suburbs.py`, `suburban_types.py`, `r
   `example/wave-function-collapse/**`), 33 (`building_types.py`), 34 (`suburban_types.py`), 35 (`rural_types.py` +
   `silo`/`trough`/`hay_bale` in `rural.py`). 36 waits on 35. Render review of 31, 32, 37, 38, 40, 41, 42 is still
   owed by the coordinator; their Mac /tmp renders are not here, so they get re-rendered after this wave lands.
+- 2026-12-06 (coordinator rule): Run at most ONE Blender-rendering agent at a time. Concurrent EEVEE renders from parallel agents deadlocked the host NVIDIA driver (`os_acquire_rwlock_write`, D-state Blender, hung `nvidia-smi`); the host was restarted and `/tmp` (agent renders, coordinator scratchpad) was wiped. TS/headless-Chrome agents may run beside one Blender agent. Fallback renderer if the GPU hangs: Mesa llvmpipe (`EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1`).
