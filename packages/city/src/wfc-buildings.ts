@@ -24,6 +24,7 @@ import {
   loadConfigSetAssetLibrary,
   loadConfigSetManifest,
   loadTilesetManifest,
+  pickMaterialVariantForSeed,
   resolveDevConfigSetUrl,
   resolveDevTilesetUrl,
   VolumeDetailSession,
@@ -509,12 +510,19 @@ export function planCitySocketWfcBuildings(
       maxRestarts: 4,
       maxBacktracks: 200,
       centerFootprint: true,
+      facadeCoherence: wfc.facadeCoherence,
       footprint
     })
     const result = solver.solve()
     if (result.status !== 'solved' || result.placements.length === 0) continue
 
     buildingIds.add(b.id)
+    const buildingVariant =
+      b.district === 'industrial'
+        ? 'industrial'
+        : b.material === 'stone'
+          ? 'limestone'
+          : pickMaterialVariantForSeed(seedInt)
     const approxSpanX = wPts * cellX
     const approxSpanZ = dPts * cellZ
     const fitXZ = clamp(Math.min((lotL * 0.94) / approxSpanX, (lotW * 0.94) / approxSpanZ), 0.7, 1.2)
@@ -540,7 +548,7 @@ export function planCitySocketWfcBuildings(
         rotation: [p.rotation[0], rotLot + p.rotation[1], p.rotation[2]],
         scale: [fitXZ, fitY, fitXZ],
         tags: p.tags,
-        meta: { ...p.meta, buildingId: b.id }
+        meta: { ...p.meta, buildingId: b.id, variant: buildingVariant }
       })
     }
 
@@ -733,18 +741,26 @@ export async function loadCitySocketWfcBundle(
   }
 
   const assets: LoadedAsset[] = []
+  const variantSet = new Set<string>()
   await Promise.all(
     [...wantIds].map(async (id) => {
       const p = socketAssetCache.get(`${record.baseUrl}|${id}`)
       const loaded = p ? await p : null
-      if (loaded) assets.push(loaded)
+      if (loaded) {
+        assets.push(loaded)
+        for (const part of loaded.parts) {
+          if (part.variantMaterials) {
+            for (const name of Object.keys(part.variantMaterials)) variantSet.add(name)
+          }
+        }
+      }
     })
   )
   return {
     source: 'blender',
     manifestUrl: record.manifestUrl,
     manifest: record.manifest,
-    library: new AssetLibrary(assets)
+    library: new AssetLibrary(assets, undefined, [...variantSet])
   }
 }
 
@@ -776,7 +792,7 @@ function buildBufferGeometry(d: MeshData): BufferGeometry {
 export class CityWfcView {
   readonly object = new Group()
   readonly view = new VolumeInstancedView({ batchMode: 'merged', castShadow: true, receiveShadow: true })
-  readonly socketView = new InstancedSynthesisView({ castShadow: true, receiveShadow: true })
+  readonly socketView = new InstancedSynthesisView({ batchMode: 'merged', castShadow: true, receiveShadow: true })
   private plinthMeshes: Mesh[] = []
   private plinthMaterial: Material | null = null
   private lastNight = -1

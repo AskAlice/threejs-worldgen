@@ -60,14 +60,14 @@ export const DEFAULT_INSTANCED_VIEW_OPTIONS: InstancedSynthesisOptions = {
   frustumCulled: true
 }
 
-/** Per-placement vertex slice inside a merged per-material chunk {@link Mesh}. */
+/** Per-placement vertex slice inside a merged per-material chunk `Mesh`. */
 export interface SynthesisPlacementVertexRange {
   readonly mesh: Mesh
   readonly start: number
   readonly count: number
 }
 
-/** Metadata exposed for a merged per-material chunk {@link Mesh} (picking and vertex-range lookup). */
+/** Metadata exposed for a merged per-material chunk `Mesh` (picking and vertex-range lookup). */
 export interface SynthesisMergedBatchMeta {
   readonly placements: readonly SynthesisPlacement[]
   readonly vertStarts: Uint32Array

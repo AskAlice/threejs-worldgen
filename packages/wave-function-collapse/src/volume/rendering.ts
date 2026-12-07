@@ -285,14 +285,14 @@ export interface VolumeInstancedViewOptions extends InstancedSynthesisOptions {
   materialVariant?: string
 }
 
-/** Per-placement vertex slice inside a merged per-material chunk {@link Mesh}. */
+/** Per-placement vertex slice inside a merged per-material chunk `Mesh`. */
 export interface PlacementVertexRange {
   readonly mesh: Mesh
   readonly start: number
   readonly count: number
 }
 
-/** Metadata exposed for a merged per-material chunk {@link Mesh} (picking, hover tinting & collapse animation). */
+/** Metadata exposed for a merged per-material chunk `Mesh` (picking, hover tinting & collapse animation). */
 export interface MergedBatchMeta {
   readonly placements: readonly SynthesisPlacement[]
   readonly vertStarts: Uint32Array
