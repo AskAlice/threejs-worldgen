@@ -285,7 +285,7 @@ def garage_door(p, P, panel_m, trim, w=0.78, h=0.72, carriage=False, glass_top=T
 def chimney(p, P, m, cap, x=0.22, y=0.14, w=0.26, d=0.20, h_top=1.48, double_flue=False):
     """Substantial masonry chimney with roof flashing collar, corbelled crown, concrete wash cap & clay flue pot(s)."""
     hw, hd = w * 0.5, d * 0.5
-    flash = mat("Chimney Flashing", (0.14, 0.15, 0.16), rough=0.45, metal=0.72, archetype="metal", weathering=0.40)
+    flash = mat("Chimney Flashing", (0.14, 0.15, 0.16), rough=0.45, metal=0.72, archetype="painted_metal", weathering=0.40)
     flue = mat("Clay Flue Pot", (0.36, 0.16, 0.10), rough=0.76, archetype="brick", weathering=0.35)
     # Main masonry stack extending well below ridge line so it penetrates cleanly on steep slopes
     p.box((x - hw, y - hd, 0.45), (x + hw, y + hd, h_top - 0.06), m, bevel=False)
@@ -348,7 +348,7 @@ def ranch(P):
     sill_stone = mat("Ranch Sill Stone", (0.58, 0.55, 0.49), rough=0.78, archetype="ashlar", weathering=0.30)
     shutter = mat("Shutter Brown", (0.18, 0.12, 0.08), rough=0.58, archetype="wood", weathering=0.30)
     roof = shingles("Shingle Brown", (0.20, 0.16, 0.13))
-    gutter_m = mat("Ranch Gutter", (0.56, 0.54, 0.50), rough=0.40, metal=0.45, archetype="metal")
+    gutter_m = mat("Ranch Gutter", (0.56, 0.54, 0.50), rough=0.40, metal=0.45, archetype="painted_metal")
     door_m = mat("Door Red", (0.34, 0.065, 0.055), rough=0.38, coat=0.28, archetype="wood")
     stoop_m = mat("Ranch Stoop Concrete", (0.48, 0.47, 0.44), rough=0.86, archetype="concrete", weathering=0.35)
 
@@ -410,8 +410,8 @@ def colonial(P):
     roof = shingles("Shingle Slate", (0.16, 0.175, 0.195))
     red = mat("Colonial Door Red", (0.32, 0.055, 0.048), rough=0.38, coat=0.30, archetype="wood")
     brick = mat("Colonial Brick", (0.28, 0.12, 0.082), brick=((0.58, 0.55, 0.50), 6.0), weathering=0.42)
-    brass = mat("Colonial Brass", (0.64, 0.49, 0.22), rough=0.32, metal=0.88, archetype="metal")
-    gutter_m = mat("Colonial Gutter", (0.60, 0.59, 0.56), rough=0.40, metal=0.45, archetype="metal")
+    brass = mat("Colonial Brass", (0.64, 0.49, 0.22), rough=0.32, metal=0.88, archetype="brushed_metal")
+    gutter_m = mat("Colonial Gutter", (0.60, 0.59, 0.56), rough=0.40, metal=0.45, archetype="painted_metal")
     foundation = mat("Colonial Foundation", (0.38, 0.37, 0.35), rough=0.88, archetype="concrete", weathering=0.40)
 
     def wall(p):
@@ -491,8 +491,8 @@ def craftsman(P):
     roof = shingles("Shingle Umber", (0.17, 0.135, 0.115))
     wood = mat("Door Oak", (0.28, 0.16, 0.075), rough=0.46, coat=0.22, archetype="wood", weathering=0.25)
     deck_wood = mat("Craftsman Porch Deck", (0.24, 0.16, 0.10), rough=0.72, archetype="wood", weathering=0.40)
-    bronze = mat("Craftsman Bronze", (0.14, 0.10, 0.07), rough=0.42, metal=0.78, archetype="metal")
-    gutter_m = mat("Craftsman Gutter", (0.24, 0.20, 0.17), rough=0.44, metal=0.50, archetype="metal")
+    bronze = mat("Craftsman Bronze", (0.14, 0.10, 0.07), rough=0.42, metal=0.78, archetype="brushed_metal")
+    gutter_m = mat("Craftsman Gutter", (0.24, 0.20, 0.17), rough=0.44, metal=0.50, archetype="painted_metal")
 
     def base(p):  # fieldstone foundation + cast-stone water table, cleanly cut around garage/entrance doors (R9)
         slab(p, siding)
@@ -670,8 +670,8 @@ def cape_cod(P):
     roof = shingles("Shingle Weathered", (0.24, 0.24, 0.23))
     door_red = mat("Cape Door Red", (0.34, 0.060, 0.052), rough=0.38, coat=0.28, archetype="wood")
     brick = mat("Cape Brick", (0.30, 0.14, 0.095), brick=((0.58, 0.55, 0.50), 6.0), weathering=0.40)
-    gutter_m = mat("Cape Gutter", (0.58, 0.57, 0.54), rough=0.40, metal=0.45, archetype="metal")
-    flash = mat("Cape Dormer Flashing", (0.16, 0.17, 0.18), rough=0.45, metal=0.72, archetype="metal")
+    gutter_m = mat("Cape Gutter", (0.58, 0.57, 0.54), rough=0.40, metal=0.45, archetype="painted_metal")
+    flash = mat("Cape Dormer Flashing", (0.16, 0.17, 0.18), rough=0.45, metal=0.72, archetype="painted_metal")
 
     def _shingle_courses(p, seed=11):
         """Real 3D staggered weathered cedar shingle courses with tapered butts, keyways & shadow lines."""
@@ -836,13 +836,13 @@ def cape_cod(P):
 
 def modern_farmhouse(P):
     batten = mat("Board and Batten White", (0.68, 0.67, 0.64), batten=((0.56, 0.55, 0.52), 1.2), weathering=0.28)
-    black = mat("Window Black", (0.045, 0.048, 0.054), rough=0.38, metal=0.45, archetype="metal", weathering=0.20)
+    black = mat("Window Black", (0.045, 0.048, 0.054), rough=0.38, metal=0.45, archetype="painted_metal", weathering=0.20)
     roof = mat("Standing Seam Charcoal", (0.11, 0.12, 0.135), rough=0.38, metal=0.75,
                archetype="standing_seam", tile=(1.6, 1.6), weathering=0.28)
     oak = mat("Door White Oak", (0.42, 0.28, 0.16), rough=0.48, coat=0.18, archetype="wood", weathering=0.22)
     timber = mat("Farmhouse Cedar Timber", (0.38, 0.25, 0.14), rough=0.58, archetype="wood", weathering=0.28)
     stoop_m = mat("Farmhouse Concrete", (0.47, 0.46, 0.44), rough=0.86, archetype="concrete", weathering=0.32)
-    chimney_m = mat("Chimney Black", (0.075, 0.078, 0.085), rough=0.52, metal=0.35, archetype="metal", weathering=0.35)
+    chimney_m = mat("Chimney Black", (0.075, 0.078, 0.085), rough=0.52, metal=0.35, archetype="painted_metal", weathering=0.35)
 
     def wall(p):
         slab(p, batten)
@@ -908,9 +908,9 @@ def mid_century(P):
     stone = mat("Stacked Stone", (0.48, 0.44, 0.39), rough=0.84, archetype="stone",
                 ashlar=((0.30, 0.28, 0.25), 9.0), weathering=0.35)
     teal = mat("Door Teal Mod", (0.09, 0.28, 0.30), rough=0.35, coat=0.32, archetype="wood")
-    bronze = mat("MidCentury Bronze", (0.11, 0.10, 0.095), rough=0.36, metal=0.72, archetype="metal")
+    bronze = mat("MidCentury Bronze", (0.11, 0.10, 0.095), rough=0.36, metal=0.72, archetype="brushed_metal")
     breeze_m = mat("Breeze Block Concrete", (0.64, 0.62, 0.58), rough=0.82, archetype="concrete", weathering=0.22)
-    fascia_cap = mat("MidCentury Drip Flashing", (0.14, 0.14, 0.15), rough=0.38, metal=0.78, archetype="metal")
+    fascia_cap = mat("MidCentury Drip Flashing", (0.14, 0.14, 0.15), rough=0.38, metal=0.78, archetype="painted_metal")
 
     def glass_wall(p):
         # Floor-to-ceiling architectural glass wall (Part.box Case B creates clear transmissive glass + room depth)
@@ -1079,19 +1079,19 @@ def supermarket(P):
     fascia_panel = mat("Supermarket Sign Fascia", (0.60, 0.58, 0.54), rough=0.78, archetype="stucco", weathering=0.24)
     plinth = mat("Supermarket Plinth", (0.34, 0.33, 0.31), rough=0.88, archetype="concrete", weathering=0.45)
     joint = mat("Panel Joint", (0.26, 0.25, 0.24), rough=0.90, archetype="concrete")
-    green = mat("Grocer Green", (0.09, 0.24, 0.14), rough=0.46, archetype="metal", metal=0.25, weathering=0.22)
-    alu = mat("Storefront Aluminum", (0.64, 0.66, 0.68), rough=0.28, metal=0.88, archetype="metal", weathering=0.20)
-    galv = mat("Commercial Galvanized", (0.52, 0.54, 0.56), rough=0.42, metal=0.80, archetype="metal", weathering=0.40)
-    galv_dark = mat("Commercial Steel Dark", (0.26, 0.28, 0.30), rough=0.48, metal=0.76, archetype="metal", weathering=0.42)
+    green = mat("Grocer Green", (0.09, 0.24, 0.14), rough=0.46, archetype="painted_metal", metal=0.25, weathering=0.22)
+    alu = mat("Storefront Aluminum", (0.64, 0.66, 0.68), rough=0.28, metal=0.88, archetype="brushed_metal", weathering=0.20)
+    galv = mat("Commercial Galvanized", (0.52, 0.54, 0.56), rough=0.42, metal=0.80, archetype="brushed_metal", weathering=0.40)
+    galv_dark = mat("Commercial Steel Dark", (0.26, 0.28, 0.30), rough=0.48, metal=0.76, archetype="painted_metal", weathering=0.42)
     roll_m = mat("Loading Roll Door", (0.48, 0.49, 0.50), rough=0.46, metal=0.65,
                  archetype="corrugated_metal", tile=(1.8, 1.8), weathering=0.40)
-    chan_raceway = mat("Sign Raceway Bronze", (0.14, 0.15, 0.16), rough=0.38, metal=0.78, archetype="metal", weathering=0.22)
-    chan_return = mat("Sign Letter Return", (0.16, 0.18, 0.17), rough=0.32, metal=0.86, archetype="metal", weathering=0.16)
+    chan_raceway = mat("Sign Raceway Bronze", (0.14, 0.15, 0.16), rough=0.38, metal=0.78, archetype="painted_metal", weathering=0.22)
+    chan_return = mat("Sign Letter Return", (0.16, 0.18, 0.17), rough=0.32, metal=0.86, archetype="brushed_metal", weathering=0.16)
     chan_face_green = mat("Sign Acrylic Green", (0.058, 0.24, 0.125), rough=0.18, coat=0.68,
-                          archetype="stucco", weathering=0.04)
+                          archetype="gelcoat", weathering=0.04)
     chan_face_dark = mat("Sign Acrylic Slate", (0.10, 0.12, 0.115), rough=0.20, coat=0.62,
-                         archetype="stucco", weathering=0.04)
-    bollard_m = mat("Safety Bollard", (0.52, 0.36, 0.08), rough=0.42, metal=0.55, archetype="metal", weathering=0.30)
+                         archetype="gelcoat", weathering=0.04)
+    bollard_m = mat("Safety Bollard", (0.52, 0.36, 0.08), rough=0.42, metal=0.55, archetype="painted_metal", weathering=0.30)
     IP = interior_palette()
 
     def _wall_pack(p, x, z):

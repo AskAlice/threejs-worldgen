@@ -227,31 +227,37 @@ def run_wfc_stitch(manifest_path, out_dir):
     outputs.append(out_1)
 
     # ---- Sheet 2: Horizontal roof socket families (flat parapet + pitched eave/hip/valley/gable/ridge) ----
+    # Optional extra neighbor tuple (id_c, rot_c, face_c) continues inner-corner wings so open tile cut-ends
+    # don't cast artificial light leaks across the corner!
     horiz_roof_cases = [
-        ("rflat_p: corner + edge", "roof_flat_corner", 0, "px", "roof_flat_edge", 0, (1.50, WALL_FACE, 0.52), (1.12, WALL_FACE - 0.92, 0.78)),
-        ("rflat_p: icorner + edge", "roof_flat_icorner", 0, "pz", "roof_flat_edge", 3, (WALL_FACE, -1.50, 0.52), (WALL_FACE - 0.92, -1.86, 0.78)),
-        ("rflat_s: edge + center", "roof_flat_edge", 0, "nz", "roof_flat_center", 0, (0.0, 1.50, 0.25), (-0.42, 0.76, 0.95)),
-        ("rflat_s: hvac + skylight", "roof_flat_center_hvac", 0, "px", "roof_flat_center_skylight", 0, (1.50, 0.0, 0.30), (1.08, -0.75, 0.95)),
-        ("rflat_wing: end + mid", "roof_flat_wing_end", 0, "nz", "roof_flat_wing_mid", 0, (WALL_FACE, 1.50, 0.55), (WALL_FACE - 0.90, 1.12, 0.88)),
-        ("rflat_wing: junc + mid", "roof_flat_wing_junc", 0, "pz", "roof_flat_wing_mid", 0, (WALL_FACE, -1.50, 0.55), (WALL_FACE - 0.90, -1.88, 0.88)),
-        ("reave_p: eave + dormer", "roof_eave_slope", 0, "px", "roof_eave_dormer", 0, (1.50, -0.95, 0.45), (1.12, -1.86, 0.85)),
-        ("reave_p: hip_cor + eave", "roof_hip_corner", 0, "px", "roof_eave_slope", 0, (1.50, -1.10, 0.35), (1.12, -1.98, 0.78)),
-        ("reave_p: valley + eave", "roof_valley_corner", 0, "pz", "roof_eave_slope", 3, (-1.10, -1.50, 0.35), (-1.98, -1.86, 0.78)),
-        ("reave_p: gable_a + eave", "roof_gable_corner_a", 0, "px", "roof_eave_slope", 0, (1.50, -1.10, 0.35), (1.12, -1.98, 0.78)),
-        ("rgable1: gable_b + peak", "roof_gable_corner_b", 0, "px", "roof_gable_peak", 0, (1.50, -1.25, 1.45), (1.12, -2.18, 1.62)),
-        ("rgable1: peak + gable_a(r1)", "roof_gable_peak", 0, "px", "roof_gable_corner_a", 1, (1.50, -1.25, 1.45), (1.12, -2.18, 1.62)),
-        ("rridge: gable_peak + ridge", "roof_gable_peak", 0, "nz", "roof_ridge", 0, (0.0, 1.50, 2.35), (-0.65, 0.82, 2.75)),
-        ("rridge: ridge + hip_end", "roof_ridge", 0, "nz", "roof_hip_ridge_end", 0, (0.0, 1.50, 2.35), (-0.65, 0.82, 2.75)),
-        ("rridge: ridge_l + ridge_t", "roof_ridge_l", 0, "px", "roof_ridge_t", 0, (1.50, 0.0, 2.35), (0.85, -0.72, 2.75)),
-        ("rslope1: eave + ridge", "roof_eave_slope", 0, "nz", "roof_ridge", 1, (0.0, 1.50, 1.62), (-0.62, 0.75, 2.15)),
+        ("rflat_p: corner + edge", "roof_flat_corner", 0, "px", "roof_flat_edge", 0, (1.50, WALL_FACE, 0.62), (1.10, WALL_FACE - 0.96, 0.90), None),
+        ("rflat_p: icorner + edge", "roof_flat_icorner", 0, "pz", "roof_flat_edge", 3, (WALL_FACE, -1.50, 0.62), (WALL_FACE - 0.96, -1.88, 0.90), ("roof_flat_edge", 0, "nx")),
+        ("rflat_s: edge + center", "roof_flat_edge", 0, "nz", "roof_flat_center", 0, (0.0, 1.50, 0.25), (-0.42, 0.76, 0.95), None),
+        ("rflat_s: hvac + skylight", "roof_flat_center_hvac", 0, "px", "roof_flat_center_skylight", 0, (1.50, 0.0, 0.30), (1.08, -0.75, 0.95), None),
+        ("rflat_wing: end + mid", "roof_flat_wing_end", 0, "nz", "roof_flat_wing_mid", 0, (WALL_FACE, 1.50, 0.62), (WALL_FACE - 0.96, 1.12, 0.92), None),
+        ("rflat_wing: junc + mid", "roof_flat_wing_junc", 0, "pz", "roof_flat_wing_mid", 0, (WALL_FACE, -1.50, 0.62), (WALL_FACE - 0.96, -1.88, 0.92), ("roof_flat_edge", 0, "nx")),
+        ("reave_p: eave + dormer", "roof_eave_slope", 0, "px", "roof_eave_dormer", 0, (1.50, -0.95, 0.45), (1.12, -1.86, 0.85), None),
+        ("reave_p: hip_cor + eave", "roof_hip_corner", 0, "px", "roof_eave_slope", 0, (1.50, -1.10, 0.35), (1.12, -1.98, 0.78), None),
+        ("reave_p: valley + eave", "roof_valley_corner", 0, "pz", "roof_eave_slope", 3, (-1.10, -1.50, 0.35), (-1.98, -1.86, 0.78), None),
+        ("reave_p: gable_a + eave", "roof_gable_corner_a", 0, "px", "roof_eave_slope", 0, (1.50, -1.10, 0.35), (1.12, -1.98, 0.78), None),
+        ("rgable1: gable_b + peak", "roof_gable_corner_b", 0, "px", "roof_gable_peak", 0, (1.50, -1.35, 1.50), (1.10, -2.26, 1.38), None),
+        ("rgable1: peak + gable_a(r1)", "roof_gable_peak", 0, "px", "roof_gable_corner_a", 1, (1.50, -1.35, 1.50), (1.10, -2.26, 1.38), None),
+        ("rridge: gable_peak + ridge", "roof_gable_peak", 0, "nz", "roof_ridge", 0, (0.0, 1.50, 2.35), (-0.65, 0.82, 2.75), None),
+        ("rridge: ridge + hip_end", "roof_ridge", 0, "nz", "roof_hip_ridge_end", 0, (0.0, 1.50, 2.35), (-0.65, 0.82, 2.75), None),
+        ("rridge: ridge_l + ridge_t", "roof_ridge_l", 0, "px", "roof_ridge_t", 0, (1.50, 0.0, 2.35), (0.85, -0.72, 2.75), None),
+        ("rslope1: eave + ridge", "roof_eave_slope", 0, "nz", "roof_ridge", 1, (0.0, 1.50, 1.62), (-0.62, 0.75, 2.15), None),
     ]
 
     panels_2 = []
-    for idx, (label, ida, ra, fa, idb, rb, target, eye) in enumerate(horiz_roof_cases):
+    for idx, (label, ida, ra, fa, idb, rb, target, eye, extra) in enumerate(horiz_roof_cases):
         _verify_pair(by_id, ida, ra, fa, idb, rb)
         CR._clear_collection(stage)
         _place_wfc(ida, ra, (0.0, 0.0, 0.0), lib, stage)
         _place_wfc(idb, rb, FACE_OFFSET[fa], lib, stage)
+        if extra is not None:
+            idc, rc, fc = extra
+            _verify_pair(by_id, ida, ra, fc, idc, rc)
+            _place_wfc(idc, rc, FACE_OFFSET[fc], lib, stage)
         p_img = os.path.join(tmp_dir, f"w2_{idx:02d}.png")
         _render_closeup(cam, eye, target, p_img)
         panels_2.append((label, p_img))
@@ -293,6 +299,23 @@ def run_wfc_stitch(manifest_path, out_dir):
     out_3 = os.path.join(out_dir, "wfc-stitch-03-vert-stacking.png")
     _compose_contact_sheet(panels_3, out_3, cols=4, title="WFC Socket Tileset: Vertical Stacking Seams (~1.0 m camera)")
     outputs.append(out_3)
+
+    # ---- Sheet 4: WFC roof gravel membrane 1 m vs 30 m anti-sparkle verification ----
+    if "roof_flat_center" in lib and "roof_flat_edge" in lib:
+        CR._clear_collection(stage)
+        for gx in range(-2, 3):
+            for gy in range(-2, 3):
+                _place_wfc("roof_flat_center", 0, (gx * CELL_W, gy * CELL_W, 0.0), lib, stage)
+        p_1m = os.path.join(tmp_dir, "wfc_gravel_1m.png")
+        p_30m = os.path.join(tmp_dir, "wfc_gravel_30m.png")
+        _render_closeup(cam, (-0.42, 0.76, 0.95), (0.0, 1.50, 0.25), p_1m, res_x=720, res_y=520, lens=45.0)
+        _render_closeup(cam, (-15.0, -24.0, 13.0), (0.0, 0.0, 0.20), p_30m, res_x=720, res_y=520, lens=45.0)
+        out_g = os.path.join(out_dir, "wfc-roof-gravel-1m-30m.png")
+        _compose_contact_sheet(
+            [("WFC Roof Gravel Membrane at 1 m (rflat_s seam)", p_1m), ("WFC Roof Gravel Membrane at 30 m (5x5 expanse)", p_30m)],
+            out_g, cols=2, title="WFC Roof Gravel Membrane: 1 m Close-Up vs 30 m Distance Check", tile_w=720, tile_h=520,
+        )
+        outputs.append(out_g)
 
     for fn in os.listdir(tmp_dir):
         os.remove(os.path.join(tmp_dir, fn))

@@ -2939,12 +2939,12 @@ def silo(P, coll, name, blue):
 
     wall_m = _silo_harvestore_mat() if blue else _silo_concrete_mat()
     base_m = mat("Silo Foundation", (0.28, 0.275, 0.26), rough=0.90, archetype="concrete", weathering=0.60)
-    galv_m = mat("Silo Galvanized", (0.52, 0.54, 0.56), rough=0.40, metal=0.82, archetype="brushed_metal", weathering=0.32)
+    galv_m = mat("Silo Galvanized", (0.52, 0.54, 0.56), rough=0.40, metal=0.82, archetype="brushed_metal", weathering=0.48)
     chute_m = mat("Silo Chute Sheet", (0.48, 0.50, 0.52), rough=0.44, metal=0.78, archetype="corrugated_metal", weathering=0.48)
-    band_m = mat("Silo Band", (0.38, 0.39, 0.40), rough=0.46, metal=0.78, archetype="painted_metal", weathering=0.35)
-    hoop_m = mat("Silo Hoop Rod", (0.34, 0.31, 0.28), rough=0.60, metal=0.72, archetype="painted_metal", weathering=0.45)
-    dome_m = mat("Silo Dome White", (0.68, 0.67, 0.65), rough=0.28, metal=0.05, coat=0.68, archetype="gelcoat", weathering=0.15) if blue else \
-        mat("Silo Dome", (0.56, 0.58, 0.60), rough=0.36, metal=0.82, archetype="brushed_metal", weathering=0.28)
+    band_m = mat("Silo Band", (0.38, 0.39, 0.40), rough=0.46, metal=0.78, archetype="brushed_metal", weathering=0.50)
+    hoop_m = mat("Silo Hoop Rod", (0.34, 0.31, 0.28), rough=0.60, metal=0.72, archetype="brushed_metal", weathering=0.65)
+    dome_m = mat("Silo Dome White", (0.68, 0.67, 0.65), rough=0.24, metal=0.05, coat=0.68, archetype="gelcoat", weathering=0.18) if blue else \
+        mat("Silo Dome", (0.56, 0.58, 0.60), rough=0.34, metal=0.84, archetype="brushed_metal", weathering=0.38)
 
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.new("UVMap")
@@ -3169,11 +3169,11 @@ def trough(coll):
     import bmesh
     from mathutils import Vector
 
-    galv_out = mat("Trough Steel", (0.54, 0.56, 0.58), rough=0.40, metal=0.84, archetype="brushed_metal", weathering=0.32)
-    galv_in = mat("Trough Interior", (0.32, 0.34, 0.33), rough=0.58, metal=0.72, archetype="painted_metal", weathering=0.40)
+    galv_out = mat("Trough Steel", (0.54, 0.56, 0.58), rough=0.40, metal=0.84, archetype="metal", weathering=0.48)
+    galv_in = mat("Trough Interior", (0.32, 0.34, 0.33), rough=0.58, metal=0.72, archetype="metal", weathering=0.65)
     algae_band = mat("Trough Waterline", (0.19, 0.23, 0.16), rough=0.82, metal=0.18, archetype="concrete", weathering=0.70)
     water_m = mat("Trough Water", (0.14, 0.27, 0.25), rough=0.03, coat=0.45, archetype="glass", transmission=0.90, ior=1.333)
-    brass_m = mat("Trough Valve Brass", (0.56, 0.42, 0.18), rough=0.35, metal=0.88, archetype="brushed_metal", weathering=0.20)
+    brass_m = mat("Trough Valve Brass", (0.56, 0.42, 0.18), rough=0.35, metal=0.88, archetype="metal", weathering=0.30)
 
     bm = bmesh.new()
     uv_layer = bm.loops.layers.uv.new("UVMap")

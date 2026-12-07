@@ -24,6 +24,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import zlib
 
 import bpy
@@ -49,7 +50,7 @@ DEFAULT_TILE = {
     "corrugated_metal": (2.7, 2.7),
     "concrete": (2.5, 2.5),
     "concrete_panel": (2.5, 2.5),
-    "asphalt": (3.0, 3.0),
+    "asphalt": (6.0, 6.0),
     "gravel": (1.9, 1.9),
     "wood": (1.2, 1.2),
     "wood_batten": (1.2, 1.2),
@@ -60,7 +61,7 @@ DEFAULT_TILE = {
     "metal": (2.0, 2.0),
     "gelcoat": (2.0, 2.0),
     "painted_metal": (2.0, 2.0),
-    "brushed_metal": (1.0, 1.0),
+    "brushed_metal": (1.5, 1.5),
     "rubber": (0.8, 0.8),
     "glass": (2.0, 2.0),
     "bulb": (1.0, 1.0),
@@ -98,6 +99,8 @@ ARCHETYPE_TO_CC0 = {
     "sign": "metal",
     "poster": "stucco",
 }
+
+SMOOTH_ARCHETYPES = frozenset(("gelcoat", "painted_metal", "brushed_metal", "rubber"))
 
 # Physically calibrated replacements for stylised/cartoon material colours from the toy-town palette (R4).
 # Values are linear RGB reflectance.
@@ -236,6 +239,8 @@ def ensure_cc0():
 
 def tile_for_archetype(archetype):
     """Return physical (tile_u, tile_v) size in metres for an archetype."""
+    if archetype == "asphalt":
+        return DEFAULT_TILE["asphalt"]
     cc0_cat = ARCHETYPE_TO_CC0.get(archetype)
     manifest = ensure_cc0()
     if cc0_cat and cc0_cat in manifest:
@@ -323,150 +328,6 @@ def _load_cc0_map(rel_path, size, is_srgb):
     return arr
 
 
-def _flatten_lowfreq(arr, radius):
-    """Suppress macro scan-tile blotches in `arr` via periodic FFT Gaussian blur subtraction."""
-    if arr is None or radius < 2:
-        return arr
-    h, w = arr.shape[:2]
-    fy = np.fft.fftfreq(h)
-    fx = np.fft.rfftfreq(w)
-    sig2 = 2.0 * float(radius) ** 2
-    filt = np.exp(-2.0 * (math.pi ** 2) * (fx[None, :] ** 2 + fy[:, None] ** 2) * sig2).astype(np.float32)
-
-    def _smooth2d(a):
-        return np.fft.irfft2(np.fft.rfft2(a) * filt, s=(h, w)).astype(np.float32)
-
-    if arr.ndim == 2:
-        mean = float(np.mean(arr))
-        blur = _smooth2d(arr)
-        return np.clip(arr - (blur - mean) * 0.85, 0.0, 1.0).astype(np.float32)
-    out = arr.copy()
-    for ch in range(arr.shape[2]):
-        c_arr = arr[:, :, ch]
-        mean = float(np.mean(c_arr))
-        blur = _smooth2d(c_arr)
-        out[:, :, ch] = np.clip(c_arr - (blur - mean) * 0.85, 0.0, 1.0)
-    return out.astype(np.float32)
-
-
-def _transform_cc0_variant(src, rot_k, flip_x):
-    """Apply dihedral symmetry (rot90 * k + optional flip_x) while keeping tangent normals valid."""
-    out = {}
-    for k in ("color", "ao", "rough", "metal"):
-        a = src.get(k)
-        if a is None:
-            out[k] = None
-            continue
-        b = a[:, ::-1] if flip_x else a
-        if rot_k:
-            b = np.rot90(b, rot_k)
-        out[k] = np.ascontiguousarray(b)
-    n = src.get("normal")
-    if n is None:
-        out["normal"] = None
-    else:
-        b = n[:, ::-1].copy() if flip_x else n.copy()
-        if flip_x:
-            b[:, :, 0] *= -1.0
-        for _ in range(rot_k % 4):
-            b = np.rot90(b, 1).copy()
-            nx, ny = b[:, :, 0].copy(), b[:, :, 1].copy()
-            b[:, :, 0] = -ny
-            b[:, :, 1] = nx
-        out["normal"] = np.ascontiguousarray(b)
-    return out
-
-
-def _synthesize_patchwork(src_maps, out_size, patch_px, seed=103, flatten_radius=None):
-    """Variance-preserving toroidal patch synthesis (eliminates repeating cracks and scan grids)."""
-    ref = next((src_maps.get(k) for k in ("color", "ao", "rough", "normal") if src_maps.get(k) is not None), None)
-    if ref is None:
-        return src_maps
-    rad = flatten_radius if flatten_radius is not None else max(8, patch_px // 4)
-    base = {
-        "color": _flatten_lowfreq(src_maps.get("color"), rad),
-        "ao": _flatten_lowfreq(src_maps.get("ao"), rad),
-        "rough": _flatten_lowfreq(src_maps.get("rough"), rad),
-        "metal": src_maps.get("metal"),
-        "normal": src_maps.get("normal"),
-    }
-    variants = [_transform_cc0_variant(base, rk, fx) for rk in range(4) for fx in (False, True)]
-
-    mean_col = base["color"].mean(axis=(0, 1), keepdims=True).astype(np.float32) if base["color"] is not None else None
-    mean_ao = float(base["ao"].mean()) if base["ao"] is not None else 1.0
-    mean_rough = float(base["rough"].mean()) if base["rough"] is not None else 0.85
-
-    t_lin = (np.arange(patch_px, dtype=np.float32) + 0.5) / patch_px
-    win1d = np.sin(math.pi * t_lin) ** 2
-    win = np.outer(win1d, win1d).astype(np.float32)
-    win2 = (win * win).astype(np.float32)
-    win3 = win[:, :, None]
-
-    acc_col = np.zeros((out_size, out_size, 3), dtype=np.float32) if mean_col is not None else None
-    acc_ao = np.zeros((out_size, out_size), dtype=np.float32) if base["ao"] is not None else None
-    acc_rough = np.zeros((out_size, out_size), dtype=np.float32) if base["rough"] is not None else None
-    acc_nxy = np.zeros((out_size, out_size, 2), dtype=np.float32) if base["normal"] is not None else None
-    sum_w2 = np.zeros((out_size, out_size), dtype=np.float32)
-
-    rng = np.random.default_rng(seed)
-    step = max(12, patch_px // 2)
-    n_grid = max(3, int(round(out_size / step)))
-    g_step = out_size / n_grid
-    jit = int(round(step * 0.28))
-
-    for gy in range(n_grid):
-        for gx in range(n_grid):
-            v = variants[int(rng.integers(0, len(variants)))]
-            v_ref = v["color"] if v["color"] is not None else v["normal"]
-            sh, sw = v_ref.shape[:2]
-            py = int(rng.integers(0, max(1, sh - patch_px + 1)))
-            px = int(rng.integers(0, max(1, sw - patch_px + 1)))
-            dy = (int(round(gy * g_step)) + int(rng.integers(-jit, jit + 1))) % out_size
-            dx = (int(round(gx * g_step)) + int(rng.integers(-jit, jit + 1))) % out_size
-
-            y_spans = (
-                [(dy, out_size, 0, out_size - dy), (0, dy + patch_px - out_size, out_size - dy, patch_px)]
-                if dy + patch_px > out_size
-                else [(dy, dy + patch_px, 0, patch_px)]
-            )
-            x_spans = (
-                [(dx, out_size, 0, out_size - dx), (0, dx + patch_px - out_size, out_size - dx, patch_px)]
-                if dx + patch_px > out_size
-                else [(dx, dx + patch_px, 0, patch_px)]
-            )
-            for oy0, oy1, wy0, wy1 in y_spans:
-                for ox0, ox1, wx0, wx1 in x_spans:
-                    w_sub = win[wy0:wy1, wx0:wx1]
-                    w3_sub = win3[wy0:wy1, wx0:wx1]
-                    sum_w2[oy0:oy1, ox0:ox1] += win2[wy0:wy1, wx0:wx1]
-                    if acc_col is not None:
-                        c_sub = v["color"][py + wy0:py + wy1, px + wx0:px + wx1]
-                        acc_col[oy0:oy1, ox0:ox1] += (c_sub - mean_col) * w3_sub
-                    if acc_ao is not None:
-                        a_sub = v["ao"][py + wy0:py + wy1, px + wx0:px + wx1]
-                        acc_ao[oy0:oy1, ox0:ox1] += (a_sub - mean_ao) * w_sub
-                    if acc_rough is not None:
-                        r_sub = v["rough"][py + wy0:py + wy1, px + wx0:px + wx1]
-                        acc_rough[oy0:oy1, ox0:ox1] += (r_sub - mean_rough) * w_sub
-                    if acc_nxy is not None:
-                        n_sub = v["normal"][py + wy0:py + wy1, px + wx0:px + wx1, :2]
-                        acc_nxy[oy0:oy1, ox0:ox1] += n_sub * w3_sub
-
-    inv_rms = 1.0 / np.sqrt(np.maximum(sum_w2, 1e-6))
-    out = {"metal": src_maps.get("metal")}
-    out["color"] = np.clip(mean_col + acc_col * inv_rms[:, :, None], 0.0, 1.0).astype(np.float32) if acc_col is not None else None
-    out["ao"] = np.clip(mean_ao + acc_ao * inv_rms, 0.0, 1.0).astype(np.float32) if acc_ao is not None else None
-    out["rough"] = np.clip(mean_rough + acc_rough * inv_rms, 0.0, 1.0).astype(np.float32) if acc_rough is not None else None
-    if acc_nxy is not None:
-        nxy = np.clip(acc_nxy * inv_rms[:, :, None], -0.92, 0.92)
-        nz = np.sqrt(np.clip(1.0 - nxy[:, :, 0] ** 2 - nxy[:, :, 1] ** 2, 0.06, 1.0))
-        n = np.stack([nxy[:, :, 0], nxy[:, :, 1], nz], axis=-1)
-        out["normal"] = (n / np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-5)).astype(np.float32)
-    else:
-        out["normal"] = None
-    return out
-
-
 def _load_cc0_set(archetype, size):
     """Load (color_lin, normal_xyz, ao, rough, metal) arrays from the CC0 scan for `archetype`, or None."""
     cc0_cat = ARCHETYPE_TO_CC0.get(archetype)
@@ -477,9 +338,8 @@ def _load_cc0_set(archetype, size):
     if not asset:
         return None
     maps = asset.get("maps", {})
-    load_sz = max(1024, size) if archetype == "asphalt" else size
-    color = _load_cc0_map(maps["color"], load_sz, is_srgb=True) if "color" in maps else None
-    nor_raw = _load_cc0_map(maps["normal"], load_sz, is_srgb=False) if "normal" in maps else None
+    color = _load_cc0_map(maps["color"], size, is_srgb=True) if "color" in maps else None
+    nor_raw = _load_cc0_map(maps["normal"], size, is_srgb=False) if "normal" in maps else None
     normal = None
     if nor_raw is not None:
         normal = nor_raw * 2.0 - 1.0
@@ -488,41 +348,18 @@ def _load_cc0_set(archetype, size):
 
     ao = rough = metal = None
     if "arm" in maps:
-        arm = _load_cc0_map(maps["arm"], load_sz, is_srgb=False)
+        arm = _load_cc0_map(maps["arm"], size, is_srgb=False)
         if arm is not None:
             ao, rough, metal = arm[:, :, 0], arm[:, :, 1], arm[:, :, 2]
     else:
         if "ao" in maps:
-            a = _load_cc0_map(maps["ao"], load_sz, is_srgb=False)
+            a = _load_cc0_map(maps["ao"], size, is_srgb=False)
             if a is not None:
                 ao = a[:, :, 0]
         if "roughness" in maps:
-            r = _load_cc0_map(maps["roughness"], load_sz, is_srgb=False)
+            r = _load_cc0_map(maps["roughness"], size, is_srgb=False)
             if r is not None:
                 rough = r[:, :, 0]
-    if archetype == "asphalt":
-        # Crop the crack-free vertical band x in [20%, 56%] of asphalt_02 and synthesize seamlessly (#59).
-        x0 = int(round(0.20 * load_sz))
-        x1 = int(round(0.56 * load_sz))
-        strip = {
-            "color": color[:, x0:x1] if color is not None else None,
-            "normal": normal[:, x0:x1] if normal is not None else None,
-            "ao": ao[:, x0:x1] if ao is not None else None,
-            "rough": rough[:, x0:x1] if rough is not None else None,
-            "metal": None,
-        }
-        patch_px = max(32, min(x1 - x0 - 4, size // 4))
-        return _synthesize_patchwork(strip, size, patch_px=patch_px, seed=103)
-    if archetype == "grass":
-        # Break up repeating scan-tile patches so large lawn planes show zero checkerboard period (#59).
-        patch_px = max(48, size // 4)
-        return _synthesize_patchwork(
-            {"color": color, "normal": normal, "ao": ao, "rough": rough, "metal": metal},
-            size,
-            patch_px=patch_px,
-            seed=211,
-            flatten_radius=max(6, size // 12),
-        )
     if archetype == "board_and_batten":
         # Rotate horizontal plank scan 90 deg CCW so wood planks & grain run vertically with battens.
         if color is not None:
@@ -688,6 +525,8 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
         rough_delta = joint_mask * 0.18
 
     elif archetype == "ashlar":
+        # Dressed ashlar masonry (~0.42 m course height x ~0.83 m block width) with fine mineral grain
+        # from brushed_concrete (no conflicting small-brick sub-pattern) and ~14 mm recessed mortar joints.
         rows = max(4, int(round(tile_v / 0.42)))
         cols = max(2, int(round(tile_u / 0.85)))
         rv = V * rows
@@ -696,14 +535,20 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
         ix = np.floor(ru).astype(np.int32) % cols
         fu = ru - np.floor(ru)
         fv = rv - np.floor(rv)
-        mw_u, mw_v = 0.014, 0.028
-        mu = np.clip((mw_u - np.minimum(fu, 1.0 - fu)) / (mw_u * 0.5), 0.0, 1.0)
-        mv = np.clip((mw_v - np.minimum(fv, 1.0 - fv)) / (mw_v * 0.5), 0.0, 1.0)
-        joint_mask = np.maximum(mu, mv) * 0.9
+        mw_u = min(0.018, 0.007 / max(tile_u / cols, 0.25))
+        mw_v = min(0.036, 0.007 / max(tile_v / rows, 0.20))
+        edge_u = np.minimum(fu, 1.0 - fu)
+        edge_v = np.minimum(fv, 1.0 - fv)
+        mu = np.clip((mw_u - edge_u) / max(mw_u * 0.5, 1e-4), 0.0, 1.0)
+        mv = np.clip((mw_v - edge_v) / max(mw_v * 0.5, 1e-4), 0.0, 1.0)
+        joint_mask = np.maximum(mu, mv) * 0.90
+        bev_u = np.clip((edge_u - mw_u) / max(mw_u * 1.4, 1e-4), 0.0, 1.0)
+        bev_v = np.clip((edge_v - mw_v) / max(mw_v * 1.4, 1e-4), 0.0, 1.0)
+        block_face = np.minimum(bev_u, bev_v)
         bh = _cell_hash(ix, iy % rows, seed + 3)
-        tone_mult = 0.95 + bh * 0.10
-        height = (1.0 - joint_mask) * 0.0055
-        ao_mult = 1.0 - joint_mask * 0.30
+        tone_mult = 0.94 + bh * 0.12
+        height = (1.0 - joint_mask) * (0.0030 + 0.0028 * block_face)
+        ao_mult = 1.0 - joint_mask * 0.32
         rough_delta = joint_mask * 0.14
 
     elif archetype == "lap_siding":
@@ -818,41 +663,6 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
         ao_mult = 1.0 - gap * 0.42
         rough_delta = gap * 0.18
 
-    elif archetype == "grass":
-        # Multi-scale meadow/clover/soil variation so macro lawn planes avoid flat tiling at 5-200 m.
-        macro1 = _tileable_fbm(size, base_freq=1, octaves=3, seed=seed + 61)
-        macro2 = _tileable_fbm(size, base_freq=3, octaves=2, seed=seed + 67)
-        clump = _tileable_fbm(size, base_freq=10, octaves=2, seed=seed + 73)
-        tone_mult = np.clip(0.84 + 0.16 * macro1 + 0.10 * macro2 + 0.06 * clump, 0.78, 1.18)
-        height = (clump - 0.5) * 0.0022
-        ao_mult = np.clip(0.90 + 0.10 * clump, 0.82, 1.0)
-        rough_delta = (macro1 - 0.5) * 0.07 + (0.5 - clump) * 0.05
-
-    elif archetype == "gelcoat":
-        wav = _tileable_fbm(size, base_freq=2, octaves=2, seed=seed + 25)
-        height = (wav - 0.5) * 0.00022
-        tone_mult = 0.992 + wav * 0.016
-        rough_delta = (wav - 0.5) * 0.018
-
-    elif archetype == "painted_metal":
-        grain = _tileable_fbm(size, base_freq=14, octaves=2, seed=seed + 29)
-        height = (grain - 0.5) * 0.0003
-        tone_mult = 0.985 + grain * 0.03
-        rough_delta = (grain - 0.5) * 0.03
-
-    elif archetype == "brushed_metal":
-        brush = _tileable_fbm(size, base_freq=24, octaves=3, seed=seed + 37, stretch=(0.25, 4.0))
-        height = (brush - 0.5) * 0.00045
-        tone_mult = 0.965 + brush * 0.07
-        rough_delta = (brush - 0.5) * 0.06
-
-    elif archetype == "rubber":
-        grain = _tileable_fbm(size, base_freq=20, octaves=3, seed=seed + 41)
-        height = (grain - 0.5) * 0.0006
-        tone_mult = 0.96 + grain * 0.08
-        ao_mult = 0.96 + grain * 0.04
-        rough_delta = (grain - 0.5) * 0.05
-
     elif archetype == "glass":
         # Very subtle low-frequency architectural glass waviness so reflections bow realistically without moire
         wav = _tileable_fbm(size, base_freq=1, octaves=1, seed=seed + 23)
@@ -870,15 +680,111 @@ def _procedural_overlay(archetype, size, tile_u, tile_v, joint_rgb, weathering, 
         height = frame * 0.002
 
     # Gentle vertical weathering / rain-wash variation (kept subtle & micro-scale — NEVER camo noise!)
-    if weathering > 0.0 and archetype not in ("glass", "bulb", "sign", "poster", "gelcoat", "brushed_metal", "rubber"):
-        w_eff = weathering * 0.25 if archetype == "painted_metal" else weathering
-        streaks = _tileable_fbm(size, base_freq=4, octaves=3, seed=seed + 31, stretch=(2.0, 0.5))
-        micro = _tileable_fbm(size, base_freq=16, octaves=3, seed=seed + 47)
-        w_factor = 1.0 - w_eff * (0.09 * (streaks - 0.5) + 0.06 * (micro - 0.5))
-        tone_mult = tone_mult * np.clip(w_factor, 0.86, 1.12)
-        rough_delta = rough_delta + w_eff * (streaks - 0.5) * 0.08
+    if weathering > 0.0 and archetype not in ("glass", "bulb", "sign", "poster"):
+        if archetype == "asphalt":
+            # Horizontal roof/pavement surfaces: subtle isotropic weathering (no vertical rain streaks or tile blobs)
+            meso = _tileable_fbm(size, base_freq=6, octaves=3, seed=seed + 31)
+            micro = _tileable_fbm(size, base_freq=24, octaves=3, seed=seed + 47)
+            w_factor = 1.0 - weathering * (0.045 * (meso - 0.5) + 0.055 * (micro - 0.5))
+            tone_mult = tone_mult * np.clip(w_factor, 0.90, 1.10)
+            rough_delta = rough_delta + weathering * (meso - 0.5) * 0.05
+        else:
+            streaks = _tileable_fbm(size, base_freq=4, octaves=3, seed=seed + 31, stretch=(2.0, 0.5))
+            micro = _tileable_fbm(size, base_freq=16, octaves=3, seed=seed + 47)
+            w_factor = 1.0 - weathering * (0.09 * (streaks - 0.5) + 0.06 * (micro - 0.5))
+            tone_mult = tone_mult * np.clip(w_factor, 0.86, 1.12)
+            rough_delta = rough_delta + weathering * (streaks - 0.5) * 0.08
 
     return joint_mask, tone_mult, height, ao_mult, rough_delta
+
+
+# ---- smooth manufactured surface bakes (gelcoat, painted_metal, brushed_metal, rubber) ------------------------------
+
+def _bake_smooth_maps(archetype, size, tile_u, tile_v, cal_rgb, rough, metal, weathering, seed):
+    """Bake blotch-free PBR maps (base_lin, ao, rough_map, metal_map, normal) for smooth/manufactured archetypes."""
+    target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
+    w = min(max(float(weathering), 0.0), 1.0)
+
+    if archetype == "gelcoat":
+        broad = _tileable_fbm(size, base_freq=3, octaves=2, seed=seed + 5) - 0.5
+        fine = _tileable_fbm(size, base_freq=22, octaves=2, seed=seed + 13) - 0.5
+        pat = 0.65 * broad + 0.35 * fine
+        base_lin = target * (1.0 + pat[:, :, None] * (0.018 + 0.025 * w))
+        ao = np.clip(1.0 - np.abs(pat) * (0.02 + 0.02 * w), 0.94, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.022 + 0.025 * w), 0.08, 0.96).astype(np.float32)
+        metal_map = np.full((size, size), float(metal), dtype=np.float32)
+        height = (0.5 * broad + 0.5 * fine) * 0.00009
+
+    elif archetype == "painted_metal":
+        macro = _tileable_fbm(size, base_freq=3, octaves=2, seed=seed + 7) - 0.5
+        pebble = _tileable_fbm(size, base_freq=20, octaves=3, seed=seed + 19) - 0.5
+        pat = 0.55 * macro + 0.45 * pebble
+        base_lin = target * (1.0 + pat[:, :, None] * (0.028 + 0.045 * w))
+        ao = np.clip(1.0 - np.abs(pat) * (0.04 + 0.04 * w), 0.88, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.035 + 0.045 * w), 0.12, 0.96).astype(np.float32)
+        if metal > 0.01:
+            metal_map = np.clip(float(metal) * (1.0 - np.maximum(0.0, -macro) * 0.08 * w), 0.0, 1.0).astype(np.float32)
+        else:
+            metal_map = np.zeros((size, size), dtype=np.float32)
+        height = (0.35 * macro + 0.65 * pebble) * 0.00018
+
+    elif archetype == "brushed_metal":
+        streak = _tileable_fbm(size, base_freq=4, octaves=3, seed=seed + 3, stretch=(0.25, 6.0)) - 0.5
+        fine = _tileable_fbm(size, base_freq=18, octaves=2, seed=seed + 11, stretch=(0.35, 9.0)) - 0.5
+        pat = 0.62 * streak + 0.38 * fine
+        base_lin = target * (1.0 + pat[:, :, None] * (0.045 + 0.055 * w))
+        ao = np.clip(1.0 - np.abs(pat) * (0.07 + 0.05 * w), 0.84, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.055 + 0.050 * w), 0.08, 0.96).astype(np.float32)
+        if metal > 0.01:
+            metal_map = np.clip(float(metal) * (1.0 - np.abs(pat) * (0.04 + 0.08 * w)), 0.0, 1.0).astype(np.float32)
+        else:
+            metal_map = np.zeros((size, size), dtype=np.float32)
+        height = pat * 0.00016
+
+    else:  # "rubber"
+        stipple = _tileable_fbm(size, base_freq=24, octaves=3, seed=seed + 17) - 0.5
+        wear = _tileable_fbm(size, base_freq=4, octaves=2, seed=seed + 29) - 0.5
+        pat = 0.72 * stipple + 0.28 * wear
+        base_lin = target * (1.0 + pat[:, :, None] * (0.045 + 0.050 * w))
+        ao = np.clip(1.0 - np.abs(stipple) * 0.08, 0.86, 1.0).astype(np.float32)
+        rough_map = np.clip(float(rough) + pat * (0.045 + 0.040 * w), 0.52, 0.98).astype(np.float32)
+        metal_map = np.zeros((size, size), dtype=np.float32)
+        height = stipple * 0.00024
+
+    base_lin = base_lin * (0.78 + 0.22 * ao[:, :, None])
+    if metal < 0.5:
+        base_lin = np.clip(base_lin, 0.032, 0.87)
+    else:
+        base_lin = np.clip(base_lin, 0.015, 0.94)
+    normal = _height_to_normal(height, tile_u, tile_v, strength=1.0)
+    return base_lin, ao, rough_map, metal_map, normal
+
+
+def _synthesize_asphalt_cc0(size, tile_u, tile_v, seed):
+    """Synthesize a seamless, crack-free CC0 asphalt PBR set from the crack-free band of `asphalt_02`."""
+    raw = _load_cc0_set("asphalt", 1024)
+    if raw is None:
+        return None
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import roads as R
+
+    # CC0 asphalt_02 (1024px = 3.0m x 3.0m) has a continuous vertical crack outside x in [205, 585] (1.113m x 3.0m).
+    ppm = float(size) / max(0.5 * (float(tile_u) + float(tile_v)), 0.25)
+    crop_w = int(round(max(48, min(380, 1.1133 * ppm * 1.10))))
+    crop_h = int(round(max(128, min(1024, 3.0 * ppm * 1.10))))
+    crop = {}
+    for k in ("color", "normal", "ao", "rough"):
+        arr = raw.get(k)
+        crop[k] = R._downsample_array(arr[:, 205:585], crop_h, crop_w) if arr is not None else None
+    if crop["normal"] is not None:
+        crop["normal"] /= np.maximum(np.linalg.norm(crop["normal"], axis=-1, keepdims=True), 1e-5)
+
+    patch_px = max(32, min(crop_w - 16, crop_h - 16, size // 4, int(round(crop_w * 0.72))))
+    patch_px = max(32, patch_px - (patch_px % 2))
+    out = R._synthesize_seamless_cc0(crop, size, size, patch_px=patch_px, seed=seed)
+    out["metal"] = None
+    return out
 
 
 # ---- main bake entrypoint --------------------------------------------------------------------------------------------
@@ -946,110 +852,104 @@ def bake_material_textures(
         }
 
     seed = int(digest[:8], 16)
-    cc0 = _load_cc0_set(archetype, size)
 
-    # 1. Start from scanned CC0 albedo (or micro-grain procedural base if scan not used/missing)
-    target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
-    if cc0 is not None and cc0["color"] is not None:
-        scan = cc0["color"]
-        lum = 0.2126 * scan[:, :, 0] + 0.7152 * scan[:, :, 1] + 0.0722 * scan[:, :, 2]
-        mean_lum = float(np.maximum(np.mean(lum), 1e-4))
-        # Modulate target reflectance by the scan's natural surface value variation (dampened on gravel to prevent sparkle)
-        if archetype == "gravel":
-            detail_strength = 0.42
-            lo_clip, hi_clip = 0.76, 1.24
+    if archetype in SMOOTH_ARCHETYPES:
+        base_lin, ao, rough_map, metal_map, normal = _bake_smooth_maps(
+            archetype, size, tile_u, tile_v, cal_rgb, rough, metal, weathering, seed
+        )
+    else:
+        if archetype == "asphalt":
+            cc0 = _synthesize_asphalt_cc0(size, tile_u, tile_v, seed)
         else:
-            detail_strength = 0.75 if archetype in ("brick", "stone", "soil", "bark", "wood", "grass", "asphalt") else 0.45
-            lo_clip, hi_clip = 0.55, 1.45
-        val_ratio = 1.0 + (lum / mean_lum - 1.0) * detail_strength
-        val_ratio = np.clip(val_ratio, lo_clip, hi_clip)[:, :, None]
-        # Preserve subtle natural chromatic richness from the scan on natural materials
-        chroma_keep = 0.18 if archetype == "gravel" else (
-            0.35 if archetype in ("brick", "stone", "soil", "bark", "wood", "grass") else 0.10
+            cc0 = _load_cc0_set(archetype, size)
+
+        # 1. Start from scanned CC0 albedo (or micro-grain procedural base if scan not used/missing)
+        target = np.array(cal_rgb, dtype=np.float32).reshape(1, 1, 3)
+        if cc0 is not None and cc0["color"] is not None:
+            scan = cc0["color"]
+            lum = 0.2126 * scan[:, :, 0] + 0.7152 * scan[:, :, 1] + 0.0722 * scan[:, :, 2]
+            mean_lum = float(np.maximum(np.mean(lum), 1e-4))
+            # Modulate target reflectance by the scan's natural surface value variation
+            detail_strength = 0.75 if archetype in ("brick", "stone", "gravel", "soil", "bark", "wood", "grass", "asphalt") else (
+                0.55 if archetype == "ashlar" else 0.45
+            )
+            val_ratio = 1.0 + (lum / mean_lum - 1.0) * detail_strength
+            val_ratio = np.clip(val_ratio, 0.55, 1.45)[:, :, None]
+            # Preserve subtle natural chromatic richness from the scan on natural materials
+            chroma_keep = 0.35 if archetype in ("brick", "stone", "gravel", "soil", "bark", "wood", "grass") else 0.10
+            scan_norm = scan / np.maximum(lum[:, :, None], 1e-4)
+            mean_chroma = np.mean(scan_norm, axis=(0, 1), keepdims=True)
+            chroma_dev = (scan_norm - mean_chroma) * chroma_keep
+            base_lin = target * val_ratio * np.clip(1.0 + chroma_dev, 0.75, 1.25)
+        else:
+            grain = _tileable_fbm(size, base_freq=8, octaves=3, seed=seed)
+            mod = 1.0 + (grain - 0.5) * (0.04 if is_glass else 0.10)
+            base_lin = target * mod[:, :, None]
+
+        # 2. Procedural architectural detail overlay
+        joint_mask, tone_mult, proc_h, proc_ao, rough_delta = _procedural_overlay(
+            archetype, size, tile_u, tile_v, cal_joint, weathering, seed
         )
-        scan_norm = scan / np.maximum(lum[:, :, None], 1e-4)
-        mean_chroma = np.mean(scan_norm, axis=(0, 1), keepdims=True)
-        chroma_dev = (scan_norm - mean_chroma) * chroma_keep
-        base_lin = target * val_ratio * np.clip(1.0 + chroma_dev, 0.75, 1.25)
-    else:
-        grain = _tileable_fbm(size, base_freq=8, octaves=3, seed=seed)
-        amp = 0.04 if is_glass else (0.03 if archetype in ("gelcoat", "painted_metal", "brushed_metal") else (0.06 if archetype == "rubber" else 0.10))
-        mod = 1.0 + (grain - 0.5) * amp
-        base_lin = target * mod[:, :, None]
+        base_lin = base_lin * tone_mult[:, :, None]
 
-    # 2. Procedural architectural detail overlay
-    joint_mask, tone_mult, proc_h, proc_ao, rough_delta = _procedural_overlay(
-        archetype, size, tile_u, tile_v, cal_joint, weathering, seed
-    )
-    base_lin = base_lin * tone_mult[:, :, None]
-    if archetype == "grass":
-        # Warm dry-straw / earth shift across large meadow patches so horizon reads organically (#59).
-        warm_wave = _tileable_fbm(size, base_freq=2, octaves=2, seed=seed + 79)
-        warm_shift = (warm_wave - 0.5) * 0.22
-        base_lin[:, :, 0] *= np.clip(1.0 + warm_shift, 0.85, 1.18)
-        base_lin[:, :, 2] *= np.clip(1.0 - warm_shift * 0.7, 0.86, 1.14)
+        if cal_joint is not None and np.any(joint_mask > 1e-4):
+            j_arr = np.array(cal_joint, dtype=np.float32).reshape(1, 1, 3)
+            jm = joint_mask[:, :, None]
+            base_lin = base_lin * (1.0 - jm) + j_arr * jm
+        elif np.any(joint_mask > 1e-4):
+            # Darken joint/shadow lines naturally when no explicit joint colour was passed
+            base_lin = base_lin * (1.0 - joint_mask[:, :, None] * 0.35)
 
-    if cal_joint is not None and np.any(joint_mask > 1e-4):
-        j_arr = np.array(cal_joint, dtype=np.float32).reshape(1, 1, 3)
-        jm = joint_mask[:, :, None]
-        base_lin = base_lin * (1.0 - jm) + j_arr * jm
-    elif np.any(joint_mask > 1e-4):
-        # Darken joint/shadow lines naturally when no explicit joint colour was passed
-        base_lin = base_lin * (1.0 - joint_mask[:, :, None] * 0.35)
+        # 3. AO, Roughness, Metallic (glTF ORM packing)
+        if cc0 is not None and cc0["ao"] is not None:
+            scan_ao = np.clip(cc0["ao"], 0.25, 1.0)
+            ao = np.clip(scan_ao * proc_ao, 0.25, 1.0)
+        else:
+            ao = np.clip(proc_ao, 0.35, 1.0)
 
-    # 3. AO, Roughness, Metallic (glTF ORM packing)
-    if cc0 is not None and cc0["ao"] is not None:
-        scan_ao = np.clip(cc0["ao"], 0.25, 1.0)
-        ao = np.clip(scan_ao * proc_ao, 0.25, 1.0)
-    else:
-        ao = np.clip(proc_ao, 0.35, 1.0)
+        # Bake a gentle fraction of micro-AO into Base Color so EEVEE matches glTF occlusion nicely,
+        # while keeping full AO in ORM R channel for glTF occlusionTexture!
+        base_lin = base_lin * (0.72 + 0.28 * ao[:, :, None])
 
-    # Bake a gentle fraction of micro-AO into Base Color so EEVEE matches glTF occlusion nicely,
-    # while keeping full AO in ORM R channel for glTF occlusionTexture!
-    base_lin = base_lin * (0.72 + 0.28 * ao[:, :, None])
+        # Final R4 physical reflectance clamp on every pixel!
+        if not is_glass and metal < 0.5:
+            base_lin = np.clip(base_lin, 0.032, 0.87)
+        else:
+            base_lin = np.clip(base_lin, 0.015, 0.94)
 
-    # Final R4 physical reflectance clamp on every pixel!
-    if not is_glass and metal < 0.5:
-        base_lin = np.clip(base_lin, 0.032, 0.87)
-    else:
-        base_lin = np.clip(base_lin, 0.015, 0.94)
+        # Roughness: center around caller's target `rough`, modulated by scanned roughness variation + procedural delta
+        if cc0 is not None and cc0["rough"] is not None:
+            sr = cc0["rough"]
+            sr_centered = sr - float(np.mean(sr))
+            rough_map = float(rough) + sr_centered * 0.55 + rough_delta
+        else:
+            rmicro = _tileable_fbm(size, base_freq=10, octaves=3, seed=seed + 59)
+            rough_map = float(rough) + (rmicro - 0.5) * (0.04 if is_glass else 0.14) + rough_delta
+        r_lo = 0.02 if is_glass else (0.12 if metal >= 0.5 else 0.22)
+        rough_map = np.clip(rough_map, r_lo, 0.98)
 
-    # Roughness: center around caller's target `rough`, modulated by scanned roughness variation + procedural delta
-    if cc0 is not None and cc0["rough"] is not None:
-        sr = cc0["rough"]
-        sr_centered = sr - float(np.mean(sr))
-        rough_map = float(rough) + sr_centered * (0.30 if archetype == "gravel" else 0.55) + rough_delta
-    else:
-        rmicro = _tileable_fbm(size, base_freq=10, octaves=3, seed=seed + 59)
-        r_amp = 0.04 if (is_glass or archetype in ("gelcoat", "painted_metal", "brushed_metal", "rubber")) else 0.14
-        rough_map = float(rough) + (rmicro - 0.5) * r_amp + rough_delta
-    r_lo = 0.02 if is_glass else (0.10 if (metal >= 0.5 or archetype in ("gelcoat", "painted_metal", "brushed_metal")) else 0.22)
-    rough_map = np.clip(rough_map, r_lo, 0.98)
+        # Metallic: target metallic with slight dust/seam attenuation on weathered metals
+        if metal > 0.01:
+            metal_map = np.full((size, size), float(metal), dtype=np.float32)
+            if cc0 is not None and cc0["metal"] is not None and float(np.max(cc0["metal"])) > 0.2:
+                # Blend subtle oxidation/rust from scan if scan carries real metallic mask
+                metal_map = metal_map * (0.75 + 0.25 * cc0["metal"])
+            metal_map = np.clip(metal_map * (1.0 - joint_mask * 0.35), 0.0, 1.0)
+        else:
+            metal_map = np.zeros((size, size), dtype=np.float32)
 
-    # Metallic: target metallic with slight dust/seam attenuation on weathered metals
-    if metal > 0.01:
-        metal_map = np.full((size, size), float(metal), dtype=np.float32)
-        if cc0 is not None and cc0["metal"] is not None and float(np.max(cc0["metal"])) > 0.2:
-            # Blend subtle oxidation/rust from scan if scan carries real metallic mask
-            metal_map = metal_map * (0.75 + 0.25 * cc0["metal"])
-        metal_map = np.clip(metal_map * (1.0 - joint_mask * 0.35), 0.0, 1.0)
-    else:
-        metal_map = np.zeros((size, size), dtype=np.float32)
-
-    # 4. Normal map: blend scanned OpenGL normal with procedural architectural heightfield normal
-    proc_n = _height_to_normal(proc_h, tile_u, tile_v, strength=1.0)
-    if cc0 is not None and cc0["normal"] is not None:
-        # Soften scanned normal slightly on painted/smooth/gravel surfaces so it doesn't overpower geometry or sparkle
-        scan_strength = 0.45 if archetype == "gravel" else (
-            0.85 if archetype in ("brick", "stone", "bark", "soil", "asphalt", "wood", "shingles") else 0.45
-        )
-        sn = cc0["normal"].copy()
-        sn[:, :, 0] *= scan_strength
-        sn[:, :, 1] *= scan_strength
-        sn /= np.maximum(np.linalg.norm(sn, axis=-1, keepdims=True), 1e-5)
-        normal = _blend_normals_rnm(sn, proc_n)
-    else:
-        normal = proc_n
+        # 4. Normal map: blend scanned OpenGL normal with procedural architectural heightfield normal
+        proc_n = _height_to_normal(proc_h, tile_u, tile_v, strength=1.0)
+        if cc0 is not None and cc0["normal"] is not None:
+            # Soften scanned normal slightly on painted/smooth surfaces so it doesn't overpower geometry
+            scan_strength = 0.85 if archetype in ("brick", "stone", "gravel", "bark", "soil", "asphalt", "wood", "shingles") else 0.45
+            sn = cc0["normal"].copy()
+            sn[:, :, 0] *= scan_strength
+            sn[:, :, 1] *= scan_strength
+            sn /= np.maximum(np.linalg.norm(sn, axis=-1, keepdims=True), 1e-5)
+            normal = _blend_normals_rnm(sn, proc_n)
+        else:
+            normal = proc_n
 
     # 5. Write exact PNGs
     base_u8 = np.clip(np.round(_linear_to_srgb(base_lin) * 255.0), 0, 255).astype(np.uint8)

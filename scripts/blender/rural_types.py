@@ -627,11 +627,11 @@ def _turbine_vent(p, cx, steel, dark):
 def machine_shed(P):
     steel = mat("Shed Steel", (0.48, 0.51, 0.53), rough=0.46, metal=0.78, archetype="corrugated_metal", weathering=0.50)
     roof = mat("Shed Roof", (0.50, 0.52, 0.54), rough=0.42, metal=0.80, archetype="corrugated_metal", weathering=0.55)
-    trim = mat("Shed Trim", (0.12, 0.20, 0.28), rough=0.46, metal=0.55, archetype="metal", weathering=0.40)
-    roll = mat("Roll Door", (0.62, 0.61, 0.58), rough=0.48, metal=0.65, archetype="metal", weathering=0.35)
+    trim = mat("Shed Trim", (0.12, 0.20, 0.28), rough=0.46, metal=0.55, archetype="painted_metal", weathering=0.40)
+    roll = mat("Roll Door", (0.62, 0.61, 0.58), rough=0.48, metal=0.65, archetype="painted_metal", weathering=0.35)
     conc = mat("Shed Concrete Base", (0.44, 0.43, 0.40), rough=0.88, archetype="concrete", weathering=0.45)
-    man_door = mat("Shed Man Door", (0.54, 0.56, 0.58), rough=0.46, metal=0.65, archetype="metal", weathering=0.30)
-    bollard = mat("Safety Bollard Yellow", (0.56, 0.42, 0.08), rough=0.48, metal=0.30, archetype="metal", weathering=0.40)
+    man_door = mat("Shed Man Door", (0.54, 0.56, 0.58), rough=0.46, metal=0.65, archetype="painted_metal", weathering=0.30)
+    bollard = mat("Safety Bollard Yellow", (0.56, 0.42, 0.08), rough=0.48, metal=0.30, archetype="painted_metal", weathering=0.40)
     iron = P["charcoal"]
     curb_h = 0.05  # 0.25 m concrete stem wall (cell H = 5.0 m)
 
@@ -711,7 +711,7 @@ def chicken_coop(P):
     nest_wood = mat("Coop Nest Wood", (0.28, 0.13, 0.085), rough=0.80, archetype="wood", weathering=0.50)
     skid_wood = mat("Coop Timber Skid", (0.22, 0.16, 0.11), rough=0.88, archetype="wood", weathering=0.60)
     roof = mat("Coop Roof", (0.24, 0.17, 0.13), rough=0.84, archetype="shingles", weathering=0.55)
-    wire_m = mat("Chicken Wire Steel", (0.44, 0.46, 0.47), rough=0.40, metal=0.84, archetype="metal", weathering=0.45)
+    wire_m = mat("Chicken Wire Steel", (0.44, 0.46, 0.47), rough=0.40, metal=0.84, archetype="brushed_metal", weathering=0.45)
     coop_dark = mat("Coop Interior Dark", (0.045, 0.038, 0.032), rough=0.92, archetype="wood", weathering=0.40, tex_size=256)
     iron = P["charcoal"]
     skid_h = 0.042  # 9 cm pressure-treated timber foundation skid

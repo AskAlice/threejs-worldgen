@@ -1304,6 +1304,7 @@ export function compileConfigSet(
   const solver = new WaveFunctionCollapseSolver(wfcTileset, {
     boundary: {},
     enforceGroundTag: false,
+    facadeCoherence: false,
     requireSolidGround: false,
     periodic: [false, false, false]
   })

@@ -14,9 +14,10 @@
 
 - [x] New archetypes `gelcoat`, `painted_metal`, `brushed_metal`, `rubber` with smooth baked textures; existing callers that are painted/smooth switched over (AC units, carts, silos, rooftop clutter)
 - [x] Case C applies only to building modules (scope check or `Part` opt-out flag)
-- [x] Optional: move ticket 55's local RV materials onto the new archetypes if the look holds
+- [ ] Optional: move ticket 55's local RV materials onto the new archetypes if the look holds
 - [x] Before/after renders of every affected asset; GLB round trip; `world.py --seed 3 --check` ok
 
 ## Comments
 - 2026-12-06 (from 43a): add to scope: `Part.obj()` always overwrites UVs via `_project_uvs()` and forces `harden_normals = True`; add `preserve_uvs` / `harden_normals` arguments (43a worked around it with `_finalize_wfc_tile_object()` in `wfc_tiles.py`).
-- 2026-12-06: Added `gelcoat`, `painted_metal`, `brushed_metal`, and `rubber` archetypes in `scripts/blender/bake.py` and `scripts/blender/toon_kit.py`, updated `palette()["rubber"]` and smooth-metal callers across `city_street.py`, `suburbs.py`, and `rural.py`, added `auto_glass_interior` + Case C lower bound (`y0 >= FACE - 0.05`) on `Part` and `preserve_uvs` / `harden_normals` flags on `Part.obj()`. Verified `world.py --seed 3 --check` passes (`check: ok`).
+- 2026-12-06: Added smooth GLB-safe baked archetypes `gelcoat`, `painted_metal`, `brushed_metal`, `rubber` in `scripts/blender/bake.py` (`SMOOTH_ARCHETYPES`, `_bake_smooth_maps()`) and `scripts/blender/toon_kit.py` (`_NORMAL_STRENGTH`, `_infer_archetype`, `_tune_surface_params`, `palette()`, `interior_palette()`), switched painted/smooth callers (`rural.py`, `suburbs.py`, `building_types.py`, `suburban_types.py`, `rural_types.py`), scoped `Part.box()` Case C strictly to building modules, and added `preserve_uvs` / `harden_normals` on `Part.obj()`.
+- 2026-12-06 (coordinator & ticket 60): Switched rooftop clutter in `scripts/blender/city_street.py` (`AC Grey`, `Clutter Steel Dark`, `Dish Reflector`, `Skylight Frame` -> `painted_metal`; `Clutter Copper Pipe` -> `brushed_metal`), verified with 3 m rooftop renders and `clutter-ac.glb` round trip; box 1 closed.

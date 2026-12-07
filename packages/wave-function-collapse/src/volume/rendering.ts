@@ -26,7 +26,7 @@ import {
 } from 'three/webgpu'
 import { attribute, clamp, float, mx_noise_float, positionWorld, texture, vec3 } from 'three/tsl'
 import type { SynthesisPlacement, Vec3 } from '../core/base.ts'
-import type { AssetLibrary } from '../three/assets.ts'
+import { pickMaterialVariantForSeed, resolvePartMaterial, type AssetLibrary } from '../three/assets.ts'
 import { DEFAULT_INSTANCED_VIEW_OPTIONS, type InstancedSynthesisOptions } from '../three/instancing.ts'
 import { buildGreedyColliders, type VolumeColliderBox } from './colliders.ts'
 import type { ConfigSetManifest } from './configset.ts'
@@ -281,6 +281,8 @@ export interface VolumeInstancedViewOptions extends InstancedSynthesisOptions {
    * - `'instanced'`: legacy one `InstancedMesh` per `(assetId, mirrored, materialPart)` per chunk.
    */
   batchMode: VolumeBatchMode
+  /** Optional `KHR_materials_variants` palette name applied to placements that do not specify `meta.variant`. */
+  materialVariant?: string
 }
 
 /** Per-placement vertex slice inside a merged per-material chunk {@link Mesh}. */
@@ -344,6 +346,11 @@ export class VolumeInstancedView {
   /** Active batching mode (`'merged'` default or `'instanced'`). */
   get batchMode(): VolumeBatchMode {
     return this.viewOptions.batchMode
+  }
+
+  /** Active `KHR_materials_variants` palette override (if set). */
+  get materialVariant(): string | undefined {
+    return this.viewOptions.materialVariant
   }
 
   /** All active renderable `Mesh` (merged per-material or `InstancedMesh`) objects across all mounted chunks. */
@@ -545,6 +552,7 @@ export class VolumeInstancedView {
     const tmpMat4 = new Matrix4()
 
     let totalInstances = 0
+    const defaultVariant = this.viewOptions.materialVariant
 
     for (let pIdx = 0; pIdx < placements.length; pIdx++) {
       const p = placements[pIdx]
@@ -555,6 +563,7 @@ export class VolumeInstancedView {
       const sy = p.scale ? p.scale[1] : 1
       const sz = p.scale ? p.scale[2] : 1
       const mirrored = sx * sy * sz < 0
+      const placementVariant = typeof p.meta?.variant === 'string' ? p.meta.variant : defaultVariant
 
       pos.set(p.position[0], p.position[1], p.position[2])
       euler.set(p.rotation[0], p.rotation[1], p.rotation[2], 'XYZ')
@@ -578,10 +587,11 @@ export class VolumeInstancedView {
         const matOffset = matCursor
         matCursor += 16
 
-        let bucket = byMaterial.get(part.material)
+        const mat = resolvePartMaterial(part, placementVariant)
+        let bucket = byMaterial.get(mat)
         if (!bucket) {
           bucket = []
-          byMaterial.set(part.material, bucket)
+          byMaterial.set(mat, bucket)
         }
         bucket.push({ placement: p, placementIndex: pIdx, geometry: baseGeo, matOffset })
         totalInstances++
@@ -820,10 +830,16 @@ export class VolumeInstancedView {
   }
 
   private mountChunkInstanced(key: string, placements: readonly SynthesisPlacement[], library: AssetLibrary): void {
-    // Legacy per-(asset, mirrored, materialPart) InstancedMesh bucketing.
+    // Legacy per-(asset, mirrored, variant, materialPart) InstancedMesh bucketing.
+    const defaultVariant = this.viewOptions.materialVariant
     const buckets = new Map<
       string,
-      { readonly assetId: string; readonly mirrored: boolean; readonly items: SynthesisPlacement[] }
+      {
+        readonly assetId: string
+        readonly mirrored: boolean
+        readonly variant?: string
+        readonly items: SynthesisPlacement[]
+      }
     >()
     for (let i = 0; i < placements.length; i++) {
       const p = placements[i]
@@ -831,10 +847,11 @@ export class VolumeInstancedView {
       const sy = p.scale ? p.scale[1] : 1
       const sz = p.scale ? p.scale[2] : 1
       const mirrored = sx * sy * sz < 0
-      const bKey = mirrored ? `${p.assetId}#M` : p.assetId
+      const variant = typeof p.meta?.variant === 'string' ? p.meta.variant : defaultVariant
+      const bKey = `${p.assetId}${mirrored ? '#M' : ''}${variant ? `@${variant}` : ''}`
       let bucket = buckets.get(bKey)
       if (!bucket) {
-        bucket = { assetId: p.assetId, mirrored, items: [] }
+        bucket = { assetId: p.assetId, mirrored, variant, items: [] }
         buckets.set(bKey, bucket)
       }
       bucket.items.push(p)
@@ -884,7 +901,8 @@ export class VolumeInstancedView {
         shell.setAttribute(VOLUME_INSTANCE_ATTRIBUTES.emission, new InstancedBufferAttribute(emissionArr, 1))
         ownedShells.push(shell)
 
-        const mesh = new InstancedMesh(shell, part.material, count)
+        const mat = resolvePartMaterial(part, bucket.variant)
+        const mesh = new InstancedMesh(shell, mat, count)
         mesh.name = `${bucket.assetId}${bucket.mirrored ? '#M' : ''}#${partIdx}`
         mesh.castShadow = this.viewOptions.castShadow
         mesh.receiveShadow = this.viewOptions.receiveShadow
@@ -973,6 +991,11 @@ export class VolumeInstancedView {
 export interface VolumeBuildingModelOptions extends DetailSolveOptions, Partial<VolumeInstancedViewOptions> {
   /** Optional async worker solver client (when omitted, solves synchronously via {@link VolumeDetailSession}). */
   readonly workerClient?: VolumeSolverClient
+  /**
+   * `KHR_materials_variants` building palette (`'auto'` selects deterministically per `seed`
+   * from the loaded library's variants, or pass `'default' | 'brownstone' | 'limestone' | 'industrial'`).
+   */
+  readonly materialVariant?: string
 }
 
 /**
@@ -990,6 +1013,7 @@ export class VolumeBuildingModel {
   readonly library: AssetLibrary
   private readonly ownsLibrary: boolean
   private readonly workerClient?: VolumeSolverClient
+  private requestedVariant: string
   private isDisposed = false
 
   /** Create a `VolumeBuildingModel` synchronously and run the initial full solve. */
@@ -1004,15 +1028,42 @@ export class VolumeBuildingModel {
     this.library = library
     this.ownsLibrary = ownsLibrary
     this.workerClient = options.workerClient
+    this.requestedVariant = options.materialVariant ?? 'auto'
     this.session = new VolumeDetailSession(grid, configSet, options)
     this.view = new VolumeInstancedView({
       castShadow: options.castShadow,
       receiveShadow: options.receiveShadow,
       frustumCulled: options.frustumCulled,
-      ...(options.batchMode ? { batchMode: options.batchMode } : {})
+      ...(options.batchMode ? { batchMode: options.batchMode } : {}),
+      materialVariant: this.resolveMaterialVariant()
     })
     this.view.object.name = `VolumeBuildingModel(${configSet.name ?? 'configset'})`
     this.solveFull()
+  }
+
+  /** Resolved `KHR_materials_variants` palette currently applied to this building. */
+  get activeMaterialVariant(): string {
+    return this.resolveMaterialVariant()
+  }
+
+  /** Change the building's `KHR_materials_variants` palette (`'auto'` picks deterministically from `seed`) and rebuild chunks. */
+  setMaterialVariant(variant: string): void {
+    this.requestedVariant = variant
+    const resolved = this.resolveMaterialVariant()
+    this.view.setRenderOptions({ materialVariant: resolved })
+    const sol = this.session.solution
+    if (sol) {
+      const chunks = buildVolumeChunks(sol, this.session.compiled, this.session.options)
+      this.view.setChunks(chunks, this.library)
+    }
+  }
+
+  private resolveMaterialVariant(): string {
+    if (this.requestedVariant && this.requestedVariant !== 'auto') return this.requestedVariant
+    if (this.library.materialVariants.length > 0) {
+      return pickMaterialVariantForSeed(this.session.options.seed ?? 1, this.library.materialVariants)
+    }
+    return 'default'
   }
 
   /**
@@ -1125,9 +1176,13 @@ export class VolumeBuildingModel {
     return { changed: true, solution: res.solution, recomputedConfigSpots: res.recomputedConfigSpots }
   }
 
-  /** Update solve options (e.g. seed, rules) and re-solve. */
-  setOptions(partial: Partial<DetailSolveOptions>): DetailSolution {
+  /** Update solve options (e.g. seed, rules, materialVariant) and re-solve. */
+  setOptions(partial: Partial<DetailSolveOptions> & { readonly materialVariant?: string }): DetailSolution {
+    if (partial.materialVariant !== undefined) {
+      this.requestedVariant = partial.materialVariant
+    }
     this.session.setOptions(partial)
+    this.view.setRenderOptions({ materialVariant: this.resolveMaterialVariant() })
     return this.solveFull()
   }
 

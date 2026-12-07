@@ -20,6 +20,7 @@ import {
 } from '../volume/detail-wfc.ts'
 import type { VolumeGrid } from '../volume/volume-grid.ts'
 import { VolumeSolverClient, type WorkerLike } from '../volume/worker-protocol.ts'
+import { pickMaterialVariantForSeed } from '../three/assets.ts'
 import type { ConfigSetResource } from './config-set.ts'
 import { applyVariantToPlacements } from './variants.ts'
 import type { VolumeController } from './volume.ts'
@@ -241,12 +242,30 @@ export function useWFC(
         hasSolvedOnceRef.current = true
         lastFullSolveKeyRef.current = fullSolveKey
 
+        const libVariants = configSet && isConfigSetResource(configSet) ? configSet.library.materialVariants : []
+        const resolvedVariant =
+          variant === 'auto'
+            ? libVariants.length > 0
+              ? pickMaterialVariantForSeed(solveOpts.seed ?? 1, libVariants)
+              : 'default'
+            : variant
+        const hasNativeGltfVariant = Boolean(resolvedVariant && libVariants.includes(resolvedVariant))
+
+        const tagNativeVariant = (list: readonly SynthesisPlacement[]): readonly SynthesisPlacement[] =>
+          resolvedVariant ? list.map((p) => ({ ...p, meta: { ...(p.meta ?? {}), variant: resolvedVariant } })) : list
+
         const rawChunks = buildVolumeChunks(solution, compiled, solveOpts)
-        const chunks: VolumeChunk[] = variant
-          ? rawChunks.map((c) => ({ ...c, placements: applyVariantToPlacements(c.placements, variant) }))
-          : rawChunks
+        const chunks: VolumeChunk[] = !resolvedVariant
+          ? rawChunks
+          : hasNativeGltfVariant
+            ? rawChunks.map((c) => ({ ...c, placements: tagNativeVariant(c.placements) }))
+            : rawChunks.map((c) => ({ ...c, placements: applyVariantToPlacements(c.placements, resolvedVariant) }))
         const rawPlacements = detailSolutionToPlacements(solution, compiled, solveOpts)
-        const placements = variant ? applyVariantToPlacements(rawPlacements, variant) : rawPlacements
+        const placements = !resolvedVariant
+          ? rawPlacements
+          : hasNativeGltfVariant
+            ? tagNativeVariant(rawPlacements)
+            : applyVariantToPlacements(rawPlacements, resolvedVariant)
 
         startTransition(() => {
           setState({

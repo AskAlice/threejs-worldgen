@@ -14,15 +14,20 @@ Coordinate convention (Blender Z-up, converted to glTF +Y-up on export via `expo
     (exterior facing `+X` and `-Y`), rotated rigidly for all 4 quadrants.
 """
 
+import hashlib
+import json
 import math
 import os
+import re
 import sys
 
 import bmesh
 import bpy
+import numpy as np
 from mathutils import Matrix, Vector
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import bake as BAKE  # noqa: E402
 import cfg_math as CM  # noqa: E402
 import toon_kit as K  # noqa: E402
 
@@ -61,6 +66,161 @@ DRIP_PROJ = 0.06
 OCT_HALF = HALF_W * 0.5     # 0.75 m
 
 
+# ---- Dark, low-contrast, larger-aggregate built-up roof gravel membrane (zero 30 m sparkle) ------------------------
+
+def make_roof_ballast_material(name, tile=(3.0, 3.0), size=512):
+    """Build a GLB-safe baked PBR dark built-up tar-and-gravel roof membrane material.
+
+    Uses a larger mineral aggregate scale (~3-6 cm pebbles, band-limited so zero sub-pixel salt-and-pepper
+    speckle or 30 m shimmer) and a darker, lower-contrast bituminous slate-charcoal palette.
+    Exports 1:1 to glTF 2.0 PBR (Base Color + ORM + OpenGL Normal + KHR_texture_transform).
+    """
+    if name in K._mats:
+        cached = K._mats[name]
+        try:
+            if cached.name in bpy.data.materials:
+                return cached
+        except ReferenceError:
+            pass
+        K._mats.pop(name, None)
+
+    tile_u, tile_v = float(tile[0]), float(tile[1])
+    spec = {"v": 5, "kind": "roof_ballast_v3_voronoi", "name": name, "tile": [round(tile_u, 3), round(tile_v, 3)], "size": int(size)}
+    digest = hashlib.sha256(json.dumps(spec, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    slug = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "roof_ballast"
+    stem = f"{slug}_{digest}"
+    os.makedirs(BAKE.BAKED_DIR, exist_ok=True)
+    p_base = os.path.join(BAKE.BAKED_DIR, f"{stem}_basecolor.png")
+    p_orm = os.path.join(BAKE.BAKED_DIR, f"{stem}_orm.png")
+    p_norm = os.path.join(BAKE.BAKED_DIR, f"{stem}_normal.png")
+
+    if not (os.path.exists(p_base) and os.path.exists(p_orm) and os.path.exists(p_norm)):
+        seed = int(digest[:8], 16)
+        u = (np.arange(size, dtype=np.float32) + 0.5) / size
+        v = (np.arange(size, dtype=np.float32) + 0.5) / size
+        U, V = np.meshgrid(u, v)
+
+        def _tileable_pebbles(ncells, p_seed):
+            """Vectorized seamlessly tileable cellular rounded gravel aggregate (F1, F2-F1, cell_tone)."""
+            gx = U * ncells
+            gy = V * ncells
+            ix = np.floor(gx).astype(np.int32)
+            iy = np.floor(gy).astype(np.int32)
+            fx = gx - ix
+            fy = gy - iy
+            d1 = np.full((size, size), 10.0, dtype=np.float32)
+            d2 = np.full((size, size), 10.0, dtype=np.float32)
+            tone = np.zeros((size, size), dtype=np.float32)
+            for oy in (-1, 0, 1):
+                ny = (iy + oy) % ncells
+                for ox in (-1, 0, 1):
+                    nx = (ix + ox) % ncells
+                    jx = 0.14 + 0.72 * BAKE._cell_hash(nx, ny, p_seed)
+                    jy = 0.14 + 0.72 * BAKE._cell_hash(nx, ny, p_seed + 17)
+                    dx = (ox + jx) - fx
+                    dy = (oy + jy) - fy
+                    d = np.sqrt(dx * dx + dy * dy)
+                    closer = d < d1
+                    d2 = np.where(closer, d1, np.minimum(d2, d))
+                    d1 = np.where(closer, d, d1)
+                    ct = BAKE._cell_hash(nx, ny, p_seed + 41)
+                    tone = np.where(closer, ct, tone)
+            # Rounded pebble dome height (flat-topped river/crushed stone, zero needle spikes)
+            edge = np.clip((d2 - d1) / 0.28, 0.0, 1.0)
+            dome = np.clip(1.0 - (d1 / 0.68) ** 2, 0.0, 1.0) * (0.35 + 0.65 * edge)
+            return dome, edge, tone
+
+        # Larger crushed mineral ballast (~5.5 cm primary pebbles + ~3.2 cm secondary bed) — crisp at 1 m, zero sparkle at 30 m!
+        dome_lg, edge_lg, tone_lg = _tileable_pebbles(54, seed + 101)
+        dome_sm, _edge_sm, tone_sm = _tileable_pebbles(92, seed + 211)
+        macro = BAKE._tileable_fbm(size, base_freq=2, octaves=2, seed=seed + 1) - 0.5
+        broad = BAKE._tileable_fbm(size, base_freq=6, octaves=2, seed=seed + 7) - 0.5
+
+        pebble_h = np.maximum(dome_lg, 0.62 * dome_sm)
+        pebble_tone = np.where(dome_lg >= 0.62 * dome_sm, tone_lg, tone_sm)
+        crevice = 1.0 - np.clip(pebble_h * 1.45, 0.0, 1.0)
+
+        # Calibrated dark charcoal-slate built-up gravel membrane (tight low contrast ~8% rel_std -> zero 30 m shimmer!)
+        target = np.array((0.118, 0.118, 0.123), dtype=np.float32).reshape(1, 1, 3)
+        stone_mod = (0.88 + 0.24 * pebble_tone) * (1.0 - 0.16 * crevice) * (1.0 + 0.10 * macro + 0.08 * broad)
+        # Muted warm/cool mineral variation across individual crushed stones (no harsh white pebbles!)
+        warm = 1.0 + 0.055 * (pebble_tone - 0.5)
+        cool = 1.0 - 0.055 * (pebble_tone - 0.5)
+        chroma = np.stack([warm, np.ones_like(warm), cool], axis=-1)
+
+        ao = np.clip(1.0 - 0.24 * crevice + 0.04 * broad, 0.72, 1.0).astype(np.float32)
+        base_lin = np.clip(target * stone_mod[:, :, None] * chroma * (0.80 + 0.20 * ao[:, :, None]), 0.042, 0.22)
+        rough_map = np.clip(0.92 + 0.05 * crevice - 0.04 * (pebble_tone - 0.5) + 0.04 * macro, 0.85, 0.98).astype(np.float32)
+        metal_map = np.zeros((size, size), dtype=np.float32)
+
+        height = (0.0038 * pebble_h + 0.0010 * broad).astype(np.float32)
+        normal = BAKE._height_to_normal(height, tile_u, tile_v, strength=1.0)
+
+        base_u8 = np.clip(np.round(BAKE._linear_to_srgb(base_lin) * 255.0), 0, 255).astype(np.uint8)
+        orm_u8 = np.clip(np.round(np.stack([ao, rough_map, metal_map], axis=-1) * 255.0), 0, 255).astype(np.uint8)
+        norm_u8 = np.clip(np.round((normal * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8)
+        BAKE._write_png_rgb(p_base, base_u8)
+        BAKE._write_png_rgb(p_orm, orm_u8)
+        BAKE._write_png_rgb(p_norm, norm_u8)
+
+    m = bpy.data.materials.new(name)
+    m.use_nodes = True
+    nt = m.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    out.location = (620, 0)
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    bsdf.location = (300, 0)
+    bsdf.inputs["IOR"].default_value = 1.45
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    tc.location = (-760, 0)
+    mp = nt.nodes.new("ShaderNodeMapping")
+    mp.location = (-540, 0)
+    mp.inputs["Scale"].default_value = (1.0 / tile_u, 1.0 / tile_v, 1.0)
+    nt.links.new(tc.outputs["UV"], mp.inputs["Vector"])
+
+    tex_col = nt.nodes.new("ShaderNodeTexImage")
+    tex_col.name = "BaseColorTex"
+    tex_col.location = (-240, 260)
+    tex_col.image = K._load_baked_image(p_base, "sRGB")
+    nt.links.new(mp.outputs["Vector"], tex_col.inputs["Vector"])
+    nt.links.new(tex_col.outputs["Color"], bsdf.inputs["Base Color"])
+
+    tex_orm = nt.nodes.new("ShaderNodeTexImage")
+    tex_orm.name = "ORMTex"
+    tex_orm.location = (-240, -20)
+    tex_orm.image = K._load_baked_image(p_orm, "Non-Color")
+    nt.links.new(mp.outputs["Vector"], tex_orm.inputs["Vector"])
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    sep.mode = "RGB"
+    sep.location = (40, -20)
+    nt.links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    gltf_out = nt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = K._get_gltf_output_group()
+    gltf_out.location = (300, -340)
+    nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    tex_nor = nt.nodes.new("ShaderNodeTexImage")
+    tex_nor.name = "NormalTex"
+    tex_nor.location = (-240, -300)
+    tex_nor.image = K._load_baked_image(p_norm, "Non-Color")
+    nt.links.new(mp.outputs["Vector"], tex_nor.inputs["Vector"])
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.space = "TANGENT"
+    nmap.location = (40, -300)
+    nmap.inputs["Strength"].default_value = 0.62
+    nt.links.new(tex_nor.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+
+    K._mats[name] = m
+    return m
+
+
 # ---- Shared cell-periodic PBR material library (deduped reference library) -----------------------------------------
 
 def make_cfg_materials():
@@ -89,6 +249,10 @@ def make_cfg_materials():
         "CFG Carved Limestone", (0.67, 0.63, 0.54), rough=0.74,
         archetype="concrete", tile=(1.5, 1.6), weathering=0.22,
     )
+    M["lintel_stone"] = K.mat(
+        "CFG Window Lintel Stone", (0.65, 0.61, 0.52), rough=0.74,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.24,
+    )
     M["plinth_granite"] = K.mat(
         "CFG Granite Plinth", (0.37, 0.36, 0.34), rough=0.78,
         archetype="concrete", tile=(1.5, 1.6), weathering=0.30,
@@ -97,10 +261,7 @@ def make_cfg_materials():
         "CFG Architectural Concrete", (0.56, 0.54, 0.50), rough=0.82,
         archetype="concrete_panel", tile=(1.5, 1.5), weathering=0.26,
     )
-    M["roof_membrane"] = K.mat(
-        "CFG Roof Gravel Deck", (0.135, 0.135, 0.14), rough=0.94,
-        archetype="gravel", tile=(3.0, 3.0), weathering=0.30,
-    )
+    M["roof_membrane"] = make_roof_ballast_material("CFG Roof Gravel Deck", tile=(3.0, 3.0))
     M["interior_core"] = K.mat(
         "CFG Solid Core", (0.14, 0.135, 0.13), rough=0.92,
         archetype="concrete", tile=(1.5, 1.6), weathering=0.10, tex_size=256,
@@ -108,28 +269,28 @@ def make_cfg_materials():
 
     # Metals & roofing
     M["zinc_flash"] = K.mat(
-        "CFG Zinc Flashing", (0.30, 0.32, 0.35), rough=0.40, metal=0.78,
-        archetype="painted_metal", tile=(1.5, 1.5), weathering=0.30,
+        "CFG Zinc Flashing", (0.30, 0.32, 0.35), rough=0.42, metal=0.78,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.30,
     )
     M["iron"] = K.mat(
-        "CFG Wrought Iron", (0.062, 0.066, 0.072), rough=0.44, metal=0.78,
-        archetype="painted_metal", tile=(1.5, 1.5), weathering=0.28,
+        "CFG Wrought Iron", (0.062, 0.066, 0.072), rough=0.46, metal=0.78,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.28,
     )
     M["galv_steel"] = K.mat(
-        "CFG Galvanized Steel", (0.52, 0.54, 0.56), rough=0.38, metal=0.82,
-        archetype="brushed_metal", tile=(1.5, 1.5), weathering=0.35,
+        "CFG Galvanized Steel", (0.52, 0.54, 0.56), rough=0.40, metal=0.82,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.35,
     )
     M["galv_dark"] = K.mat(
-        "CFG Dark Steel", (0.24, 0.26, 0.29), rough=0.44, metal=0.78,
-        archetype="painted_metal", tile=(1.5, 1.5), weathering=0.35,
+        "CFG Dark Steel", (0.24, 0.26, 0.29), rough=0.46, metal=0.78,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.35,
     )
     M["copper"] = K.mat(
-        "CFG Copper Patina", (0.22, 0.39, 0.32), rough=0.44, metal=0.72,
-        archetype="brushed_metal", tile=(1.5, 1.5), weathering=0.32,
+        "CFG Copper Patina", (0.22, 0.39, 0.32), rough=0.46, metal=0.68,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.32,
     )
     M["bronze"] = K.mat(
         "CFG Architectural Bronze", (0.28, 0.21, 0.12), rough=0.36, metal=0.86,
-        archetype="brushed_metal", tile=(1.5, 1.5), weathering=0.22,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.22,
     )
     M["corrugated"] = K.mat(
         "CFG Corrugated Door Steel", (0.44, 0.46, 0.48), rough=0.44, metal=0.74,
@@ -237,19 +398,6 @@ def make_cfg_materials():
     M["int_goods_green"] = IP["goods_green"]
     M["int_frame_dark"] = IP["frame_dark"]
 
-    for _k in (
-        "brick", "limestone", "trim_stone", "plinth_granite", "soffit_concrete",
-        "roof_membrane", "interior_core", "zinc_flash", "iron", "galv_steel",
-        "galv_dark", "copper", "bronze", "corrugated", "slate", "trim_white",
-        "door_wood", "cedar_wood", "shutter_green", "safety_yellow", "solar_cell",
-        "pavers", "asphalt", "grass", "soil", "bark", "rubber", "gold", "paint_line",
-        "int_wall_warm", "int_wall_cool", "int_floor_wood", "int_floor_tile",
-        "int_ceiling", "int_dark", "int_blind", "int_curtain", "int_shelf",
-        "int_goods_warm", "int_goods_green", "int_frame_dark",
-    ):
-        if M.get(_k) is not None:
-            M[_k].use_backface_culling = True
-
     return M
 
 
@@ -347,66 +495,107 @@ def build_kit_meshes(M):
     kit = {}
 
     # 1. Bottom half-wall panel (X in [-0.75, +0.75], Y in [0.0, +T], Z in [0.0, 1.60])
-    #    Includes continuous stone stringcourse at Z in [0.002, 0.13] plus corner-trimmed variants
-    #    so perpendicular walls at outer corners meet flush without overlapping brick faces.
-    def _make_wall_half_bot(mesh_name, bx0=-OCT_HALF, bx1=OCT_HALF, sx0=-OCT_HALF, sx1=OCT_HALF):
-        p = K.Part(uv_scale=(1.0, 1.0, 1.0))
-        p.box((bx0, 0.0, 0.0), (bx1, T, HALF_H), M["brick"], bevel=False)
-        p.box((sx0, -STRING_PROJ, STRING_Z0), (sx1, 0.01, STRING_Z1), M["trim_stone"], bevel=False)
-        return _part_to_mesh(p, mesh_name)
+    #    Includes continuous stone stringcourse at Z in [STRING_Z0, STRING_Z1] (stays clear of Z=0.0!).
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    p.box((-OCT_HALF, 0.0, 0.0), (OCT_HALF, T, HALF_H), M["brick"], bevel=False)
+    p.box((-OCT_HALF, -STRING_PROJ, STRING_Z0), (OCT_HALF, 0.01, STRING_Z1), M["trim_stone"], bevel=False)
+    kit["wall_half_bot"] = _part_to_mesh(p, "Kit_WallHalfBot")
 
-    kit["wall_half_bot"] = _make_wall_half_bot("Kit_WallHalfBot")
-    kit["wall_half_bot_trim_lo"] = _make_wall_half_bot("Kit_WallHalfBotTrimLo", -OCT_HALF + T, OCT_HALF, -OCT_HALF + 0.01, OCT_HALF)
-    kit["wall_half_bot_trim_hi"] = _make_wall_half_bot("Kit_WallHalfBotTrimHi", -OCT_HALF, OCT_HALF - T, -OCT_HALF, OCT_HALF - 0.01)
+    # 1b. Bottom half-wall under an exposed checkerboard roof deck (no parapet): stops 6 mm below HALF_H
+    #     so the roof gravel slab (`Z in [1.594, 1.600]`) covers Z = 1.60 cleanly with zero coplanar Z-fighting!
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    p.box((-OCT_HALF, 0.0, 0.0), (OCT_HALF, 0.04, HALF_H - 0.006), M["brick"], bevel=False)
+    p.box((-OCT_HALF, 0.04, 0.0), (OCT_HALF, T, HALF_H - 0.04), M["brick"], bevel=False)
+    p.box((-OCT_HALF, -STRING_PROJ, STRING_Z0), (OCT_HALF, 0.01, STRING_Z1), M["trim_stone"], bevel=False)
+    kit["wall_half_bot_roof"] = _part_to_mesh(p, "Kit_WallHalfBotRoof")
 
     # 2. Top half-wall panel (X in [-0.75, +0.75], Y in [0.0, +T], Z in [1.60, 3.20])
-    def _make_wall_half_top(mesh_name, bx0=-OCT_HALF, bx1=OCT_HALF):
-        p = K.Part(uv_scale=(1.0, 1.0, 1.0))
-        p.box((bx0, 0.0, HALF_H), (bx1, T, CELL_H), M["brick"], bevel=False)
-        return _part_to_mesh(p, mesh_name)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    p.box((-OCT_HALF, 0.0, HALF_H), (OCT_HALF, T, CELL_H), M["brick"], bevel=False)
+    kit["wall_half_top"] = _part_to_mesh(p, "Kit_WallHalfTop")
 
-    kit["wall_half_top"] = _make_wall_half_top("Kit_WallHalfTop")
-    kit["wall_half_top_trim_lo"] = _make_wall_half_top("Kit_WallHalfTopTrimLo", -OCT_HALF + T, OCT_HALF)
-    kit["wall_half_top_trim_hi"] = _make_wall_half_top("Kit_WallHalfTopTrimHi", -OCT_HALF, OCT_HALF - T)
+    # 2b. Top half-wall over an overhang soffit quadrant: outer 4 cm brick veneer runs cleanly down to HALF_H
+    #     while inner backing starts at HALF_H + T (1.88 m) so soffit_quad NEVER Z-fights with brick on Y=0 or Z=1.60!
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    p.box((-OCT_HALF, 0.0, HALF_H), (OCT_HALF, 0.04, CELL_H), M["brick"], bevel=False)
+    p.box((-OCT_HALF, 0.04, HALF_H + T), (OCT_HALF, T, CELL_H), M["brick"], bevel=False)
+    kit["wall_half_top_soffit"] = _part_to_mesh(p, "Kit_WallHalfTopSoffit")
 
-    # 3 & 4. Roof deck & ceiling soffit quadrants, parameterized by midplane inset flags so
-    #        inner spot boundaries (X=0 / Y=0) stop flush at the interior wall back (INSET = T = 0.28 m)
-    #        whenever an adjacent same-layer octant is empty (eliminating both vertical Y=0 and horizontal
-    #        Z=1.60 H-09 coplanar overlaps while keeping outer +-1.50 m spot boundaries untouched).
-    QUAD_MIDPLANE_INSET = T
-    for in_xn in (0, 1):
-        for in_xp in (0, 1):
-            for in_yn in (0, 1):
-                for in_yp in (0, 1):
-                    # Skip physically impossible opposite-edge double-insets except symmetric use; all 16 are tiny
-                    x0 = -OCT_HALF + QUAD_MIDPLANE_INSET * in_xn
-                    x1 = OCT_HALF - QUAD_MIDPLANE_INSET * in_xp
-                    y0 = -OCT_HALF + QUAD_MIDPLANE_INSET * in_yn
-                    y1 = OCT_HALF - QUAD_MIDPLANE_INSET * in_yp
-                    suffix = f"{in_xn}{in_xp}{in_yn}{in_yp}"
+    # 3. Roof deck quadrants (canonical X, Y in [-0.75, +0.75], Z in [1.32, 1.60])
+    #    Inset internal X/Y edges when adjacent to wall_half_bot (zero coplanar brick/gravel Z-fighting!).
+    #    Modes per inner edge (-X/+X, -Y/+Y): "full" (no wall), "inset" (parapet covers 0..T), "checker" (exposed deck).
+    def _build_roof_quad_mesh(mesh_name, x0, x1, y0, y1, top_x0, top_x1, top_y0, top_y1):
+        pp = K.Part(uv_scale=(1.0, 1.0, 1.0))
+        pp.box((x0, y0, HALF_H - T), (x1, y1, HALF_H - 0.04), M["interior_core"], bevel=False)
+        pp.box((x0, y0, HALF_H - 0.04), (x1, y1, HALF_H - 0.006), M["roof_membrane"], bevel=False)
+        pp.box((top_x0, top_y0, HALF_H - 0.006), (top_x1, top_y1, HALF_H), M["roof_membrane"], bevel=False)
+        return _part_to_mesh(pp, mesh_name)
 
-                    pr = K.Part(uv_scale=(1.0, 1.0, 1.0))
-                    pr.box((x0, y0, HALF_H - T), (x1, y1, HALF_H - 0.04), M["interior_core"], bevel=False)
-                    pr.box((x0, y0, HALF_H - 0.04), (x1, y1, HALF_H), M["roof_membrane"], bevel=False)
-                    rmesh = _part_to_mesh(pr, f"Kit_RoofQuad_{suffix}")
-                    kit[f"roof_quad_{suffix}"] = rmesh
-                    if suffix == "0000":
-                        kit["roof_quad"] = rmesh
+    kit["roof_quad"] = _build_roof_quad_mesh(
+        "Kit_RoofQuad", -OCT_HALF, OCT_HALF, -OCT_HALF, OCT_HALF, -OCT_HALF, OCT_HALF, -OCT_HALF, OCT_HALF
+    )
+    # Build trim variants for every inner-edge combination (sx_lo, sx_hi, sy_lo, sy_hi in {"f", "i", "c"})
+    # Only the 2 inner edges of a quadrant ever need trimming; encode by 4-char key (xlo, xhi, ylo, yhi).
+    for cx in (0, 1):
+        for cz in (0, 1):
+            for mx in ("f", "i", "c"):
+                for my in ("f", "i", "c"):
+                    if mx == "f" and my == "f":
+                        continue
+                    # Quadrant (cx=0) has inner edge at +OCT_HALF; (cx=1) has inner edge at -OCT_HALF.
+                    # Quadrant (cz=0 -> Y>0) has inner edge at -OCT_HALF; (cz=1 -> Y<0) has inner edge at +OCT_HALF.
+                    x0, x1 = -OCT_HALF, OCT_HALF
+                    tx0, tx1 = -OCT_HALF, OCT_HALF
+                    y0, y1 = -OCT_HALF, OCT_HALF
+                    ty0, ty1 = -OCT_HALF, OCT_HALF
+                    if mx != "f":
+                        if cx == 0:
+                            x1 = OCT_HALF - 0.04
+                            tx1 = OCT_HALF - 0.04 if mx == "i" else OCT_HALF
+                        else:
+                            x0 = -OCT_HALF + 0.04
+                            tx0 = -OCT_HALF + 0.04 if mx == "i" else -OCT_HALF
+                    if my != "f":
+                        if cz == 0:
+                            y0 = -OCT_HALF + 0.04
+                            ty0 = -OCT_HALF + 0.04 if my == "i" else -OCT_HALF
+                        else:
+                            y1 = OCT_HALF - 0.04
+                            ty1 = OCT_HALF - 0.04 if my == "i" else OCT_HALF
+                    key = f"roof_quad_{cx}{cz}_{mx}{my}"
+                    kit[key] = _build_roof_quad_mesh(f"Kit_RoofQuad_{cx}{cz}_{mx}{my}", x0, x1, y0, y1, tx0, tx1, ty0, ty1)
 
-                    rx0 = max(x0 + 0.14, -0.55)
-                    rx1 = min(x1 - 0.14, 0.55)
-                    ry0 = max(y0 + 0.14, -0.55)
-                    ry1 = min(y1 - 0.14, 0.55)
-                    ps = K.Part(uv_scale=(1.0, 1.0, 1.0))
-                    ps.box((x0, y0, HALF_H + 0.05), (x1, y1, HALF_H + T), M["soffit_concrete"], bevel=False)
-                    ps.box((x0, y0, HALF_H), (x1, ry0, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
-                    ps.box((x0, ry1, HALF_H), (x1, y1, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
-                    ps.box((x0, ry0, HALF_H), (rx0, ry1, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
-                    ps.box((rx1, ry0, HALF_H), (x1, ry1, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
-                    smesh = _part_to_mesh(ps, f"Kit_SoffitQuad_{suffix}")
-                    kit[f"soffit_quad_{suffix}"] = smesh
-                    if suffix == "0000":
-                        kit["soffit_quad"] = smesh
+    # 4. Ceiling soffit quadrants (X, Y in [-0.75, +0.75], Z in [1.60, 1.88])
+    #    Inset any internal edge abutting wall_half_top_soffit by 0.04 m so concrete NEVER Z-fights with brick!
+    def _build_soffit_quad_mesh(mesh_name, x0, x1, y0, y1):
+        pp = K.Part(uv_scale=(1.0, 1.0, 1.0))
+        pp.box((x0, y0, HALF_H + 0.05), (x1, y1, HALF_H + T), M["soffit_concrete"], bevel=False)
+        # Perimeter coffer ribs flush at Z = 1.60, clipped cleanly inside [x0, x1] x [y0, y1]
+        c_x0, c_x1 = max(x0, -0.55), min(x1, 0.55)
+        c_y0, c_y1 = max(y0, -0.55), min(y1, 0.55)
+        if c_y0 > y0 + 1e-4:
+            pp.box((x0, y0, HALF_H), (x1, c_y0, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
+        if y1 > c_y1 + 1e-4:
+            pp.box((x0, c_y1, HALF_H), (x1, y1, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
+        if c_x0 > x0 + 1e-4 and c_y1 > c_y0 + 1e-4:
+            pp.box((x0, c_y0, HALF_H), (c_x0, c_y1, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
+        if x1 > c_x1 + 1e-4 and c_y1 > c_y0 + 1e-4:
+            pp.box((c_x1, c_y0, HALF_H), (x1, c_y1, HALF_H + 0.05), M["soffit_concrete"], bevel=False)
+        return _part_to_mesh(pp, mesh_name)
+
+    kit["soffit_quad"] = _build_soffit_quad_mesh("Kit_SoffitQuad", -OCT_HALF, OCT_HALF, -OCT_HALF, OCT_HALF)
+    for cx in (0, 1):
+        for cz in (0, 1):
+            for tx in (0, 1):
+                for ty in (0, 1):
+                    if tx == 0 and ty == 0:
+                        continue
+                    x0 = -OCT_HALF + (0.04 if (tx and cx == 1) else 0.0)
+                    x1 = OCT_HALF - (0.04 if (tx and cx == 0) else 0.0)
+                    y0 = -OCT_HALF + (0.04 if (ty and cz == 0) else 0.0)
+                    y1 = OCT_HALF - (0.04 if (ty and cz == 1) else 0.0)
+                    key = f"soffit_quad_{cx}{cz}_{tx}{ty}"
+                    kit[key] = _build_soffit_quad_mesh(f"Kit_SoffitQuad_{cx}{cz}_{tx}{ty}", x0, x1, y0, y1)
 
     # 5. Parapet & clean moulded belt-course cornice run (X in [-0.75, +0.75], exterior facing -Y)
     #    Base parapet uses a clean stepped stone belt-course cornice WITHOUT corbels (for low courtyard
@@ -500,8 +689,8 @@ def build_kit_meshes(M):
     # 13. Outer corner column - bottom half (canonical quadrant X<0, Y>0, Z in [0.0, 1.60])
     #     Mitered stringcourse + alternating carved limestone quoins!
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
-    # Mitered stringcourse corner square (zero overlap with adjacent stringcourses!)
-    p.box((0.0, -STRING_PROJ, STRING_Z0), (STRING_PROJ, 0.01, STRING_Z1), M["trim_stone"], bevel=False)
+    # Mitered stringcourse corner square (matches STRING_PROJ on both faces!)
+    p.box((-0.01, -STRING_PROJ, STRING_Z0), (STRING_PROJ, 0.01, STRING_Z1), M["trim_stone"], bevel=False)
     # Carved limestone quoins (stay cleanly inside Z in [0.18, 1.34] so they never clash with cornice or Z=0)
     z0_q, z1_q, nq = 0.18, 1.34, 4
     step_q = (z1_q - z0_q) / nq
@@ -511,7 +700,7 @@ def build_kit_meshes(M):
         lx = 0.34 if i % 2 == 0 else 0.21
         ly = 0.21 if i % 2 == 0 else 0.34
         p.box((-lx, -0.032, zb), (0.032, 0.02, zt), M["trim_stone"], bevel=True)
-        p.box((-0.02, 0.02, zb), (0.032, ly, zt), M["trim_stone"], bevel=True)
+        p.box((-0.02, -0.032, zb), (0.032, ly, zt), M["trim_stone"], bevel=True)
     kit["outer_corner_bot"] = _part_to_mesh(p, "Kit_OuterCornerBot")
 
     # 14. Outer corner column - top half (canonical quadrant X<0, Y>0, Z in [1.60, 3.20])
@@ -524,7 +713,7 @@ def build_kit_meshes(M):
         lx = 0.21 if i % 2 == 0 else 0.34
         ly = 0.34 if i % 2 == 0 else 0.21
         p.box((-lx, -0.032, zb), (0.032, 0.02, zt), M["trim_stone"], bevel=True)
-        p.box((-0.02, 0.02, zb), (0.032, ly, zt), M["trim_stone"], bevel=True)
+        p.box((-0.02, -0.032, zb), (0.032, ly, zt), M["trim_stone"], bevel=True)
     kit["outer_corner_top"] = _part_to_mesh(p, "Kit_OuterCornerTop")
 
     # 15. Inner corner column - bottom half (canonical solid quadrant X<0, Y>0; empty notch at X>0, Y<0)
@@ -540,6 +729,17 @@ def build_kit_meshes(M):
         p.box((-0.01, -0.095, bz - 0.018), (0.095, -0.055, bz + 0.018), M["iron"], bevel=False)
         p.box((0.055, -0.095, bz - 0.018), (0.095, 0.01, bz + 0.018), M["iron"], bevel=False)
     kit["inner_corner_bot"] = _part_to_mesh(p, "Kit_InnerCornerBot")
+
+    # 15b. Inner corner column - bottom half under an exposed roof deck (stops 6 mm below HALF_H so zero brick pokes through!)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    p.box((-T, 0.0, 0.0), (0.0, T, HALF_H - 0.006), M["brick"], bevel=False)
+    add_tube(p, (0.075, -0.075, 0.002), (0.075, -0.075, HALF_H), 0.042, M["zinc_flash"], seg=10)
+    add_tube(p, (0.075, -0.075, 0.002), (0.075, -0.075, 0.052), 0.050, M["iron"], seg=10)
+    add_tube(p, (0.075, -0.075, HALF_H - 0.035), (0.075, -0.075, HALF_H), 0.050, M["iron"], seg=10)
+    for bz in (0.35, 1.15):
+        p.box((-0.01, -0.095, bz - 0.018), (0.095, -0.055, bz + 0.018), M["iron"], bevel=False)
+        p.box((0.055, -0.095, bz - 0.018), (0.095, 0.01, bz + 0.018), M["iron"], bevel=False)
+    kit["inner_corner_bot_roof"] = _part_to_mesh(p, "Kit_InnerCornerBotRoof")
 
     # 16. Inner corner column - top half (canonical solid quadrant X<0, Y>0, Z in [1.60, 3.20])
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
@@ -690,7 +890,7 @@ def add_framed_window(
     """Build a photoreal recessed window assembly inside an already-cut wall opening at Y in [0.0, T]."""
     fm = frame_m or M["trim_white"]
     sm = sill_m or M["trim_stone"]
-    lm = lintel_m or M["trim_stone"]
+    lm = lintel_m or M["lintel_stone"]
     x0, x1 = cx - w * 0.5, cx + w * 0.5
     z1 = z0 + h
     ft = 0.075

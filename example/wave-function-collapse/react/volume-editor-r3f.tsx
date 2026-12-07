@@ -66,7 +66,10 @@ function Scene() {
     {
       tool: { value: 'auto' as VolumePickMode, options: ['auto', 'add', 'remove'] },
       seed: { value: 7, min: 1, max: 999, step: 1 },
-      variant: { value: 'concrete', options: ['concrete', 'limestone', 'slate', 'brownstone', 'industrial'] },
+      variant: {
+        value: 'auto',
+        options: ['auto', 'default', 'brownstone', 'limestone', 'industrial', 'concrete', 'slate']
+      },
       animateCollapse: false,
       showColliders: false,
       Undo: button(() => void volumeRef.current?.undo()),

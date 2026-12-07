@@ -2,7 +2,6 @@ import * as THREE from 'three/webgpu'
 import {
   WFCModel,
   createSyntheticBuildingTileset,
-  resolveDevTilesetUrl,
   type Vec3,
   type WFCModelOptions
 } from 'threejs-wave-function-collapse'
@@ -12,7 +11,7 @@ import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
 
 // threejs-wave-function-collapse sandbox: synthesizes a multi-storey building from ticket 41's real
-// Blender tileset when available (via `?tileset=<url>`, `/assets/wfc/tileset.json`, or Vite dev `/@fs/`),
+// Blender tileset when available (via `?tileset=<url>` or `/assets/wfc/tileset.json`),
 // falling back automatically to the built-in synthetic contract-compliant tileset (`?synthetic` forces synthetic).
 const params = new URLSearchParams(location.search)
 const env = await createDemoWorld({
@@ -45,24 +44,25 @@ scene.add(gridHelper)
 const fallbackManifest = createSyntheticBuildingTileset()
 const tilesetParam = params.get('tileset')
 const forceSynthetic = params.has('synthetic') || tilesetParam === 'synthetic'
-const devTilesetUrl = resolveDevTilesetUrl()
 const tilesetUrls: readonly string[] | null = forceSynthetic
   ? null
   : tilesetParam
     ? [tilesetParam]
-    : devTilesetUrl
-      ? ['/assets/wfc/tileset.json', devTilesetUrl]
-      : ['/assets/wfc/tileset.json']
+    : ['/assets/wfc/tileset.json']
 
 const fpParam = params.get('footprint') as FootprintPreset | null
 let activePreset: FootprintPreset = fpParam && FOOTPRINT_PRESETS.includes(fpParam) ? fpParam : 'l-shape'
 const seedParam = Number(params.get('seed'))
 const initialSeed = Number.isInteger(seedParam) && seedParam > 0 ? seedParam : 7
+const initialCoherence = params.get('coherence') !== '0'
+const initialVariant = params.get('variant') || 'auto'
 const initialSize: Vec3 = [10, 5, 10]
 
-const { model, usedFallback, loadedUrl } = await WFCModel.createWithFallback(tilesetUrls, fallbackManifest, {
+const { model, usedFallback } = await WFCModel.createWithFallback(tilesetUrls, fallbackManifest, {
   seed: initialSeed,
   size: initialSize,
+  facadeCoherence: initialCoherence,
+  materialVariant: initialVariant,
   footprint: buildFootprintPreset(activePreset, initialSize)
 })
 scene.add(model.object)
@@ -74,10 +74,10 @@ const refreshHud = () => {
   const [nx, ny, nz] = model.options.size
   const sourceLabel = usedFallback
     ? `synthetic tileset (${manifest.tiles.length} base tiles → ${model.solver.compiled.protoCount} rotated)`
-    : `${manifest.name} (real GLBs${loadedUrl?.includes('/@fs/') ? ' · dev' : ''} · ${manifest.tiles.length} base tiles → ${model.solver.compiled.protoCount} rotated)`
+    : `${manifest.name} (real GLBs · ${manifest.tiles.length} base tiles → ${model.solver.compiled.protoCount} rotated)`
   hud.textContent = [
     `threejs-wave-function-collapse · ${sourceLabel}`,
-    `grid ${nx}×${ny}×${nz} · footprint ${activePreset} · seed ${model.options.seed} · status ${s.status}`,
+    `grid ${nx}×${ny}×${nz} · footprint ${activePreset} · seed ${model.options.seed} · palette ${s.materialVariant} · status ${s.status}`,
     `solve ${s.solveMs.toFixed(2)} ms · steps ${s.steps} · backtracks ${s.backtracks} · restarts ${s.restarts}`,
     `placements ${s.placements} · draw calls ${s.drawCalls} · instances ${s.instances}`
   ].join('\n')

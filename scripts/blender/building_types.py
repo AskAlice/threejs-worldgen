@@ -693,9 +693,9 @@ def brownstone(P):
     brick = mat("Brownstone Brick", (0.24, 0.10, 0.07), brick=((0.42, 0.38, 0.34), 6.0), weathering=0.45)
     stone = mat("Brownstone Sandstone", (0.45, 0.34, 0.26), rough=0.80, archetype="ashlar", weathering=0.42)
     green = mat("Door Green", (0.075, 0.18, 0.125), rough=0.48, archetype="wood")
-    iron = mat("Brownstone Iron", (0.055, 0.058, 0.062), rough=0.46, metal=0.82, archetype="metal")
+    iron = mat("Brownstone Iron", (0.055, 0.058, 0.062), rough=0.46, metal=0.82, archetype="painted_metal")
     flue = mat("Chimney Clay Flue", (0.38, 0.17, 0.10), rough=0.82, archetype="stucco", weathering=0.40)
-    flash = mat("Roof Zinc Flashing", (0.22, 0.24, 0.26), rough=0.44, metal=0.76, archetype="metal")
+    flash = mat("Roof Zinc Flashing", (0.22, 0.24, 0.26), rough=0.44, metal=0.76, archetype="brushed_metal")
 
     def wall(p):
         slab(p, brick)
@@ -789,14 +789,14 @@ def brownstone(P):
 def diner(P):
     # Classic American brushed/fluted stainless-steel diner with desaturated enamel stripes
     steel = mat("Diner Stainless", (0.72, 0.74, 0.76), rough=0.26, metal=0.90, archetype="standing_seam", weathering=0.18)
-    chrome = mat("Diner Chrome Trim", (0.78, 0.80, 0.82), rough=0.20, metal=0.94, archetype="metal")
-    teal = mat("Diner Teal", (0.14, 0.27, 0.28), rough=0.32, coat=0.35)
-    burgundy = mat("Diner Burgundy", (0.23, 0.055, 0.055), rough=0.30, coat=0.35)
-    cream = mat("Diner Cream", (0.64, 0.59, 0.49), rough=0.42)
-    truss = mat("Diner Truss Steel", (0.12, 0.13, 0.15), rough=0.45, metal=0.82, archetype="metal")
-    channel_red = mat("Diner Channel Red", (0.28, 0.06, 0.055), rough=0.36, metal=0.25, archetype="metal")
+    chrome = mat("Diner Chrome Trim", (0.78, 0.80, 0.82), rough=0.20, metal=0.94, archetype="brushed_metal")
+    teal = mat("Diner Teal", (0.14, 0.27, 0.28), rough=0.32, coat=0.35, archetype="painted_metal")
+    burgundy = mat("Diner Burgundy", (0.23, 0.055, 0.055), rough=0.30, coat=0.35, archetype="painted_metal")
+    cream = mat("Diner Cream", (0.64, 0.59, 0.49), rough=0.42, archetype="painted_metal")
+    truss = mat("Diner Truss Steel", (0.12, 0.13, 0.15), rough=0.45, metal=0.82, archetype="painted_metal")
+    channel_red = mat("Diner Channel Red", (0.28, 0.06, 0.055), rough=0.36, metal=0.25, archetype="painted_metal")
     neon_unlit = mat("Neon Tube Unlit", (0.60, 0.64, 0.66), rough=0.15, coat=0.55, archetype="glass", transmission=0.85, ior=1.5)
-    galv = mat("Diner Exhaust Steel", (0.50, 0.52, 0.54), rough=0.38, metal=0.82, archetype="metal")
+    galv = mat("Diner Exhaust Steel", (0.50, 0.52, 0.54), rough=0.38, metal=0.82, archetype="brushed_metal")
 
     def _diner_bands(p):
         dress_band(p, chrome, 0.0, 0.09, out=0.016)
@@ -896,8 +896,8 @@ def bakery(P):
     trim = mat("Bakery Stone Trim", (0.64, 0.60, 0.52), rough=0.72, archetype="ashlar", weathering=0.28)
     burgundy = mat("Bakery Awning Burgundy", (0.24, 0.06, 0.07), rough=0.86, sheen=0.25, archetype="stucco")
     awning_cr = mat("Bakery Awning Cream", (0.64, 0.59, 0.49), rough=0.86, sheen=0.25, archetype="stucco")
-    iron = mat("Bakery Iron", (0.055, 0.058, 0.062), rough=0.45, metal=0.84, archetype="metal")
-    zinc = mat("Mansard Zinc", (0.23, 0.25, 0.28), rough=0.42, metal=0.76, archetype="metal")
+    iron = mat("Bakery Iron", (0.055, 0.058, 0.062), rough=0.45, metal=0.84, archetype="painted_metal")
+    zinc = mat("Mansard Zinc", (0.23, 0.25, 0.28), rough=0.42, metal=0.76, archetype="brushed_metal")
     ch_brick = mat("Bakery Chimney Brick", (0.27, 0.11, 0.075), brick=((0.46, 0.42, 0.36), 6.0), weathering=0.42)
     flue = mat("Bakery Clay Flue", (0.38, 0.17, 0.10), rough=0.82, archetype="stucco")
 
@@ -1037,10 +1037,10 @@ def _dormer_window(p, P, frame_m=None, y_face=FACE):
 
 def fire_station(P):
     brick = mat("Firehouse Brick", (0.28, 0.095, 0.068), brick=((0.48, 0.45, 0.40), 6.0), weathering=0.42)
-    red = mat("Engine Red", (0.36, 0.058, 0.048), rough=0.38, coat=0.25)
+    red = mat("Engine Red", (0.36, 0.058, 0.048), rough=0.38, coat=0.25, archetype="painted_metal")
     limestone = mat("Firehouse Limestone", (0.60, 0.56, 0.48), rough=0.76, archetype="ashlar", weathering=0.34)
-    steel_dark = mat("Firehouse Steel", (0.12, 0.13, 0.15), rough=0.44, metal=0.80, archetype="metal")
-    bollard_y = mat("Safety Bollard Yellow", (0.58, 0.42, 0.07), rough=0.42, coat=0.2)
+    steel_dark = mat("Firehouse Steel", (0.12, 0.13, 0.15), rough=0.44, metal=0.80, archetype="painted_metal")
+    bollard_y = mat("Safety Bollard Yellow", (0.58, 0.42, 0.07), rough=0.42, coat=0.2, archetype="painted_metal")
     roof_metal = mat("Standing Seam Firehouse", (0.15, 0.16, 0.18), rough=0.40, metal=0.74, archetype="standing_seam", weathering=0.32)
     copper = mat("Firehouse Copper", (0.19, 0.33, 0.27), rough=0.46, metal=0.68, archetype="standing_seam", weathering=0.40)
 
@@ -1167,9 +1167,9 @@ def library(P):
     stone = mat("Library Limestone", (0.64, 0.59, 0.49), ashlar=((0.50, 0.46, 0.38), 5.0), weathering=0.40)
     trim = mat("Library Trim Stone", (0.67, 0.63, 0.54), rough=0.74, archetype="ashlar", weathering=0.28)
     copper = mat("Copper Patina", (0.19, 0.34, 0.28), rough=0.46, metal=0.65, archetype="standing_seam", weathering=0.46)
-    copper_rib = mat("Copper Standing Rib", (0.14, 0.23, 0.19), rough=0.42, metal=0.72, archetype="metal", weathering=0.45)
+    copper_rib = mat("Copper Standing Rib", (0.14, 0.23, 0.19), rough=0.42, metal=0.72, archetype="brushed_metal", weathering=0.45)
     oak = mat("Library Oak", (0.18, 0.10, 0.055), rough=0.58, archetype="wood")
-    bronze = mat("Library Bronze", (0.30, 0.22, 0.12), rough=0.38, metal=0.84, archetype="metal")
+    bronze = mat("Library Bronze", (0.30, 0.22, 0.12), rough=0.38, metal=0.84, archetype="brushed_metal")
     niche_bg = mat("Niche Shadow", (0.40, 0.36, 0.30), rough=0.88, archetype="ashlar")
 
     def _rusticate(p):
@@ -1321,9 +1321,9 @@ def library(P):
 
 def office_tower(P):
     glass = mat("Curtain Glass", (0.40, 0.56, 0.70), rough=0.025, coat=0.85, archetype="glass", transmission=1.0, ior=1.5)
-    navy = mat("Spandrel Navy", (0.065, 0.085, 0.13), rough=0.22, coat=0.50, metal=0.20, archetype="metal")
-    steel = mat("Mullion Steel", (0.50, 0.53, 0.57), rough=0.28, metal=0.86, archetype="metal")
-    dark_al = mat("Tower Anodized", (0.14, 0.15, 0.17), rough=0.38, metal=0.78, archetype="metal")
+    navy = mat("Spandrel Navy", (0.065, 0.085, 0.13), rough=0.22, coat=0.50, metal=0.20, archetype="painted_metal")
+    steel = mat("Mullion Steel", (0.50, 0.53, 0.57), rough=0.28, metal=0.86, archetype="brushed_metal")
+    dark_al = mat("Tower Anodized", (0.14, 0.15, 0.17), rough=0.38, metal=0.78, archetype="brushed_metal")
     granite = mat("Granite", (0.20, 0.20, 0.22), rough=0.32, coat=0.25, archetype="ashlar")
     beacon = mat("Beacon Red", (0.90, 0.08, 0.06), rough=0.22, emit=2.5, archetype="sign")
 
@@ -1432,13 +1432,13 @@ def apartments(P):
     # Aged buff/ochre urban apartment masonry with carved terracotta trim & dark ironwork
     brick = mat("Stucco Sunflower", (0.56, 0.44, 0.27), brick=((0.45, 0.41, 0.35), 6.0), weathering=0.40)
     terra = mat("Terracotta", (0.42, 0.19, 0.11), rough=0.76, archetype="ashlar", weathering=0.35)
-    iron = mat("Fire Escape Black", (0.055, 0.060, 0.064), rough=0.46, metal=0.82, archetype="metal", weathering=0.32)
+    iron = mat("Fire Escape Black", (0.055, 0.060, 0.064), rough=0.46, metal=0.82, archetype="painted_metal", weathering=0.32)
     awning_g = mat("Awning Green", (0.10, 0.24, 0.15), rough=0.86, sheen=0.25, archetype="stucco")
     awning_c = mat("Apt Awning Cream", (0.62, 0.58, 0.48), rough=0.86, sheen=0.25, archetype="stucco")
     door_m = mat("Door Teal", (0.09, 0.23, 0.25), rough=0.48, archetype="wood")
     cedar = mat("Water Tower Cedar", (0.28, 0.19, 0.11), rough=0.78, archetype="wood_batten", weathering=0.48)
     hoops = mat("Water Tower Hoops", (0.14, 0.09, 0.07), rough=0.62, metal=0.74, archetype="metal", weathering=0.52)
-    zinc = mat("Apt Roof Zinc", (0.22, 0.24, 0.26), rough=0.44, metal=0.76, archetype="metal")
+    zinc = mat("Apt Roof Zinc", (0.22, 0.24, 0.26), rough=0.44, metal=0.76, archetype="brushed_metal")
 
     def wall(p):
         slab(p, brick)
@@ -1539,7 +1539,7 @@ def apartments(P):
 def town_hall(P):
     marble = mat("Marble White", (0.66, 0.64, 0.60), ashlar=((0.52, 0.50, 0.46), 4.0), weathering=0.34)
     trim = mat("Town Hall Trim", (0.68, 0.66, 0.61), rough=0.72, archetype="ashlar", weathering=0.26)
-    bronze = mat("Town Hall Bronze", (0.14, 0.13, 0.12), rough=0.40, metal=0.72, archetype="metal")
+    bronze = mat("Town Hall Bronze", (0.14, 0.13, 0.12), rough=0.40, metal=0.72, archetype="brushed_metal")
     slate = mat("Roof Slate", (0.16, 0.175, 0.20), rough=0.76, archetype="shingles", weathering=0.36)
     spire_m = mat("Spire Copper Zinc", (0.19, 0.28, 0.25), rough=0.44, metal=0.72, archetype="standing_seam", weathering=0.40)
     clock_face = mat("Clock Dial Ivory", (0.72, 0.70, 0.64), rough=0.45, coat=0.55, emit=0.0, archetype="stucco")
@@ -1678,9 +1678,9 @@ def cinema(P):
     terra_buff = mat("Deco Cream", (0.64, 0.58, 0.47), ashlar=((0.50, 0.45, 0.36), 4.0), weathering=0.32)
     terra_dark = mat("Deco Plum", (0.16, 0.095, 0.11), ashlar=((0.10, 0.06, 0.07), 4.0), weathering=0.28)
     teal_glaze = mat("Deco Teal Glaze", (0.09, 0.20, 0.21), rough=0.30, coat=0.45, archetype="ashlar")
-    bronze = mat("Deco Patinated Bronze", (0.36, 0.27, 0.16), rough=0.40, metal=0.85, archetype="metal", weathering=0.35)
+    bronze = mat("Deco Patinated Bronze", (0.36, 0.27, 0.16), rough=0.40, metal=0.85, archetype="brushed_metal", weathering=0.35)
     opal = mat("Marquee Opal Glass", (0.76, 0.74, 0.68), rough=0.28, coat=0.35, emit=0.35, archetype="sign")
-    letter_dark = mat("Marquee Letters", (0.055, 0.055, 0.060), rough=0.52, archetype="metal")
+    letter_dark = mat("Marquee Letters", (0.055, 0.055, 0.060), rough=0.52, archetype="painted_metal")
     terrazzo = mat("Lobby Terrazzo", (0.18, 0.16, 0.15), rough=0.35, coat=0.25, archetype="ashlar")
     # Unlit vintage multi-tone poster art materials behind glass cases (no glowing neon rectangles!)
     p_art = [
@@ -1861,7 +1861,7 @@ def school(P):
     concrete = mat("Base Concrete", (0.45, 0.44, 0.41), rough=0.84, archetype="concrete", weathering=0.36)
     roof_metal = mat("School Standing Seam", (0.14, 0.16, 0.18), rough=0.40, metal=0.74, archetype="standing_seam", weathering=0.34)
     cupola_copper = mat("Cupola Green", (0.17, 0.27, 0.22), rough=0.46, metal=0.66, archetype="standing_seam", weathering=0.42)
-    gutter_m = mat("School Gutter Metal", (0.16, 0.17, 0.19), rough=0.44, metal=0.76, archetype="metal")
+    gutter_m = mat("School Gutter Metal", (0.16, 0.17, 0.19), rough=0.44, metal=0.76, archetype="painted_metal")
     door_blue = mat("School Door Blue", (0.11, 0.20, 0.36), rough=0.46, archetype="wood")
     clock_face = mat("Clock Dial Ivory", (0.72, 0.70, 0.64), rough=0.45, coat=0.55, emit=0.0, archetype="stucco")
     flag_navy = mat("Flag Navy", (0.09, 0.14, 0.32), rough=0.88, sheen=0.35)
@@ -2011,7 +2011,7 @@ def build_modules(P, coll, types=None):
         bevel_segs = t.get("bevel_segments", 3)
         for slot in SLOTS:
             if slot in fns:
-                p = Part(uv_scale=uv_sc)
+                p = Part(uv_scale=uv_sc, building_module=True)
                 fns[slot](p)
                 mods[slot] = p.obj(f"{t['name']} {slot.replace('_', ' ').title()}", coll, segments=bevel_segs)
             elif slot in FALLBACK:

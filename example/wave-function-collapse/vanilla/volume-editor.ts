@@ -6,7 +6,6 @@ import {
   VolumeBuildingModel,
   VolumeGrid,
   createSyntheticConfigSet,
-  resolveDevConfigSetUrl,
   type DetailRegionRule,
   type Vec3
 } from 'threejs-wave-function-collapse'
@@ -14,9 +13,9 @@ import {
 /**
  * Dual-grid Volume -> Configuration -> Detail WFC interactive architectural editor.
  *
- * Automatically loads ticket 45's real Blender `configset.json` + GLBs when available (via `?configset=<url>`,
- * `/assets/cfg/configset.json`, or the Vite dev monorepo path), and falls back to the built-in plain-grey
- * architectural synthetic configset (or when `?synthetic` / `?configset=synthetic` is passed).
+ * Automatically loads ticket 45's real Blender `configset.json` + GLBs when available (via `?configset=<url>`
+ * or `/assets/cfg/configset.json`), and falls back to the built-in plain-grey architectural synthetic
+ * configset (or when `?synthetic` / `?configset=synthetic` is passed).
  */
 
 type EditorTool = 'add' | 'remove' | 'footprint'
@@ -93,14 +92,11 @@ populatePreset(grid, 'courtyard')
 const fallbackConfigSet = createSyntheticConfigSet(CELL_SIZE)
 const configSetParam = params.get('configset')
 const forceSynthetic = params.has('synthetic') || configSetParam === 'synthetic'
-const devCfgUrl = resolveDevConfigSetUrl()
 const configSetUrls: readonly string[] | null = forceSynthetic
   ? null
   : configSetParam
     ? [configSetParam]
-    : devCfgUrl
-      ? ['/assets/cfg/configset.json', devCfgUrl]
-      : ['/assets/cfg/configset.json']
+    : ['/assets/cfg/configset.json']
 
 const presetParam = params.get('preset') as MassingPreset | null
 const initialPreset: MassingPreset =
@@ -114,6 +110,7 @@ const editorState = {
   tool: 'add' as EditorTool,
   preset: initialPreset,
   seed: Number.isInteger(seedParam) && seedParam > 0 ? seedParam : 7,
+  materialVariant: params.get('variant') || 'auto',
   footprintHeight: 4,
   enableMultiBlocks: true,
   facadeCoherence: params.get('coherence') !== '0',
@@ -135,17 +132,13 @@ const buildRegionRules = (): DetailRegionRule[] =>
       ]
     : []
 
-const { model, usedFallback, loadedUrl } = await VolumeBuildingModel.createWithFallback(
-  grid,
-  configSetUrls,
-  fallbackConfigSet,
-  {
-    seed: editorState.seed,
-    enableMultiBlocks: editorState.enableMultiBlocks,
-    facadeCoherence: editorState.facadeCoherence,
-    regionRules: buildRegionRules()
-  }
-)
+const { model, usedFallback } = await VolumeBuildingModel.createWithFallback(grid, configSetUrls, fallbackConfigSet, {
+  seed: editorState.seed,
+  materialVariant: editorState.materialVariant,
+  enableMultiBlocks: editorState.enableMultiBlocks,
+  facadeCoherence: editorState.facadeCoherence,
+  regionRules: buildRegionRules()
+})
 scene.add(model.object)
 
 // Optional wireframe overlay for greedy box colliders.
@@ -220,10 +213,10 @@ function refreshHud(): void {
   const colliders = model.getColliders()
   const sourceLabel = usedFallback
     ? 'synthetic architectural configset (55 canonical)'
-    : `${model.session.compiled.manifest.name ?? 'real configset'} (real GLBs${loadedUrl?.includes('/@fs/') ? ' · dev' : ''})`
+    : `${model.session.compiled.manifest.name ?? 'real configset'} (real GLBs)`
   hud.textContent = [
     `threejs-wave-function-collapse · volume editor · ${sourceLabel}`,
-    `volume ${VOLUME_DIMS.join('×')} pts → ${spotDims.join('×')} spots · occupied ${grid.countOccupied()} · seed ${editorState.seed} · coherence ${editorState.facadeCoherence ? 'on' : 'off'}`,
+    `volume ${VOLUME_DIMS.join('×')} pts → ${spotDims.join('×')} spots · occupied ${grid.countOccupied()} · seed ${editorState.seed} · palette ${model.activeMaterialVariant} · coherence ${editorState.facadeCoherence ? 'on' : 'off'}`,
     `${lastUpdateLabel} solve ${(stats?.elapsedMs ?? 0).toFixed(2)} ms · wfc spots ${stats?.wfcSpots ?? 0} · pre-collapsed ${stats?.preCollapsedSpots ?? 0}${lastRecomputedSpots > 0 ? ` · cfg updated ${lastRecomputedSpots}` : ''}`,
     `chunks ${model.view.chunkCount} · multi-blocks ${stats?.multiBlocksPlaced ?? 0} · colliders ${colliders.length} boxes · draw calls ${model.view.drawCallCount} · instances ${model.view.instanceCount}`
   ].join('\n')
@@ -235,6 +228,7 @@ function fullRebuild(): void {
   lastRecomputedSpots = 0
   model.setOptions({
     seed: editorState.seed,
+    materialVariant: editorState.materialVariant,
     enableMultiBlocks: editorState.enableMultiBlocks,
     facadeCoherence: editorState.facadeCoherence,
     regionRules: buildRegionRules()
@@ -399,6 +393,13 @@ btnPoints.addEventListener('click', () => {
 // Compact lil-gui control panel.
 const gui = new GUI({ title: 'Volume Editor' })
 gui.add(editorState, 'seed', 1, 999, 1).onFinishChange(() => fullRebuild())
+gui
+  .add(editorState, 'materialVariant', ['auto', 'default', 'brownstone', 'limestone', 'industrial'])
+  .name('Palette')
+  .onChange(() => {
+    model.setMaterialVariant(editorState.materialVariant)
+    refreshHud()
+  })
 gui.add(editorState, 'footprintHeight', 1, VOLUME_DIMS[1] - 2, 1).name('Paint floors')
 gui
   .add(editorState, 'enableMultiBlocks')

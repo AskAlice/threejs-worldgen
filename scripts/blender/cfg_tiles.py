@@ -98,9 +98,12 @@ def assemble_base_config(byte, kit, coll, holder_name=None):
         b0, b1 = occ(cx, 0, 0), occ(cx, 0, 1)
         t0, t1 = occ(cx, 1, 0), occ(cx, 1, 1)
         if b0 != b1:
-            place("wall_half_bot", (x_pos, 0.0, 0.0), 0.0 if b0 else math.pi)
+            bot_comp = "wall_half_bot_roof" if (b0, b1, t0, t1) in ((1, 0, 0, 1), (0, 1, 1, 0)) else "wall_half_bot"
+            place(bot_comp, (x_pos, 0.0, 0.0), 0.0 if b0 else math.pi)
         if t0 != t1:
-            place("wall_half_top", (x_pos, 0.0, 0.0), 0.0 if t0 else math.pi)
+            b_solid = b0 if t0 else b1
+            top_comp = "wall_half_top_soffit" if b_solid == 0 else "wall_half_top"
+            place(top_comp, (x_pos, 0.0, 0.0), 0.0 if t0 else math.pi)
         state = (b0, b1, t0, t1)
         # If the neighboring quadrant across X=0 is empty on bottom, trim the inner flashing end by 3 cm
         # so the perpendicular outer parapet brick face at X=0 has zero coplanar Z-fighting!
@@ -131,23 +134,12 @@ def assemble_base_config(byte, kit, coll, holder_name=None):
         b0, b1 = occ(0, 0, cz), occ(1, 0, cz)
         t0, t1 = occ(0, 1, cz), occ(1, 1, cz)
         if b0 != b1:
-            sx = 0 if b0 else 1
-            is_outer_corner = occ(sx, 0, 1 - cz) == 0
-            rot = math.pi * 0.5 if b0 else -math.pi * 0.5
-            if not is_outer_corner:
-                place("wall_half_bot", (0.0, y_pos, 0.0), rot)
-            else:
-                trim_lo = (cz == 0) == (b0 == 1)
-                place("wall_half_bot_trim_lo" if trim_lo else "wall_half_bot_trim_hi", (0.0, y_pos, 0.0), rot)
+            bot_comp = "wall_half_bot_roof" if (b0, b1, t0, t1) in ((1, 0, 0, 1), (0, 1, 1, 0)) else "wall_half_bot"
+            place(bot_comp, (0.0, y_pos, 0.0), math.pi * 0.5 if b0 else -math.pi * 0.5)
         if t0 != t1:
-            sx = 0 if t0 else 1
-            is_outer_corner = occ(sx, 1, 1 - cz) == 0
-            rot = math.pi * 0.5 if t0 else -math.pi * 0.5
-            if not is_outer_corner:
-                place("wall_half_top", (0.0, y_pos, 0.0), rot)
-            else:
-                trim_lo = (cz == 0) == (t0 == 1)
-                place("wall_half_top_trim_lo" if trim_lo else "wall_half_top_trim_hi", (0.0, y_pos, 0.0), rot)
+            b_solid = b0 if t0 else b1
+            top_comp = "wall_half_top_soffit" if b_solid == 0 else "wall_half_top"
+            place(top_comp, (0.0, y_pos, 0.0), math.pi * 0.5 if t0 else -math.pi * 0.5)
         state = (b0, b1, t0, t1)
         other_b0 = occ(0, 0, 1 - cz)
         other_b1 = occ(1, 0, 1 - cz)
@@ -173,8 +165,8 @@ def assemble_base_config(byte, kit, coll, holder_name=None):
             place("soffit_inner_run", (0.0, y_pos, 0.0), -math.pi * 0.5)
 
     # 2. Exposed horizontal roof decks & ceiling soffits (4 quadrants)
-    #    Inset ONLY the interior spot midplane edges (X=0 / Y=0) when the adjacent same-layer
-    #    octant is empty, so soffit/roof faces tuck cleanly inside the T=0.28 m walls (fixes H-09).
+    #    Use trimmed kit variants along internal X=0 / Y=0 edges abutting wall_half_bot / wall_half_top
+    #    so roof_quad and soffit_quad NEVER Z-fight coplanarly with adjacent brick walls (fixes H-09/H-08/H-04!).
     for cx in (0, 1):
         for cz in (0, 1):
             x_pos = -OCT_HALF if cx == 0 else OCT_HALF
@@ -182,15 +174,17 @@ def assemble_base_config(byte, kit, coll, holder_name=None):
             b = occ(cx, 0, cz)
             t = occ(cx, 1, cz)
             if b == 1 and t == 0:
-                in_x = 1 if occ(1 - cx, 0, cz) == 0 else 0
-                in_y = 1 if occ(cx, 0, 1 - cz) == 0 else 0
-                suffix = f"{in_x if cx == 1 else 0}{in_x if cx == 0 else 0}{in_y if cz == 0 else 0}{in_y if cz == 1 else 0}"
-                place(f"roof_quad_{suffix}", (x_pos, y_pos, 0.0), 0.0)
+                bnx, tnx = occ(1 - cx, 0, cz), occ(1 - cx, 1, cz)
+                bny, tny = occ(cx, 0, 1 - cz), occ(cx, 1, 1 - cz)
+                mx = "f" if bnx == 1 else ("c" if tnx == 1 else "i")
+                my = "f" if bny == 1 else ("c" if tny == 1 else "i")
+                comp = "roof_quad" if (mx == "f" and my == "f") else f"roof_quad_{cx}{cz}_{mx}{my}"
+                place(comp, (x_pos, y_pos, 0.0), 0.0)
             elif b == 0 and t == 1:
-                in_x = 1 if occ(1 - cx, 1, cz) == 0 else 0
-                in_y = 1 if occ(cx, 1, 1 - cz) == 0 else 0
-                suffix = f"{in_x if cx == 1 else 0}{in_x if cx == 0 else 0}{in_y if cz == 0 else 0}{in_y if cz == 1 else 0}"
-                place(f"soffit_quad_{suffix}", (x_pos, y_pos, 0.0), 0.0)
+                tx = 1 if occ(1 - cx, 1, cz) == 0 else 0
+                ty = 1 if occ(cx, 1, 1 - cz) == 0 else 0
+                comp = "soffit_quad" if (tx == 0 and ty == 0) else f"soffit_quad_{cx}{cz}_{tx}{ty}"
+                place(comp, (x_pos, y_pos, 0.0), 0.0)
 
     # 3. Vertical outer & inner corner columns per layer (face-local on ny / py!)
     for cy in (0, 1):
@@ -204,7 +198,11 @@ def assemble_base_config(byte, kit, coll, holder_name=None):
                 if s == 1 and nx == 0 and nz == 0:
                     place("outer_corner_bot" if cy == 0 else "outer_corner_top", (0.0, 0.0, 0.0), rz)
                 elif s == 1 and nx == 1 and nz == 1 and dg == 0:
-                    place("inner_corner_bot" if cy == 0 else "inner_corner_top", (0.0, 0.0, 0.0), rz)
+                    if cy == 0:
+                        comp = "inner_corner_bot_roof" if occ(cx, 1, cz) == 0 else "inner_corner_bot"
+                        place(comp, (0.0, 0.0, 0.0), rz)
+                    else:
+                        place("inner_corner_top", (0.0, 0.0, 0.0), rz)
 
     # 4. Parapet, setback, soffit-drip corner miters & 3-way structural tie blocks (interior to spot center)
     for cx in (0, 1):
@@ -459,7 +457,7 @@ def _build_wall_ground_door(M, coll, name):
     # Stone door surround pilasters + moulded pediment hood
     for sx in (-0.80, 0.80):
         p.box((sx - 0.09, -0.12, 0.14), (sx + 0.09, 0.04, 2.74), M["trim_stone"], bevel=True)
-    p.box((-1.02, -0.22, 2.72), (1.02, 0.04, 2.94), M["trim_stone"], bevel=True)
+    p.box((-1.02, -0.22, 2.72), (1.02, 0.04, 2.94), M["lintel_stone"], bevel=True)
     # Recessed mahogany double door (Z in [0.22, 2.22]) + upper glass transom (Z in [2.26, 2.62])
     y_d = 0.18
     p.box((-0.72, 0.02, 2.20), (0.72, y_d + 0.04, 2.28), M["trim_white"], bevel=False)
@@ -532,7 +530,7 @@ def _build_wall_blind_arch(M, coll, name):
     p.box((0.82, -0.04, 0.12), (1.12, 0.01, 2.86), M["brick"], bevel=True)
     p.box((-1.16, -0.06, 2.24), (-0.78, 0.01, 2.38), M["trim_stone"], bevel=True)
     p.box((0.78, -0.06, 2.24), (1.16, 0.01, 2.38), M["trim_stone"], bevel=True)
-    p.box((-1.16, -0.05, 2.84), (1.16, 0.01, 2.98), M["trim_stone"], bevel=True)
+    p.box((-1.16, -0.05, 2.84), (1.16, 0.01, 2.98), M["lintel_stone"], bevel=True)
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
 
@@ -575,7 +573,7 @@ def _build_wall_ground_storefront(M, coll, name, style="shop"):
     CK.add_recessed_room_box(p, M, -1.16, 1.16, 0.48, 2.44, y_front=y_gl + 0.03, y_back=0.92, style="shop", seed=seed)
     # Signboard fascia frieze & sculpted sagged canvas awning with scalloped valance
     p.box((-1.32, -0.07, 2.54), (1.32, 0.02, 2.94), fascia_m, bevel=True)
-    p.box((-1.34, -0.10, 2.94), (1.34, 0.02, 3.04), M["trim_stone"], bevel=True)
+    p.box((-1.34, -0.10, 2.94), (1.34, 0.02, 3.04), M["lintel_stone"], bevel=True)
     CK.add_striped_awning(p, M, -1.26, 1.26, 2.54, drop=drop, out=out, stripes=8, primary_mat=awn_pri, secondary_mat=M["awning_cream"])
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
@@ -874,12 +872,12 @@ def _build_outer_corner_pilaster(M, kit, coll, name):
     # Link exact boundary-preserving half-walls from kit!
     _link_component(f"{name}_w1", kit["wall_half_bot"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
     _link_component(f"{name}_w2", kit["wall_half_top"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
-    _link_component(f"{name}_w3", kit["wall_half_bot_trim_lo"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
-    _link_component(f"{name}_w4", kit["wall_half_top_trim_lo"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
+    _link_component(f"{name}_w3", kit["wall_half_bot"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
+    _link_component(f"{name}_w4", kit["wall_half_top"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
     # Custom classical corner pilaster (strictly inside Z in [0.03, 3.16], zero boundary impact!)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     # Mitered stringcourse corner
-    p.box((0.0, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
+    p.box((-0.01, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
     # Continuous corner pilaster shaft (Z in [CK.STRING_Z1, 3.00]) + base & Doric capital
     p.box((-0.26, -0.05, CK.STRING_Z1), (0.05, 0.02, 3.00), M["trim_stone"], bevel=True)
     p.box((-0.02, -0.05, CK.STRING_Z1), (0.05, 0.26, 3.00), M["trim_stone"], bevel=True)
@@ -894,13 +892,12 @@ def _build_outer_corner_ground(M, coll, name):
     """Ground-floor outer corner `00010001` with civic limestone + rusticated granite corner pier."""
     h = _make_holder(name, coll)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
-    # Exact canonical outer-corner wall shells (trimmed flush at Y=T to avoid coplanar overlap)
+    # Exact canonical outer-corner wall shells
     p.box((-HALF_W, 0.0, 0.0), (0.0, T, CELL_H), M["limestone"], bevel=False)
-    p.box((-T, T, 0.0), (0.0, HALF_W, CELL_H), M["limestone"], bevel=False)
+    p.box((-T, 0.0, 0.0), (0.0, HALF_W, CELL_H), M["limestone"], bevel=False)
     # Canonical stringcourse runs + miter
-    p.box((-HALF_W, -CK.STRING_PROJ, CK.STRING_Z0), (0.0, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
-    p.box((0.0, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
-    p.box((-0.01, 0.01, CK.STRING_Z0), (CK.STRING_PROJ, HALF_W, CK.STRING_Z1), M["trim_stone"], bevel=False)
+    p.box((-HALF_W, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
+    p.box((-0.01, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, HALF_W, CK.STRING_Z1), M["trim_stone"], bevel=False)
     # Heavy granite ground corner pier (stays strictly away from X=-1.50, Y=+1.50, Z=0/3.2!)
     p.box((-0.44, -0.045, CK.STRING_Z1), (0.045, 0.02, 0.72), M["plinth_granite"], bevel=True)
     p.box((-0.02, -0.045, CK.STRING_Z1), (0.045, 0.44, 0.72), M["plinth_granite"], bevel=True)
@@ -921,11 +918,11 @@ def _build_outer_corner_plain(M, kit, coll, name):
     h = _make_holder(name, coll)
     _link_component(f"{name}_w1", kit["wall_half_bot"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
     _link_component(f"{name}_w2", kit["wall_half_top"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
-    _link_component(f"{name}_w3", kit["wall_half_bot_trim_lo"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
-    _link_component(f"{name}_w4", kit["wall_half_top_trim_lo"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
+    _link_component(f"{name}_w3", kit["wall_half_bot"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
+    _link_component(f"{name}_w4", kit["wall_half_top"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     # Mitered stringcourse corner matching STRING_PROJ cleanly
-    p.box((0.0, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
+    p.box((-0.01, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
     _attach_part_child(f"{name}_miter", p, h, coll)
     return h
 
@@ -977,7 +974,7 @@ def _build_parapet_pediment(M, kit, coll, name):
         _link_component(f"{name}_wb{cx}", kit["wall_half_bot"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_pr{cx}", kit["parapet_run"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_cb{cx}", kit["cornice_corbels"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
-        _link_component(f"{name}_rq{cx}", kit["roof_quad_0010"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
+        _link_component(f"{name}_rq{cx}", kit["roof_quad"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
     # Raised central pediment crest strictly inside X in [-1.12, +1.12]
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     p.box((-1.08, 0.0, CK.COPING_TOP_Z), (1.08, T, CK.COPING_TOP_Z + 0.34), M["brick"], bevel=False)
@@ -996,7 +993,7 @@ def _build_parapet_scupper_rail(M, kit, coll, name):
         _link_component(f"{name}_wb{cx}", kit["wall_half_bot"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_pr{cx}", kit["parapet_run"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_cb{cx}", kit["cornice_corbels"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
-        _link_component(f"{name}_rq{cx}", kit["roof_quad_0010"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
+        _link_component(f"{name}_rq{cx}", kit["roof_quad"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
     _link_component(f"{name}_scup", kit["gutter_scupper"], h, coll, loc=(0.0, 0.0, 0.0), rot_z=0.0)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     # Galvanized steel rooftop fall-arrest rail above coping (strictly X in [-1.20, +1.20])
@@ -1017,7 +1014,7 @@ def _build_parapet_corbel_crown(M, kit, coll, name):
         _link_component(f"{name}_wb{cx}", kit["wall_half_bot"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_pr{cx}", kit["parapet_run"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_cb{cx}", kit["cornice_corbels"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
-        _link_component(f"{name}_rq{cx}", kit["roof_quad_0010"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
+        _link_component(f"{name}_rq{cx}", kit["roof_quad"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
     return h
 
 

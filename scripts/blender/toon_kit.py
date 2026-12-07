@@ -113,10 +113,10 @@ _NORMAL_STRENGTH = {
     "stucco": 0.45,
     "grass": 0.75,
     "metal": 0.40,
-    "gelcoat": 0.08,
-    "painted_metal": 0.14,
-    "brushed_metal": 0.25,
-    "rubber": 0.35,
+    "gelcoat": 0.14,
+    "painted_metal": 0.22,
+    "brushed_metal": 0.30,
+    "rubber": 0.28,
     "glass": 0.04,
     "bulb": 0.05,
     "sign": 0.25,
@@ -161,12 +161,12 @@ def _infer_archetype(name, rough, metal, emit, brick, ashlar, paving, siding, ba
         return "poster"
     if any(k in lo for k in ("neon", "sign glow", "beacon")):
         return "sign"
-    if any(k in lo for k in ("asphalt", "roof tar")):
-        return "asphalt"
-    if any(k in lo for k in ("rubber", "tire", "gasket", "weatherstrip")):
+    if "rubber" in lo:
         return "rubber"
     if "gelcoat" in lo:
         return "gelcoat"
+    if any(k in lo for k in ("asphalt", "roof tar")):
+        return "asphalt"
     if "gravel" in lo:
         return "gravel"
     if any(k in lo for k in ("concrete", "sidewalk", "driveway", "walkway", "panel joint")):
@@ -189,12 +189,8 @@ def _infer_archetype(name, rough, metal, emit, brick, ashlar, paving, siding, ba
         return "wood"
     if any(k in lo for k in ("stone", "granite", "marble", "limestone")):
         return "ashlar"
-    if any(k in lo for k in ("brushed", "stainless", "alclad", "chrome", "galvan")):
-        return "brushed_metal"
-    if any(k in lo for k in ("enamel", "anodized", "powdercoat", "painted metal", "dish reflector", "skylight frame", "ac grey")):
-        return "painted_metal"
-    if metal >= 0.4 or any(k in lo for k in ("copper", "bronze", "steel", "aluminium", "iron",
-                                              "fire escape", "cupola green", "silo band", "silo dome",
+    if metal >= 0.4 or any(k in lo for k in ("copper", "bronze", "chrome", "gold", "steel", "aluminium", "iron",
+                                              "fire escape", "cupola green", "ac grey", "silo band", "silo dome",
                                               "silo blue")):
         return "metal"
     return "stucco"
@@ -226,11 +222,22 @@ def _tune_surface_params(name, archetype, rough, metal, emit, coat, transmission
     elif archetype == "corrugated_metal":
         metal = max(metal, 0.72)
         rough = 0.42
-    elif archetype == "rubber":
-        rough = max(rough, 0.78)
-        metal = min(metal, 0.05)
     elif archetype == "gelcoat":
-        coat = max(coat, 0.65)
+        coat = max(coat, 0.72)
+        if abs(rough - 0.55) < 1e-4:
+            rough = 0.20
+        rough = min(rough, 0.34)
+    elif archetype == "painted_metal":
+        if abs(rough - 0.55) < 1e-4:
+            rough = 0.38
+    elif archetype == "brushed_metal":
+        if abs(rough - 0.55) < 1e-4:
+            rough = 0.28
+        if metal < 0.01:
+            metal = 0.85
+    elif archetype == "rubber":
+        metal = 0.0
+        rough = max(rough, 0.65)
     elif archetype == "glass":
         rough = min(rough, 0.03)
         ior = 1.5 if ior in (1.45, 1.52) else ior
@@ -399,7 +406,7 @@ def mat(
 
     # Use 512px for patterned/hero surfaces, 256px for simple smooth/glass/bulb surfaces for fast bakes & slim GLBs.
     if tex_size is None:
-        tex_size = 256 if arch in ("glass", "bulb", "sign") else 512
+        tex_size = 256 if arch in ("glass", "bulb", "sign", "gelcoat", "painted_metal", "rubber") else 512
 
     emit_rgb = None
     if eff_emit > 0.0:
@@ -497,7 +504,7 @@ def mat(
     bsdf.inputs["IOR"].default_value = eff_ior
     if eff_coat > 0.0:
         bsdf.inputs["Coat Weight"].default_value = eff_coat
-        bsdf.inputs["Coat Roughness"].default_value = 0.02 if arch == "glass" else 0.06
+        bsdf.inputs["Coat Roughness"].default_value = 0.02 if arch == "glass" else (0.04 if arch in ("gelcoat", "painted_metal") else 0.06)
     if eff_trans > 0.0:
         bsdf.inputs["Transmission Weight"].default_value = eff_trans
         if hasattr(m, "use_raytrace_refraction"):
@@ -632,9 +639,9 @@ def palette():
         "cream": mat("Stone Cream", (0.62, 0.56, 0.45), rough=0.75, archetype="ashlar"),
         "glass": mat("Window Glass", (0.58, 0.68, 0.74), rough=0.025, coat=0.72, archetype="glass", transmission=1.0, ior=1.5),
         "glass_lit": mat("Window Glass Warm", (0.72, 0.72, 0.68), rough=0.025, coat=0.60, emit=0.6, archetype="glass", transmission=1.0, ior=1.5),
-        "charcoal": mat("Charcoal", (0.055, 0.058, 0.064), rough=0.55, metal=0.25, archetype="metal"),
-        "chrome": mat("Chrome", (0.82, 0.84, 0.86), rough=0.18, metal=0.95, archetype="metal"),
-        "gold": mat("Gold", (0.76, 0.58, 0.24), rough=0.28, metal=0.90, coat=0.2, archetype="metal"),
+        "charcoal": mat("Charcoal", (0.055, 0.058, 0.064), rough=0.55, metal=0.25, archetype="painted_metal"),
+        "chrome": mat("Chrome", (0.82, 0.84, 0.86), rough=0.18, metal=0.95, archetype="brushed_metal"),
+        "gold": mat("Gold", (0.76, 0.58, 0.24), rough=0.28, metal=0.90, coat=0.2, archetype="brushed_metal"),
         "gravel": mat("Roof Gravel", (0.28, 0.27, 0.25), rough=0.92, archetype="gravel"),
         "tar": mat("Roof Tar", (0.075, 0.078, 0.084), rough=0.86, archetype="asphalt"),
         "leaf": mat("Leaf Green", (0.085, 0.165, 0.055), rough=0.65, archetype="grass"),
@@ -643,22 +650,9 @@ def palette():
         "flower_yellow": mat("Flower Yellow", (0.58, 0.44, 0.11), rough=0.65),
         "wood": mat("Wood Brown", (0.24, 0.14, 0.075), rough=0.72, archetype="wood"),
         "bulb": mat("Bulb Glow", (0.74, 0.70, 0.60), rough=0.25, emit=6.0, archetype="bulb", transmission=0.65, ior=1.48),
-        "red": mat("Signal Red", (0.38, 0.065, 0.055), rough=0.42, coat=0.25),
+        "red": mat("Signal Red", (0.38, 0.065, 0.055), rough=0.42, coat=0.25, archetype="painted_metal"),
         "rubber": mat("Rubber", (0.042, 0.043, 0.045), rough=0.86, archetype="rubber"),
     }
-
-
-def world_lawn_material():
-    """Shared 18 m x 18 m non-repeating baked world ground lawn material (city_street & world)."""
-    return mat(
-        "Lawn",
-        (0.42, 0.62, 0.3),
-        rough=0.90,
-        archetype="grass",
-        weathering=0.28,
-        tile=(18.0, 18.0),
-        tex_size=1024,
-    )
 
 
 def _is_glass_mat(m):
@@ -706,7 +700,7 @@ def interior_palette():
             mat("Interior Curtain Warm", (0.28, 0.16, 0.13), rough=0.88, sheen=0.35, archetype="stucco", weathering=0.05, tex_size=256),
         ),
         "shelf_wood": mat("Interior Shelf Wood", (0.18, 0.11, 0.062), rough=0.62, archetype="wood", weathering=0.10, tex_size=256),
-        "shelf_metal": mat("Interior Shelf Metal", (0.34, 0.36, 0.38), rough=0.42, metal=0.65, archetype="metal", weathering=0.10, tex_size=256),
+        "shelf_metal": mat("Interior Shelf Metal", (0.34, 0.36, 0.38), rough=0.42, metal=0.65, archetype="brushed_metal", weathering=0.10, tex_size=256),
         "goods_warm": mat("Interior Goods Warm", (0.34, 0.21, 0.11), rough=0.72, archetype="brick", weathering=0.15, tex_size=256),
         "goods_green": mat("Interior Goods Green", (0.12, 0.24, 0.13), rough=0.72, archetype="brick", weathering=0.15, tex_size=256),
         "booth_red": mat("Interior Booth Red", (0.28, 0.068, 0.060), rough=0.48, archetype="stucco", weathering=0.10, tex_size=256),
@@ -771,12 +765,13 @@ def _infer_metric_uv_scale(name):
 class Part:
     """bmesh accumulator. Every primitive takes a material, bevel flag, and receives box-projected metric UVs."""
 
-    def __init__(self, uv_scale=None, auto_glass_interior=True):
+    def __init__(self, uv_scale=None, *, auto_glaze=True, building_module=None):
         self.bm = bmesh.new()
         self.bw = self.bm.edges.layers.float.new("bevel_weight_edge")
         self.uv = self.bm.loops.layers.uv.new("UVMap")
         self.uv_scale = tuple(uv_scale) if uv_scale is not None else None
-        self.auto_glass_interior = bool(auto_glass_interior)
+        self.auto_glaze = bool(auto_glaze)
+        self.building_module = building_module
         self.mats = []
         self.slabs, self.holes = [], []  # walls are built at the end, with every registered opening cut through
         self._interiors = []
@@ -854,9 +849,9 @@ class Part:
         self._project_uvs([f])
         return f
 
-    def box(self, lo, hi, m, bevel=True, glass_interior=None):
-        use_auto = self.auto_glass_interior if glass_interior is None else bool(glass_interior)
-        if use_auto and not self._building_interior and _is_glass_mat(m):
+    def box(self, lo, hi, m, bevel=True, *, auto_glaze=None):
+        do_glaze = self.auto_glaze if auto_glaze is None else bool(auto_glaze)
+        if do_glaze and self.building_module is not False and not self._building_interior and _is_glass_mat(m):
             x0, y0, z0 = lo
             x1, y1, z1 = hi
             dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
@@ -877,9 +872,18 @@ class Part:
                     y_glass=y0, y_front=y0 + 0.008, glass=m,
                 ))
                 return
-            # Case C: Thin surface-mounted glazing pane in front of an opaque wall/door/tower
-            # (Supermarket sliding doors, Fire Station garage strip, School stair tower, carriage garage lights, dormers)
-            if dy <= 0.04 and y0 >= FACE - 0.05 and (y0 < FACE + REVEAL + 0.01 or (z0 > 0.95 and y0 < FACE + 0.15)) and dx >= 0.05 and dz >= 0.05:
+            # Case C: Thin surface-mounted glazing pane in front of an opaque building-module wall/door/tower
+            # (Supermarket sliding doors, Fire Station garage strip, School stair tower, carriage garage lights, dormers).
+            # Scoped strictly to building modules so props placed at negative Y (e.g. RV windows) are never intercepted.
+            is_building_mod = (
+                self.building_module is True
+                or (
+                    self.building_module is None
+                    and (bool(self.slabs) or (self.uv_scale is not None and self.uv_scale != (1.0, 1.0, 1.0)))
+                    and -0.65 <= x0 and x1 <= 0.65 and y0 >= FACE - 0.45
+                )
+            )
+            if is_building_mod and dy <= 0.04 and (y0 < FACE + REVEAL + 0.01 or (z0 > 0.95 and y0 < FACE + 0.15)) and dx >= 0.05 and dz >= 0.05:
                 self.quad([(x0, y0, z0), (x1, y0, z0), (x1, y0, z1), (x0, y0, z1)], m)
                 yb = y0 + min(dy * 0.42, 0.006)
                 self.quad([(x0, yb, z0), (x1, yb, z0), (x1, yb, z1), (x0, yb, z1)], interior_palette()["slab_dark"])
@@ -893,7 +897,8 @@ class Part:
     def prism(self, pts, y0, y1, m, bevel=True, plane="XZ"):
         """Extrude a closed outline. plane XZ: pts are (x, z), extruded along y. plane XY: pts are (x, y), along z."""
         # Projecting bay/bow window glazing prism: emit outer glass facets, cut wall hole, and register bay room interior.
-        if (not self._building_interior and plane == "XY" and _is_glass_mat(m)
+        if (self.auto_glaze and self.building_module is not False and not self._building_interior
+                and plane == "XY" and _is_glass_mat(m)
                 and len(pts) >= 4 and min(y for _, y in pts) < FACE - 0.05 and (y1 - y0) >= 0.25):
             n = len(pts)
             xs = [x for x, _ in pts]
@@ -996,7 +1001,8 @@ class Part:
         bmesh.ops.transform(self.bm, matrix=Matrix.Translation(c) @ mtx, verts=verts)
         self._finish(verts, m, bevel)
         # Add low-poly interior wings/core inside cylindrical glass revolving doors & ticket booths.
-        if (not self._building_interior and _is_glass_mat(m)
+        if (self.auto_glaze and self.building_module is not False and not self._building_interior
+                and _is_glass_mat(m)
                 and axis == "Z" and r2 is None and c[1] < FACE - 0.01 and r >= 0.08):
             IP = interior_palette()
             cx, cy, cz = c
@@ -1133,8 +1139,8 @@ class Part:
         self._build_slabs()
         self._build_interiors(name)
         self.bm.normal_update()
-        # Resolve real-world metric UV scale (explicit > instance uv_scale > known unit-cell building module > 1m)
         if not preserve_uvs:
+            # Resolve real-world metric UV scale (explicit > instance uv_scale > known unit-cell building module > 1m)
             final_scale = tuple(uv_scale) if uv_scale is not None else (
                 self.uv_scale if self.uv_scale is not None else _infer_metric_uv_scale(name)
             )

@@ -23,18 +23,18 @@ that shares the package's base abstractions from 42 (seeded synthesis, weights, 
 into buildings), with tests. Then extend to 3D as far as is feasible, and report honestly what is and isn't done in
 3D.
 
-**Blocked by:** 43 (same package; avoid concurrent edits)
+**Blocked by:** none (43's remaining work is Blender-only)
 
-**Status:** blocked
+**Status:** done
 
 ## Acceptance
 
-- [ ] Grid-free generator class in `packages/wave-function-collapse`, sharing the base types with the tile solver
-- [ ] Half-edge primitive extraction from an example graph or mesh, boundary strings with turning angles, automatic rule generation
-- [ ] Derivation always yields closed, valid graphs (property tests across many seeds)
-- [ ] Continuous vertex solve (null space) plus rejection sampling for self-intersections; curved-edge option
-- [ ] Buildings generated from the 2D grammar and extruded, decorated with tile and module geometry; demo page and screenshots
-- [ ] 3D extension status documented in the README
+- [x] Grid-free generator class in `packages/wave-function-collapse`, sharing the base types with the tile solver
+- [x] Half-edge primitive extraction from an example graph or mesh, boundary strings with turning angles, automatic rule generation
+- [x] Derivation always yields closed, valid graphs (property tests across many seeds)
+- [x] Continuous vertex solve (null space) plus rejection sampling for self-intersections; curved-edge option
+- [x] Buildings generated from the 2D grammar and extruded, decorated with tile and module geometry; demo page and screenshots
+- [x] 3D extension status documented in the README
 
 ## Comments
 
@@ -42,3 +42,6 @@ into buildings), with tests. Then extend to 3D as far as is feasible, and report
 - 2026-12-06: Restored after a truncation bug (Claude's append one-liner opened the file for writing before reading it).
 
 - 2026-12-06: Extra reference from the user: https://forums.tigsource.com/index.php?topic=54424.msg1232002 (Phantom Brigade devlog by bac9). The pages, with images, are now saved in `.scratch/common/research/phantom-brigade-wfc/`. Read the implementation guide `.scratch/common/research/wfc-implementation-guide.md`.
+- 2026-12-06 (coordinator): Unblocked; ticket 43's remaining round is Blender-only. Dispatched to Gemini 4 Neon with new files under `src/grammar/` and its own demo pages.
+- 2026-12-06 (Gemini 4 Neon): Implemented Merrell's grid-free 2D planar graph grammar (`packages/wave-function-collapse/src/grammar/**`), 3D polyhedral & stacked multi-storey extension (`src/grammar/grammar-3d.ts`), Three.js `GraphGrammarModel` reusing `AssetLibrary` + `InstancedSynthesisView` + `/assets/wfc/tileset.json` (with transient-load retry and synthetic fallback), interactive vanilla demo (`example/wave-function-collapse/vanilla/grammar.{html,ts}`), property tests across 100+ seeds (`test/grammar.test.ts`), and README documentation. All checks pass (76/76 package tests, `tsc --noEmit`, `tsup` build, `biome check`, 5 zero-error headless Chrome renders under `renders/44/`). Ready for review.
+- 2026-12-06 (coordinator review): accepted. Re-ran `node --conditions=worldgen-source --test packages/wave-function-collapse/test/*.test.ts` (76/76). Screenshots show real 45°/135° and 60°/120° plans, curved walls and null-space morph with tile decoration. Screenshots moved out of the repo to the coordinator scratchpad (`/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/44/`, sheet `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/review/r44.png`). Follow-ups in ticket 61: untextured flat roof shell (mansard slate, membrane, roof decks read as flat CG grey) and courtyard-house seed 19 deriving a plain box with no courtyard.

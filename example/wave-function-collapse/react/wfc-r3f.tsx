@@ -6,7 +6,6 @@ import {
   createSyntheticBuildingTileset,
   loadAssetLibrary,
   loadTilesetManifest,
-  resolveDevTilesetUrl,
   type AssetLibrary,
   type TilesetManifest,
   type Vec3,
@@ -29,8 +28,7 @@ function resolveTilesetCandidates(): readonly string[] | null {
   const tilesetParam = params.get('tileset')
   if (params.has('synthetic') || tilesetParam === 'synthetic') return null
   if (tilesetParam) return [tilesetParam]
-  const devUrl = resolveDevTilesetUrl()
-  return devUrl ? ['/assets/wfc/tileset.json', devUrl] : ['/assets/wfc/tileset.json']
+  return ['/assets/wfc/tileset.json']
 }
 
 function Scene() {
@@ -101,10 +99,10 @@ function Scene() {
     const s = m.stats()
     const sourceLabel = bundle.usedFallback
       ? `synthetic (${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
-      : `${bundle.manifest.name} (real GLBs${bundle.loadedUrl?.includes('/@fs/') ? ' · dev' : ''} · ${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
+      : `${bundle.manifest.name} (real GLBs · ${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
     return [
       `threejs-wave-function-collapse · R3F · ${sourceLabel}`,
-      `grid ${size[0]}×${size[1]}×${size[2]} · footprint ${footprintPreset} · seed ${wfc.seed} · status ${s.status}`,
+      `grid ${size[0]}×${size[1]}×${size[2]} · footprint ${footprintPreset} · seed ${wfc.seed} · palette ${s.materialVariant} · status ${s.status}`,
       `solve ${s.solveMs.toFixed(2)} ms · steps ${s.steps} · backtracks ${s.backtracks} · restarts ${s.restarts}`,
       `placements ${s.placements} · draw calls ${s.drawCalls} · instances ${s.instances}`
     ].join('\n')

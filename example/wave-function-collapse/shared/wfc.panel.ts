@@ -65,7 +65,9 @@ export const panels: PanelSpec = {
         periodic: 'non-periodic finite building lot in this sandbox'
       },
       choices: {
-        recovery: ['hybrid', 'backtrack', 'restart']
+        recovery: ['hybrid', 'backtrack', 'restart'],
+        batchMode: ['merged', 'instanced'],
+        materialVariant: ['auto', 'default', 'brownstone', 'limestone', 'industrial']
       },
       ranges: {
         seed: [1, 200, 1],

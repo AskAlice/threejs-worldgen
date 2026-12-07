@@ -646,15 +646,10 @@ export async function loadConfigSetManifest(
 }
 
 /**
- * Resolve the local Vite dev-server `/@fs/` URL for Blender ticket 45's exported `configset.json`
- * when running demos from source in the monorepo; returns `null` outside Vite dev mode.
+ * Return the dev/hosted configset URL (`/assets/cfg/configset.json`) served directly by Vite dev middleware.
  */
 export function resolveDevConfigSetUrl(): string | null {
-  const url = typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' ? import.meta.url : ''
-  const marker = '/packages/wave-function-collapse/'
-  const idx = url.indexOf(marker)
-  if (idx < 0 || !url.includes('/@fs/')) return null
-  return `${url.slice(0, idx)}/scripts/blender/assets/cfg/configset.json`
+  return '/assets/cfg/configset.json'
 }
 
 /**

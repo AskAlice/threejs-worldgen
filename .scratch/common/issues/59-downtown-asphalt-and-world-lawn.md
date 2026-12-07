@@ -17,4 +17,5 @@
 - [x] `world-downtown-street`, `world-avenue` and `world-overview` before/after renders; `world.py --seed 3 --check` ok
 
 ## Comments
-- 2026-12-06: Added crack-free stochastic patchwork synthesis (`_synthesize_patchwork`) for `asphalt` and `grass` in `scripts/blender/bake.py`, switched `city_street.py`'s `GD Street` geometry nodes to 1:1 metric `UVMap` attributes + `roads.road_materials()`, and shared `toon_kit.world_lawn_material()` (`18 m x 18 m` non-repeating macro meadow/soil bake) across `city_street.py` and `world.py`. Verified `world.py --seed 3 --check` passes (`check: ok`).
+- 2026-12-06: Upgraded downtown street asphalt in `scripts/blender/city_street.py` to `roads.road_materials()["asphalt"]` with 1:1 metre `UVMap` attributes (removing the 3 m vertical crack repeat) and upgraded world ground `Lawn` in `scripts/blender/world.py` (`_build_world_ground`, 28×28 m seamless grass/soil bake + domain-warped world macro `COLOR_0`). Verified `world.py --seed 3 --check` passes (`check: ok`). Follow-ups (sidewalk UVs, rooftop clutter metals, `bake.py` asphalt crack) moved to ticket 60.
+- 2026-12-06 (coordinator review): accepted. Downtown asphalt shows fine aggregate grain, no 3 m crack repeat; avenue lawn close-up has no tile period, no camo. Overview dry-soil patches lean orange-brown, plausible late-summer; leave.
