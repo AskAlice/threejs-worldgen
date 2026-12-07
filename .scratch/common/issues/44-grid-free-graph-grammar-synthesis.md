@@ -23,9 +23,9 @@ that shares the package's base abstractions from 42 (seeded synthesis, weights, 
 into buildings), with tests. Then extend to 3D as far as is feasible, and report honestly what is and isn't done in
 3D.
 
-**Blocked by:** 43 (same package; avoid concurrent edits)
+**Blocked by:** none (43's remaining work is Blender-only)
 
-**Status:** blocked
+**Status:** in-progress
 
 ## Acceptance
 
@@ -42,3 +42,4 @@ into buildings), with tests. Then extend to 3D as far as is feasible, and report
 - 2026-12-06: Restored after a truncation bug (Claude's append one-liner opened the file for writing before reading it).
 
 - 2026-12-06: Extra reference from the user: https://forums.tigsource.com/index.php?topic=54424.msg1232002 (Phantom Brigade devlog by bac9). The pages, with images, are now saved in `.scratch/common/research/phantom-brigade-wfc/`. Read the implementation guide `.scratch/common/research/wfc-implementation-guide.md`.
+- 2026-12-06 (coordinator): Unblocked; ticket 43's remaining round is Blender-only. Dispatched to Gemini 4 Neon with new files under `src/grammar/` and its own demo pages.
