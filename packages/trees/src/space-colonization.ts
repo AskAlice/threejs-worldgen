@@ -71,10 +71,12 @@ export function crownProfile(shape: TreeParams['crownShape'], t: number): number
     case 'column':
       return Math.sqrt(Math.max(0, 1 - (2 * t - 1) ** 8)) * (1 - 0.35 * t)
     case 'flame': {
-      // Narrow cypress flame: rounds softly above the clear trunk and tapers smoothly into a soft flame tip.
-      const base = Math.pow(Math.sin(Math.min(1, t / 0.16) * (Math.PI / 2)), 0.7)
-      const taper = Math.pow(Math.max(0, 1 - Math.max(0, t - 0.14) / 0.86), 0.58)
-      return base * taper
+      // Continuous Mediterranean cypress flame: soft rounded skirt above clear trunk, full slender column,
+      // tapering smoothly into a delicate spire tip without stepped tiers.
+      const base = Math.pow(Math.sin(Math.min(1, t / 0.13) * (Math.PI / 2)), 0.65)
+      const taper = Math.pow(Math.max(0, 1 - Math.max(0, t - 0.13) / 0.87), 0.56)
+      const tip = Math.min(1, Math.max(0, (1 - t) / 0.06))
+      return base * (0.12 + 0.88 * taper) * (0.15 + 0.85 * tip)
     }
     case 'umbrella':
       return t ** 0.35
@@ -95,6 +97,14 @@ export function crownExtent(params: TreeParams): { bottom: number; height: numbe
 function perturbedCrownRadius(params: TreeParams, field: CrownField, theta: number, t: number): number {
   const baseR = field.R * crownProfile(params.crownShape, Math.max(0, Math.min(1, t)))
   if (field.irreg <= 1e-4) return baseR
+  if (params.crownShape === 'flame') {
+    // Soft vertical fluting along the cypress column rather than horizontal rings or stacked blobs.
+    const flute =
+      0.55 * Math.sin(2 * theta + field.ph1) * Math.sin(Math.PI * (0.2 + 0.7 * t)) +
+      0.3 * Math.sin(3 * theta + field.ph3 + 0.6 * t) +
+      0.15 * Math.cos(4 * theta - field.ph2)
+    return Math.max(0, baseR * (1 + field.irreg * 0.24 * flute))
+  }
   const wave =
     0.5 * Math.sin(2 * theta + field.ph1) * Math.sin(Math.PI * (0.15 + 0.85 * t) + field.ph2 * 0.35) +
     0.32 * Math.sin(3 * theta + field.ph3) * Math.cos(Math.PI * 1.6 * t + field.ph4) +
@@ -349,7 +359,7 @@ function sampleFromField(params: TreeParams, field: CrownField, rand: () => numb
       const t = Math.max(0, Math.min(1, (py - bottom) / Math.max(height, 1e-4)))
       const rx = px - (cx + field.leanX * (params.leader ? t : 1))
       const rz = pz - (cz + field.leanZ * (params.leader ? t : 1))
-      const maxR = perturbedCrownRadius(params, field, Math.atan2(rz, rx), t) * (params.leader ? 1.1 : 1.18)
+      const maxR = perturbedCrownRadius(params, field, Math.atan2(rz, rx), t) * (params.leader ? 1.06 : 1.08)
       if (Math.hypot(rx, rz) > maxR) continue
     } else {
       const x = (rand() * 2 - 1) * R * (1 + 0.35 * irreg)

@@ -300,9 +300,9 @@ function evalBlade(u: number, v: number, l: Blade, currentBestD: number): BladeE
     const teeth = 0.94 + 0.06 * Math.abs(Math.sin(tc * Math.PI * 14)) * smoothstep(0.1, 0.25, tc)
     hw = (W * 0.5) * env * teeth
   } else if (l.kind === 'cypressScale') {
-    // Feathery scale-leaf cypress branchlet: tightly imbricated overlapping tiny pointed scales.
-    const env = Math.sin(Math.PI * Math.pow(tc, 0.65)) ** 0.55
-    const scales = 0.72 + 0.28 * Math.abs(Math.sin(tc * Math.PI * 9))
+    // Soft rounded-tip Cupressus scale-leaf frondlet with fine imbricated scale texture (never sharp spiky needles).
+    const env = Math.sin(Math.PI * Math.pow(tc, 0.5)) ** 0.42 * (0.82 + 0.18 * (1 - tc))
+    const scales = 0.86 + 0.14 * Math.abs(Math.sin(tc * Math.PI * 11 + (x >= 0 ? 0 : 0.8)))
     hw = (W * 0.5) * env * scales
   } else if (l.kind === 'fern') {
     const env = Math.sin(Math.PI * tc) ** 0.7
@@ -421,22 +421,24 @@ function buildLayout(shape: LeafShape): { blades: Blade[]; strokes: Stroke[] } {
       blades.push(makeBlade('maple', px, py, a, len, len * 0.98, sh + (rand() - 0.5) * 0.08, rand() * 2 - 1, k * 19 + 7))
     }
   } else if (shape === 'oak') {
-    // Multi-forked oak twig spray with 19 realistic-scale deeply pinnately-lobed oak leaves.
-    strokes.push(makeStroke(0.5, 0.02, 0.49, 0.42, 0.01, 0.0065, 0.48, true))
+    // Multi-forked oak twig spray with 21 realistic-scale deeply pinnately-lobed oak leaves anchored right to v = 0.
+    strokes.push(makeStroke(0.5, 0.0, 0.49, 0.42, 0.011, 0.0065, 0.48, true))
     strokes.push(makeStroke(0.49, 0.42, 0.51, 0.78, 0.0065, 0.0038, 0.48, true))
-    strokes.push(makeStroke(0.49, 0.24, 0.25, 0.5, 0.006, 0.0032, 0.48, true))
-    strokes.push(makeStroke(0.5, 0.3, 0.75, 0.56, 0.006, 0.0032, 0.48, true))
-    strokes.push(makeStroke(0.5, 0.52, 0.3, 0.74, 0.0045, 0.0028, 0.48, true))
-    strokes.push(makeStroke(0.5, 0.56, 0.7, 0.76, 0.0045, 0.0028, 0.48, true))
+    strokes.push(makeStroke(0.49, 0.2, 0.24, 0.48, 0.0062, 0.0032, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.26, 0.76, 0.54, 0.0062, 0.0032, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.5, 0.3, 0.74, 0.0046, 0.0028, 0.48, true))
+    strokes.push(makeStroke(0.5, 0.54, 0.7, 0.76, 0.0046, 0.0028, 0.48, true))
     const specs: readonly [number, number, number, number, number][] = [
-      [0.49, 0.14, -1.16, 0.21, 0.78],
-      [0.5, 0.17, 1.12, 0.21, 0.8],
-      [0.37, 0.34, -1.24, 0.22, 0.83],
-      [0.63, 0.38, 1.2, 0.22, 0.85],
+      [0.49, 0.08, -1.08, 0.2, 0.76],
+      [0.5, 0.1, 1.06, 0.2, 0.78],
+      [0.49, 0.17, -1.18, 0.21, 0.8],
+      [0.5, 0.2, 1.14, 0.21, 0.82],
+      [0.37, 0.34, -1.24, 0.22, 0.84],
+      [0.63, 0.38, 1.2, 0.22, 0.86],
       [0.29, 0.44, -0.84, 0.22, 0.87],
-      [0.25, 0.5, -0.32, 0.2, 0.9],
+      [0.24, 0.49, -0.32, 0.2, 0.9],
       [0.71, 0.48, 0.86, 0.22, 0.88],
-      [0.75, 0.55, 0.34, 0.2, 0.91],
+      [0.76, 0.54, 0.34, 0.2, 0.91],
       [0.48, 0.34, -0.38, 0.22, 0.86],
       [0.52, 0.4, 0.44, 0.22, 0.89],
       [0.4, 0.58, -1.04, 0.21, 0.91],
@@ -549,32 +551,56 @@ function buildLayout(shape: LeafShape): { blades: Blade[]; strokes: Stroke[] } {
       blades.push(makeBlade('apple', ox + Math.sin(a) * 0.017, oy + Math.cos(a) * 0.017, a, len, len * 0.64, sh + (rand() - 0.5) * 0.09, rand() * 2 - 1, k * 31 + 5))
     }
   } else if (shape === 'cypress') {
-    // Fine feathery scale-leaf cypress foliage spray: dense branching imbricated scale fronds.
-    strokes.push(makeStroke(0.5, 0.02, 0.5, 0.92, 0.01, 0.004, 0.46, true))
-    const pairs = 13
+    // Lush, soft, feathery Cupressus sempervirens scale-foliage spray: dense overlapping tufted core transitioning
+    // smoothly into dozens of fine, rounded-tip ascending feathery scale-leaf frondlets around the edges.
+    strokes.push(makeStroke(0.5, 0.04, 0.5, 0.74, 0.006, 0.0022, 0.48, true))
+    const plumes: readonly [number, number, number, number, number, number][] = [
+      // [x0, y0, x1, y1, pairs, scale]
+      [0.5, 0.08, 0.5, 0.88, 9, 1.0],
+      [0.48, 0.12, 0.24, 0.68, 7, 0.9],
+      [0.52, 0.14, 0.76, 0.7, 7, 0.9],
+      [0.48, 0.28, 0.31, 0.84, 6, 0.84],
+      [0.52, 0.3, 0.69, 0.85, 6, 0.84],
+      [0.46, 0.18, 0.17, 0.52, 5, 0.76],
+      [0.54, 0.2, 0.83, 0.54, 5, 0.76]
+    ]
     let seedIdx = 0
-    for (let k = 0; k < pairs; k++) {
-      const t = k / (pairs - 1)
-      const y = 0.06 + t * 0.78
-      const env = Math.sin(Math.PI * Math.min(1, 0.14 + t * 0.82)) ** 0.55
-      for (const side of [-1, 1]) {
-        const ang = side * (0.44 + (1 - t) * 0.34) + (rand() - 0.5) * 0.1
-        const len = (0.34 * env + 0.06) * (0.9 + rand() * 0.18)
-        const ex = 0.5 + Math.sin(ang) * len
-        const ey = y + Math.cos(ang) * len
-        strokes.push(makeStroke(0.5, y, ex, ey, 0.005, 0.0024, 0.5, true))
-        blades.push(makeBlade('cypressScale', 0.5, y, ang, len * 1.04, 0.056 + 0.022 * env, 0.84 + t * 0.2 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 17))
-        for (let sub = 0; sub < 2; sub++) {
-          const st = 0.25 + sub * 0.34
-          const sx = 0.5 + (ex - 0.5) * st
-          const sy = y + (ey - y) * st
-          const subAng = ang + side * (sub === 0 ? 0.3 : -0.26)
-          const subLen = len * (0.56 - sub * 0.12)
-          blades.push(makeBlade('cypressScale', sx, sy, subAng, subLen, 0.046, 0.88 + t * 0.18 + (rand() - 0.5) * 0.1, rand() * 2 - 1, ++seedIdx * 23))
+    for (const [x0, y0, x1, y1, pairs, sc] of plumes) {
+      const baseAng = Math.atan2(x1 - x0, y1 - y0)
+      for (let k = 0; k < pairs; k++) {
+        const t = (k + 0.1) / pairs
+        const ox = x0 + (x1 - x0) * t
+        const oy = y0 + (y1 - y0) * t
+        const env = (0.5 + 0.5 * Math.sin(Math.PI * Math.min(1, 0.1 + t * 0.84))) * sc
+        for (const side of [-1, 1]) {
+          const ang = baseAng + side * (0.24 + (1 - t) * 0.32) + (rand() - 0.5) * 0.14
+          const len = (0.145 * env + 0.045) * (0.88 + rand() * 0.24)
+          const ex = ox + Math.sin(ang) * len
+          const ey = oy + Math.cos(ang) * len
+          const sh = 0.8 + oy * 0.26 + (rand() - 0.5) * 0.12
+          blades.push(makeBlade('cypressScale', ox, oy, ang, len, 0.04 + 0.016 * env, sh, rand() * 2 - 1, ++seedIdx * 17))
+          const subAng = ang + side * (0.22 + rand() * 0.15)
+          const sx = ox + (ex - ox) * 0.42
+          const sy = oy + (ey - oy) * 0.42
+          blades.push(
+            makeBlade('cypressScale', sx, sy, subAng, len * 0.64, 0.032 + 0.01 * env, sh + 0.06, rand() * 2 - 1, ++seedIdx * 23)
+          )
         }
       }
+      // Soft feathery ascending shoot tip on each plume.
+      blades.push(
+        makeBlade('cypressScale', x1, y1 - 0.025, baseAng + (rand() - 0.5) * 0.1, 0.135 * sc, 0.038 * sc, 1.04 + (rand() - 0.5) * 0.08, 0.22, ++seedIdx * 31)
+      )
     }
-    blades.push(makeBlade('cypressScale', 0.5, 0.78, 0, 0.19, 0.064, 1.06, 0.22, 701))
+    // Lower basal cushions so overlapping rows never leave horizontal gaps between tufts.
+    for (const [bx, by, ang, len, wid] of [
+      [0.5, 0.06, -0.58, 0.17, 0.048],
+      [0.5, 0.06, 0.58, 0.17, 0.048],
+      [0.5, 0.08, -0.22, 0.18, 0.052],
+      [0.5, 0.08, 0.22, 0.18, 0.052]
+    ] as const) {
+      blades.push(makeBlade('cypressScale', bx, by, ang, len, wid, 0.82, -0.05, ++seedIdx * 37))
+    }
   } else if (shape === 'broad') {
     strokes.push(makeStroke(0.5, 0.0, 0.5, 0.76, 0.011, 0.005, 0.5, true))
     for (let k = 0; k < 8; k++) {
