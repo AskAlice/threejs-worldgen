@@ -166,7 +166,7 @@ export function wheelInto(m: MeshBuilder, r: number, w: number, look: WheelLook)
     ...treadHalf
   ]
   const top = sideHalf.map(([a, b]) => [a, -b] as [number, number]).reverse()
-  m.lathe('x', [0, 0, 0], [...sideHalf, [r - grooveDepth, 0], ...top], TYRE, 36)
+  m.lathe('x', [0, 0, 0], [...sideHalf, [r - grooveDepth, 0], ...top], TYRE, 44)
   const hub = look.hub ?? DARK
   // Rim barrel (dark inside) and brake assembly (rotor + caliper) behind spoked alloy wheels.
   m.lathe(
@@ -178,7 +178,7 @@ export function wheelInto(m: MeshBuilder, r: number, w: number, look: WheelLook)
       [rr * 0.2, -h * 0.62]
     ],
     hub,
-    28
+    36
   )
   const face = h * 0.64
   const c = look.color
@@ -194,7 +194,7 @@ export function wheelInto(m: MeshBuilder, r: number, w: number, look: WheelLook)
         [rr * 0.25, h * 0.2]
       ],
       BRUSHED,
-      24
+      32
     )
     m.rounded([h * 0.14, rr * 0.48, -rr * 0.4], [w * 0.24, rr * 0.36, rr * 0.24], TRIM, 4, 10, 4)
     // Five wheel lug nuts seated around the hub.
@@ -224,7 +224,7 @@ export function wheelInto(m: MeshBuilder, r: number, w: number, look: WheelLook)
       [rr * 0.86, face]
     ],
     c,
-    28
+    36
   )
   const spoke = (a: number, wIn: number, wOut: number, depth: number, s: Paint) => {
     const u: Vec3 = [0, Math.cos(a), Math.sin(a)],
@@ -329,7 +329,7 @@ export function wheelInto(m: MeshBuilder, r: number, w: number, look: WheelLook)
         [0.001, face + h * 0.06]
       ],
       look.rim === 'mesh' ? c : hub,
-      20
+      28
     )
     const n = look.spokes
     for (let k = 0; k < n; k++) {

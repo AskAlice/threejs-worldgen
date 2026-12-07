@@ -120,12 +120,12 @@ function mudguard(
   s: Paint
 ): void {
   const rows: Vec3[][] = []
-  const n = 26
+  const n = 36
   for (let i = 0; i <= n; i++) {
     const a = a0 + ((a1 - a0) * i) / n
     const ring: Vec3[] = []
-    for (let j = 0; j < 16; j++) {
-      const b = (j / 16) * Math.PI * 2
+    for (let j = 0; j < 24; j++) {
+      const b = (j / 24) * Math.PI * 2
       const rr = R + Math.sin(b) * 0.016,
         dx = (Math.cos(b) * width) / 2
       ring.push([
@@ -280,14 +280,14 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
     // Front windscreen wiper on the cab glass.
     m.beam([0, deck + 0.28, c1 + 0.02], [0.34, deck + 0.72, c1 + 0.02], 0.018, DARK)
     // Crowned cab roof with dark inner headliner and recessed work-light housings.
-    m.rounded([0, roof + 0.045, (c0 + c1) / 2], [1.64, 0.17, c1 - c0 + 0.34], BODY, 4, 22, 8)
+    m.rounded([0, roof + 0.045, (c0 + c1) / 2], [1.64, 0.17, c1 - c0 + 0.34], BODY, 4, 32, 12)
     m.box([0, roof - 0.035, (c0 + c1) / 2], [1.36, 0.03, c1 - c0 - 0.08], INTERIOR)
     // Roof work lights (dark pod + chrome reflector + clear glass lens, non-glowing in daytime).
     for (const s of [-1, 1])
       for (const z of [c0 - 0.14, c1 + 0.14]) {
         const dz = z > 0 ? 0.022 : -0.022
-        m.rounded([s * 0.5, roof + 0.01, z], [0.19, 0.09, 0.065], DARK, 4, 12, 5)
-        m.rounded([s * 0.5, roof + 0.01, z + dz], [0.15, 0.065, 0.035], HEAD_LENS, 4, 12, 5)
+        m.rounded([s * 0.5, roof + 0.01, z], [0.19, 0.09, 0.065], DARK, 3.6, 24, 8)
+        m.rounded([s * 0.5, roof + 0.01, z + dz], [0.15, 0.065, 0.035], HEAD_LENS, 3.6, 24, 8)
       }
     // Roof rotating amber beacon on black rubber stalk (amber glass dome, non-glowing in daytime).
     m.lathe(
@@ -317,7 +317,7 @@ export function tractor(p: VehicleParams, rand: Rand): VehicleModel {
     for (const s of [-1, 1]) {
       m.beam([s * 0.72, roof - 0.32, c1 - 0.04], [s * 1.06, roof - 0.36, c1 + 0.2], 0.028, TRIM)
       m.beam([s * 0.72, roof - 0.52, c1 - 0.04], [s * 1.06, roof - 0.52, c1 + 0.2], 0.024, TRIM)
-      m.rounded([s * 1.08, roof - 0.44, c1 + 0.22], [0.055, 0.32, 0.19], TRIM, 4, 12, 5)
+      m.rounded([s * 1.08, roof - 0.44, c1 + 0.22], [0.055, 0.32, 0.19], TRIM, 3.4, 24, 10)
       m.box([s * 1.08, roof - 0.44, c1 + 0.13], [0.04, 0.27, 0.012], CLEAR_GLASS)
     }
     // Interior cab rear-view mirror & cab entry grab handle.

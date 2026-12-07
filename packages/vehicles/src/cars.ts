@@ -239,7 +239,6 @@ const STANDARD_BUILDERS: Record<
       doorSeams: [0.67, 0.46, 0.25],
       bonnetSpan: [0.745, 0.945],
       bootSpan: [0.04, 0.172],
-      bumperSeams: [0.105, 0.895],
       sculpt: 1.0
     })
     // Front fascia: flush multi-element headlights, deep mesh/slat grille, sculpted lower intake, fog pockets, plate.
@@ -259,7 +258,7 @@ const STANDARD_BUILDERS: Record<
     for (const side of [-1, 1]) {
       for (const u of [0.52, 0.32]) doorHandle(m, b, b.z(u), 0.85, side, sport ? PLASTIC : BODY, 0.16)
       onSide(m, b, b.z(0.47), 0.21, side, [0.024, 0.055, L * 0.42], PLASTIC, 0.68, 6)
-      if (!sport) onSide(m, b, b.z(0.47), 0.935, side, [0.014, 0.015, L * 0.44], CHROME, 0.65, 6)
+      if (!sport) onSide(m, b, b.z(0.46), 0.905, side, [0.014, 0.015, L * 0.4], CHROME, 0.65, 6)
     }
     wipers(m, b, 0.73, W * 0.64)
     const ex = sport ? [-0.52, 0.52] : [0.52]
@@ -343,7 +342,6 @@ const STANDARD_BUILDERS: Record<
       pillarPaint: TRIM,
       doorSeams: [0.67, 0.43, 0.19],
       bonnetSpan: [0.745, 0.94],
-      bumperSeams: [0.11, 0.895],
       sculpt: 0.9
     })
     // Roof hatch spoiler lip seated flush with the steep trailing roof edge.
@@ -446,7 +444,6 @@ const STANDARD_BUILDERS: Record<
       pillarPaint: TRIM,
       doorSeams: [0.67, 0.47, 0.25],
       bonnetSpan: [0.735, 0.945],
-      bumperSeams: [0.115, 0.895],
       sculpt: 0.95
     })
     // Protective dark wheel-arch flare cladding around all four raised arches.
@@ -564,7 +561,6 @@ const STANDARD_BUILDERS: Record<
       seatRows: passenger ? 2 : 1,
       doorSeams: [0.78, 0.61, 0.37],
       bonnetSpan: [0.85, 0.955],
-      bumperSeams: [0.095, 0.905],
       cargoSeams: passenger ? [] : [0.61, 0.37],
       sculpt: 0.55
     })
@@ -735,7 +731,6 @@ const BUILDERS: Record<Exclude<LookalikeStyle, 'vintage'>, Builder> = {
       roofPaint: trimBlack && rand() < 0.4 ? paint('#151618', 0, 0, FINISH.plain) : BODY,
       doorSeams: [0.71, 0.39],
       bonnetSpan: [0.77, 0.94],
-      bumperSeams: [0.11, 0.89],
       sculpt: 0.85
     })
     // Front: stubby upright city-car fascia with flush headlamps, deep mesh grille, sculpted lower intake, plate.
@@ -847,11 +842,11 @@ const BUILDERS: Record<Exclude<LookalikeStyle, 'vintage'>, Builder> = {
       const hx = side * (W / 2 - 0.215)
       const hz = ax[0] + 0.55
       m.group([hx, 0.72, hz], [0.08, side * 0.12, 0], () => {
-        m.rounded([0, 0, -0.02], [0.22, 0.175, 0.18], CHROME, 3.2, 16, 6)
-        m.rounded([0, 0, 0.025], [0.185, 0.14, 0.11], DARK, 3, 14, 5)
-        m.rounded([0, 0, 0.045], [0.165, 0.125, 0.08], CHROME, 2.8, 12, 5)
-        m.rounded([0, 0, 0.068], [0.08, 0.08, 0.04], DARK, 2.2, 12, 5)
-        m.rounded([0, 0, 0.078], [0.19, 0.15, 0.05], HEAD_LENS, 3, 16, 6)
+        m.rounded([0, 0, -0.02], [0.22, 0.175, 0.18], CHROME, 3.0, 32, 12)
+        m.rounded([0, 0, 0.025], [0.185, 0.14, 0.11], DARK, 2.8, 28, 10)
+        m.rounded([0, 0, 0.045], [0.165, 0.125, 0.08], CHROME, 2.6, 24, 10)
+        m.rounded([0, 0, 0.068], [0.08, 0.08, 0.04], DARK, 2.2, 22, 8)
+        m.rounded([0, 0, 0.078], [0.19, 0.15, 0.05], HEAD_LENS, 2.8, 32, 12)
       })
     }
     // Smooth wrap-around front bumper anchored into the nose valence and curved into the front wing pods.
@@ -1209,8 +1204,8 @@ function wing(
     const lo = Math.min(tp - 0.01, cut)
     const w = Math.max(0.01, hw * env)
     const ring: Vec3[] = []
-    for (let j = 0; j < 24; j++) {
-      const a = (j / 24) * Math.PI * 2,
+    for (let j = 0; j < 32; j++) {
+      const a = (j / 32) * Math.PI * 2,
         c = Math.cos(a),
         s = Math.sin(a)
       const p = 2 / e
@@ -1222,7 +1217,7 @@ function wing(
     }
     rows.push(ring)
   }
-  m.surface(rows, (i, j) => (Math.sin(((j + 0.5) / 24) * Math.PI * 2) < -0.5 ? PLASTIC : BODY))
+  m.surface(rows, (i, j) => (Math.sin(((j + 0.5) / 32) * Math.PI * 2) < -0.5 ? PLASTIC : BODY))
 }
 
 /** A curved windscreen pane between `y0` (base, at z0) and `y1`, raked back by `rake` metres. */
@@ -1412,7 +1407,7 @@ function vintage(m: MeshBuilder, rand: Rand): { parts: ModelPart[]; vents: Exhau
         [0.001, -0.03]
       ],
       (k) => (k >= 4 ? CHROME : bucket),
-      22
+      32
     )
     m.lathe(
       'z',
@@ -1424,7 +1419,7 @@ function vintage(m: MeshBuilder, rand: Rand): { parts: ModelPart[]; vents: Exhau
         [0.001, 0.032]
       ],
       HEAD_LENS,
-      20
+      32
     )
     // Side cowl lanterns with glass lens.
     m.lathe(
@@ -1472,11 +1467,11 @@ function fender(m: MeshBuilder, x: number, zc: number, r: number, hw: number, ba
       y = r + Math.sin(a) * R * (1 - k * 0.35) + (0.46 - r) * k * k
     }
     const ring: Vec3[] = []
-    for (let j = 0; j < 16; j++) {
-      const b = (j / 16) * Math.PI * 2
+    for (let j = 0; j < 24; j++) {
+      const b = (j / 24) * Math.PI * 2
       ring.push([x + Math.cos(b) * hw, y + Math.sin(b) * 0.012 - 0.05 * Math.cos(b) ** 2, z])
     }
     rows.push(ring)
   }
-  m.surface(rows, (i, j) => (Math.sin(((j + 0.5) / 16) * Math.PI * 2) < 0 ? DARK : BODY), true, [BODY, BODY])
+  m.surface(rows, (i, j) => (Math.sin(((j + 0.5) / 24) * Math.PI * 2) < 0 ? DARK : BODY), true, [BODY, BODY])
 }

@@ -22,18 +22,18 @@ LOOKS = {
     "leaf": dict(rough=0.55, metal=0.0, coat=0.0),
     "fruit": dict(rough=0.38, metal=0.0, coat=0.35, coat_rough=0.25, ior=1.45),
     "paint": dict(rough=0.22, metal=0.45, coat=1.0, coat_rough=0.04),
-    "car_paint": dict(rough=0.16, metal=0.54, coat=1.0, coat_rough=0.018, ior=1.52, specular=0.72, pbr="car_paint"),
-    "tractor_paint": dict(rough=0.42, metal=0.18, coat=0.40, coat_rough=0.15, ior=1.50, pbr="tractor_paint"),
+    "car_paint": dict(rough=0.22, metal=0.62, coat=1.0, coat_rough=0.012, ior=1.55, specular=0.85, pbr="car_paint"),
+    "tractor_paint": dict(rough=0.40, metal=0.20, coat=0.45, coat_rough=0.14, ior=1.50, pbr="tractor_paint"),
     "car_plastic": dict(rough=0.58, metal=0.0, coat=0.06, coat_rough=0.34, pbr="car_plastic"),
     "car_rubber": dict(rough=0.80, metal=0.0, coat=0.0, pbr="car_rubber"),
     "tractor_rubber": dict(rough=0.84, metal=0.0, coat=0.0, pbr="tractor_rubber"),
-    "car_alloy": dict(rough=0.26, metal=0.92, coat=0.18, coat_rough=0.14, pbr="car_alloy"),
+    "car_alloy": dict(rough=0.22, metal=0.95, coat=0.24, coat_rough=0.10, pbr="car_alloy"),
     "car_grille": dict(rough=0.52, metal=0.12, coat=0.0, pbr="car_grille"),
     "tractor_hay": dict(rough=0.94, metal=0.0, coat=0.0, pbr="tractor_hay"),
     "car_trim": dict(rough=0.66, metal=0.04, coat=0.04, coat_rough=0.36),
-    "car_glass": dict(rough=0.02, metal=0.0, coat=1.0, coat_rough=0.015, transmission=0.48, ior=1.52, specular=0.95, alpha=0.58, blended=True),
-    "clear_glass": dict(rough=0.025, metal=0.0, coat=1.0, coat_rough=0.018, transmission=0.72, ior=1.52, specular=0.90, alpha=0.36, blended=True),
-    "car_lens": dict(rough=0.02, metal=0.0, coat=1.0, coat_rough=0.015, transmission=0.90, ior=1.50, specular=0.90, alpha=0.20, blended=True),
+    "car_glass": dict(rough=0.012, metal=0.0, coat=1.0, coat_rough=0.010, transmission=0.45, ior=1.52, specular=1.0, alpha=0.56, blended=True),
+    "clear_glass": dict(rough=0.018, metal=0.0, coat=1.0, coat_rough=0.012, transmission=0.72, ior=1.52, specular=0.95, alpha=0.36, blended=True),
+    "car_lens": dict(rough=0.015, metal=0.0, coat=1.0, coat_rough=0.012, transmission=0.90, ior=1.50, specular=0.95, alpha=0.20, blended=True),
     "car_tail": dict(rough=0.04, metal=0.02, coat=1.0, coat_rough=0.02, transmission=0.45, ior=1.50, specular=0.85, alpha=0.78, blended=True),
     "car_amber": dict(rough=0.04, metal=0.02, coat=1.0, coat_rough=0.02, transmission=0.45, ior=1.50, specular=0.85, alpha=0.76, blended=True),
     "car_drl": dict(rough=0.16, metal=0.0, coat=0.85, coat_rough=0.04, ior=1.49, emit=0.55, emit_color=(0.90, 0.94, 1.0)),
@@ -169,7 +169,7 @@ def _prop_pbr_maps(kind):
         "wood": 0.44,
         "concrete": 0.34,
         "plastic": 0.18,
-        "car_paint": 0.028,
+        "car_paint": 0.015,
         "tractor_paint": 0.11,
         "car_plastic": 0.22,
         "car_rubber": 0.48,
@@ -271,17 +271,17 @@ def _prop_pbr_maps(kind):
         nscale = 0.34
 
     elif kind == "car_paint":
-        # Automotive metallic clearcoat: ultra-subtle orange-peel normal + fine metallic flake roughness/metalness response (zero sparkle/camo).
+        # Automotive metallic clearcoat: smooth satin metallic basecoat under mirror-gloss clearcoat (KHR_materials_clearcoat).
         peel = _fbm_tile(sz, [(24, 24, 0.55), (56, 56, 0.45)], 701)
         flake = _fbm_tile(sz, [(96, 96, 0.55), (192, 192, 0.45)], 719)
-        v = 0.992 + (flake - 0.5) * 0.018 + (peel - 0.5) * 0.008
+        v = 0.992 + (flake - 0.5) * 0.020 + (peel - 0.5) * 0.008
         alb[..., 0] = v
         alb[..., 1] = v
         alb[..., 2] = v
         orm[..., 0] = 0.995
-        orm[..., 1] = np.clip(0.17 + (flake - 0.5) * 0.04 + (peel - 0.5) * 0.018, 0.13, 0.23)
-        orm[..., 2] = np.clip(0.54 + (flake - 0.5) * 0.08, 0.46, 0.62)
-        nrm_arr = _height_to_normal(peel * 0.85 + flake * 0.15, strength=0.95)
+        orm[..., 1] = np.clip(0.22 + (flake - 0.5) * 0.045 + (peel - 0.5) * 0.015, 0.17, 0.28)
+        orm[..., 2] = np.clip(0.62 + (flake - 0.5) * 0.10, 0.52, 0.72)
+        nrm_arr = _height_to_normal(peel * 0.85 + flake * 0.15, strength=0.75)
         nscale = scales[kind]
 
     elif kind == "tractor_paint":
