@@ -4,7 +4,7 @@
 
 **Files:** `packages/city/src/gd-building*.ts`, `packages/city/test/`
 
-**Blocked by:** common 32 (roof generator fix), common 39 (module GLBs)
+**Blocked by:** None (common 32 and 39 done)
 
 **Status:** ready-for-agent
 

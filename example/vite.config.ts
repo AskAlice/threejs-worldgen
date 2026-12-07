@@ -86,11 +86,12 @@ const devMedia = (): Plugin => ({
 
 /**
  * Blender-exported WFC tilesets (gitignored, built by scripts/blender/cfg_export.py and wfc_tiles.py) served at
- * /assets/cfg/ and /assets/wfc/ in dev, so the WFC demos find them without the /@fs/ fallback.
+ * /assets/cfg/, /assets/wfc/ and /assets/glb/ in dev, so the WFC demos find them without the /@fs/ fallback.
  */
 const BLENDER_ASSETS: Record<string, string> = {
   '/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
-  '/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url))
+  '/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url)),
+  '/assets/glb': fileURLToPath(new URL('../scripts/blender/assets/glb/', import.meta.url))
 }
 const ASSET_TYPES: Record<string, string> = {
   '.json': 'application/json',
