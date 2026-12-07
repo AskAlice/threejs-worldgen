@@ -304,7 +304,27 @@ def _build_roof_valley_corner(p, M, wall_mat):
     # Corner eave notch [-1.50, -1.25]^2 with soffit bottom at ROOF_SOFFIT_Z = 0.02
     WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE], [-HALF_W, WALL_FACE]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_base=ROOF_SOFFIT_Z)
     # Metal valley flashing channel along diagonal (-1.42, -1.42) -> (+1.42, +1.42)
-    WP.add_ridge_cap_beam(p, M, (-1.42, -1.42, z_top(-1.42, -1.42) - 0.01), (1.42, 1.42, z_top(1.42, 1.42) - 0.01), half_w=0.08, h=0.025)
+    WP.add_ridge_cap_beam(p, M, (-1.42, -1.42, z_top(-1.42, -1.42) - 0.005), (1.42, 1.42, z_top(1.42, 1.42) - 0.005), half_w=0.08, h=0.022, valley=True)
+
+
+def _add_rake_drip_pz(p, M, x0, x1, z_fn):
+    """Crisp dark zinc rake drip-edge flashing along the top edge of the pz gable bargeboard (Y = -HALF_W)."""
+    WP.add_heightfield_solid(
+        p, ([x0, x1], [-HALF_W + 0.001, -HALF_W + 0.032]),
+        lambda x, y: z_fn(x, y) + 0.004,
+        M["roof_flash"], M["roof_flash"], M["roof_flash"],
+        z_bot_fn=lambda x, y: z_fn(x, y) - 0.022,
+    )
+
+
+def _add_rake_drip_nx(p, M, y0, y1, z_fn):
+    """Crisp dark zinc rake drip-edge flashing along the top edge of the nx gable bargeboard (X = -HALF_W)."""
+    WP.add_heightfield_solid(
+        p, ([-HALF_W + 0.001, -HALF_W + 0.032], [y0, y1]),
+        lambda x, y: z_fn(x, y) + 0.004,
+        M["roof_flash"], M["roof_flash"], M["roof_flash"],
+        z_bot_fn=lambda x, y: z_fn(x, y) - 0.022,
+    )
 
 
 def _build_roof_gable_corner_a(p, M, wall_mat):
@@ -321,9 +341,10 @@ def _build_roof_gable_corner_a(p, M, wall_mat):
     WP.add_heightfield_solid(p, ([WALL_FACE, HALF_W], [WALL_FACE, HALF_W]), z_top, M["shingles"], wall_mat, M["interior_core"], z_base=0.0)
     # Front eave overhang (full X, Y in [-1.50, -1.25], Z_bot = ROOF_SOFFIT_Z)
     WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE, HALF_W], [-HALF_W, WALL_FACE]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_base=ROOF_SOFFIT_Z)
-    # West sloped rake overhang (X in [-1.50, -1.25], Y in [-1.25, +1.50], Z_bot = z_top - 0.16)
-    WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE], [WALL_FACE, HALF_W]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_bot_fn=z_rake_bot)
+    # West sloped rake overhang (X in [-1.50, -1.248] embedded 2 mm into gable wall to eliminate coplanar backface!)
+    WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE + 0.002], [WALL_FACE, HALF_W]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_bot_fn=z_rake_bot)
     _add_eave_trim_pz(p, M)
+    _add_rake_drip_nx(p, M, WALL_FACE, HALF_W, z_top)
 
 
 def _build_roof_gable_corner_b(p, M, wall_mat):
@@ -340,9 +361,10 @@ def _build_roof_gable_corner_b(p, M, wall_mat):
     WP.add_heightfield_solid(p, ([WALL_FACE, HALF_W], [WALL_FACE, HALF_W]), z_top, M["shingles"], wall_mat, M["interior_core"], z_base=0.0)
     # West eave overhang (X in [-1.50, -1.25], full Y)
     WP.add_heightfield_solid(p, ([-HALF_W, WALL_FACE], [-HALF_W, WALL_FACE, HALF_W]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_base=ROOF_SOFFIT_Z)
-    # South sloped rake overhang (X in [-1.25, +1.50], Y in [-1.50, -1.25])
-    WP.add_heightfield_solid(p, ([WALL_FACE, HALF_W], [-HALF_W, WALL_FACE]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_bot_fn=z_rake_bot)
+    # South sloped rake overhang (X in [-1.25, +1.50], Y in [-1.50, -1.248] embedded 2 mm into gable wall)
+    WP.add_heightfield_solid(p, ([WALL_FACE, HALF_W], [-HALF_W, WALL_FACE + 0.002]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_bot_fn=z_rake_bot)
     _add_eave_trim_nx(p, M)
+    _add_rake_drip_pz(p, M, WALL_FACE, HALF_W, z_top)
 
 
 def _build_roof_gable_peak(p, M, wall_mat):
@@ -357,8 +379,10 @@ def _build_roof_gable_peak(p, M, wall_mat):
 
     # Solid vwall_0 gable wall & attic body (X in [-1.50, 0, +1.50], Y in [-1.25, +1.50])
     WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [WALL_FACE, HALF_W]), z_top, M["shingles"], wall_mat, M["interior_core"], z_base=0.0)
-    # South sloped rake overhang (X in [-1.50, 0, +1.50], Y in [-1.50, -1.25])
-    WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [-HALF_W, WALL_FACE]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_bot_fn=z_rake_bot)
+    # South sloped rake overhang (X in [-1.50, 0, +1.50], Y in [-1.50, -1.248] embedded 2 mm into gable wall)
+    WP.add_heightfield_solid(p, ([-HALF_W, 0.0, HALF_W], [-HALF_W, WALL_FACE + 0.002]), z_top, M["shingles"], M["trim_white"], M["trim_white"], z_bot_fn=z_rake_bot)
+    _add_rake_drip_pz(p, M, -HALF_W, 0.0, z_top)
+    _add_rake_drip_pz(p, M, 0.0, HALF_W, z_top)
     # Ridge cap running from Y = -1.50 to Y = +1.50 (matches rridge_cap_s on nz!)
     WP.add_ridge_cap_beam(p, M, (0.0, -HALF_W, Z_RIDGE), (0.0, HALF_W, Z_RIDGE))
     # Classical round attic oculus louver / window on the gable wall face at Y = WALL_FACE
@@ -448,7 +472,7 @@ def _build_roof_ridge_l(p, M):
     WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (HALF_W, 0.0, Z_RIDGE))
     # Outer hip crease (-1.42, +1.42) and inner valley flashing (+1.42, -1.42)
     WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE), (-1.42, 1.42, z_top(-1.42, 1.42)), half_w=0.075, h=0.055)
-    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE - 0.01), (1.42, -1.42, z_top(1.42, -1.42) - 0.01), half_w=0.075, h=0.025)
+    WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE - 0.005), (1.42, -1.42, z_top(1.42, -1.42) - 0.005), half_w=0.075, h=0.022, valley=True)
 
 
 def _build_roof_ridge_t(p, M):
@@ -462,7 +486,7 @@ def _build_roof_ridge_t(p, M):
     WP.add_ridge_cap_beam(p, M, (-HALF_W, 0.0, Z_RIDGE), (HALF_W, 0.0, Z_RIDGE))
     WP.add_ridge_cap_beam(p, M, (0.0, -HALF_W, Z_RIDGE), (0.0, 0.0, Z_RIDGE))
     for sx in (-1.42, 1.42):
-        WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE - 0.01), (sx, -1.42, z_top(sx, -1.42) - 0.01), half_w=0.075, h=0.025)
+        WP.add_ridge_cap_beam(p, M, (0.0, 0.0, Z_RIDGE - 0.005), (sx, -1.42, z_top(sx, -1.42) - 0.005), half_w=0.075, h=0.022, valley=True)
 
 
 # ---- Complete 65-tile definition table -----------------------------------------------------------------------------
@@ -1356,24 +1380,88 @@ WFC_MATERIAL_VARIANT_NAMES = ["default", "brownstone", "limestone", "industrial"
 
 
 def _build_wfc_material_variants(M):
-    """Build 4 architectural KHR_materials_variants palettes for WFC socket tiles."""
-    specs = {
-        "brick": ("default", "brick_brownstone", "brick_buff", "weathered"),
-        "base_masonry": ("default", "warm", "default", "cool"),
-        "limestone": ("default", "warm", "default", "cool"),
-        "clapboard": ("default", "aged", "paint_cream", "paint_slate"),
-        "trim_stone": ("default", "aged", "sun_faded", "weathered"),
-        "shutter_green": ("default", "aged", "paint_slate", "paint_slate"),
+    """Build 4 clearly distinct architectural KHR_materials_variants palettes for WFC socket tiles:
+      - default: classic historic red brick, warm civic limestone base & cream trim
+      - brownstone: rich chocolate-brown sandstone walls AND matching carved brownstone trim
+      - limestone: pale warm buff/cream civic limestone walls & sun-faded trim (unchanged)
+      - industrial: dark aged red-brown warehouse brick, dark steel frames/trim accents & cool grey concrete trim
+    """
+    limestone_brick = K.material_variants(M["brick"], variants=("brick_buff",))["brick_buff"]
+    limestone_trim = K.material_variants(M["trim_stone"], variants=("sun_faded",))["sun_faded"]
+    limestone_siding = K.material_variants(M["clapboard"], variants=("paint_cream",))["paint_cream"]
+    limestone_shutter = K.material_variants(M["shutter_green"], variants=("paint_slate",))["paint_slate"]
+
+    # Brownstone palette: genuine warm brown sandstone walls & carved brownstone trim
+    bs_wall = K.mat(
+        "WFC Brownstone Sandstone", (0.24, 0.142, 0.092), rough=0.84,
+        ashlar=((0.15, 0.095, 0.065), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.34,
+    )
+    bs_base = K.mat(
+        "WFC Brownstone Base", (0.19, 0.112, 0.072), rough=0.84,
+        ashlar=((0.12, 0.078, 0.055), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.36,
+    )
+    bs_trim = K.mat(
+        "WFC Brownstone Trim", (0.28, 0.172, 0.112), rough=0.80,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.28,
+    )
+    bs_siding = K.mat(
+        "WFC Brownstone Clapboard", (0.34, 0.24, 0.17), rough=0.68,
+        siding=((0.24, 0.17, 0.12), 1.0), tile=(1.5, 1.6), weathering=0.30,
+    )
+    bs_trim_w = K.mat(
+        "WFC Brownstone Sash", (0.16, 0.105, 0.072), rough=0.48,
+        archetype="wood", tile=(1.2, 1.2), weathering=0.22, tex_size=256,
+    )
+    bs_shutter = K.mat(
+        "WFC Brownstone Shutter", (0.075, 0.062, 0.055), rough=0.56,
+        archetype="wood", tile=(1.2, 1.2), weathering=0.24, tex_size=256,
+    )
+    bs_awning = K.mat(
+        "WFC Brownstone Awning", (0.082, 0.19, 0.125), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.40, tex_size=256,
+    )
+
+    # Industrial palette: darker red-brown warehouse brick, cool grey concrete trim, dark steel sashes
+    ind_brick = K.mat(
+        "WFC Industrial Dark Brick", (0.145, 0.062, 0.045), rough=0.88,
+        brick=((0.24, 0.23, 0.22), 6.0), tile=(1.5, 1.6), weathering=0.48,
+    )
+    ind_base = K.mat(
+        "WFC Industrial Concrete Base", (0.28, 0.295, 0.315), rough=0.84,
+        ashlar=((0.20, 0.21, 0.225), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.38,
+    )
+    ind_trim = K.mat(
+        "WFC Industrial Grey Trim", (0.34, 0.355, 0.375), rough=0.82,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.34,
+    )
+    ind_siding = K.mat(
+        "WFC Industrial Slate Siding", (0.28, 0.31, 0.35), rough=0.66,
+        siding=((0.20, 0.22, 0.25), 1.0), tile=(1.5, 1.6), weathering=0.34,
+    )
+    ind_steel_trim = K.mat(
+        "WFC Industrial Steel Trim", (0.13, 0.145, 0.165), rough=0.42, metal=0.80,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.36, tex_size=256,
+    )
+    ind_shutter = K.mat(
+        "WFC Industrial Slate Shutter", (0.14, 0.16, 0.185), rough=0.58,
+        archetype="metal", tile=(1.2, 1.2), weathering=0.32, tex_size=256,
+    )
+    ind_awning = K.mat(
+        "WFC Industrial Navy Awning", (0.085, 0.125, 0.20), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.42, tex_size=256,
+    )
+
+    mapping = {
+        "brick": [M["brick"], bs_wall, limestone_brick, ind_brick],
+        "base_masonry": [M["base_masonry"], bs_base, M["base_masonry"], ind_base],
+        "limestone": [M["limestone"], bs_wall, M["limestone"], ind_base],
+        "clapboard": [M["clapboard"], bs_siding, limestone_siding, ind_siding],
+        "trim_stone": [M["trim_stone"], bs_trim, limestone_trim, ind_trim],
+        "trim_white": [M["trim_white"], bs_trim_w, M["trim_white"], ind_steel_trim],
+        "shutter_green": [M["shutter_green"], bs_shutter, limestone_shutter, ind_shutter],
+        "awning_red": [M["awning_red"], bs_awning, M["awning_red"], ind_awning],
     }
-    table = {}
-    for key, presets in specs.items():
-        base_m = M.get(key)
-        if base_m is None:
-            continue
-        uniq = list(dict.fromkeys(presets))
-        vdict = K.material_variants(base_m, variants=uniq)
-        table[base_m.name] = [vdict[p] for p in presets]
-    return table
+    return {M[k].name: mats for k, mats in mapping.items() if k in M and M[k] is not None}
 
 
 def _finalize_wfc_tile_object(p, name, tile_coll, slope_roof_mats):
@@ -1413,6 +1501,16 @@ def _finalize_wfc_tile_object(p, name, tile_coll, slope_roof_mats):
     p.bm.to_mesh(me)
     p.bm.free()
     for m in p.mats:
+        # Guarantee every non-glass material exports strictly OPAQUE (alpha=1.0, transmission=0.0, no BLENDED)
+        if m is not None and "glass" not in m.name.lower() and m.use_nodes:
+            bsdf = m.node_tree.nodes.get("Principled BSDF")
+            if bsdf is not None:
+                if "Alpha" in bsdf.inputs and not bsdf.inputs["Alpha"].is_linked:
+                    bsdf.inputs["Alpha"].default_value = 1.0
+                if "Transmission Weight" in bsdf.inputs and not bsdf.inputs["Transmission Weight"].is_linked:
+                    bsdf.inputs["Transmission Weight"].default_value = 0.0
+            if hasattr(m, "surface_render_method"):
+                m.surface_render_method = "DITHERED"
         me.materials.append(m)
 
     ob = bpy.data.objects.new(name, me)

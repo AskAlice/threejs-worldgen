@@ -271,6 +271,10 @@ def run_cfg_stitch(manifest_path, out_dir):
             # Soffit deck seam (0,0,1,1): look up at Z = 1.60
             target = (1.50, 0.0, 1.60)
             eye = (1.50 - 0.38, -0.82, 1.15)
+        elif tl and not tr:
+            # Exposed upper face on +Y (e.g. H-07 setback 1110): view from exterior +Y side!
+            target = (1.50, 0.0, 1.65)
+            eye = (1.50 + 0.36, 0.88, 2.02)
         else:
             target = (1.50, 0.0, 1.60)
             eye = (1.50 - 0.36, -0.88, 2.02)
@@ -362,6 +366,23 @@ def run_cfg_stitch(manifest_path, out_dir):
     _compose_contact_sheet(panels_s, out_s, cols=4, title="CFG Tileset: Subtype-to-Subtype & Multi-Block Seams (~1.0 m camera)")
     outputs.append(out_s)
 
+    # ---- Sheet 4: Roof gravel membrane 1 m vs 30 m anti-sparkle verification ----
+    if "cfg_00001111__base_0" in lib:
+        CR._clear_collection(stage)
+        for gx in range(-2, 3):
+            for gy in range(-2, 3):
+                _place_raw("cfg_00001111__base_0", (gx * CELL_W, gy * CELL_W, 0.0), lib, stage)
+        p_1m = os.path.join(tmp_dir, "gravel_1m.png")
+        p_30m = os.path.join(tmp_dir, "gravel_30m.png")
+        _render_tile_closeup(cam, (1.12, -0.78, 2.25), (1.50, 0.0, 1.60), p_1m, res_x=720, res_y=520, lens=45.0)
+        _render_tile_closeup(cam, (-15.0, -24.0, 14.0), (0.0, 0.0, 1.60), p_30m, res_x=720, res_y=520, lens=45.0)
+        out_g = os.path.join(out_dir, "cfg-roof-gravel-1m-30m.png")
+        _compose_contact_sheet(
+            [("CFG Roof Gravel Membrane at 1 m (H-03 seam)", p_1m), ("CFG Roof Gravel Membrane at 30 m (5x5 expanse)", p_30m)],
+            out_g, cols=2, title="CFG Roof Gravel Membrane: 1 m Close-Up vs 30 m Distance Check", tile_w=720, tile_h=520,
+        )
+        outputs.append(out_g)
+
     # Clean up temp panel PNGs
     for fn in os.listdir(tmp_dir):
         os.remove(os.path.join(tmp_dir, fn))
@@ -429,10 +450,14 @@ def render_variants_showcase(manifest_path, out_dir, variant_names):
                 if o.parent is None:
                     o.location = (o.location.x + loc[0], o.location.y + loc[1], o.location.z + loc[2])
                 if o.type == "MESH" and o.data is not None:
-                    # Apply variant vi from re-imported KHR_materials_variants mesh data!
+                    # Apply variant `vi` (`vname`) from re-imported KHR_materials_variants mesh data
+                    # (all exported GLBs share exact canonical order ['default', 'brownstone', 'limestone', 'industrial'])
+                    sc_vars = bpy.context.scene.gltf2_KHR_materials_variants_variants
                     for vd in getattr(o.data, "gltf2_variant_mesh_data", []):
                         for vp in vd.variants:
-                            if vp.variant.variant_idx == vi and vd.material is not None:
+                            v_idx = vp.variant.variant_idx
+                            v_nm = sc_vars[v_idx].name if v_idx < len(sc_vars) else vp.variant.name
+                            if (v_nm == vname or v_idx == vi) and vd.material is not None:
                                 if vd.material_slot_index < len(o.data.materials):
                                     o.data.materials[vd.material_slot_index] = vd.material
                     placed.append(o)

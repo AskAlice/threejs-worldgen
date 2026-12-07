@@ -88,10 +88,8 @@ def make_wfc_materials():
         "WFC Roof Slate Shingles", (0.17, 0.18, 0.21), rough=0.82,
         paving=((0.11, 0.12, 0.14), 1.5), archetype="shingles", tile=(1.5, 1.5), weathering=0.35,
     )
-    M["roof_deck"] = K.mat(
-        "WFC Roof Gravel Deck", (0.24, 0.23, 0.22), rough=0.92,
-        archetype="gravel", tile=(1.5, 1.5), weathering=0.40,
-    )
+    import cfg_kit as CK  # noqa: E402
+    M["roof_deck"] = CK.make_roof_ballast_material("WFC Roof Gravel Deck", tile=(3.0, 3.0))
     M["roof_flash"] = K.mat(
         "WFC Zinc Flashing", (0.28, 0.30, 0.33), rough=0.42, metal=0.78,
         archetype="metal", tile=(1.5, 1.5), weathering=0.35,
@@ -767,8 +765,13 @@ def add_eave_fascia_gutter_nx(p, M, y0=-HALF_W, y1=HALF_W):
     p.box((-HALF_W, y0, 0.03), (-HALF_W + 0.05, y1, 0.095), M["roof_flash"], bevel=False)
 
 
-def add_ridge_cap_beam(p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H):
-    """Sloped or horizontal zinc/slate ridge or hip cap running from 3D `pt0` to `pt1`."""
+def add_ridge_cap_beam(p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H, valley=False):
+    """Sloped or horizontal zinc/slate ridge, hip, or valley flashing beam running from 3D `pt0` to `pt1`.
+
+    For ridges and hips (`valley=False`), the cross-section forms a saddle-skirted flashing cap whose
+    outer flanges follow the 6:12 roof pitch and embed cleanly below the shingle plane (eliminating
+    the dark air slot under the cap on all `rridge` and hip joins!).
+    """
     a, b = Vector(pt0), Vector(pt1)
     d = b - a
     length = d.length
@@ -782,14 +785,30 @@ def add_ridge_cap_beam(p, M, pt0, pt1, half_w=0.10, h=RIDGE_CAP_H):
     else:
         side.normalize()
     up = Vector((0.0, 0.0, 1.0))
-    # 5-point pitched cap cross-section (flush at bottom, slight peak on top)
-    offsets = [
-        -side * half_w - up * 0.02,
-        side * half_w - up * 0.02,
-        side * (half_w * 0.85) + up * (h * 0.55),
-        up * h,
-        -side * (half_w * 0.85) + up * (h * 0.55),
-    ]
+    if valley or h <= 0.03:
+        # Flush valley flashing channel seated cleanly inside the concave valley crease
+        offsets = [
+            -side * half_w + up * (half_w * 0.45),
+            up * 0.005,
+            side * half_w + up * (half_w * 0.45),
+            side * half_w + up * (half_w * 0.45 + h),
+            up * (h + 0.012),
+            -side * half_w + up * (half_w * 0.45 + h),
+        ]
+    else:
+        # Saddle-skirted ridge/hip cap: outer shoulder hugs the pitched roof and bottom skirt embeds
+        # deep inside the roof solid (covers both 0.50 ridge slope and 0.707 diagonal hip slope!).
+        z_sh = -half_w * ROOF_PITCH * 0.65 + 0.022
+        z_bot = -(half_w * ROOF_PITCH * 1.65 + 0.028)
+        offsets = [
+            -side * half_w + up * z_bot,
+            side * half_w + up * z_bot,
+            side * half_w + up * z_sh,
+            side * (half_w * 0.52) + up * (h * 0.72),
+            up * h,
+            -side * (half_w * 0.52) + up * (h * 0.72),
+            -side * half_w + up * z_sh,
+        ]
     r0 = [p.bm.verts.new(a + o) for o in offsets]
     r1 = [p.bm.verts.new(b + o) for o in offsets]
     faces = [p.bm.faces.new(r0[::-1]), p.bm.faces.new(r1)]

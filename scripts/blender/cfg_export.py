@@ -251,28 +251,97 @@ CFG_MATERIAL_VARIANT_NAMES = ["default", "brownstone", "limestone", "industrial"
 
 
 def build_cfg_material_variants(M):
-    """Pre-bake 4 architectural KHR_materials_variants palettes using `toon_kit.material_variants()`.
+    """Pre-bake 4 clearly distinct architectural KHR_materials_variants palettes:
+      - default: classic historic red brick, warm civic limestone base & carved cream trim
+      - brownstone: rich chocolate-brown sandstone walls AND matching carved brownstone trim
+      - limestone: pale warm buff/cream civic limestone walls & light sun-faded trim (unchanged)
+      - industrial: darker red-brown warehouse brick, dark structural steel lintels/sashes & cool grey trim
 
     Returns `variant_table: dict[base_mat_name -> list[bpy.types.Material]]` aligned with
     `CFG_MATERIAL_VARIANT_NAMES`. All variant textures are externalized and SHA-256 deduplicated
     into `textures/`, adding minimal disk overhead.
     """
-    specs = {
-        "brick": ("default", "brick_brownstone", "brick_buff", "weathered"),
-        "limestone": ("default", "warm", "default", "cool"),
-        "trim_stone": ("default", "aged", "sun_faded", "weathered"),
-        "plinth_granite": ("default", "aged", "cool", "weathered"),
-        "shutter_green": ("default", "aged", "paint_slate", "paint_slate"),
+    # Keep limestone palette identical to round 1 (accepted in coordinator review)
+    limestone_brick = K.material_variants(M["brick"], variants=("brick_buff",))["brick_buff"]
+    limestone_trim = K.material_variants(M["trim_stone"], variants=("sun_faded",))["sun_faded"]
+    limestone_plinth = K.material_variants(M["plinth_granite"], variants=("cool",))["cool"]
+    limestone_shutter = K.material_variants(M["shutter_green"], variants=("paint_slate",))["paint_slate"]
+
+    # Brownstone palette: dressed warm chocolate-brown sandstone walls and carved brownstone trim
+    bs_wall = K.mat(
+        "CFG Brownstone Sandstone", (0.24, 0.142, 0.092), rough=0.84,
+        ashlar=((0.15, 0.095, 0.065), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.34,
+    )
+    bs_base = K.mat(
+        "CFG Brownstone Base", (0.19, 0.112, 0.072), rough=0.84,
+        ashlar=((0.12, 0.078, 0.055), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.36,
+    )
+    bs_trim = K.mat(
+        "CFG Brownstone Trim", (0.28, 0.172, 0.112), rough=0.80,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.28,
+    )
+    bs_plinth = K.mat(
+        "CFG Brownstone Plinth", (0.145, 0.095, 0.068), rough=0.82,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.34,
+    )
+    bs_sash = K.mat(
+        "CFG Brownstone Sash", (0.16, 0.105, 0.072), rough=0.46,
+        archetype="wood", tile=(1.2, 1.2), weathering=0.22, tex_size=256,
+    )
+    bs_shutter = K.mat(
+        "CFG Brownstone Shutter", (0.075, 0.062, 0.055), rough=0.56,
+        archetype="wood", tile=(1.2, 1.2), weathering=0.24, tex_size=256,
+    )
+    bs_awning = K.mat(
+        "CFG Brownstone Awning", (0.082, 0.19, 0.125), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.40, tex_size=256,
+    )
+
+    # Industrial palette: darker red-brown warehouse brick, dark structural steel lintels, cool grey trim
+    ind_brick = K.mat(
+        "CFG Industrial Dark Brick", (0.155, 0.062, 0.044), rough=0.88,
+        brick=((0.20, 0.195, 0.19), 6.0), tile=(1.5, 1.6), weathering=0.48,
+    )
+    ind_base = K.mat(
+        "CFG Industrial Concrete Base", (0.28, 0.295, 0.315), rough=0.84,
+        ashlar=((0.20, 0.21, 0.225), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.38,
+    )
+    ind_trim = K.mat(
+        "CFG Industrial Grey Trim", (0.36, 0.38, 0.41), rough=0.82,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.34,
+    )
+    ind_lintel = K.mat(
+        "CFG Industrial Steel Lintel", (0.12, 0.135, 0.155), rough=0.40, metal=0.82,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.38,
+    )
+    ind_plinth = K.mat(
+        "CFG Industrial Charcoal Plinth", (0.17, 0.18, 0.195), rough=0.85,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.38,
+    )
+    ind_sash = K.mat(
+        "CFG Industrial Steel Sash", (0.13, 0.145, 0.165), rough=0.44, metal=0.76,
+        archetype="metal", tile=(1.5, 1.5), weathering=0.34, tex_size=256,
+    )
+    ind_shutter = K.mat(
+        "CFG Industrial Slate Shutter", (0.14, 0.16, 0.185), rough=0.58,
+        archetype="metal", tile=(1.2, 1.2), weathering=0.32, tex_size=256,
+    )
+    ind_awning = K.mat(
+        "CFG Industrial Navy Awning", (0.085, 0.125, 0.20), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.42, tex_size=256,
+    )
+
+    mapping = {
+        "brick": [M["brick"], bs_wall, limestone_brick, ind_brick],
+        "limestone": [M["limestone"], bs_base, M["limestone"], ind_base],
+        "trim_stone": [M["trim_stone"], bs_trim, limestone_trim, ind_trim],
+        "lintel_stone": [M["lintel_stone"], bs_trim, limestone_trim, ind_lintel],
+        "plinth_granite": [M["plinth_granite"], bs_plinth, limestone_plinth, ind_plinth],
+        "trim_white": [M["trim_white"], bs_sash, M["trim_white"], ind_sash],
+        "shutter_green": [M["shutter_green"], bs_shutter, limestone_shutter, ind_shutter],
+        "awning_red": [M["awning_red"], bs_awning, M["awning_red"], ind_awning],
     }
-    table = {}
-    for key, presets in specs.items():
-        base_m = M.get(key)
-        if base_m is None:
-            continue
-        uniq_presets = list(dict.fromkeys(presets))
-        vdict = K.material_variants(base_m, variants=uniq_presets)
-        table[base_m.name] = [vdict[p] for p in presets]
-    return table
+    return {M[k].name: mats for k, mats in mapping.items() if k in M and M[k] is not None}
 
 
 def setup_scene_gltf_variants(variant_names):
@@ -289,7 +358,13 @@ def setup_scene_gltf_variants(variant_names):
 
 
 def attach_mesh_gltf_variants(ob, variant_names, variant_table):
-    """Attach native `KHR_materials_variants` slot mappings onto `ob.data` for all variantable materials."""
+    """Attach native `KHR_materials_variants` slot mappings onto `ob.data` in STRICT canonical variant order.
+
+    Note: Blender 5.3's glTF exporter emits `extensions.KHR_materials_variants.variants` in order of
+    first encounter across `me.gltf2_variant_mesh_data` entries! Emitting one entry per variant index
+    `vi = 0..len(variant_names)-1` guarantees EVERY GLB exports the exact same canonical variant list
+    `["default", "brownstone", "limestone", "industrial"]` with zero index swapping!
+    """
     me = ob.data
     me.gltf2_variant_mesh_data.clear()
     attached = False
@@ -297,18 +372,13 @@ def attach_mesh_gltf_variants(ob, variant_names, variant_table):
         if base_m is None or base_m.name not in variant_table:
             continue
         v_mats = variant_table[base_m.name]
-        # Group variant indices sharing the same target material
-        by_mat = {}
         for vi, vm in enumerate(v_mats):
-            by_mat.setdefault(vm, []).append(vi)
-        for vm, vis in by_mat.items():
             entry = me.gltf2_variant_mesh_data.add()
             entry.material_slot_index = slot_idx
             entry.material = vm
-            for vi in vis:
-                vp = entry.variants.add()
-                vp.variant.variant_idx = vi
-                vp.variant.name = variant_names[vi]
+            vp = entry.variants.add()
+            vp.variant.variant_idx = vi
+            vp.variant.name = variant_names[vi]
         attached = True
     return attached
 
