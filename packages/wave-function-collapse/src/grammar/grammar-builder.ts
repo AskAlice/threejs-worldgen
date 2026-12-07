@@ -273,17 +273,31 @@ export function buildGraphGrammar(
   }
 
   // 3. Emit start / axiom rules `∅ -> G_seed` for complete closed 0-stub graphs that contain at
-  //    least one enclosed (non-open courtyard/plaza) building face.
+  //    least one enclosed (non-open courtyard/plaza) building face. When the input example(s)
+  //    include an open courtyard/plaza face, retain closed seeds that preserve an open courtyard
+  //    so courtyard presets never collapse to plain solid boxes.
+  const isOpenFaceLabel = (label: string): boolean => {
+    if (label === 'exterior') return false
+    const st = mergedFaceStyles[label]
+    return Boolean(st?.isOpen || label === 'courtyard' || label === 'plaza')
+  }
+
   const hasEnclosedFace = (sub: GraphSubgraph): boolean =>
-    sub.closedCycles.some((c) => {
-      if (c.face === 'exterior' || c.turningUnits <= 0) return false
-      const st = mergedFaceStyles[c.face]
-      if (st?.isOpen || c.face === 'courtyard' || c.face === 'plaza') return false
-      return true
-    })
+    sub.closedCycles.some((c) => c.face !== 'exterior' && c.turningUnits > 0 && !isOpenFaceLabel(c.face))
+
+  const hasOpenFace = (sub: GraphSubgraph): boolean =>
+    sub.closedCycles.some((c) => c.turningUnits > 0 && isOpenFaceLabel(c.face))
+
+  const exampleHasOpenFace = exampleList.some((ex) => ex.faces.some((f) => !f.isExterior && isOpenFaceLabel(f.label)))
 
   const filteredClosed = closedSubgraphs.filter(hasEnclosedFace)
-  const effectiveClosed = filteredClosed.length > 0 ? filteredClosed : closedSubgraphs
+  const openPreservingClosed = exampleHasOpenFace ? filteredClosed.filter(hasOpenFace) : []
+  const effectiveClosed =
+    openPreservingClosed.length > 0
+      ? openPreservingClosed
+      : filteredClosed.length > 0
+        ? filteredClosed
+        : closedSubgraphs
 
   const startRules: GrammarRule[] = effectiveClosed
     .sort((a, b) => a.vertices.length - b.vertices.length || a.id.localeCompare(b.id))

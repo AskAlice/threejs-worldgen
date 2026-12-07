@@ -348,6 +348,50 @@ The overlay is one merged `BufferGeometry` per resolution (H3 cells differ in sh
 hexagon), built into typed arrays with explicit bounds, plus one `LineSegments` for the networks. Geometry is stored
 relative to the region centre so it stays precise on planets.
 
+## Gradient-descent building generator
+
+A deterministic TypeScript port of `scripts/blender/gd_building.py`: a 3D cell grid runs projected gradient descent on massing target (edge setbacks, 4D Perlin height noise, footprints, wing drops), 6-neighbour smoothness, vertical support, and annealed binarisation, followed by a grounding pass that removes floating cells. The converged field gates all 12 modular architectural slots (`ground`, `garage`, `entrance`, `wall`, `wall_alt`, `feature`, `attic`, `corner`, `cornice`, `roof`, `roof_corner`, `landmark`), rooftop `clutter`, and procedural hip, gable, and mansard-cap roofs generated from the exact Chebyshev (`L∞`) eave distance field (with eaves, soffits, fascias, U-channel gutters, rakes, bargeboards, closed gable walls, convex ridge/hip caps, landmark flashing curbs, and metre-scale slope-aligned UVs).
+
+Given the same seed and inputs, `solveGdBuilding` reproduces the Blender Geometry Nodes layout (occupancy field, grounded solid mask, module and clutter placements, and pitched roof structure). Modules are loaded from the per-asset GLB manifest (`/assets/glb/manifest.json`, 22 city/suburban/rural building types) and drawn with one `THREE.InstancedMesh` per unique module mesh/material.
+
+```ts
+import { GdBuilding, buildGdRoofGeometries, solveGdBuilding } from 'threejs-city'
+
+// Pure-TS solver (no DOM / GPU required):
+const layout = solveGdBuilding({ seed: 92, sizeX: 5, sizeY: 5, sizeZ: 11, footprint: 'T', setback: 0.55, heightNoise: 0.15, wingDrop: 4 })
+const roofGeoms = buildGdRoofGeometries(layout) // null parts on flat roofs
+
+// Plain three.js instanced renderer (loads per-asset GLBs from /assets/glb/manifest.json):
+const { building } = await GdBuilding.create({ type: 'bakery', options: { seed: 41 } })
+scene.add(building.object)
+building.set({ roofStyle: 'gable', seed: 12 })
+building.dispose()
+```
+
+An optional React Three Fiber wrapper (`<GdBuilding>` and `useGdBuildingAssets`) lives in `packages/city/src/gd-building-react.tsx`.
+
+### Gradient-descent building options
+
+`GdBuildingOptions` (`DEFAULT_GD_BUILDING`, resolved via `resolveGdBuildingOptions` or per-type via `resolveGdBuildingTypeOptions`):
+
+| Option | Default | What it does |
+|---|---|---|
+| `seed` | `7` | Deterministic seed for 4D Perlin height noise, clutter selection/rotation, and seeded building form. |
+| `sizeX`, `sizeY`, `sizeZ` | `5`, `4`, `4` | Lot grid dimensions in cells (`1..64`). |
+| `cellWidth`, `floorHeight` | `3.2`, `3.2` | Horizontal cell width and vertical storey height in metres. |
+| `roofHeight` | `1.0` | Relative roof deck elevation in floor-height units for flat-roof clutter. |
+| `setback` | `0.0` | Edge setback taper in `0..1`. |
+| `heightNoise`, `noiseScale` | `0.0`, `3.0` | 4D Perlin height-noise amplitude (`0..1`) and spatial wavelength in cells. |
+| `footprint` | `'rect'` | Lot footprint mask: `'rect'` · `'L'` · `'U'` · `'T'` · `'courtyard'`. |
+| `wingDrop` | `0` | Storeys dropped on outer left/right wings (`|fx − 0.5| > 0.26`). |
+| `roofStyle` | `'flat'` | Roof geometry mode: `'flat'` · `'gable'` · `'hip'`. |
+| `roofPitch`, `roofMaxRise` | `0.45`, `1.5` | Slope rise per cell width and maximum rise in floor-height units (low `roofMaxRise` produces mansard caps). |
+| `roofThickness` | `0.2` | Vertical thickness of the extruded roof shell in metres. |
+| `eaveOverhang`, `rakeOverhang`, `eaveLift` | `0.42`, `0.3`, `0.0` | Eave/rake overhang depths and vertical heel lift in metres (inferred automatically from the cornice/feature/entrance modules when loaded). |
+| `iterations`, `stepSize` | `30`, `0.1` | Projected gradient-descent iteration count and step size. |
+| `targetWeight`, `smoothness`, `support`, `binarize` | `1.0`, `0.25`, `1.0`, `0.5` | Energy weights for target tracking, 6-neighbour smoothness, vertical support, and annealed binarisation. |
+| `clutterDensity`, `clutterCount` | `0.3`, `4` | Fraction of non-landmark flat roof cells populated with rooftop clutter and number of clutter variants. |
+
 ## Performance
 
 A town (radius ~600 m, ~200–300 buildings) plans in about 0.1 s plus terrain sampling (a few hundred ms of world

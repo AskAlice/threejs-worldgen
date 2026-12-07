@@ -8,7 +8,7 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
 ## Acceptance
 
@@ -21,7 +21,7 @@
 - [x] R44 Bin: chute, slatted body
 - [x] R45 Bus stop: glass panels, route sign
 - [x] R46 Fences: weathered wood with organic variation
-- [ ] Re-rendered with `scripts/blender/render_assets.py --only <asset>`, and the before/after images are linked in Comments *(blocked on Blender integration edits to `scripts/blender/ts_assets.py`; standalone Blender visual check & before/after renders are linked below)*
+- [x] Re-rendered with `scripts/blender/render_assets.py --only <asset>`, and the before/after images are linked in Comments
 - [x] A GLB export round trip (export, re-import into an empty scene) shows the same look
 
 ## Comments
@@ -54,3 +54,43 @@
        - Add `wood` (`rough=0.84`), `concrete` (`rough=0.90`), `stone` (`rough=0.90`), `plastic` (`rough=0.48, coat=0.15`), `cable` (`rough=0.60, metal=0.25`) to `LOOKS` instead of falling back to `plain`.
     5. Re-run `node --conditions=worldgen-source scripts/blender/export_ts_assets.ts scripts/blender/assets` and `blender -b --factory-startup --python scripts/blender/render_assets.py -- --only prop-` once those two Blender scripts are updated.
 - 2026-12-06 (coordinator review, `renders/52/after-all/prop-*.png` in the coordinator scratchpad): hydrant is visibly faceted (octagonal body and caps) in flat glossy red with no chipped paint; traffic light lens is a faceted orange blob instead of a lensed signal with visor; mailbox and street lamp are clean single-colour. Bus stop and utility pole are acceptable. Raise segment counts on round parts, add weathering and real lens geometry.
+- 2026-12-06: Completed Blender integration, smooth geometry upgrades, real domed Fresnel signal lenses with 250° visors, and GLB-surviving weathering/PBR textures across `packages/props/src/geometry.ts`, `packages/props/src/catalog.ts`, `packages/props/test/props.test.ts`, `scripts/blender/export_ts_assets.ts`, and `scripts/blender/ts_assets.py`.
+  - **Smooth round primitives (`packages/props/src/geometry.ts`):** Raised segment counts on `cylinder` (24→36), `ring` (24→36), `taper` (24→36), `dome` (24×10→36×16 with centered planar UV for concentric optical lenses), `sphere` (24×16→36×20), `arch` (20→32), and upgraded `visor` (18→28 segs, 250° MUTCD cutaway tunnel wrap with smooth sloped cheeks).
+  - **Prop geometry fixes (`packages/props/src/catalog.ts`):**
+    - Hydrant: replaced octagonal `cylinder8` side and steamer nozzle caps with smooth 36-seg stepped round cast-iron caps + domed faces + washers under all hex flange bolts + smooth 8-segment catenary retaining chains clearing nozzle barrels cleanly (kept `cylinder5` pentagonal nuts).
+    - Traffic light (`mast` & `post`): replaced protruding `sphere` lens blobs with recessed convex `dome` Fresnel lenses behind 250° cutaway tunnel `visor` hoods and stepped circular bezels (`glow_red`/`amber`/`green` lit + `lens_off` dark smoked optical glass unlit).
+    - Street lamp (`cobra`): smoothed curved davit arm from 5 to 10 segments, added internal brushed reflector tray above recessed daytime-off emitter.
+    - Mailbox & fences: removed chunky oversized wooden boot blocks at post/picket bases in favor of continuous timber posts/pickets with smooth organic ground-splash weathering; replaced round cone fence post caps with stepped square timber caps.
+  - **GLB-surviving PBR & weathering (`scripts/blender/export_ts_assets.ts`, `scripts/blender/ts_assets.py`):**
+    - Added smart near-ground/long-edge triangle subdivision, metric box-projected UVs (lengthwise wood grain on horizontal slats/rails and vertical posts), and deterministic per-vertex weathering (ground-contact splash/road grime, hydrant under-bonnet/mid-flange crevice grime & rim edge wear, pole bolt-band patina & galvanized shaft banding, mailbox lower-lip wear).
+    - Added packed 512×512 seamless PBR texture sets (`Base Color` × `Vertex Color`, `ORM` with `glTF Material Output.Occlusion`, and `Normal`) for `cast_paint` (sand-cast iron micro-pebble + satin-matte enamel + fine paint-wear flecks), `prop_paint` (calm outdoor baked enamel), `steel` (galvanized zinc spangle + fine brushing + subtle warm oxidation), `wood` (longitudinal timber grain & checks), `concrete` (brushed aggregate), and `plastic` (molded HDPE grain); kept road signs & bus-stop route map crisp on `sign_paint`.
+    - Added packed 256×256 concentric Fresnel optical lens maps (`Base Color`, `Normal`, radial `Emissive` with `KHR_materials_emissive_strength`) for `glow_red`/`glow_amber`/`glow_green` (rich crimson/amber/emerald, zero AgX salmon blowout) and `lens_off`; kept `glow_street` at `Emission Strength = 0.0` in daytime; tuned `glass` (`Transmission Weight = 0.78`, `IOR = 1.52`, `Alpha = 0.28`, `BLENDED`, `use_raytrace_refraction = False`) for crystal-clear non-stippled bus-stop glazing that survives GLB round-trips.
+  - **Verification:**
+    - `node --conditions=worldgen-source --test packages/props/test/*.test.ts`: PASS (11/11 tests).
+    - `npx tsc --noEmit`: PASS (0 errors).
+    - `node --conditions=worldgen-source scripts/blender/export_ts_assets.ts scripts/blender/assets`: PASS (all 21 props exported).
+    - `blender -b --factory-startup --python scripts/blender/render_assets.py -- --out <scratchpad>/renders/props01/{before,after} --only prop-`: PASS (24 before + 24 after images rendered and visually inspected).
+    - GLB round trip (export `.glb`, re-import into empty scene, render under identical studio lighting): PASS — hydrant, traffic light (mast & post), and bus stop match pixel-for-pixel across the GLB round trip.
+  - **Before renders:**
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-hydrant.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-traffic-light.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-traffic-light-post.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-mailbox.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-street-lamp.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-bus-stop.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/before/prop-{stop-sign,bench,bin,fence-rail,fence-picket}.png`
+  - **After renders:**
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-hydrant.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-traffic-light.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-traffic-light-post.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-mailbox.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-street-lamp.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-bus-stop.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/prop-{stop-sign,bench,bin,fence-rail,fence-picket}.png`
+  - **GLB round-trip renders:**
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/glb-roundtrip-hydrant.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/glb-roundtrip-traffic-light.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/glb-roundtrip-traffic-light-post.png`
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/props01/after/glb-roundtrip-bus-stop.png`
+  - **Follow-ups:** None.
+- 2026-12-06 (coordinator review): accepted (`/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/review/rprops.png`, `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/review/rprops-tl.png`, `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-blender-gradient-des-d6795df5024beff2/944ea13d-8fbb-4177-9c12-e21a0df4223a/scratchpad/renders/review/rprops-lamp.png`). Hydrant round with chipped paint and bolts; signal heads have domed lenses behind cutaway visors, one lit per head; bench grain, clear bus-stop glass. Minor: mailbox body still clean single green; render_assets framing is too wide to judge small props (street lamp head is ~40 px), add a close-up camera when next touching render_assets.py.

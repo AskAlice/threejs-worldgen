@@ -5,6 +5,7 @@ import {
   DEFAULT_SPOT_SIZE,
   VolumeBuildingModel,
   VolumeGrid,
+  applyTextureFilteringToLibrary,
   createSyntheticConfigSet,
   type DetailRegionRule,
   type Vec3
@@ -155,6 +156,7 @@ const { model, usedFallback } = await VolumeBuildingModel.createWithFallback(gri
   regionRules: buildRegionRules()
 })
 model.object.position.y = STAGE_Y
+applyTextureFilteringToLibrary(model.library, renderer)
 scene.add(model.object)
 
 // Optional wireframe overlay for greedy box colliders.

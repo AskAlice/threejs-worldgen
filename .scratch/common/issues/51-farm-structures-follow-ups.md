@@ -10,7 +10,7 @@ lighting, layout or camera work.
 **Blocked by:** 36 (edits `rural.py`; land it first). Items 3–4 touch `toon_kit.py`: run them only while no other
 agent edits or imports it mid-run (ticket 45).
 
-**Status:** ready-for-agent (all `rural.py` items done; `toon_kit.py` items 3–4 moved to ticket 52)
+**Status:** done (rural.py items done here; toon_kit.py items 3–4 done in ticket 52)
 
 ## Acceptance
 

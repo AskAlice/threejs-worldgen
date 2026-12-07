@@ -9,7 +9,9 @@ import {
   CAR_GLASS,
   CHROME,
   DARK,
+  DRL_BAR,
   GLASS,
+  GRILLE_MESH,
   HEAD_LENS,
   INTERIOR,
   PLATE_WHITE,
@@ -71,6 +73,18 @@ export interface BodyProfile {
   interior?: Paint
   /** Number of seat rows inside a closed glasshouse (0 = none, 1 = front only/van, 2 = front + rear). Default 2. */
   seatRows?: 0 | 1 | 2
+  /** Vertical door shut-line u positions on both flanks (3D recessed panel grooves). */
+  doorSeams?: number[]
+  /** Bonnet shut-line u span [rearU, frontU] on upper deck (3D recessed panel groove). */
+  bonnetSpan?: [number, number]
+  /** Boot/trunk shut-line u span [rearU, frontU] on upper deck (3D recessed panel groove). */
+  bootSpan?: [number, number]
+  /** Bumper-to-fender fascia split-line u positions (3D recessed lower panel seam). */
+  bumperSeams?: number[]
+  /** Upper cargo/side-wall vertical seam u positions on the glasshouse (e.g. van sliding door). */
+  cargoSeams?: number[]
+  /** Stamped sheet-metal flank sculpting strength (0 = none, 1 = crisp beltline shoulder & lower rocker crease). */
+  sculpt?: number
 }
 
 /** A built body: the profile functions, for placing details on it. */
@@ -93,6 +107,92 @@ export interface Body {
 }
 
 const RING = 32
+const GLASS_RING = 64
+const GLASS_ANGLES = Array.from({ length: GLASS_RING }, (_, k) => (k / GLASS_RING) * Math.PI * 2)
+const ARCH_LIP_SIN = -0.45
+const ARCH_LIP_ANG = Math.asin(-ARCH_LIP_SIN)
+
+// Non-uniform ring angles for the lower body: 32 base angles plus 4 tight recessed-groove clusters
+// (upper-deck bonnet/boot side edges at ~47°/133° and lower-flank door sill creases at ~-24°/204°)
+// and exact wheel-arch lip vertices at sin(a) = -0.45 so painted fenders meet arch liners cleanly.
+const GROOVE_DECK_R = 0.82
+const GROOVE_DECK_L = Math.PI - GROOVE_DECK_R
+const GROOVE_SILL_R = Math.PI * 2 - 0.42
+const GROOVE_SILL_L = Math.PI + 0.42
+
+interface BodyRingSpec {
+  angles: number[]
+  deckFloorVerts: Set<number>
+  deckFloorCells: Set<number>
+  sillFloorVerts: Set<number>
+  sillFloorCells: Set<number>
+}
+
+const FLANK_EXTRA_ANGLES = [
+  Math.PI + 0.04,
+  Math.PI + 0.12,
+  Math.PI + 0.28,
+  Math.PI * 2 - 0.28,
+  Math.PI * 2 - 0.12,
+  Math.PI * 2 - 0.04
+]
+
+const PLAIN_RING_ANGLES: number[] = (() => {
+  const special = [Math.PI + ARCH_LIP_ANG, Math.PI * 2 - ARCH_LIP_ANG, ...FLANK_EXTRA_ANGLES]
+  const raw: number[] = []
+  for (let k = 0; k < RING; k++) {
+    const a = (k / RING) * Math.PI * 2
+    if (special.some((l) => Math.abs(a - l) < 0.02)) continue
+    raw.push(a)
+  }
+  raw.push(...special)
+  raw.sort((p, q) => p - q)
+  return raw
+})()
+
+const BODY_RING: BodyRingSpec = (() => {
+  const clusters: { center: number; kind: 'deck' | 'sill' }[] = [
+    { center: GROOVE_DECK_R, kind: 'deck' },
+    { center: GROOVE_DECK_L, kind: 'deck' },
+    { center: GROOVE_SILL_L, kind: 'sill' },
+    { center: GROOVE_SILL_R, kind: 'sill' }
+  ]
+  const special = [Math.PI + ARCH_LIP_ANG, Math.PI * 2 - ARCH_LIP_ANG, ...FLANK_EXTRA_ANGLES]
+  const raw: { a: number; tag?: 'deck' | 'sill'; role?: 'in0' | 'in1' | 'out' }[] = []
+  for (let k = 0; k < RING; k++) {
+    const a = (k / RING) * Math.PI * 2
+    if (clusters.some((cl) => Math.abs(a - cl.center) < 0.032)) continue
+    if (special.some((l) => Math.abs(a - l) < 0.02)) continue
+    raw.push({ a })
+  }
+  for (const cl of clusters) {
+    raw.push(
+      { a: cl.center - 0.01, tag: cl.kind, role: 'out' },
+      { a: cl.center - 0.0045, tag: cl.kind, role: 'in0' },
+      { a: cl.center + 0.0045, tag: cl.kind, role: 'in1' },
+      { a: cl.center + 0.01, tag: cl.kind, role: 'out' }
+    )
+  }
+  for (const l of special) raw.push({ a: l })
+  raw.sort((p, q) => p.a - q.a)
+  const angles = raw.map((r) => r.a)
+  const deckFloorVerts = new Set<number>()
+  const deckFloorCells = new Set<number>()
+  const sillFloorVerts = new Set<number>()
+  const sillFloorCells = new Set<number>()
+  for (let j = 0; j < raw.length; j++) {
+    const r = raw[j]
+    if (r.tag === 'deck' && (r.role === 'in0' || r.role === 'in1')) {
+      deckFloorVerts.add(j)
+      if (r.role === 'in0') deckFloorCells.add(j)
+    }
+    if (r.tag === 'sill' && (r.role === 'in0' || r.role === 'in1')) {
+      sillFloorVerts.add(j)
+      if (r.role === 'in0') sillFloorCells.add(j)
+    }
+  }
+  return { angles, deckFloorVerts, deckFloorCells, sillFloorVerts, sillFloorCells }
+})()
 
 /** Points of a body cross-section ring at z (see {@link BodyProfile}). */
 function ring(
@@ -105,28 +205,61 @@ function ring(
   eT: number,
   eB: number,
   tT: number,
-  tB: number
+  tB: number,
+  angles?: number[],
+  sculpt = 0,
+  sill = low,
+  archFade = 1
 ): Vec3[] {
-  const half = (y: number) => {
-    const up = y >= mid
-    const yn = Math.min(1, up ? (y - mid) / Math.max(1e-6, top - mid) : (mid - y) / Math.max(1e-6, mid - low))
-    const e = up ? eT : eB
-    return w * (1 - yn ** e) ** (1 / e) * (1 - (up ? tT : tB) * yn * yn)
+  const flankX = (yVal: number) => {
+    const ynU = Math.min(1, Math.max(0, (mid - yVal) / Math.max(1e-6, mid - sill)))
+    return w * (1 - ynU ** eB) ** (1 / eB) * (1 - tB * ynU * ynU)
   }
+  const n = angles ? angles.length : RING
   const pts: Vec3[] = []
-  for (let j = 0; j < RING; j++) {
-    const a = (j / RING) * Math.PI * 2,
+  for (let j = 0; j < n; j++) {
+    const a = angles ? angles[j] : (j / RING) * Math.PI * 2,
       c = Math.cos(a),
       s = Math.sin(a)
-    const up = s >= 0,
-      e = up ? eT : eB,
-      p = 2 / e
-    const yn = Math.sign(s) * Math.abs(s) ** p
-    let y = mid + yn * (up ? top - mid : mid - low)
-    let x = w * Math.sign(c) * Math.abs(c) ** p * (1 - (up ? tT : tB) * yn * yn)
-    if (y < cut) {
-      y = cut
-      x = Math.sign(x) * Math.min(Math.abs(x), half(cut))
+    const up = s >= 0
+    let x: number, y: number
+    if (up) {
+      const p = 2 / eT
+      const yn = Math.abs(s) ** p
+      y = mid + yn * (top - mid)
+      x = w * Math.sign(c) * Math.abs(c) ** p * (1 - tT * yn * yn)
+      if (sculpt > 0 && Math.abs(c) > 0.35) {
+        const sideMask = Math.min(1, (Math.abs(c) - 0.35) / 0.4)
+        const shoulder = Math.exp(-(((s - 0.36) / 0.13) ** 2)) * 0.0085
+        x += Math.sign(c) * shoulder * sculpt * sideMask
+      }
+    } else if (cut > -Infinity) {
+      // Over a wheel arch: keep every painted flank vertex (s >= ARCH_LIP_SIN) strictly on the
+      // smooth uncut fender surface x = ±flankX(y) down to y = max(yLipUncut, low), then turn cleanly
+      // inward at y = low for the dark wheel-arch liner (s < ARCH_LIP_SIN) so normals never smear.
+      const yLipUncut = mid - (mid - sill) * (-ARCH_LIP_SIN) ** (2 / eB)
+      const yLip = Math.max(yLipUncut, low)
+      if (s >= ARCH_LIP_SIN - 1e-4) {
+        const t = Math.min(1, -s / -ARCH_LIP_SIN)
+        y = mid - (mid - yLip) * t ** (2 / eB)
+        x = Math.sign(c) * flankX(y)
+      } else {
+        const uIn = Math.min(1, (-s - -ARCH_LIP_SIN) / (1 - -ARCH_LIP_SIN))
+        y = yLip
+        x = Math.sign(c) * flankX(yLip) * (1 - uIn)
+      }
+    } else {
+      const p = 2 / eB
+      const yn = -(Math.abs(s) ** p)
+      y = mid + yn * (mid - low)
+      x = w * Math.sign(c) * Math.abs(c) ** p * (1 - tB * yn * yn)
+      if (sculpt > 0 && archFade > 0 && Math.abs(c) > 0.35) {
+        // Lower door rocker scallop evaluated in physical height fraction and faded smoothly before wheel arches.
+        const sideMask = Math.min(1, (Math.abs(c) - 0.35) / 0.4)
+        const ynU = Math.min(1, Math.max(0, (mid - y) / Math.max(1e-6, mid - sill)))
+        const rocker = -Math.exp(-(((ynU - 0.56) / 0.22) ** 2)) * 0.011
+        x += Math.sign(c) * rocker * sculpt * sideMask * archFade
+      }
     }
     pts.push([x, y, z])
   }
@@ -134,12 +267,12 @@ function ring(
 }
 
 /** Sorted, de-duplicated stations along z. */
-function stations(z0: number, z1: number, step: number, extra: number[]): number[] {
+function stations(z0: number, z1: number, step: number, extra: number[], minGap = 0.004): number[] {
   const out: number[] = []
   for (let z = z0; z < z1; z += step) out.push(z)
   out.push(z1, ...extra.filter((z) => z > z0 && z < z1))
   out.sort((a, b) => a - b)
-  return out.filter((z, i) => i === 0 || z - out[i - 1] > 0.004)
+  return out.filter((z, i) => i === 0 || z - out[i - 1] > minGap)
 }
 
 /** Lofts a {@link BodyProfile} into `m` and returns its profile functions. */
@@ -171,11 +304,13 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     }
     return k
   }
-  const archAt = (z: number) => {
+  const archAt = (z: number, yLipUncut: number) => {
     let y = -Infinity
+    const yBase = Math.min(r, yLipUncut)
+    const archTop = r + R
     for (const zc of P.axles) {
       const d = Math.abs(z - zc)
-      if (d < R) y = Math.max(y, r + Math.sqrt(R * R - d * d))
+      if (d < R) y = Math.max(y, yBase + (Math.sqrt(R * R - d * d) / R) * (archTop - yBase))
     }
     return y
   }
@@ -185,12 +320,13 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     const w = Math.max(0.05, (W / 2) * plan(u) - k)
     const top = belt(u) - k * 0.3
     const sill = Math.min(top - 0.05, bottom(u) + k * 0.45)
-    // The widest line stays above the arches, and over an arch the flank rolls under to the arch line
-    // (the ring is squashed, not clipped), so the grid never shears and the arch lip shades cleanly.
+    // The widest line stays above the arches; over an arch, painted flank vertices stay on the uncut
+    // surface x = flankX(z, y) down to the arch lip, while inner vertices roll cleanly into the arch.
     const mid = Math.min(top - 0.04, Math.max(sill + (top - sill) * split, P.axles.length ? r + R + 0.03 : -Infinity))
-    const arch = archAt(z)
+    const yLipUncut = mid - (mid - sill) * (-ARCH_LIP_SIN) ** (2 / eB)
+    const arch = archAt(z, yLipUncut)
     const low = Math.min(mid - 0.02, Math.max(sill, arch))
-    return { w, top, low, mid, cut: arch > sill ? low : -Infinity }
+    return { w, top, low, mid, sill, cut: arch > sill ? low : -Infinity }
   }
   const half = (z: number, y: number) => {
     const s = section(z)
@@ -198,28 +334,110 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     const up = y >= s.mid
     const yn = Math.min(
       1,
-      up ? (y - s.mid) / Math.max(1e-6, s.top - s.mid) : (s.mid - y) / Math.max(1e-6, s.mid - s.low)
+      up ? (y - s.mid) / Math.max(1e-6, s.top - s.mid) : (s.mid - y) / Math.max(1e-6, s.mid - s.sill)
     )
     const e = up ? eT : eB
     return s.w * (1 - yn ** e) ** (1 / e) * (1 - (up ? tT : tB) * yn * yn)
   }
 
-  // Lower body: dense stations at the rounded ends, the arch edges and the pillars.
+  // Lower body: dense stations at the rounded ends, the arch edges and recessed panel shut lines.
   const extra: number[] = []
   for (let k = 0; k <= 8; k++) {
     const a = ((k / 8) * Math.PI) / 2
     extra.push(L / 2 - ff + ff * Math.sin(a), -L / 2 + fr - fr * Math.sin(a))
   }
-  // Arches: dense round the curve, and a clean step at each edge.
+  // Arches: smooth arc sampling around the curve, with clean guard stations just outside ±R.
   for (const zc of P.axles) {
-    for (let k = -12; k <= 12; k++) extra.push(zc + R * Math.sin(((k / 12) * Math.PI) / 2))
-    for (const d of [-R - 0.002, -R + 0.002, R - 0.002, R + 0.002]) extra.push(zc + d)
+    for (let k = -11; k <= 11; k++) extra.push(zc + R * Math.sin(((k / 11) * Math.PI) / 2))
+    extra.push(zc - R - 0.012, zc + R + 0.012)
   }
-  const zs = stations(-L / 2, L / 2, 0.07, extra)
+  const hasSeams = Boolean(
+    (P.doorSeams && P.doorSeams.length) || P.bonnetSpan || P.bootSpan || (P.bumperSeams && P.bumperSeams.length)
+  )
+  const doorZs = (P.doorSeams ?? []).map(zOf)
+  const bumperZs = (P.bumperSeams ?? []).map(zOf)
+  const bonnetZs: [number, number] | null = P.bonnetSpan ? [zOf(P.bonnetSpan[0]), zOf(P.bonnetSpan[1])] : null
+  const bootZs: [number, number] | null = P.bootSpan ? [zOf(P.bootSpan[0]), zOf(P.bootSpan[1])] : null
+  const deckTransverseZs: number[] = [
+    ...(bonnetZs ? [bonnetZs[0], bonnetZs[1]] : []),
+    ...(bootZs ? [bootZs[0], bootZs[1]] : [])
+  ]
+  const addSeamCluster = (zc: number) => {
+    extra.push(zc - 0.0075, zc - 0.0032, zc + 0.0032, zc + 0.0075)
+  }
+  for (const zc of doorZs) addSeamCluster(zc)
+  for (const zc of bumperZs) addSeamCluster(zc)
+  for (const zc of deckTransverseZs) addSeamCluster(zc)
+
+  const zs = stations(-L / 2, L / 2, 0.065, extra, hasSeams ? 0.0022 : 0.003)
   const secs = zs.map(section)
+  const ringAngles = hasSeams ? BODY_RING.angles : PLAIN_RING_ANGLES
+  const nRing = ringAngles.length
+  const sculpt = P.sculpt ?? 0
+  const doorZMin = doorZs.length >= 2 ? Math.min(...doorZs) : Infinity
+  const doorZMax = doorZs.length >= 2 ? Math.max(...doorZs) : -Infinity
+  const inDeckZ = (z: number) =>
+    (bonnetZs !== null && z >= bonnetZs[0] - 0.0036 && z <= bonnetZs[1] + 0.0036) ||
+    (bootZs !== null && z >= bootZs[0] - 0.0036 && z <= bootZs[1] + 0.0036)
+  const inSillZ = (z: number) => z >= doorZMin + 0.003 && z <= doorZMax - 0.003
+  const archFadeAt = (z: number) => {
+    let minEdge = Infinity
+    for (const zc of P.axles) minEdge = Math.min(minEdge, Math.abs(z - zc) - R)
+    return Math.min(1, Math.max(0, (minEdge - 0.06) / 0.16))
+  }
+
   const rows = zs.map((z, i) => {
     const s = secs[i]
-    return ring(z, s.w, s.top, s.low, s.mid, -Infinity, eT, eB, tT, tB)
+    const kShrink = shrink(z)
+    const endFade = Math.max(0, 1 - kShrink / Math.max(0.05, Math.max(ff, fr) * 0.55))
+    const pts = ring(
+      z,
+      s.w,
+      s.top,
+      s.low,
+      s.mid,
+      s.cut,
+      eT,
+      eB,
+      tT,
+      tB,
+      ringAngles,
+      sculpt * endFade,
+      s.sill,
+      archFadeAt(z)
+    )
+    if (!hasSeams) return pts
+    const isDoorFloor = doorZs.some((zc) => Math.abs(z - zc) <= 0.0036)
+    const isBumperFloor = bumperZs.some((zc) => Math.abs(z - zc) <= 0.0036)
+    const isDeckTransFloor = deckTransverseZs.some((zc) => Math.abs(z - zc) <= 0.0036)
+    const onDeckLong = inDeckZ(z)
+    const onSillLong = inSillZ(z) && s.cut === -Infinity
+    for (let j = 0; j < nRing; j++) {
+      const a = ringAngles[j]
+      const sa = Math.sin(a)
+      const p = pts[j]
+      // Vertical door shut line recessed into the flank between sill crease and beltline shoulder.
+      if (isDoorFloor && s.cut === -Infinity && sa >= -0.42 && sa <= 0.68 && Math.abs(p[0]) > s.w * 0.45) {
+        p[0] -= Math.sign(p[0]) * 0.0072
+      }
+      // Bumper fascia split seam recessed smoothly into lower flank/valence below wheel-arch crown.
+      if (isBumperFloor && sa >= -0.6 && sa <= 0.26 && Math.abs(p[0]) > s.w * 0.35) {
+        const taper = Math.min(1, Math.max(0, (0.26 - sa) / 0.14))
+        p[0] -= Math.sign(p[0]) * 0.006 * taper
+      }
+      // Bonnet/boot shut lines (unified recess depth so transverse & longitudinal corners never double-dip).
+      const onDeckTrans = isDeckTransFloor && a >= GROOVE_DECK_R - 0.005 && a <= GROOVE_DECK_L + 0.005
+      const onDeckSide = onDeckLong && BODY_RING.deckFloorVerts.has(j)
+      if (onDeckTrans || onDeckSide) {
+        p[1] -= 0.0068
+        if (onDeckSide && !onDeckTrans) p[0] -= Math.sign(p[0]) * 0.0022
+      }
+      // Longitudinal lower door sill shut line recessed inward along the bottom of the doors.
+      if (onSillLong && BODY_RING.sillFloorVerts.has(j)) {
+        p[0] -= Math.sign(p[0]) * 0.0068
+      }
+    }
+    return pts
   })
   const paintBody = P.paint ?? BODY
   const cockpit = P.cockpit
@@ -229,13 +447,49 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     rows,
     (i, j) => {
       const a = rows[i][j],
-        b = rows[i + 1][(j + 1) % RING]
+        b = rows[i + 1][(j + 1) % nRing]
       const z = (a[2] + b[2]) / 2,
         x = Math.abs(a[0] + b[0]) / 2
-      const sMid = Math.sin(((j + 0.5) / RING) * Math.PI * 2)
+      const ang0 = ringAngles ? ringAngles[j] : (j / RING) * Math.PI * 2
+      const ang1 = ringAngles
+        ? j + 1 < nRing
+          ? ringAngles[j + 1]
+          : ringAngles[0] + Math.PI * 2
+        : ((j + 1) / RING) * Math.PI * 2
+      const sMid = Math.sin((ang0 + ang1) * 0.5)
       const sec = section(z)
       if (sMid < -0.45 && (secs[i].cut > -Infinity || secs[i + 1].cut > -Infinity)) return PLASTIC // arch liner
       if (sMid < -0.85) return DARK // underbody
+      if (hasSeams) {
+        const dz = Math.abs(zs[i + 1] - zs[i])
+        if (dz < 0.009) {
+          if (
+            doorZs.some((zc) => Math.abs(z - zc) < 0.003) &&
+            secs[i].cut === -Infinity &&
+            secs[i + 1].cut === -Infinity &&
+            sMid >= -0.42 &&
+            sMid <= 0.68 &&
+            x > sec.w * 0.45
+          ) {
+            return DARK
+          }
+          if (bumperZs.some((zc) => Math.abs(z - zc) < 0.003) && sMid >= -0.6 && sMid <= 0.18 && x > sec.w * 0.35) {
+            return DARK
+          }
+          if (deckTransverseZs.some((zc) => Math.abs(z - zc) < 0.003) && sMid > Math.sin(GROOVE_DECK_R) + 0.005) {
+            return DARK
+          }
+        }
+        if (inDeckZ(z) && BODY_RING.deckFloorCells.has(j)) return DARK
+        if (
+          inSillZ(z) &&
+          secs[i].cut === -Infinity &&
+          secs[i + 1].cut === -Infinity &&
+          BODY_RING.sillFloorCells.has(j)
+        ) {
+          return DARK
+        }
+      }
       if (cockpit && sMid > 0.3 && x < sec.w * 0.84) {
         const u = uOf(z)
         if (u > cockpit[0] && u < cockpit[1]) return P.interior ?? DARK
@@ -261,11 +515,19 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
     const u0 = P.roof[0][0],
       u3 = P.roof[P.roof.length - 1][0]
     const span = P.roofSpan ?? [u0, u3]
-    const gx: number[] = [...span, ...(P.pillars ?? []).flatMap((u) => [u - 0.012, u + 0.012])]
+    const cargoZs = (P.cargoSeams ?? []).map(zOf)
+    const gx: number[] = [
+      ...span,
+      span[0] - 0.012,
+      span[1] + 0.012,
+      ...(P.pillars ?? []).flatMap((u) => [u - 0.013, u + 0.013])
+    ]
     if (P.cPillar !== undefined) gx.push(P.cPillar)
     if (P.aPillar !== undefined) gx.push(P.aPillar)
     for (const [u] of P.roof) gx.push(u)
-    const gz = stations(zOf(u0), zOf(u3), 0.045, gx.map(zOf))
+    const gExtra = gx.map(zOf)
+    for (const zc of cargoZs) gExtra.push(zc - 0.0075, zc - 0.0032, zc + 0.0032, zc + 0.0075)
+    const gz = stations(zOf(u0), zOf(u3), 0.025, gExtra, cargoZs.length ? 0.0022 : 0.003)
     const glassW = P.glassW ?? 0.92,
       topW = P.topW ?? 0.74,
       eG = P.eGlass ?? 2.6
@@ -277,23 +539,58 @@ export function loftBody(m: MeshBuilder, P: BodyProfile): Body {
       const xn = Math.min(0.999, w / Math.max(1e-6, s.w))
       const shoulder = s.mid + (s.top - s.mid) * (1 - xn ** eT) ** (1 / eT)
       const base = Math.min(belt(u) - 0.07, shoulder - 0.03)
-      return ring(z, w, Math.max(base + 0.002, roofLine(u)), base, base, -Infinity, eG, 8, 1 - topW, 0)
+      const pts = ring(
+        z,
+        w,
+        Math.max(base + 0.002, roofLine(u)),
+        base,
+        base,
+        -Infinity,
+        eG,
+        8,
+        1 - topW,
+        0,
+        GLASS_ANGLES
+      )
+      if (cargoZs.length && cargoZs.some((zc) => Math.abs(z - zc) <= 0.0036)) {
+        for (let j = 0; j < GLASS_RING; j++) {
+          const sa = Math.sin(GLASS_ANGLES[j])
+          if (sa >= 0.02 && sa <= 0.62) pts[j][0] -= Math.sign(pts[j][0]) * 0.007
+        }
+      }
+      return pts
     })
     const roofPaint = P.roofPaint ?? paintBody,
       pillar = P.pillarPaint ?? paintBody
     m.surface(
       grows,
       (i, j) => {
-        const u = uOf((grows[i][0][2] + grows[i + 1][0][2]) / 2)
-        const s = Math.sin(((j + 0.5) / RING) * Math.PI * 2)
+        const z = (grows[i][0][2] + grows[i + 1][0][2]) / 2
+        const u = uOf(z)
+        const s = Math.sin(((j + 0.5) / GLASS_RING) * Math.PI * 2)
         if (s < 0) return DARK
+        if (
+          cargoZs.length &&
+          Math.abs(gz[i + 1] - gz[i]) < 0.009 &&
+          cargoZs.some((zc) => Math.abs(z - zc) < 0.003) &&
+          s >= 0.02 &&
+          s <= 0.62
+        ) {
+          return DARK
+        }
         const inRoof = u > span[0] && u < span[1]
-        if (s >= 0.7) return inRoof ? roofPaint : CAR_GLASS
+        if (s >= 0.7) {
+          if (inRoof) return roofPaint
+          // Crisp dark rubber/ceramic-frit header seal where windscreen and rear glass meet the roof.
+          if (Math.abs(u - span[0]) < 0.012 || Math.abs(u - span[1]) < 0.012) return DARK
+          return CAR_GLASS
+        }
         if (s >= 0.55) return inRoof || u < span[0] || (P.cPillar !== undefined && u < P.cPillar) ? roofPaint : pillar
         if (P.cPillar !== undefined && u < P.cPillar) return roofPaint
         if (P.aPillar !== undefined && u > P.aPillar) return roofPaint
-        if ((P.pillars ?? []).some((p) => Math.abs(u - p) < 0.012)) return pillar
-        if (s < 0.08) return TRIM
+        if ((P.pillars ?? []).some((p) => Math.abs(u - p) < 0.013)) return pillar
+        // Uniform thin rubber window beltline weatherstrip (~3-4 cm regardless of eGlass).
+        if (Math.abs(s) ** (2 / eG) < 0.12) return PLASTIC
         return CAR_GLASS
       },
       true,
@@ -471,7 +768,7 @@ export function onEnd(
   const nx = Math.sin(at.yaw),
     nz = Math.cos(at.yaw)
   const d = size[2] * (0.5 - sink)
-  m.group([x + nx * d, y, at.z + nz * d], [0, at.yaw, 0], () => m.rounded([0, 0, 0], size, s, e, 14, 6))
+  m.group([x + nx * d, y, at.z + nz * d], [0, at.yaw, 0], () => m.rounded([0, 0, 0], size, s, e, 24, 8))
   return true
 }
 
@@ -493,8 +790,49 @@ export function onSide(
   const slope = (b.half(z + d, y) - b.half(z - d, y)) / (2 * d)
   // size = (depth out of the flank, height, length); turned to follow the flank's plan curve.
   m.group([side * (x + size[0] * (0.5 - sink)), y, z], [0, Math.atan2(slope * side, 1), 0], () =>
-    m.rounded([0, 0, 0], size, s, e, 12, 6)
+    m.rounded([0, 0, 0], size, s, e, 20, 8)
   )
+}
+
+/** Smooth cylindrical/elliptical strut between two 3D points (mirror stalks, trim arms). */
+function smoothArm(m: MeshBuilder, a: Vec3, b: Vec3, rx: number, ry: number, s: Paint, segs = 16): void {
+  const dx = b[0] - a[0],
+    dy = b[1] - a[1],
+    dz = b[2] - a[2]
+  const len = Math.hypot(dx, dy, dz)
+  if (len < 1e-5) return
+  const tx = dx / len,
+    ty = dy / len,
+    tz = dz / len
+  // Build orthonormal frame (u, v) perpendicular to axis t.
+  const ref: Vec3 = Math.abs(ty) < 0.9 ? [0, 1, 0] : [1, 0, 0]
+  let ux = ty * ref[2] - tz * ref[1],
+    uy = tz * ref[0] - tx * ref[2],
+    uz = tx * ref[1] - ty * ref[0]
+  const ul = Math.hypot(ux, uy, uz) || 1
+  ux /= ul
+  uy /= ul
+  uz /= ul
+  const vx = ty * uz - tz * uy,
+    vy = tz * ux - tx * uz,
+    vz = tx * uy - ty * ux
+  const rows: Vec3[][] = []
+  for (let i = 0; i <= 4; i++) {
+    const f = i / 4
+    const taper = 1 - 0.16 * f
+    const cx = a[0] + dx * f,
+      cy = a[1] + dy * f,
+      cz = a[2] + dz * f
+    const ringPts: Vec3[] = []
+    for (let j = 0; j < segs; j++) {
+      const ang = (j / segs) * Math.PI * 2
+      const ca = Math.cos(ang) * rx * taper,
+        sa = Math.sin(ang) * ry * taper
+      ringPts.push([cx + ux * ca + vx * sa, cy + uy * ca + vy * sa, cz + uz * ca + vz * sa])
+    }
+    rows.push(ringPts)
+  }
+  m.surface(rows, () => s, true, [s, s])
 }
 
 /** Side mirrors anchored to the door shoulder / A-pillar corner with a sculpted stalk and sail plate. */
@@ -505,26 +843,39 @@ export function mirrors(m: MeshBuilder, b: Body, z: number, y: number, s: Paint,
   for (const side of [-1, 1]) {
     const xDoor = Math.max(0.3, b.half(z, anchorY))
     const xHead = xDoor + size[0] * 0.44
-    // Mounting sail rooted into the door shoulder so there is never a gap.
-    m.rounded([side * (xDoor - 0.015), anchorY + 0.025, z + 0.02], [0.065, 0.075, 0.1], PLASTIC, 4, 10, 4)
-    // Angled mirror stalk from inside the door shoulder directly into the mirror housing.
-    m.beam(
+    // Smooth aerodynamic mounting sail rooted into the door shoulder so there is never a gap.
+    m.rounded([side * (xDoor - 0.015), anchorY + 0.025, z + 0.02], [0.065, 0.075, 0.1], PLASTIC, 3.2, 20, 8)
+    // Smooth elliptical mirror arm from inside the door shoulder directly into the mirror housing.
+    smoothArm(
+      m,
       [side * (xDoor - 0.025), anchorY + 0.015, z + 0.015],
-      [side * (xHead - size[0] * 0.18), headY - size[1] * 0.1, z],
-      0.036,
-      PLASTIC
+      [side * (xHead - size[0] * 0.16), headY - size[1] * 0.08, z],
+      0.018,
+      0.022,
+      PLASTIC,
+      16
     )
-    // Sculpted mirror housing cap and rear reflective glass.
-    m.rounded([side * xHead, headY, z], size, s, 3.2, 14, 6)
-    m.box([side * xHead, headY, z - size[2] * 0.44], [size[0] * 0.8, size[1] * 0.72, 0.012], GLASS)
+    // Smooth high-segment aerodynamic mirror housing cap, dark lower housing bezel, and reflective mirror glass.
+    m.rounded([side * xHead, headY, z], size, s, 2.8, 32, 14)
+    m.rounded(
+      [side * xHead, headY - size[1] * 0.12, z - size[2] * 0.02],
+      [size[0] * 0.96, size[1] * 0.68, size[2] * 0.94],
+      PLASTIC,
+      3.0,
+      24,
+      10
+    )
+    m.rounded([side * xHead, headY, z - size[2] * 0.43], [size[0] * 0.82, size[1] * 0.74, 0.016], GLASS, 4.0, 20, 6)
   }
 }
 
 /**
- * Recessed multi-part headlight pair on the front face: dark bezel housing, bright chrome reflector
- * dish, dark inner projector ring, and clear glass lens (`FINISH.glass`, non-glowing in daytime).
+ * Flush recessed multi-element headlight pair on the front face: smooth dark bezel housing, sculpted chrome
+ * parabolic reflector dish, dual circular projector lenses, subtle DRL accent bar, amber corner signal,
+ * and flush crystal-clear glass lens (`FINISH.glass`, non-glowing in daytime).
  */
-export function headlampPair(m: MeshBuilder, b: Body, x: number, y: number, size: Vec3, sink = 0.68, e = 4.5): void {
+export function headlampPair(m: MeshBuilder, b: Body, x: number, y: number, size: Vec3, sink = 0.78, e = 4.5): void {
+  const eSmooth = Math.min(e, 3.6)
   for (const side of [-1, 1]) {
     let yy = y
     let at = b.end(side * x, yy, 1)
@@ -533,20 +884,48 @@ export function headlampPair(m: MeshBuilder, b: Body, x: number, y: number, size
     const nx = Math.sin(at.yaw),
       nz = Math.cos(at.yaw)
     const d = size[2] * (0.5 - sink)
+    const [w, h, dep] = size
+    const pr = Math.min(h * 0.34, w * 0.16)
     m.group([side * x + nx * d, yy, at.z + nz * d], [0, at.yaw, 0], () => {
-      // Dark housing bezel
-      m.rounded([0, 0, -size[2] * 0.12], [size[0] * 1.06, size[1] * 1.12, size[2] * 0.9], DARK, e, 14, 6)
-      // Chrome reflector bowl recessed inside
-      m.rounded([0, 0, -size[2] * 0.02], [size[0] * 0.9, size[1] * 0.82, size[2] * 0.62], CHROME, 3.5, 12, 5)
-      // Outer clear glass lens flush with the body
-      m.rounded([0, 0, size[2] * 0.16], [size[0] * 0.98, size[1] * 0.96, size[2] * 0.56], HEAD_LENS, e, 14, 6)
+      // Smooth high-segment dark outer housing bezel kept cleanly recessed around the reflector bowl.
+      m.rounded([0, 0, -dep * 0.16], [w * 1.03, h * 1.06, dep * 0.62], DARK, eSmooth, 36, 12)
+      // Bright sculpted chrome parabolic reflector bowl sitting proud of the dark bezel.
+      m.rounded([0, 0, dep * 0.08], [w * 0.92, h * 0.86, dep * 0.52], CHROME, 3.2, 32, 10)
+      // Twin circular projector shrouds (chrome outer ring + dark glass optic pupil) in front of the reflector.
+      for (const ox of [-w * 0.16, w * 0.12]) {
+        m.lathe(
+          'z',
+          [side * ox, h * 0.04, dep * 0.28],
+          [
+            [pr * 1.15, -dep * 0.12],
+            [pr * 1.15, dep * 0.1],
+            [pr * 0.8, dep * 0.12],
+            [pr * 0.72, -dep * 0.04]
+          ],
+          CHROME,
+          28
+        )
+        m.rounded([side * ox, h * 0.04, dep * 0.34], [pr * 1.38, pr * 1.38, dep * 0.12], DARK, 2.2, 22, 8)
+      }
+      // Crisp lower DRL light-guide bar & outer amber turn-signal corner reflector.
+      m.rounded(
+        [-side * w * 0.06, -h * 0.27, dep * 0.36],
+        [w * 0.64, Math.max(0.013, h * 0.13), dep * 0.1],
+        DRL_BAR,
+        3.5,
+        20,
+        8
+      )
+      m.rounded([side * w * 0.36, 0, dep * 0.31], [w * 0.15, h * 0.68, dep * 0.14], AMBER_LENS, 3.0, 20, 8)
+      // Flush outer crystal polycarbonate lens cover enclosing the optics cleanly.
+      m.rounded([0, 0, dep * 0.38], [w * 1.0, h * 0.98, dep * 0.26], HEAD_LENS, eSmooth, 36, 12)
     })
   }
 }
 
 /**
- * Recessed multi-part taillight pair on the rear face: dark housing, ruby glass cover (`FINISH.glass`),
- * and optional amber indicator accent.
+ * Flush recessed multi-element taillight pair on the rear face: dark housing, chrome inner reflector,
+ * ruby glass cover (`FINISH.glass`), amber turn-signal band and clear reverse bar.
  */
 export function taillampPair(
   m: MeshBuilder,
@@ -554,10 +933,11 @@ export function taillampPair(
   x: number,
   y: number,
   size: Vec3,
-  sink = 0.68,
+  sink = 0.78,
   e = 4.5,
   amber = true
 ): void {
+  const eSmooth = Math.min(e, 3.8)
   for (const side of [-1, 1]) {
     let yy = y
     let at = b.end(side * x, yy, -1)
@@ -566,23 +946,23 @@ export function taillampPair(
     const nx = Math.sin(at.yaw),
       nz = Math.cos(at.yaw)
     const d = size[2] * (0.5 - sink)
+    const [w, h, dep] = size
     m.group([side * x + nx * d, yy, at.z + nz * d], [0, at.yaw, 0], () => {
-      m.rounded([0, 0, -size[2] * 0.12], [size[0] * 1.06, size[1] * 1.1, size[2] * 0.9], DARK, e, 14, 6)
-      m.rounded([0, 0, size[2] * 0.14], [size[0] * 0.98, size[1] * 0.96, size[2] * 0.56], TAIL_LENS, e, 14, 6)
-      if (amber)
-        m.rounded(
-          [side * size[0] * 0.24, -size[1] * 0.22, size[2] * 0.22],
-          [size[0] * 0.34, size[1] * 0.24, size[2] * 0.36],
-          AMBER_LENS,
-          4,
-          10,
-          4
-        )
+      m.rounded([0, 0, -dep * 0.16], [w * 1.03, h * 1.06, dep * 0.6], DARK, eSmooth, 32, 10)
+      m.rounded([0, 0, dep * 0.06], [w * 0.88, h * 0.82, dep * 0.48], CHROME, 3.2, 24, 8)
+      m.rounded([0, 0, dep * 0.32], [w * 0.98, h * 0.95, dep * 0.3], TAIL_LENS, eSmooth, 32, 10)
+      if (amber) {
+        m.rounded([side * w * 0.24, -h * 0.2, dep * 0.38], [w * 0.34, h * 0.22, dep * 0.22], AMBER_LENS, 3.5, 20, 8)
+        m.rounded([-side * w * 0.2, -h * 0.2, dep * 0.38], [w * 0.26, h * 0.2, dep * 0.2], HEAD_LENS, 3.5, 20, 8)
+      }
     })
   }
 }
 
-/** Recessed front grille with surround trim, dark mesh backing, and horizontal slats. */
+/**
+ * Deeply recessed front grille with true hollow perimeter surround frame, dark honeycomb mesh cavity
+ * sitting cleanly proud of the nose body curve, vertical support ribs and finely pitched horizontal depth slats.
+ */
 export function grille(
   m: MeshBuilder,
   b: Body,
@@ -593,12 +973,137 @@ export function grille(
   surround: Paint = CHROME,
   barPaint: Paint = TRIM
 ): void {
-  onEnd(m, b, 0, y, 1, [width + 0.05, height + 0.04, 0.07], surround, 0.66, 5)
-  onEnd(m, b, 0, y, 1, [width, height, 0.08], DARK, 0.58, 5)
-  for (let i = 0; i < bars; i++) {
-    const t = bars === 1 ? 0 : (i / (bars - 1) - 0.5) * 0.68
-    onEnd(m, b, 0, y + height * t, 1, [width * 0.94, Math.min(0.022, height * 0.12), 0.095], barPaint, 0.48, 6)
+  let yy = y
+  let at = b.end(0, yy, 1)
+  for (let k = 0; k < 20 && at && Math.abs(at.z - b.z(1)) > 0.45; k++) at = b.end(0, (yy -= 0.02), 1)
+  if (!at) return
+  const dep = 0.095
+  const frameT = Math.max(0.018, Math.min(0.026, height * 0.115))
+  const sink = 0.56
+  const d = dep * (0.5 - sink)
+  m.group([0, yy, at.z + d], [0, at.yaw, 0], () => {
+    // Deep dark honeycomb grille backing sitting cleanly in front of the curved body nose so paint never bleeds through.
+    m.rounded([0, 0, dep * 0.02], [width, height, dep * 0.48], GRILLE_MESH, 6, 24, 8)
+    // Recessed vertical depth fins sitting in front of the honeycomb backing.
+    const vCount = Math.max(5, Math.round(width / 0.1))
+    for (let i = 0; i < vCount; i++) {
+      const vx = ((i + 0.5) / vCount - 0.5) * (width - frameT)
+      m.box([vx, 0, dep * 0.18], [0.008, height - frameT * 0.5, dep * 0.28], DARK)
+    }
+    // Thin sharp horizontal front louvers recessed slightly behind the outer surround bezel.
+    const slatCount = Math.max(2, bars)
+    const slatH = Math.min(0.013, (height / (slatCount + 1)) * 0.36)
+    for (let i = 0; i < slatCount; i++) {
+      const sy = ((i + 1) / (slatCount + 1) - 0.5) * (height - frameT * 0.5)
+      m.rounded([0, sy, dep * 0.24], [width - frameT * 0.4, slatH, dep * 0.28], barPaint, 6, 16, 6)
+    }
+    // True 4-sided hollow perimeter surround bezel framing the grille aperture.
+    const fw = width + frameT * 1.4
+    const fh = height + frameT * 1.4
+    m.rounded([0, fh / 2 - frameT * 0.4, dep * 0.28], [fw, frameT, dep * 0.38], surround, 4.5, 20, 6)
+    m.rounded([0, -fh / 2 + frameT * 0.4, dep * 0.28], [fw, frameT, dep * 0.38], surround, 4.5, 20, 6)
+    for (const side of [-1, 1]) {
+      m.rounded([side * (fw / 2 - frameT * 0.4), 0, dep * 0.28], [frameT, fh, dep * 0.38], surround, 4.5, 20, 6)
+    }
+  })
+}
+
+/** Sculpted recessed lower bumper air intake with textured plastic surround, honeycomb mesh & horizontal vanes. */
+export function bumperIntake(
+  m: MeshBuilder,
+  b: Body,
+  y: number,
+  width: number,
+  height: number,
+  vanes = 2,
+  lipPaint: Paint = PLASTIC
+): void {
+  let yy = y
+  let at = b.end(0, yy, 1)
+  for (let k = 0; k < 20 && at && Math.abs(at.z - b.z(1)) > 0.45; k++) at = b.end(0, (yy -= 0.02), 1)
+  if (!at) return
+  const dep = 0.085
+  const frameT = Math.max(0.015, height * 0.14)
+  const d = dep * (0.5 - 0.58)
+  m.group([0, yy, at.z + d], [0, at.yaw, 0], () => {
+    m.rounded([0, 0, dep * 0.02], [width, height, dep * 0.48], GRILLE_MESH, 6, 20, 8)
+    // Lower chin splitter lip + upper intake surround edge.
+    m.rounded(
+      [0, -height / 2 - frameT * 0.1, dep * 0.24],
+      [width + frameT * 2.0, frameT, dep * 0.4],
+      lipPaint,
+      4.5,
+      20,
+      6
+    )
+    m.rounded(
+      [0, height / 2 + frameT * 0.05, dep * 0.2],
+      [width + frameT * 1.4, frameT * 0.7, dep * 0.34],
+      lipPaint,
+      4.5,
+      20,
+      6
+    )
+    for (const side of [-1, 1]) {
+      m.rounded(
+        [side * (width / 2 + frameT * 0.3), 0, dep * 0.22],
+        [frameT * 0.85, height + frameT * 0.8, dep * 0.36],
+        lipPaint,
+        4.5,
+        16,
+        6
+      )
+    }
+    for (let i = 0; i < vanes; i++) {
+      const sy = ((i + 1) / (vanes + 1) - 0.5) * height * 0.82
+      m.rounded([0, sy, dep * 0.2], [width * 0.95, 0.011, dep * 0.3], lipPaint, 6, 16, 6)
+    }
+  })
+}
+
+/** Sculpted corner fog-lamp pockets with textured plastic housing, chrome trim ring and clear glass fog lens. */
+export function fogLamps(
+  m: MeshBuilder,
+  b: Body,
+  x: number,
+  y: number,
+  size: Vec3 = [0.19, 0.1, 0.075],
+  accent: Paint = CHROME
+): void {
+  for (const side of [-1, 1]) {
+    let yy = y
+    let at = b.end(side * x, yy, 1)
+    for (let k = 0; k < 20 && at && Math.abs(at.z - b.z(1)) > 0.45; k++) at = b.end(side * x, (yy -= 0.02), 1)
+    if (!at) continue
+    const nx = Math.sin(at.yaw),
+      nz = Math.cos(at.yaw)
+    const [w, h, dep] = size
+    const d = dep * (0.5 - 0.62)
+    const lr = Math.min(h * 0.34, w * 0.24)
+    m.group([side * x + nx * d, yy, at.z + nz * d], [0, at.yaw, 0], () => {
+      m.rounded([0, 0, -dep * 0.08], [w, h, dep * 0.65], PLASTIC, 3.6, 28, 10)
+      m.rounded([0, 0, dep * 0.12], [w * 0.84, h * 0.74, dep * 0.38], GRILLE_MESH, 3.6, 24, 8)
+      m.lathe(
+        'z',
+        [side * w * 0.12, 0, dep * 0.24],
+        [
+          [lr * 1.18, -dep * 0.1],
+          [lr * 1.18, dep * 0.12],
+          [lr * 0.86, dep * 0.14],
+          [lr * 0.82, -dep * 0.04]
+        ],
+        accent,
+        28
+      )
+      m.rounded([side * w * 0.12, 0, dep * 0.29], [lr * 1.68, lr * 1.68, dep * 0.14], HEAD_LENS, 2.4, 24, 10)
+    })
   }
+}
+
+/** Pull-style exterior door handle with dark recessed finger cup and contoured grip bar. */
+export function doorHandle(m: MeshBuilder, b: Body, z: number, y: number, side: number, s: Paint, len = 0.16): void {
+  onSide(m, b, z, y, side, [0.016, 0.044, len * 0.86], DARK, 0.72, 4)
+  onSide(m, b, z, y + 0.004, side, [0.032, 0.022, len], s, 0.44, 4.5)
 }
 
 /** License plate seated cleanly on the front (`dir` 1) or rear (−1) end. */
@@ -696,14 +1201,14 @@ export function archFlares(
   s: Paint = PLASTIC
 ): void {
   const R = r * arch + 0.02
-  const segs = 16
-  const cross = 8
+  const segs = 32
+  const cross = 16
   for (const side of [-1, 1]) {
     for (const zc of axles) {
-      const sillY = Math.max(b.section(zc - R - 0.04).low, b.section(zc + R + 0.04).low)
-      const sinMin = Math.max(-0.45, Math.min(0.4, (sillY + 0.02 - r) / R))
-      const a0 = Math.asin(sinMin)
-      const a1 = Math.PI - a0
+      const frontLow = b.section(zc + R + 0.05).low
+      const rearLow = b.section(zc - R - 0.05).low
+      const a0 = Math.asin(Math.max(-0.35, Math.min(0.45, (frontLow + 0.06 - r) / R)))
+      const a1 = Math.PI - Math.asin(Math.max(-0.35, Math.min(0.45, (rearLow + 0.06 - r) / R)))
       const rows: Vec3[][] = []
       for (let i = 0; i <= segs; i++) {
         const a = a0 + ((a1 - a0) * i) / segs

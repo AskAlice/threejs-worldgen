@@ -160,7 +160,7 @@ const devSite = (): Plugin => ({
 
 /**
  * Blender-exported WFC tilesets (gitignored, built by scripts/blender/cfg_export.py and wfc_tiles.py) served at
- * /assets/cfg/ and /assets/wfc/ in dev, so the WFC demos find them without the /@fs/ fallback.
+ * /assets/cfg/, /assets/wfc/ and /assets/glb/ in dev, so the WFC demos find them without the /@fs/ fallback.
  */
 const BLENDER_ASSETS: Record<string, string> = {
   '/assets/cfg': fileURLToPath(new URL('../scripts/blender/assets/cfg/', import.meta.url)),
@@ -168,7 +168,9 @@ const BLENDER_ASSETS: Record<string, string> = {
   '/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url)),
   '/demo/assets/wfc': fileURLToPath(new URL('../scripts/blender/assets/wfc/', import.meta.url)),
   '/assets/catalog': fileURLToPath(new URL('../scripts/blender/assets/catalog/', import.meta.url)),
-  '/demo/assets/catalog': fileURLToPath(new URL('../scripts/blender/assets/catalog/', import.meta.url))
+  '/demo/assets/catalog': fileURLToPath(new URL('../scripts/blender/assets/catalog/', import.meta.url)),
+  '/assets/glb': fileURLToPath(new URL('../scripts/blender/assets/glb/', import.meta.url)),
+  '/demo/assets/glb': fileURLToPath(new URL('../scripts/blender/assets/glb/', import.meta.url))
 }
 const ASSET_TYPES: Record<string, string> = {
   '.json': 'application/json',
@@ -199,7 +201,7 @@ const copyBlenderAssets = (): Plugin => ({
   name: 'copy-blender-assets',
   apply: 'build',
   closeBundle() {
-    for (const key of ['cfg', 'wfc', 'catalog']) {
+    for (const key of ['cfg', 'wfc', 'catalog', 'glb']) {
       const srcDir = BLENDER_ASSETS[`/assets/${key}`]
       if (srcDir && existsSync(srcDir)) {
         cpSync(srcDir, join(root, 'dist', 'assets', key), { recursive: true })
@@ -243,10 +245,10 @@ export default defineConfig(({ command }) => ({
       ])
     ]
   },
-  // Reachable over the tailnet (tailscale serve) as well as localhost. 8460 is deliberately far from
-  // Vite's 5173 so this server never collides with another project's dev server; strictPort fails
-  // loudly rather than drifting to another port.
-  server: { port: 8460, strictPort: true, allowedHosts: ['.ts.net', 'localhost', '127.0.0.1'] },
+  // Listen on all interfaces and allow all hostnames (LAN IP, Tailscale, localhost, reverse proxies).
+  // 8460 is deliberately far from Vite's 5173 so this server never collides with another project;
+  // strictPort fails loudly rather than drifting to another port.
+  server: { host: true, port: 8460, strictPort: true, allowedHosts: true },
   worker: { format: 'es' },
   build: {
     target: 'esnext',

@@ -666,7 +666,8 @@ function addUChannelPost(k: Kit, r: () => number, height: number, boltYs: readon
 function buildSpeedLimitSign(k: Kit, r: () => number, speedLabel: string) {
   const h = jit(r, 2.15, 0.03)
   const cy = h + 0.2
-  addUChannelPost(k, r, h + 0.56, [cy + 0.24, cy - 0.24], 0.036)
+  // Mounting bolts sit cleanly in the top/bottom white margins above SPEED and below the speed numeral.
+  addUChannelPost(k, r, h + 0.56, [cy + 0.305, cy - 0.305], 0.036)
   // Brushed aluminum backplate (24" × 30" MUTCD proportions: 0.61 m × 0.76 m).
   k.centred('bevel-box', 'steel', '#adb2b8', [0, cy, 0.024], [0.61, 0.76, 0.008])
   // Retroreflective white front face.
@@ -732,50 +733,46 @@ function buildStreetNameSign(k: Kit, r: () => number, cross: boolean) {
   if (cross) blade(nameB, h + 0.37, Math.PI / 2)
 }
 
-/** Shared residential 96-gallon wheeled curbside cart builder (used by `curbside-bin` and `bin/wheelie`). */
+/** Shared residential 240 L wheeled curbside cart builder (used by `curbside-bin` and `bin/wheelie`). */
 function buildCurbsideBin(k: Kit, r: () => number, palette: readonly string[], lidTint?: string) {
   const body = pick(r, palette)
-  const lid = lidTint ?? shade(body, 0.9)
+  const lid = lidTint ?? shade(body, 0.94)
   const dark = '#1d1f22'
   const metal = '#7c8288'
-  const lidOpen = r() < 0.25 ? 0.03 + r() * 0.04 : 0.015 // occasional slightly ajar lid
 
-  // Tapered molded HDPE body: slightly narrower base flaring gently to upper rim.
-  k.add('bevel-box', 'plastic', body, [0, 0.08, 0.02], [0.54, 0.45, 0.62])
-  k.add('bevel-box', 'plastic', body, [0, 0.5, 0.02], [0.58, 0.46, 0.66])
-  // Upper reinforcement lip collar around the top rim.
-  k.add('bevel-box', 'plastic', shade(body, 0.88), [0, 0.93, 0.02], [0.62, 0.055, 0.7])
-  // Vertical molded stiffening ribs along front and sides.
-  for (const x of [-0.18, 0, 0.18])
-    k.add('bevel-box', 'plastic', shade(body, 0.94), [x, 0.16, 0.345], [0.038, 0.72, 0.025])
-  for (const sx of [-1, 1])
-    for (const z of [-0.12, 0.14])
-      k.add('bevel-box', 'plastic', shade(body, 0.94), [sx * 0.295, 0.18, z], [0.022, 0.68, 0.045])
-  // Front recessed steel lifter catch bar (for automated garbage truck arm).
-  k.centred('box', 'plastic', shade(body, 0.75), [0, 0.55, 0.345], [0.28, 0.14, 0.025])
-  k.lying('steel', metal, [0, 0.54, 0.365], 0.24, 0.022)
-  for (const sx of [-1, 1]) k.centred('box', 'plastic', shade(body, 0.82), [sx * 0.13, 0.55, 0.35], [0.03, 0.14, 0.055])
-  // Lower front wear skirt & foot-tilt recess at rear.
-  k.add('bevel-box', 'plastic', shade(body, 0.78), [0, 0.04, 0.06], [0.5, 0.06, 0.52])
+  // Smoothly tapered molded HDPE tub with rounded vertical corners, recessed rear wheel well, subtle molded flutes & flared rim collar.
+  k.add('bin-body', 'plastic', body, [0, 0.022, 0], [0.58, 0.953, 0.68])
 
-  // Hinged overhanging molded lid (sloped slightly forward for water runoff).
-  k.add('bevel-box', 'plastic', lid, [0, 0.985, 0.01], [0.64, 0.055, 0.74], lidOpen)
-  k.add('bevel-box', 'plastic', shade(lid, 0.95), [0, 1.03, 0.01], [0.54, 0.03, 0.62], lidOpen)
-  // Front overhanging grab lip on lid.
-  k.centred('bevel-box', 'plastic', shade(lid, 0.86), [0, 0.995, 0.385], [0.24, 0.032, 0.045], lidOpen)
-  // Rear twin hinge knuckles + tubular push-handle bar.
+  // Low molded front wear skids tucked neatly beneath the rounded front base, resting on y = 0.
   for (const sx of [-1, 1]) {
-    k.centred('bevel-box', 'plastic', shade(body, 0.82), [sx * 0.22, 0.97, -0.345], [0.055, 0.07, 0.09])
-    k.centred('bevel-box', 'plastic', shade(body, 0.85), [sx * 0.26, 0.95, -0.39], [0.04, 0.055, 0.11])
+    k.add('bevel-box', 'plastic', shade(body, 0.84), [sx * 0.115, 0, 0.105], [0.048, 0.028, 0.085])
   }
-  k.lying('plastic', dark, [0, 0.955, -0.43], 0.56, 0.034)
 
-  // Galvanized steel rear axle + 2 rubber wheels with recessed hubcaps resting squarely on y = 0.
-  k.lying('steel', metal, [0, 0.11, -0.26], 0.62, 0.022)
+  // Clean horizontal galvanized steel lifter catch bar seated inside the shallow recessed front pocket.
+  k.lying('steel', metal, [0, 0.54, 0.282], 0.19, 0.018)
   for (const sx of [-1, 1]) {
-    k.lying('plastic', dark, [sx * 0.305, 0.11, -0.26], 0.058, 0.22)
-    k.lying('plastic', '#44484d', [sx * 0.326, 0.11, -0.26], 0.026, 0.115)
-    k.lying('steel', metal, [sx * 0.338, 0.11, -0.26], 0.012, 0.035)
+    k.centred('bevel-box', 'plastic', shade(body, 0.86), [sx * 0.096, 0.54, 0.272], [0.016, 0.095, 0.026])
+  }
+
+  // Thin flush-fitting molded HDPE lid with small clean overhang, rounded corners & subtle rain-shedding crown.
+  k.add('bin-lid', 'plastic', lid, [0, 0.952, 0.004], [0.6, 0.066, 0.7])
+  // Subtle integrated front finger-lift lip under the lid edge.
+  k.centred('bevel-box', 'plastic', shade(lid, 0.92), [0, 0.96, 0.356], [0.18, 0.013, 0.022])
+
+  // Compact molded rear handle brackets, rounded hinge knuckles & ergonomic push-handle bar.
+  for (const sx of [-1, 1]) {
+    k.centred('bevel-box', 'plastic', shade(body, 0.9), [sx * 0.195, 0.95, -0.362], [0.028, 0.032, 0.064])
+    k.lying('plastic', shade(lid, 0.9), [sx * 0.14, 0.958, -0.362], 0.046, 0.028)
+  }
+  k.lying('plastic', shade(body, 0.82), [0, 0.952, -0.39], 0.44, 0.026)
+
+  // Galvanized steel rear axle & 200 mm rubber-tired wheels tucked snugly into the lower rear wheel-well, resting on y = 0.
+  k.lying('steel', metal, [0, 0.1, -0.215], 0.48, 0.018)
+  for (const sx of [-1, 1]) {
+    k.lying('plastic', dark, [sx * 0.23, 0.1, -0.215], 0.048, 0.2)
+    k.lying('plastic', '#3d4146', [sx * 0.242, 0.1, -0.215], 0.026, 0.128)
+    k.lying('plastic', '#2b2e32', [sx * 0.251, 0.1, -0.215], 0.016, 0.046)
+    k.lying('steel', metal, [sx * 0.258, 0.1, -0.215], 0.008, 0.022)
   }
 }
 
@@ -812,24 +809,26 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       const painted = r() < 0.35
       const postMat: PropMaterialId = painted ? 'paint' : 'wood'
       const postCol = painted ? '#ccc7bc' : pick(r, WOOD)
-      // Moisture-darkened ground contact collar at bottom 0.14 m.
-      k.add('bevel-box', postMat, shade(postCol, 0.65), [0, 0, 0], [0.112, 0.14, 0.112])
-      // Chamfered 4×4 cedar/painted timber post + decorative post cap.
-      k.add('bevel-box', postMat, postCol, [0, 0.12, 0], [0.105, h - 0.13, 0.105])
-      // Horizontal mounting support board under the mailbox.
-      k.add('bevel-box', postMat, shade(postCol, 0.95), [0, h - 0.032, zc], [0.24, 0.032, len * 0.9])
-      // Diagonal 45° wooden support knee brace + carriage bolts.
+      // Continuous chamfered 4×4 cedar/painted timber post (base grime/moisture weathered organically in vertex/PBR colour).
+      k.add('bevel-box', postMat, postCol, [0, 0, 0], [0.105, h - 0.01, 0.105])
+      // Horizontal mounting support board + galvanized mounting bracket under the mailbox.
+      k.add('bevel-box', postMat, shade(postCol, 0.94), [0, h - 0.032, zc], [0.24, 0.032, len * 0.9])
+      // Diagonal 45° wooden support knee brace + galvanized carriage bolts.
       k.beam('bevel-box', postMat, shade(postCol, 0.92), [0, h - 0.3, 0.045], [0, h - 0.028, zc + 0.17], 0.052, 0.048)
       k.centred('cylinder', 'steel', '#757b80', [0, h - 0.25, 0.072], [0.018, 0.01, 0.018], Math.PI / 2)
       k.centred('cylinder', 'steel', '#757b80', [0, h - 0.075, zc + 0.13], [0.018, 0.01, 0.018], Math.PI / 2)
+      // Small galvanized steel U-bracket & rivets securing box bottom flange to board.
+      for (const sz of [-0.14, 0.14])
+        k.centred('bevel-box', 'steel', '#696f75', [0, h - 0.002, zc + sz], [0.23, 0.012, 0.026])
     }
 
-    // Smooth arched sheet-metal body (bevelled lower box + 20-seg smooth arch top).
+    // Smooth arched sheet-metal body (bevelled lower box + 32-seg smooth arch top + rolled rear seam rim).
     const w = 0.22,
       bh = 0.135,
       ah = 0.105
     k.add('bevel-box', 'paint', body, [0, h, zc], [w, bh, len])
     k.add('arch', 'paint', body, [0, h + bh - 0.004, zc], [w, ah, len])
+    k.add('arch', 'paint', shade(body, 0.88), [0, h + bh - 0.004, zc - len / 2 + 0.006], [w * 1.02, ah * 1.02, 0.014])
 
     // Recessed hinged front door at +z with rolled perimeter lip, bottom hinge pin, and top pull handle.
     const frontZ = zc + len / 2
@@ -1095,40 +1094,40 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     k.add('taper', 'steel', c, [0, midY - 0.02, 0], [0.155, h - midY + 0.02, 0.155])
     k.add('dome', 'steel', dark, [0, h, 0], [0.115, 0.05, 0.115])
 
-    // Pole-mount clamp collar & smoothly sweeping 5-segment curved davit mast arm.
+    // Pole-mount clamp collar & smoothly sweeping 10-segment curved davit mast arm.
     const armY = h - 0.38
     k.add('cylinder', 'steel', dark, [0, armY - 0.08, 0], [0.17, 0.18, 0.17])
     k.centred('bevel-box', 'steel', dark, [0, armY, 0.12], [0.09, 0.16, 0.14])
-    const pts: V3[] = [
-      [0, armY, 0.06],
-      [0, armY + 0.22, reach * 0.22],
-      [0, armY + 0.42, reach * 0.48],
-      [0, armY + 0.55, reach * 0.74],
-      [0, armY + 0.62, reach * 0.95],
-      [0, armY + 0.64, reach + 0.08]
-    ]
-    for (let i = 0; i < pts.length - 1; i++) {
-      const w = 0.092 - i * 0.008
-      k.beam('cylinder', 'steel', c, pts[i], pts[i + 1], w)
+    const armSegs = 10
+    const armPt = (t: number): V3 => {
+      const z = 0.06 + t * (reach + 0.02)
+      const y = armY + 0.64 * (1 - (1 - t) ** 2.2)
+      return [0, y, z]
+    }
+    for (let i = 0; i < armSegs; i++) {
+      const t0 = i / armSegs
+      const t1 = (i + 1) / armSegs
+      const w = 0.092 - t0 * 0.036
+      k.beam('cylinder', 'steel', shade(c, 0.98 + (i % 2) * 0.02), armPt(t0), armPt(t1), w)
     }
 
     // Sculpted cobra-head luminaire housing: slip-fitter collar, aerodynamic shell, cooling fins, photocell, bezel & glass lens.
     const ly = armY + 0.64,
       lz = reach + 0.36
-    k.centred('cylinder', 'steel', dark, [0, ly, reach + 0.08], [0.1, 0.14, 0.1], Math.PI / 2)
+    k.centred('cylinder', 'steel', dark, [0, ly, reach + 0.08], [0.105, 0.14, 0.105], Math.PI / 2)
     // Lower housing body + domed upper aerodynamic cap.
     k.centred('bevel-box', 'steel', c, [0, ly, lz], [0.32, 0.1, 0.68], -0.05)
-    k.add('dome', 'steel', shade(c, 0.95), [0, ly + 0.04, lz + 0.03], [0.33, 0.095, 0.68], -0.05)
+    k.add('dome', 'steel', shade(c, 0.94), [0, ly + 0.04, lz + 0.03], [0.33, 0.095, 0.68], -0.05)
     // 5 longitudinal die-cast aluminum cooling fins along dorsal housing.
     for (const fx of [-0.1, -0.05, 0, 0.05, 0.1])
       k.centred('box', 'steel', dark, [fx, ly + 0.095, lz - 0.04], [0.014, 0.03, 0.36], -0.05)
     // Dusk-to-dawn photocell sensor node on top rear of cobra head.
     k.add('cylinder', 'paint', '#2d4057', [0, ly + 0.11, lz - 0.18], [0.068, 0.065, 0.068])
     k.add('dome', 'glass', '#7c93a8', [0, ly + 0.17, lz - 0.18], [0.064, 0.025, 0.064])
-    // Dark recessed optical bezel frame + inverted prismatic glass refractor dome (unlit in daytime) + internal night lamp.
+    // Dark recessed optical bezel frame + brushed aluminum reflector tray + night emitter (off in daytime) + prismatic glass refractor.
     k.centred('bevel-box', 'steel', '#2b2e33', [0, ly - 0.052, lz + 0.04], [0.28, 0.028, 0.5], -0.05)
-    // Recessed night-only emitter tucked inside optical cavity (hidden behind glass refractor in daytime).
-    k.centred('box', 'lamp', '#e2d6be', [0, ly - 0.05, lz + 0.05], [0.18, 0.015, 0.34], -0.05, 0, 0, [GLOW.street, 0])
+    k.centred('bevel-box', 'steel', '#b8bec4', [0, ly - 0.044, lz + 0.05], [0.21, 0.012, 0.38], -0.05)
+    k.centred('box', 'lamp', '#e2d6be', [0, ly - 0.052, lz + 0.05], [0.16, 0.014, 0.3], -0.05, 0, 0, [GLOW.street, 0])
     // Inverted prismatic glass refractor cover dome below bezel.
     k.add('dome', 'glass', '#cfd9e0', [0, ly - 0.058, lz + 0.05], [0.24, 0.048, 0.44], Math.PI - 0.05)
   },
@@ -1160,11 +1159,10 @@ const BUILDERS: Record<PropKind, BuildFn> = {
         const leanX = (r() - 0.5) * 0.04,
           leanZ = (r() - 0.5) * 0.04,
           ry = (r() - 0.5) * 0.18
-        // Damp earth-darkened lower 0.22 m post skirt.
-        k.add('bevel-box', 'wood', shade(pc, 0.62), [x, 0, 0], [0.152, 0.22, 0.152], leanX, ry, leanZ)
-        // Main weathered split timber post + chamfered sloped rain cap.
-        k.add('bevel-box', 'wood', pc, [x, 0.2, 0], [0.145, ph - 0.2, 0.145], leanX, ry, leanZ)
-        k.add('taper', 'wood', shade(pc, 0.9), [x, ph - 0.01, 0], [0.15, 0.04, 0.15], leanX, ry, leanZ)
+        // Continuous weathered split timber post + chamfered square rain cap (organic base grime via vertex/PBR weathering).
+        k.add('bevel-box', 'wood', pc, [x, 0, 0], [0.145, ph, 0.145], leanX, ry, leanZ)
+        k.add('bevel-box', 'wood', shade(pc, 0.9), [x, ph - 0.008, 0], [0.162, 0.026, 0.162], leanX, ry, leanZ)
+        k.add('bevel-box', 'wood', shade(pc, 0.86), [x, ph + 0.014, 0], [0.12, 0.02, 0.12], leanX, ry, leanZ)
       }
       // 3 split rails with natural per-rail weathered tint, slight height/tilt organic jitter, and galvanized joint plates.
       for (const y of [0.38, 0.74, 1.09]) {
@@ -1192,12 +1190,10 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     const mat: PropMaterialId = white ? 'paint' : 'wood'
     for (const x of [-half, half]) {
       const pc = shade(baseCol, 0.96 + r() * 0.07)
-      // Base dirt/splash darkening at bottom 0.16 m.
-      k.add('bevel-box', mat, shade(pc, 0.72), [x, 0, 0], [0.11, 0.16, 0.11])
-      k.add('bevel-box', mat, pc, [x, 0.14, 0], [0.105, 1.02, 0.105])
-      // Molded overhanging pyramid post cap.
-      k.add('bevel-box', mat, shade(pc, 0.94), [x, 1.15, 0], [0.135, 0.025, 0.135])
-      k.add('taper', mat, shade(pc, 0.97), [x, 1.17, 0], [0.12, 0.045, 0.12])
+      // Continuous chamfered post + stepped square molded cap (base splash weathered organically via vertex/PBR).
+      k.add('bevel-box', mat, pc, [x, 0, 0], [0.105, 1.16, 0.105])
+      k.add('bevel-box', mat, shade(pc, 0.94), [x, 1.15, 0], [0.138, 0.026, 0.138])
+      k.add('bevel-box', mat, shade(pc, 0.97), [x, 1.174, 0], [0.112, 0.022, 0.112])
     }
     // Back horizontal stringer rails + steel corner brackets.
     for (const y of [0.28, 0.86]) {
@@ -1205,16 +1201,14 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       for (const x of [-half + 0.06, half - 0.06])
         k.centred('box', 'steel', '#737980', [x, y, -0.065], [0.035, 0.055, 0.01])
     }
-    // Dog-eared pickets with organic height/tilt/tint variation, lower splash wear, and galvanized nail heads.
+    // Dog-eared pickets with organic height/tilt/tint variation and galvanized nail heads.
     const n = Math.max(2, Math.floor(L / 0.145))
     for (let i = 0; i < n; i++) {
       const px = -half + ((i + 0.5) / n) * L
       const ph = jit(r, 1.02, 0.018)
       const col = shade(baseCol, 0.95 + r() * 0.09, (r() - 0.5) * 0.015)
       const tilt = (r() - 0.5) * 0.02
-      // Subtle lower splash-stained bottom strip + dog-eared picket body.
-      k.add('box', mat, shade(col, 0.8), [px, 0.06, -0.008], [0.086, 0.11, 0.022], 0, 0, tilt)
-      k.add('picket', mat, col, [px, 0.065, -0.01], [0.088, ph, 0.022], 0, 0, tilt)
+      k.add('picket', mat, col, [px, 0.06, -0.01], [0.088, ph, 0.022], 0, 0, tilt)
       for (const ny of [0.28, 0.86])
         k.centred('cylinder', 'steel', '#7a8086', [px, ny, 0.004], [0.01, 0.006, 0.01], Math.PI / 2)
     }
@@ -1331,7 +1325,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
   // R44: Municipal slatted-steel litter bin with hooded rain dome & open trash chute (plus detailed wheelie variant).
   bin(k, r, v) {
     if (v === 'wheelie') {
-      buildCurbsideBin(k, r, ['#285932', '#35393e', '#1f4978', '#52565b'])
+      buildCurbsideBin(k, r, ['#324938', '#3c4045', '#3c5468', '#484c50'])
       return
     }
     const c = pick(r, ['#233a2c', '#2b2e33', '#1f334a', '#3a322b'])
@@ -1397,17 +1391,19 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       return
     }
 
-    // Cast-iron base flange + tapered ground skirt + 6 hex flange bolts.
-    k.add('cylinder', 'paint', shade(c, 0.85), [0, 0, 0], [0.36, 0.045, 0.36])
-    k.add('taper', 'paint', shade(c, 0.92), [0, 0.04, 0], [0.32, 0.065, 0.32])
+    // Cast-iron base flange + stepped collar + tapered ground skirt + 6 hex flange bolts with washers.
+    k.add('cylinder', 'paint', shade(c, 0.84), [0, 0, 0], [0.365, 0.042, 0.365])
+    k.add('taper', 'paint', shade(c, 0.9), [0, 0.038, 0], [0.32, 0.068, 0.32])
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2
-      k.add('cylinder6', 'steel', darkMetal, [Math.cos(a) * 0.15, 0.045, Math.sin(a) * 0.15], [0.024, 0.02, 0.024])
+      k.add('cylinder', 'steel', '#5b6065', [Math.cos(a) * 0.152, 0.042, Math.sin(a) * 0.152], [0.032, 0.006, 0.032])
+      k.add('cylinder6', 'steel', darkMetal, [Math.cos(a) * 0.152, 0.048, Math.sin(a) * 0.152], [0.024, 0.02, 0.024])
     }
 
-    // Smooth 24-seg fluted lower barrel + mid stiffening bead + 6 cast vertical ribs.
-    k.add('cylinder', 'paint', c, [0, 0.09, 0], [0.24, 0.45, 0.24])
-    k.add('cylinder', 'paint', shade(c, 0.92), [0, 0.24, 0], [0.262, 0.032, 0.262])
+    // Smooth 36-seg lower barrel + mid stiffening collar bead + 6 cast vertical strengthening ribs + upper throat bead.
+    k.add('cylinder', 'paint', c, [0, 0.09, 0], [0.242, 0.45, 0.242])
+    k.add('cylinder', 'paint', shade(c, 0.92), [0, 0.235, 0], [0.268, 0.028, 0.268])
+    k.add('cylinder', 'paint', shade(c, 0.94), [0, 0.263, 0], [0.252, 0.012, 0.252])
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + Math.PI / 6
       k.add(
@@ -1415,61 +1411,97 @@ const BUILDERS: Record<PropKind, BuildFn> = {
         'paint',
         shade(c, 0.94),
         [Math.cos(a) * 0.118, 0.1, Math.sin(a) * 0.118],
-        [0.022, 0.14, 0.024],
+        [0.02, 0.135, 0.022],
         0,
         -a
       )
     }
 
-    // Bolted bonnet flange + 8 hex bonnet bolts.
-    k.add('cylinder', 'paint', shade(c, 0.88), [0, 0.535, 0], [0.295, 0.038, 0.295])
+    // Bolted bonnet flange + stepped bevel collar + 8 hex bonnet bolts with washers.
+    k.add('cylinder', 'paint', shade(c, 0.87), [0, 0.532, 0], [0.298, 0.036, 0.298])
+    k.add('cylinder', 'paint', shade(c, 0.92), [0, 0.566, 0], [0.276, 0.012, 0.276])
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2
-      k.add('cylinder6', 'steel', darkMetal, [Math.cos(a) * 0.128, 0.572, Math.sin(a) * 0.128], [0.02, 0.018, 0.02])
+      k.add('cylinder', 'steel', '#5b6065', [Math.cos(a) * 0.13, 0.568, Math.sin(a) * 0.13], [0.026, 0.005, 0.026])
+      k.add('cylinder6', 'steel', darkMetal, [Math.cos(a) * 0.13, 0.573, Math.sin(a) * 0.13], [0.02, 0.018, 0.02])
     }
 
-    // Clean dome bonnet (flush with bonnet flange — zero sawtooth intersection) + collar + pentagonal operating nut.
-    k.add('dome', 'paint', capCol, [0, 0.57, 0], [0.258, 0.145, 0.258])
-    k.add('cylinder', 'paint', shade(capCol, 0.88), [0, 0.7, 0], [0.105, 0.028, 0.105])
-    k.add('cylinder5', 'steel', darkMetal, [0, 0.725, 0], [0.062, 0.048, 0.062])
+    // Smooth 36-seg dome bonnet (flush with bonnet flange) + stepped operating collar + pentagonal operating nut.
+    k.add('dome', 'paint', capCol, [0, 0.574, 0], [0.262, 0.145, 0.262])
+    k.add('cylinder', 'paint', shade(capCol, 0.88), [0, 0.704, 0], [0.108, 0.026, 0.108])
+    k.add('cylinder', 'steel', '#5b6065', [0, 0.728, 0], [0.082, 0.008, 0.082])
+    k.add('cylinder5', 'steel', darkMetal, [0, 0.734, 0], [0.062, 0.046, 0.062])
 
-    // Two side 2.5" hose nozzles (+x, -x) with octagonal collars, threaded caps, pentagonal wrench nuts, and hanging chains.
+    // Helper for smooth catenary-draped cast steel retaining chain with oval chain links clearing nozzle barrels cleanly.
+    const addChain = (a: V3, b: V3, sag: number, bow: V3, segs = 8) => {
+      const pts: V3[] = []
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs
+        const droop = 4 * t * (1 - t)
+        pts.push([
+          a[0] + (b[0] - a[0]) * t + bow[0] * droop,
+          a[1] + (b[1] - a[1]) * t - sag * droop,
+          a[2] + (b[2] - a[2]) * t + bow[2] * droop
+        ])
+      }
+      for (let i = 0; i < segs; i++) {
+        const p0 = pts[i],
+          p1 = pts[i + 1]
+        const dx = p1[0] - p0[0],
+          dy = p1[1] - p0[1],
+          dz = p1[2] - p0[2]
+        const dl = Math.hypot(dx, dy, dz) || 1
+        const ext = 0.003 / dl
+        k.beam(
+          'cylinder',
+          'steel',
+          '#575c62',
+          [p0[0] - dx * ext, p0[1] - dy * ext, p0[2] - dz * ext],
+          [p1[0] + dx * ext, p1[1] + dy * ext, p1[2] + dz * ext],
+          0.012
+        )
+      }
+    }
+
+    // Two side 2.5" hose nozzles (+x, -x) with smooth round cast caps (36-seg), stepped rims, pentagonal nuts & draped chains.
     for (const sx of [-1, 1]) {
-      k.lying('paint', shade(c, 0.95), [sx * 0.145, 0.41, 0], 0.08, 0.095)
-      k.lying('paint', shade(capCol, 0.9), [sx * 0.185, 0.41, 0], 0.042, 0.115, 'cylinder8')
+      k.lying('paint', shade(c, 0.94), [sx * 0.145, 0.41, 0], 0.075, 0.096)
+      // Smooth round stepped cast nozzle cap (replaces faceted octagon).
+      k.lying('paint', shade(capCol, 0.88), [sx * 0.178, 0.41, 0], 0.018, 0.122)
+      k.lying('paint', shade(capCol, 0.92), [sx * 0.194, 0.41, 0], 0.026, 0.114)
+      k.centred(
+        'dome',
+        'paint',
+        shade(capCol, 0.94),
+        [sx * 0.212, 0.41, 0],
+        [0.106, 0.018, 0.106],
+        0,
+        0,
+        -sx * (Math.PI / 2)
+      )
       k.centred(
         'cylinder5',
         'steel',
         darkMetal,
-        [sx * 0.214, 0.41, 0],
+        [sx * 0.224, 0.41, 0],
         [0.042, 0.032, 0.042],
         0,
         0,
         -sx * (Math.PI / 2)
       )
-      // Hanging steel retaining chain (4 sagged segments from under bonnet lug to nozzle cap swivel ring).
-      const chainPts: V3[] = [
-        [sx * 0.132, 0.525, 0.035],
-        [sx * 0.162, 0.455, 0.068],
-        [sx * 0.182, 0.355, 0.055],
-        [sx * 0.195, 0.388, 0.022]
-      ]
-      for (let i = 0; i < chainPts.length - 1; i++)
-        k.beam('cylinder', 'steel', '#5b6065', chainPts[i], chainPts[i + 1], 0.011)
+      // Swivel chain ring on underside of cap + smooth catenary chain from bonnet lug clearing nozzle barrel cleanly.
+      k.centred('cylinder', 'steel', '#52575c', [sx * 0.186, 0.348, 0.012], [0.018, 0.014, 0.018])
+      addChain([sx * 0.132, 0.528, 0.044], [sx * 0.186, 0.348, 0.018], 0.036, [sx * 0.072, 0, 0.048])
     }
 
-    // Front 4.5" steamer/pumper nozzle (+z) with collar, cap, pentagonal wrench nut, and retaining chain.
-    k.centred('cylinder', 'paint', shade(c, 0.95), [0, 0.39, 0.145], [0.145, 0.08, 0.145], Math.PI / 2)
-    k.centred('cylinder8', 'paint', shade(capCol, 0.9), [0, 0.39, 0.188], [0.165, 0.046, 0.165], Math.PI / 2)
-    k.centred('cylinder5', 'steel', darkMetal, [0, 0.39, 0.222], [0.052, 0.036, 0.052], Math.PI / 2)
-    const frontChain: V3[] = [
-      [0.062, 0.525, 0.125],
-      [0.105, 0.45, 0.155],
-      [0.092, 0.34, 0.185],
-      [0.042, 0.378, 0.198]
-    ]
-    for (let i = 0; i < frontChain.length - 1; i++)
-      k.beam('cylinder', 'steel', '#5b6065', frontChain[i], frontChain[i + 1], 0.012)
+    // Front 4.5" steamer/pumper nozzle (+z) with smooth round cast cap (36-seg), stepped collar, pentagonal nut & draped chain.
+    k.centred('cylinder', 'paint', shade(c, 0.94), [0, 0.39, 0.145], [0.146, 0.075, 0.146], Math.PI / 2)
+    k.centred('cylinder', 'paint', shade(capCol, 0.88), [0, 0.39, 0.178], [0.176, 0.02, 0.176], Math.PI / 2)
+    k.centred('cylinder', 'paint', shade(capCol, 0.92), [0, 0.39, 0.197], [0.164, 0.026, 0.164], Math.PI / 2)
+    k.add('dome', 'paint', shade(capCol, 0.94), [0, 0.39, 0.209], [0.156, 0.022, 0.156], Math.PI / 2)
+    k.centred('cylinder5', 'steel', darkMetal, [0, 0.39, 0.236], [0.052, 0.034, 0.052], Math.PI / 2)
+    k.centred('cylinder', 'steel', '#52575c', [0.042, 0.308, 0.194], [0.02, 0.014, 0.02])
+    addChain([0.076, 0.528, 0.118], [0.042, 0.308, 0.194], 0.06, [0.058, 0, 0.048])
   },
 
   // R38: Traffic light with ONE lit lens per head, tunnel visors, mounting clamp hardware, tapered pole & bolted flange base.
@@ -1502,22 +1534,26 @@ const BUILDERS: Record<PropKind, BuildFn> = {
       }
 
       const specs = [
-        { dy: 0.31, lit: '#e02419', dark: '#240f0f', glow: GLOW.red },
-        { dy: 0, lit: '#e8960c', dark: '#241b0c', glow: GLOW.amber },
-        { dy: -0.31, lit: '#18c464', dark: '#0d2216', glow: GLOW.green }
+        { dy: 0.31, lit: '#d91a14', dark: '#2c0f10', glow: GLOW.red },
+        { dy: 0, lit: '#e08908', dark: '#2e200c', glow: GLOW.amber },
+        { dy: -0.31, lit: '#14b85a', dark: '#0e2819', glow: GLOW.green }
       ] as const
       specs.forEach((sp, idx) => {
-        // Dark circular lens bezel ring.
-        k.centred('ring', 'paint', '#121416', at(0, sp.dy, 0.132), [0.225, 0.024, 0.225], Math.PI / 2, yaw)
-        // Cutaway tunnel sun visor projecting 0.20 m forward above and around each lens.
-        k.add('visor', 'paint', '#16181b', at(0, sp.dy - 0.012, 0.215), [0.235, 0.135, 0.2], 0, yaw)
-        // Recessed dark reflector backing behind lens.
-        k.centred('cylinder', 'paint', '#101214', at(0, sp.dy, 0.125), [0.19, 0.012, 0.19], Math.PI / 2, yaw)
-        // ONLY ONE lit lens per head carries material 'lamp' + glow; the other two are dark smoked unlit glass!
+        // Recessed matte-black optical cavity backing behind the lens.
+        k.centred('cylinder', 'paint', '#0d0f11', at(0, sp.dy, 0.13), [0.21, 0.014, 0.21], Math.PI / 2, yaw)
+        // Stepped circular dark lens bezel collar ring (36-seg).
+        k.centred('ring', 'paint', '#141619', at(0, sp.dy, 0.14), [0.228, 0.022, 0.228], Math.PI / 2, yaw)
+        // 250° MUTCD cutaway tunnel sun visor projecting 0.22 m forward around the lens bezel.
+        k.centred('visor', 'paint', '#16181b', at(0, sp.dy, 0.242), [0.236, 0.236, 0.225], 0, yaw)
+        // Real domed Fresnel lens seated cleanly inside the bezel and behind the visor:
+        // ONLY ONE lit lens per head carries material 'lamp' + glow; the other two are dark tinted unlit glass domes!
         if (idx === activeIdx) {
-          k.centred('sphere', 'lamp', sp.lit, at(0, sp.dy, 0.138), [0.195, 0.195, 0.055], 0, yaw, 0, [sp.glow, phase])
+          k.add('dome', 'lamp', sp.lit, at(0, sp.dy, 0.136), [0.192, 0.036, 0.192], Math.PI / 2, yaw, 0, [
+            sp.glow,
+            phase
+          ])
         } else {
-          k.centred('sphere', 'glass', sp.dark, at(0, sp.dy, 0.136), [0.195, 0.195, 0.05], 0, yaw)
+          k.add('dome', 'glass', sp.dark, at(0, sp.dy, 0.135), [0.192, 0.034, 0.192], Math.PI / 2, yaw)
         }
       })
     }
@@ -1730,7 +1766,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
   // ---- Ticket 02: New street-clutter prop kinds (R65) ---------------------------------------------------------------
 
   'storm-drain'(k, r, v) {
-    const iron = pick(r, ['#383b40', '#414448', '#33363a'])
+    const iron = pick(r, ['#54565a', '#5d5b58', '#4f5256'])
     const conc = pick(r, ['#918e87', '#9c9992', '#87847d'])
     if (v === 'grate') {
       const s = jit(r, 0.76, 0.04)
@@ -1784,7 +1820,7 @@ const BUILDERS: Record<PropKind, BuildFn> = {
   },
 
   manhole(k, r, v) {
-    const iron = pick(r, ['#423f3d', '#3a3d40', '#4a4541', '#383a3d'])
+    const iron = pick(r, ['#595551', '#525558', '#605a54', '#4f5256'])
     if (v === 'utility') {
       // Rectangular sidewalk telecom/electric steel access vault with twin diamond-ribbed leaves.
       const w = jit(r, 0.92, 0.05),
@@ -1823,17 +1859,29 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     k.add('ring', 'steel', shade(iron, 1.12), [0, 0.028, 0], [D * 0.82, 0.006, D * 0.82])
     k.add('ring', 'steel', shade(iron, 1.12), [0, 0.028, 0], [D * 0.54, 0.006, D * 0.54])
     k.add('cylinder', 'steel', shade(iron, 1.08), [0, 0.028, 0], [D * 0.24, 0.007, D * 0.24])
-    // 8 radial cast tread ribs.
+    // 8 radial cast tread ribs + 16 outer anti-slip cast checker lugs.
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2
       k.centred(
         'box',
         'steel',
-        shade(iron, 1.1),
+        shade(iron, 1.12),
         [Math.cos(a) * D * 0.34, 0.031, Math.sin(a) * D * 0.34],
         [D * 0.16, 0.006, 0.022],
         0,
         -a
+      )
+    }
+    for (let i = 0; i < 16; i++) {
+      const a = ((i + 0.5) / 16) * Math.PI * 2
+      k.centred(
+        'box',
+        'steel',
+        shade(iron, 1.14),
+        [Math.cos(a) * D * 0.345, 0.031, Math.sin(a) * D * 0.345],
+        [0.026, 0.005, 0.026],
+        0,
+        -a + Math.PI / 4
       )
     }
     // 2 recessed dark keyhole pick slots at opposite rim edges.
@@ -1850,14 +1898,14 @@ const BUILDERS: Record<PropKind, BuildFn> = {
 
   'curbside-bin'(k, r, v) {
     if (v === 'recycling') {
-      buildCurbsideBin(k, r, ['#1d4978', '#225285', '#1b416b'], '#183d66')
+      buildCurbsideBin(k, r, ['#3c5468', '#425b70', '#374d60'], '#384f62')
       return
     }
     if (v === 'compost') {
-      buildCurbsideBin(k, r, ['#275734', '#2e613b', '#224c2e'], '#20472a')
+      buildCurbsideBin(k, r, ['#324938', '#38513e', '#2d4232'], '#2e4434')
       return
     }
-    buildCurbsideBin(k, r, ['#34383d', '#2d3136', '#3e4247'], '#292c30')
+    buildCurbsideBin(k, r, ['#3c4045', '#363a3f', '#43474c'], '#34383d')
   },
 
   'hedge-block'(k, r, v, p) {
@@ -1867,9 +1915,9 @@ const BUILDERS: Record<PropKind, BuildFn> = {
     const d = jit(r, natural ? 0.92 : 0.72, 0.06)
     const baseGreen = pick(r, FOLIAGE_GREENS)
 
-    // Shaded woody basal stem core + narrow interior shadow volume completely enclosed by outer leafy foliage clusters.
-    k.add('bevel-box', 'wood', '#3a3127', [0, 0, 0], [L * 0.86, 0.14, d * 0.52])
-    k.add('bevel-box', 'foliage', shade(baseGreen, 0.65), [0, 0.12, 0], [L * 0.84, h * 0.72, d * 0.54])
+    // Recessed woody basal stem core + narrow interior shadow volume completely enclosed by outer leafy foliage clusters.
+    k.add('bevel-box', 'wood', '#2d241c', [0, 0, 0], [L * 0.78, 0.11, d * 0.32])
+    k.add('bevel-box', 'foliage', shade(baseGreen, 0.58), [0, 0.08, 0], [L * 0.84, h * 0.78, d * 0.54])
 
     // Densely packed organic bumpy foliage clusters forming a continuous leafy hedge wall, ends, and crown.
     const cols = Math.max(4, Math.round(L / (natural ? 0.32 : 0.28)))
@@ -1976,9 +2024,9 @@ const BUILDERS: Record<PropKind, BuildFn> = {
             k.add(
               'bevel-box',
               mat,
-              shade(pick(r, palette), 0.92 + r() * 0.16),
-              [bx, y, sz * (D / 2 - 0.065)],
-              [bw * 0.96, courseH * 0.97, 0.13]
+              shade(pick(r, palette), 0.9 + r() * 0.2),
+              [bx, y, sz * (D / 2 - 0.065) + (r() - 0.5) * 0.008],
+              [bw * 0.96, courseH * (0.95 + r() * 0.05), 0.13 + (r() - 0.5) * 0.01]
             )
           }
         }
@@ -1990,9 +2038,9 @@ const BUILDERS: Record<PropKind, BuildFn> = {
             k.add(
               'bevel-box',
               mat,
-              shade(pick(r, palette), 0.92 + r() * 0.16),
-              [sx * (L / 2 - 0.065), y, bz],
-              [0.13, courseH * 0.97, bd * 0.96]
+              shade(pick(r, palette), 0.9 + r() * 0.2),
+              [sx * (L / 2 - 0.065) + (r() - 0.5) * 0.008, y, bz],
+              [0.13 + (r() - 0.5) * 0.01, courseH * (0.95 + r() * 0.05), bd * 0.96]
             )
           }
         }
@@ -2038,8 +2086,8 @@ const BUILDERS: Record<PropKind, BuildFn> = {
             'foliage',
             'foliage',
             pick(r, flowerPalette),
-            [px + Math.cos(a) * rad, wallH + ph * 0.58 + r() * 0.06, pz + Math.sin(a) * rad],
-            [0.105, 0.095, 0.105],
+            [px + Math.cos(a) * rad, wallH + ph * 0.58 + r() * 0.05, pz + Math.sin(a) * rad],
+            [0.088, 0.078, 0.088],
             0,
             r() * Math.PI * 2,
             0

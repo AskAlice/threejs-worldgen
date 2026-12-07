@@ -3,3 +3,4 @@
  */
 export * from './core-index.ts'
 export * from './model.ts'
+export * from './roof-materials.ts'

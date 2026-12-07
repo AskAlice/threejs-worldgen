@@ -66,10 +66,31 @@ describe('Ticket 58: Socket-tile facade coherence (WaveFunctionCollapseSolver)',
       assert.equal(
         coh.coherent,
         true,
-        `seed=${seed} incoherent: materials=${coh.wallMaterials.join(',')} bands=${coh.windowlessBands.join(';')} mixedWin=${coh.mixedFloorWindows.join(';')} stack=${coh.verticalStackViolations.slice(0, 3).join(';')} ground=${coh.groundViolations.slice(0, 3).join(';')}`
+        `seed=${seed} incoherent: materials=${coh.wallMaterials.join(',')} bands=${coh.windowlessBands.join(';')} mixedWin=${coh.mixedFloorWindows.join(';')} stack=${coh.verticalStackViolations.slice(0, 3).join(';')} ground=${coh.groundViolations.slice(0, 3).join(';')} plainRuns=${coh.plainRunViolations.slice(0, 3).join(';')}`
       )
+      assert.deepEqual(coh.plainRunViolations, [])
       assert.equal(coh.wallMaterials.length, 1, `seed=${seed} expected exactly 1 upper wall material`)
       seenMaterials.add(coh.wallMaterials[0])
+
+      // Verify zero sawtooth adjacent gable_peak pairs.
+      for (let y = 0; y < size[1]; y++) {
+        for (let z = 0; z < size[2]; z++) {
+          for (let x = 0; x < size[0]; x++) {
+            const c = res.payload.get(x, y, z)
+            if (!c || !c.tileId.includes('gable_peak')) continue
+            for (const [dx, dz] of [
+              [1, 0],
+              [0, 1]
+            ]) {
+              const n = res.payload.get(x + dx, y, z + dz)
+              assert.ok(
+                !(n && n.tileId.includes('gable_peak')),
+                `seed=${seed} placed adjacent gable_peak sawtooth pair at (${x},${y},${z})`
+              )
+            }
+          }
+        }
+      }
 
       // Determinism: repeating the same seed yields identical cells.
       const repeat = solver.solve({ seed })
@@ -93,6 +114,60 @@ describe('Ticket 58: Socket-tile facade coherence (WaveFunctionCollapseSolver)',
       assert.equal(coh.coherent, true)
       assert.deepEqual(coh.wallMaterials, [mat])
     }
+
+    // Courtyard footprint (previously produced 4 adjacent ground_plain walls on seed 4) stays bounded <= 2.
+    const courtyardFp = (x: number, z: number) => {
+      const inBox = x >= 1 && x < 9 && z >= 1 && z < 9
+      if (!inBox) return false
+      const relX = (x - 1) / 7
+      const relZ = (z - 1) / 7
+      return !(relX > 0.3 && relX < 0.7 && relZ > 0.3 && relZ < 0.7) ? 5 : false
+    }
+    for (const seed of [4, 8]) {
+      const solver = new WaveFunctionCollapseSolver(manifest, { seed, size, footprint: courtyardFp })
+      const res = solver.solve()
+      assert.equal(res.status, 'solved', `courtyard seed=${seed} failed`)
+      const coh = verifyGridCoherence(solver.compiled, res.payload)
+      assert.equal(coh.coherent, true, `courtyard seed=${seed} incoherent: ${coh.plainRunViolations.join(';')}`)
+      assert.deepEqual(coh.plainRunViolations, [])
+      assert.deepEqual(coh.blankFacades, [])
+    }
+
+    // Ticket 62: U-shape with 3-cell wings (seeds 5 and 10 previously had blank wing ends) gets >= 1 window/entrance per floor on every 2+ bay exterior facade.
+    const uShapeFp = (x: number, z: number) => {
+      const inBox = x >= 1 && x < 9 && z >= 1 && z < 9
+      if (!inBox) return false
+      const relX = (x - 1) / 7
+      const relZ = (z - 1) / 7
+      return !(relX > 0.34 && relX < 0.66 && relZ > 0.45) ? 5 : false
+    }
+    for (const seed of [1, 2, 5, 7, 10]) {
+      const solver = new WaveFunctionCollapseSolver(manifest, { seed, size, footprint: uShapeFp })
+      const res = solver.solve()
+      assert.equal(res.status, 'solved', `u-shape seed=${seed} failed`)
+      assert.deepEqual(verifyGridAdjacency(solver.compiled, res.payload, solver.options.boundary), [])
+      const coh = verifyGridCoherence(solver.compiled, res.payload)
+      assert.equal(
+        coh.coherent,
+        true,
+        `u-shape seed=${seed} incoherent: blank=${coh.blankFacades.join(';')} plainRuns=${coh.plainRunViolations.join(';')}`
+      )
+      assert.deepEqual(coh.blankFacades, [], `u-shape seed=${seed} had blank exterior facades`)
+    }
+
+    // Negative check: verifyGridCoherence flags a 2-cell-wide wing [corner_outer, corner_outer] as blank.
+    const narrowWingFp = (x: number, z: number) => {
+      const inBox = x >= 1 && x < 9 && z >= 1 && z < 9
+      if (!inBox) return false
+      const relX = (x - 1) / 7
+      const relZ = (z - 1) / 7
+      return !(relX > 0.28 && relX < 0.72 && relZ > 0.45) ? 5 : false
+    }
+    const narrowSolver = new WaveFunctionCollapseSolver(manifest, { seed: 5, size, footprint: narrowWingFp })
+    const narrowRes = narrowSolver.solve()
+    assert.equal(narrowRes.status, 'solved')
+    const narrowCoh = verifyGridCoherence(narrowSolver.compiled, narrowRes.payload)
+    assert.ok(narrowCoh.blankFacades.length > 0, 'Expected verifyGridCoherence to flag blank 2-corner wing ends')
   })
 
   it('enforces vertical stacking and ground coherence on synthetic building tileset', () => {

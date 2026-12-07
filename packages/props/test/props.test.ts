@@ -440,8 +440,9 @@ test('ticket 01 photoreal street props: signal state, visors, stop border/text, 
   for (const seed of [1, 2, 3, 7, 15]) {
     const post = buildProp({ kind: 'traffic-light', variant: 'post', seed })
     const postLit = post.parts.filter((p) => p.glow && p.glow[0] > 0)
-    const postUnlit = post.parts.filter((p) => p.shape === 'sphere' && p.material === 'glass' && !p.glow)
+    const postUnlit = post.parts.filter((p) => p.shape === 'dome' && p.material === 'glass' && !p.glow)
     assert.equal(postLit.length, 1, `post seed ${seed}: expected 1 lit lens, got ${postLit.length}`)
+    assert.equal(postLit[0].shape, 'dome', `post seed ${seed}: lit lens should be domed lens geometry`)
     assert.equal(postUnlit.length, 2, `post seed ${seed}: expected 2 unlit dark glass lenses`)
     assert.equal(post.parts.filter((p) => p.shape === 'visor').length, 3, 'post missing 3 visors')
     assert.ok(
@@ -577,6 +578,19 @@ test('ticket 02 street-clutter props: all new kinds, variants, transformer pole,
     poleX.parts.some((p) => p.shape === 'taper'),
     'transformer pole missing HV bushings'
   )
+
+  // Curbside bin uses tapered molded body & thin flush lid with muted weathered HDPE colours.
+  for (const variant of ['trash', 'recycling', 'compost'] as const) {
+    const bin = buildProp({ kind: 'curbside-bin', variant, seed: 1 })
+    const bodyPart = bin.parts.find((p) => p.shape === 'bin-body')
+    const lidPart = bin.parts.find((p) => p.shape === 'bin-lid')
+    assert.ok(bodyPart && lidPart, `curbside-bin/${variant}: missing molded bin-body or bin-lid`)
+    assert.ok(lidPart.s[1] < 0.08, `curbside-bin/${variant}: lid too thick (${lidPart.s[1]})`)
+    const maxC = Math.max(...bodyPart.color)
+    const minC = Math.min(...bodyPart.color)
+    const sat = maxC > 0 ? (maxC - minC) / maxC : 0
+    assert.ok(sat < 0.55, `curbside-bin/${variant}: HDPE colour too saturated (${sat.toFixed(2)})`)
+  }
 
   // Hedge block and garden bed honour length and use foliage/soil materials.
   const hedgeShort = buildProp({ kind: 'hedge-block', variant: 'trimmed', seed: 2, length: 1.5 })

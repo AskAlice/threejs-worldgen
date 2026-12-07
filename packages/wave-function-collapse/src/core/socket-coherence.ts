@@ -218,6 +218,14 @@ function detectStraightWallFacing(proto: ExpandedPrototype): number {
   return FACING_FACE_ORDER.indexOf(emptyFace)
 }
 
+/** Return whether a straight-wall role provides an architectural window, storefront, or entrance opening. */
+function isSocketOpeningRole(role: SocketWallRole, isGround: boolean): boolean {
+  if (isGround) {
+    return role === 'window' || role === 'entrance' || role === 'storefront'
+  }
+  return role === 'window' || role === 'balcony' || role === 'bay' || role === 'fire_escape'
+}
+
 /** Infer semantic wall role from a prototype's tags and tile ID. */
 export function classifySocketWallRole(tileId: string, tags: readonly string[]): SocketWallRole {
   const id = tileId.toLowerCase()
@@ -530,7 +538,7 @@ export function getCoherentCompatBits(
     }
   }
 
-  // 2. Prevent consecutive blank plain piers on upper facades when windows exist in that family.
+  // 2. Prevent consecutive blank plain piers on upper facades (and ground facades) when windows/entrances exist.
   if (coherence.forbidWindowlessBands) {
     for (let p = 0; p < P; p++) {
       if (!analysis.protoIsUpperWall[p] || analysis.protoRole[p] !== 'plain') continue
@@ -543,6 +551,37 @@ export function getCoherentCompatBits(
         if (analysis.protoFacing[q] !== pFace) continue
         clearPair(latA, latB, p, q)
         clearPair(latB, latA, p, q)
+      }
+    }
+
+    // Also prevent consecutive non-opening ground walls (plain/garage) when ground windows/entrances/storefronts exist.
+    if (
+      analysis.groundWindowTileIds.length > 0 ||
+      analysis.groundEntranceTileIds.length > 0 ||
+      analysis.groundStorefrontTileIds.length > 0
+    ) {
+      for (let p = 0; p < P; p++) {
+        if (!analysis.protoIsGroundWall[p] || isSocketOpeningRole(analysis.protoRole[p], true)) continue
+        const pFace = analysis.protoFacing[p]
+        const [latA, latB] = LATERAL_FACE_INDICES[pFace]
+        for (let q = 0; q < P; q++) {
+          if (!analysis.protoIsGroundWall[q] || isSocketOpeningRole(analysis.protoRole[q], true)) continue
+          if (analysis.protoFacing[q] !== pFace) continue
+          clearPair(latA, latB, p, q)
+          clearPair(latB, latA, p, q)
+        }
+      }
+    }
+
+    // Prevent sawtooth chains of side-by-side miniature gable peaks (`roof_gable_peak` <-> `roof_gable_peak`).
+    for (let p = 0; p < P; p++) {
+      if (!compiled.prototypes[p].tileId.includes('gable_peak')) continue
+      for (let q = p; q < P; q++) {
+        if (!compiled.prototypes[q].tileId.includes('gable_peak')) continue
+        for (let fi = 0; fi < 4; fi++) {
+          const oppIdx = FACE_INDEX[OPPOSITE_HORIZ[HORIZONTAL_FACES[fi]]]
+          clearPair(fi, oppIdx, p, q)
+        }
       }
     }
   }
@@ -561,8 +600,6 @@ export function getCoherentCompatBits(
         if (pRole === 'storefront' && qRole !== 'storefront') forbid = true
         else if (qRole === 'storefront' && pRole !== 'storefront') forbid = true
         else if (pRole === 'entrance' && qRole === 'entrance') forbid = true
-        else if (pRole === 'garage' && qRole !== 'garage' && qRole !== 'plain') forbid = true
-        else if (qRole === 'garage' && pRole !== 'garage' && pRole !== 'plain') forbid = true
         if (forbid) {
           clearPair(latA, latB, p, q)
           clearPair(latB, latA, p, q)
@@ -962,6 +999,103 @@ export function applySocketFacadeCoherenceConstraints(params: {
     }
   }
 
+  // 5. Guarantee every exterior facade of 2+ bays gets at least one window or entrance per floor
+  // by forbidding non-opening straight walls on 1-straight-wall facade segments (e.g. 3-cell wing ends
+  // [corner, wall, corner] or 2-cell L-returns [corner, wall, icorner]). Runs of 2+ straight walls are
+  // already protected by pairwise non-opening exclusion in getCoherentCompatBits().
+  if (coherence.forbidWindowlessBands && footprintHeights) {
+    const familyHasWindows = new Map<string, boolean>()
+    for (const fam of analysis.materialFamilies) {
+      familyHasWindows.set(fam.name, fam.windowTileIds.length > 0)
+    }
+    const hasGroundOpenings =
+      analysis.groundWindowTileIds.length > 0 ||
+      analysis.groundEntranceTileIds.length > 0 ||
+      analysis.groundStorefrontTileIds.length > 0
+
+    const nonOpeningUpperByFacing: Uint32Array[] = Array.from({ length: 4 }, () => new Uint32Array(W))
+    const nonOpeningGroundByFacing: Uint32Array[] = Array.from({ length: 4 }, () => new Uint32Array(W))
+    for (let p = 0; p < P; p++) {
+      const f = analysis.protoFacing[p]
+      if (f < 0) continue
+      const w = p >>> 5
+      const bit = 1 << (p & 31)
+      if (analysis.protoIsUpperWall[p] && !isSocketOpeningRole(analysis.protoRole[p], false)) {
+        const fam = analysis.protoFamily[p]
+        if (fam && familyHasWindows.get(fam)) {
+          nonOpeningUpperByFacing[f][w] |= bit
+        }
+      } else if (
+        analysis.protoIsGroundWall[p] &&
+        hasGroundOpenings &&
+        !isSocketOpeningRole(analysis.protoRole[p], true)
+      ) {
+        nonOpeningGroundByFacing[f][w] |= bit
+      }
+    }
+
+    const solidAtLevel = (x: number, z: number, y: number): boolean =>
+      x >= 0 && x < nx && z >= 0 && z < nz && footprintHeights[x + z * nx] > y
+    const faceDeltas: readonly (readonly [number, number])[] = [
+      [0, 1], // 0: +Z
+      [1, 0], // 1: +X
+      [0, -1], // 2: -Z
+      [-1, 0] // 3: -X
+    ]
+    const cellMask = new Uint32Array(W)
+
+    for (let y = 0; y < ny; y++) {
+      const dropByFacing = y === 0 ? nonOpeningGroundByFacing : nonOpeningUpperByFacing
+      for (let f = 0; f < 4; f++) {
+        const dropMask = dropByFacing[f]
+        let anyDrop = 0
+        for (let w = 0; w < W; w++) anyDrop |= dropMask[w]
+        if (anyDrop === 0) continue
+
+        const [fdx, fdz] = faceDeltas[f]
+        const alongX = f === 0 || f === 2
+        const outerMax = alongX ? nz : nx
+        const innerMax = alongX ? nx : nz
+
+        for (let o = 0; o < outerMax; o++) {
+          let runTotal = 0
+          const straightCells: number[] = []
+
+          const flushRun = (): boolean => {
+            if (runTotal >= 2 && straightCells.length === 1) {
+              const c = straightCells[0]
+              if (!fixedCellSet.has(c)) {
+                for (let w = 0; w < W; w++) cellMask[w] = compiled.fullMask[w] & ~dropMask[w]
+                if (!restrictCell(c, cellMask)) return false
+              }
+            }
+            runTotal = 0
+            straightCells.length = 0
+            return true
+          }
+
+          for (let i = 0; i < innerMax; i++) {
+            const x = alongX ? i : o
+            const z = alongX ? o : i
+            if (solidAtLevel(x, z, y) && !solidAtLevel(x + fdx, z + fdz, y)) {
+              runTotal++
+              // Straight wall facing `f`: interior behind it AND solid on both lateral neighbors.
+              const latA = alongX ? solidAtLevel(x - 1, z, y) : solidAtLevel(x, z - 1, y)
+              const latB = alongX ? solidAtLevel(x + 1, z, y) : solidAtLevel(x, z + 1, y)
+              const backSolid = solidAtLevel(x - fdx, z - fdz, y)
+              if (latA && latB && backSolid) {
+                straightCells.push(idx(x, y, z))
+              }
+            } else if (!flushRun()) {
+              return false
+            }
+          }
+          if (!flushRun()) return false
+        }
+      }
+    }
+  }
+
   return true
 }
 
@@ -979,6 +1113,10 @@ export interface GridCoherenceReport {
   readonly verticalStackViolations: readonly string[]
   /** Ground-floor facade runs that broke storefront continuity or placed adjacent entrances. */
   readonly groundViolations: readonly string[]
+  /** Facade runs with more than 2 adjacent plain-wall columns in a row (`"facing:plane@y: len=N"`). */
+  readonly plainRunViolations: readonly string[]
+  /** Exterior facade runs of 2+ bays with zero windows, storefronts, or entrances (`"facing=F plane=P@y=Y: N-bay blank facade"`). */
+  readonly blankFacades: readonly string[]
 }
 
 /**
@@ -1004,6 +1142,8 @@ export function verifyGridCoherence(
   const mixedFloorWindows: string[] = []
   const verticalStackViolations: string[] = []
   const groundViolations: string[] = []
+  const plainRunViolations: string[] = []
+  const blankFacades: string[] = []
 
   const protoAt = (x: number, y: number, z: number): number => {
     const c = grid.get(x, y, z)
@@ -1107,6 +1247,101 @@ export function verifyGridCoherence(
     }
   }
 
+  // Detect any horizontal run of > 2 adjacent plain-wall columns along a facade plane (upper or ground).
+  for (let y = 0; y < ny; y++) {
+    for (let f = 0; f < 4; f++) {
+      const alongX = f === 0 || f === 2
+      const outerMax = alongX ? nz : nx
+      const innerMax = alongX ? nx : nz
+      for (let o = 0; o < outerMax; o++) {
+        let run = 0
+        for (let i = 0; i <= innerMax; i++) {
+          let isPlain = false
+          if (i < innerMax) {
+            const x = alongX ? i : o
+            const z = alongX ? o : i
+            const p = protoAt(x, y, z)
+            if (p >= 0 && analysis.protoFacing[p] === f && analysis.protoRole[p] === 'plain') {
+              if ((y >= 1 && analysis.protoIsUpperWall[p]) || (y === 0 && analysis.protoIsGroundWall[p])) {
+                isPlain = true
+              }
+            }
+          }
+          if (isPlain) {
+            run++
+          } else {
+            if (run > 2) {
+              plainRunViolations.push(`facing=${f} plane=${o}@y=${y}: ${run} adjacent plain walls`)
+            }
+            run = 0
+          }
+        }
+      }
+    }
+  }
+
+  // Detect any exterior facade run of 2+ bays on a floor with zero windows, storefronts, or entrances.
+  const faceDeltas: readonly (readonly [number, number])[] = [
+    [0, 1], // 0: +Z
+    [1, 0], // 1: +X
+    [0, -1], // 2: -Z
+    [-1, 0] // 3: -X
+  ]
+  for (let y = 0; y < ny; y++) {
+    for (let f = 0; f < 4; f++) {
+      const [fdx, fdz] = faceDeltas[f]
+      const alongX = f === 0 || f === 2
+      const outerMax = alongX ? nz : nx
+      const innerMax = alongX ? nx : nz
+      for (let o = 0; o < outerMax; o++) {
+        let runLen = 0
+        let hasOpening = false
+        for (let i = 0; i <= innerMax; i++) {
+          let isExtWallCell = false
+          let cellHasOpening = false
+          if (i < innerMax) {
+            const x = alongX ? i : o
+            const z = alongX ? o : i
+            const p = protoAt(x, y, z)
+            if (p >= 0) {
+              const proto = compiled.prototypes[p]
+              if (!proto.isAir && !proto.tags.includes(RESERVED_TAGS.roof)) {
+                const ox = x + fdx
+                const oz = z + fdz
+                const op = ox >= 0 && ox < nx && oz >= 0 && oz < nz ? protoAt(ox, y, oz) : -1
+                const extAir = op < 0 || compiled.prototypes[op].isAir
+                if (extAir) {
+                  isExtWallCell = true
+                  if (analysis.protoFacing[p] === f) {
+                    if (y === 0 && analysis.protoIsGroundWall[p] && isSocketOpeningRole(analysis.protoRole[p], true)) {
+                      cellHasOpening = true
+                    } else if (
+                      y >= 1 &&
+                      analysis.protoIsUpperWall[p] &&
+                      isSocketOpeningRole(analysis.protoRole[p], false)
+                    ) {
+                      cellHasOpening = true
+                    }
+                  }
+                }
+              }
+            }
+          }
+          if (isExtWallCell) {
+            runLen++
+            if (cellHasOpening) hasOpening = true
+          } else {
+            if (runLen >= 2 && !hasOpening) {
+              blankFacades.push(`facing=${f} plane=${o}@y=${y}: ${runLen}-bay blank facade (0 windows/entrances)`)
+            }
+            runLen = 0
+            hasOpening = false
+          }
+        }
+      }
+    }
+  }
+
   const wallMaterials = [...wallMaterialsSet]
   return {
     coherent:
@@ -1114,11 +1349,15 @@ export function verifyGridCoherence(
       windowlessBands.length === 0 &&
       mixedFloorWindows.length === 0 &&
       verticalStackViolations.length === 0 &&
-      groundViolations.length === 0,
+      groundViolations.length === 0 &&
+      plainRunViolations.length === 0 &&
+      blankFacades.length === 0,
     wallMaterials,
     windowlessBands,
     mixedFloorWindows,
     verticalStackViolations,
-    groundViolations
+    groundViolations,
+    plainRunViolations,
+    blankFacades
   }
 }

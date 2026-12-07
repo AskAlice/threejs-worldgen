@@ -659,17 +659,17 @@ test('irregular lobed crowns: seed-perturbed asymmetry, measurable sky gaps, and
     for (let i = 0; i < rA.length; i++) maxDelta = Math.max(maxDelta, Math.abs(rA[i] - rB[i]))
     assert.ok(maxDelta > 0.4, `${name} crown lobes vary across seeds (maxDelta=${maxDelta.toFixed(2)}m)`)
 
-    // Measurable sky gaps: project leaf-card centres onto a 40x40 side-view grid inside the inscribed crown ellipse;
-    // real gaps let daylight and scaffold branches read through (and 3D voxel gaps beat a smooth unlobed crown).
+    // Measurable sky gaps: project each 7-vertex cupped leaf-card centre (vertex 3 of 7) onto a 40x40 side-view grid
+    // inside the inscribed crown ellipse so real gaps let daylight and scaffold branches read through.
     const lp = positions(a.leaves!)
     const box = a.leaves!.boundingBox!
     const gridN = 40
     const hit = new Uint8Array(gridN * gridN)
     const spanX = Math.max(box.max.x - box.min.x, 1e-4)
     const spanY = Math.max(box.max.y - box.min.y, 1e-4)
-    for (let i = 0; i < lp.length; i += 12) {
-      const qx = (lp[i] + lp[i + 3] + lp[i + 6] + lp[i + 9]) * 0.25
-      const qy = (lp[i + 1] + lp[i + 4] + lp[i + 7] + lp[i + 10]) * 0.25
+    for (let i = 9; i < lp.length; i += 21) {
+      const qx = lp[i]
+      const qy = lp[i + 1]
       const gx = Math.floor(((qx - box.min.x) / spanX) * gridN)
       const gy = Math.floor(((qy - box.min.y) / spanY) * gridN)
       if (gx >= 0 && gx < gridN && gy >= 0 && gy < gridN) hit[gy * gridN + gx] = 1
@@ -817,4 +817,168 @@ test('shared threejs-sky shading & contact AO primitives wire into leaf, bark, f
     'impostor foliage emissive uses backlitSSSNode'
   )
   assert.ok(!dependsOn(imp.colorNode, positionWorld), 'impostor color stays locked to instance, not world coords')
+})
+
+test('trees 03: cupped 3D leaf cards, continuous cypress column, and oak sprays tied to visible twigs', () => {
+  // 1) Broadleaf cards are non-planar 3D cupped+arched domes (7 vertices, 6 triangles per card, nonzero out-of-plane depth).
+  const oak = generateTree(streetTrees.oak, 4, { detail: 0.85, height: streetTrees.oak.height })
+  const lp = positions(oak.leaves!)
+  const nVerts = lp.length / 3
+  assert.equal(nVerts % 7, 0, 'oak leaf geometry emits 7-vertex cupped domes')
+  let nonPlanar = 0
+  const cards = nVerts / 7
+  for (let c = 0; c < cards; c++) {
+    const o = c * 21
+    // Base edge v0 -> v1 and left-mid v0 -> v2 define a plane; central dome v3 must sit significantly out of that plane.
+    const ax = lp[o + 3] - lp[o],
+      ay = lp[o + 4] - lp[o + 1],
+      az = lp[o + 5] - lp[o + 2]
+    const bx = lp[o + 6] - lp[o],
+      by = lp[o + 7] - lp[o + 1],
+      bz = lp[o + 8] - lp[o + 2]
+    const nx = ay * bz - az * by,
+      ny = az * bx - ax * bz,
+      nz = ax * by - ay * bx
+    const nl = Math.hypot(nx, ny, nz) || 1
+    const dx = lp[o + 9] - lp[o],
+      dy = lp[o + 10] - lp[o + 1],
+      dz = lp[o + 11] - lp[o + 2]
+    const dist = Math.abs(dx * nx + dy * ny + dz * nz) / nl
+    if (dist > 0.08) nonPlanar++
+  }
+  assert.ok(nonPlanar > cards * 0.95, `oak cards are 3D cupped/arched (${nonPlanar}/${cards})`)
+
+  // 2) Cypress forms a continuous columnar foliage mass from trunkHeight up to the apex with no vertical gaps.
+  const cyp = generateTree(streetTrees.cypress, 3, { detail: 0.85, height: streetTrees.cypress.height })
+  const cp = positions(cyp.leaves!)
+  const bands = 24
+  const y0 = streetTrees.cypress.trunkHeight + 0.4
+  const y1 = streetTrees.cypress.height - 0.6
+  const bandMaxR = new Float64Array(bands)
+  const bandCount = new Int32Array(bands)
+  for (let i = 9; i < cp.length; i += 21) {
+    const y = cp[i + 1]
+    if (y < y0 || y > y1) continue
+    const b = Math.min(bands - 1, Math.floor(((y - y0) / (y1 - y0)) * bands))
+    const r = Math.hypot(cp[i], cp[i + 2])
+    if (r > bandMaxR[b]) bandMaxR[b] = r
+    bandCount[b]++
+  }
+  for (let b = 0; b < bands; b++) {
+    assert.ok(bandCount[b] >= 12, `cypress vertical band ${b} has continuous dense foliage (${bandCount[b]} plumes)`)
+  }
+  // Smooth continuous taper: no abrupt sawtooth radius jumps between adjacent vertical slices.
+  let maxJump = 0
+  for (let b = 1; b < bands; b++) {
+    const jump = Math.abs(bandMaxR[b] - bandMaxR[b - 1])
+    if (jump > maxJump) maxJump = jump
+  }
+  assert.ok(maxJump < 0.45, `cypress outline is smooth and continuous (max slice jump ${maxJump.toFixed(2)} m)`)
+
+  // 3) Oak outer leaf-card stem bases attach directly to visible trunk/twig mesh vertices (no floating detached clumps).
+  const tp = positions(oak.trunk)
+  const sampleStep = Math.max(1, Math.floor(cards / 200))
+  let attached = 0
+  let sampled = 0
+  for (let c = 0; c < cards; c += sampleStep) {
+    const o = c * 21
+    // Card base midpoint (u=0.5, v=0) = average of v0 and v1.
+    const bx = (lp[o] + lp[o + 3]) * 0.5
+    const by = (lp[o + 1] + lp[o + 4]) * 0.5
+    const bz = (lp[o + 2] + lp[o + 5]) * 0.5
+    let bestD2 = Infinity
+    for (let j = 0; j < tp.length; j += 3) {
+      const dx = tp[j] - bx,
+        dy = tp[j + 1] - by,
+        dz = tp[j + 2] - bz
+      const d2 = dx * dx + dy * dy + dz * dz
+      if (d2 < bestD2) bestD2 = d2
+    }
+    sampled++
+    if (bestD2 <= 0.45 * 0.45) attached++
+  }
+  assert.ok(attached >= sampled * 0.95, `oak sprays attach tightly to visible twigs (${attached}/${sampled})`)
+})
+
+test('trees 04: irregular cypress vertical flame masses with recesses/tips and oak without edge-on slivers', () => {
+  // 1) Cypress exhibits seeded irregular vertical flame masses (varied radial depth, deep dark recesses and
+  //    warmer lighter yellow-green outer tips via vertex colour), with interior branches tucked inside foliage.
+  const cyp = generateTree(streetTrees.cypress, 3, { detail: 0.85, height: streetTrees.cypress.height })
+  const cypB = generateTree(streetTrees.cypress, 17, { detail: 0.85, height: streetTrees.cypress.height })
+  const cp = positions(cyp.leaves!)
+  const cc = cyp.leaves!.getAttribute('color').array as Float32Array
+  const cpB = positions(cypB.leaves!)
+  assert.notDeepEqual(cp, cpB, 'cypress flame masses vary across seeds')
+
+  // Measure azimuthal reach irregularity in the mid column (y in 6..12 m) and vertex-colour recess-to-tip contrast.
+  const bins = 16
+  const maxR = new Float64Array(bins)
+  let darkRecessVerts = 0
+  let warmTipVerts = 0
+  let totalMid = 0
+  for (let i = 0; i < cp.length; i += 3) {
+    const y = cp[i + 1]
+    if (y < 6 || y > 12) continue
+    const r = Math.hypot(cp[i], cp[i + 2])
+    const bin = Math.floor(((Math.atan2(cp[i + 2], cp[i]) + Math.PI) / (Math.PI * 2)) * bins) % bins
+    if (r > maxR[bin]) maxR[bin] = r
+    const cr = cc[i],
+      cg = cc[i + 1],
+      cb = cc[i + 2]
+    const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb
+    totalMid++
+    if (lum < 0.045) darkRecessVerts++
+    if (lum > 0.105 && cr > cb * 1.65) warmTipVerts++
+  }
+  const minBinR = Math.min(...maxR)
+  const maxBinR = Math.max(...maxR)
+  assert.ok(
+    minBinR / maxBinR < 0.9,
+    `cypress mid-column has irregular radial depth variation (min/max ${(minBinR / maxBinR).toFixed(2)})`
+  )
+  assert.ok(darkRecessVerts > totalMid * 0.08, `cypress has deep dark recesses (${darkRecessVerts}/${totalMid})`)
+  assert.ok(warmTipVerts > totalMid * 0.015, `cypress has lighter warm yellow-green tips (${warmTipVerts}/${totalMid})`)
+
+  // Interior cypress branches stay tucked inside the foliage column so bare woody elbows never poke out of recesses.
+  const cypTrunkR = reach(cyp.trunk, streetTrees.cypress.trunkHeight + 1.0, streetTrees.cypress.height - 1.0)
+  assert.ok(
+    cypTrunkR < maxBinR * 0.65,
+    `cypress interior branches stay tucked inside foliage (${cypTrunkR.toFixed(2)} m vs ${maxBinR.toFixed(2)} m)`
+  )
+
+  // 2) Oak leaf cards avoid steep tip-droop curtains and steep near-vertical knife-blade orientations.
+  const oak = generateTree(streetTrees.oak, 4, { detail: 0.85, height: streetTrees.oak.height })
+  const lp = positions(oak.leaves!)
+  const cards = lp.length / 21
+  let steepTipCurtains = 0
+  let verticalBlades = 0
+  for (let c = 0; c < cards; c++) {
+    const o = c * 21
+    const e1x = lp[o + 3] - lp[o],
+      e1y = lp[o + 4] - lp[o + 1],
+      e1z = lp[o + 5] - lp[o + 2]
+    const e2x = lp[o + 15] - lp[o],
+      e2y = lp[o + 16] - lp[o + 1],
+      e2z = lp[o + 17] - lp[o + 2]
+    const nx = e1y * e2z - e1z * e2y,
+      ny = e1z * e2x - e1x * e2z,
+      nz = e1x * e2y - e1y * e2x
+    const nl = Math.hypot(nx, ny, nz) || 1
+    if (Math.abs(ny) / nl < 0.52) verticalBlades++
+    // Check tip triangle (v3, v6, v5) inclination relative to the card chord plane (must not fold into a 50-deg curtain).
+    const t1x = lp[o + 18] - lp[o + 9],
+      t1y = lp[o + 19] - lp[o + 10],
+      t1z = lp[o + 20] - lp[o + 11]
+    const t2x = lp[o + 15] - lp[o + 9],
+      t2y = lp[o + 16] - lp[o + 10],
+      t2z = lp[o + 17] - lp[o + 11]
+    const tnx = t1y * t2z - t1z * t2y,
+      tny = t1z * t2x - t1x * t2z,
+      tnz = t1x * t2y - t1y * t2x
+    const tnl = Math.hypot(tnx, tny, tnz) || 1
+    const tipCos = Math.abs((nx * tnx + ny * tny + nz * tnz) / (nl * tnl))
+    if (tipCos < 0.85) steepTipCurtains++
+  }
+  assert.equal(steepTipCurtains, 0, `no oak leaf cards fold into steep tip curtains (${steepTipCurtains}/${cards})`)
+  assert.equal(verticalBlades, 0, `no oak leaf cards stand as steep vertical blades (${verticalBlades}/${cards})`)
 })

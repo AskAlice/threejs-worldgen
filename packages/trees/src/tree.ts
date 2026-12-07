@@ -157,8 +157,8 @@ function addBranches(out: MeshArrays, sk: TreeSkeleton, p: TreeParams, detail: n
   const children: number[][] = Array.from({ length: sk.count }, () => [])
   for (let i = 1; i < sk.count; i++) children[sk.parent[i]].push(i)
   const main = children.map((c) => (c.length ? c.reduce((a, b) => (sk.tips[b] > sk.tips[a] ? b : a)) : -1))
-  // Simplified levels drop twigs thinner than this.
-  const prune = detail >= 1 ? 0 : p.tipRadius * (1 + (1 - detail) * 5)
+  // Simplified levels drop twigs thinner than this; keep all outer twigs at high detail (>= 0.8) so foliage stays attached.
+  const prune = detail >= 0.8 ? 0 : p.tipRadius * (1 + (1 - detail) * 5)
   const bark = linearColor(p.barkColor)
   const at = (i: number): Vec3 => [P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]
   const trunkSegs =

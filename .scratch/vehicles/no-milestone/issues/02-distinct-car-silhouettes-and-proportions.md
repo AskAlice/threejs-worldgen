@@ -44,3 +44,4 @@ The seeded variants stay within each style's envelope.
     - Exported via `node --conditions=worldgen-source scripts/blender/export_ts_assets.ts /tmp/ts-assets-v02` and rendered uniform-scale orthographic side profiles + three-quarter views via `/tmp/render_vehicles_v02.py`:
       - Contact sheet (all 8 exported cars, side + 3/4): `/tmp/gdshots/vehicles-v02/sheet-cars-side-and-3q.png`
       - Individual renders: `/tmp/gdshots/vehicles-v02/car-{sedan,hatchback,suv,van,compact,retro-wagon,vintage,sedan-two}-{side,3q}.png`
+- 2026-12-06 (coordinator, from vehicles 01 review): after surfacing fixes the remaining toy look is proportion: blunt slab noses with the grille as a flat panel, boxy front fascia, roof and glasshouse too tall for the wheelbase on the sedan. Ticket 01 is closed; this ticket carries it.

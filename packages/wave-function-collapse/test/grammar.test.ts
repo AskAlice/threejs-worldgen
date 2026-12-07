@@ -4,12 +4,14 @@ import { Mesh, MeshStandardNodeMaterial } from 'three/webgpu'
 import {
   ARCHITECTURAL_EXAMPLE_PRESETS,
   BaseSynthesisGenerator,
+  DEFAULT_MATERIAL_VARIANTS,
   EXTERIOR_FACE_LABEL,
   FULL_CIRCLE_UNITS,
   GraphGrammarGenerator,
   GraphGrammarModel,
   applyParallelMorph,
   buildDecorationCatalogFromTileset,
+  buildExtrudedShellGroup,
   buildGraphGrammar,
   buildPrismaticPolyhedron3D,
   checkEmbeddingValidity,
@@ -17,6 +19,7 @@ import {
   createArchitecturalExample,
   createExampleFromMesh,
   createExampleFromPolygons,
+  createRoofShellMaterials,
   createRng,
   createSyntheticBuildingTileset,
   createSyntheticGrammarAssetLibrary,
@@ -365,6 +368,108 @@ describe('Graph Grammar: Three.js GraphGrammarModel & tileset decoration integra
     model.dispose()
     lib.dispose()
     assert.equal(lib.disposed, true)
+  })
+
+  it('courtyard-house produces an enclosed inner courtyard on at least 9 of 10 seeds (including seed 19)', () => {
+    const gen = new GraphGrammarGenerator('courtyard-house', { targetSteps: 6 })
+
+    const hasInnerCourtyard = (seed: number): { inner: boolean; steps: number; verts: number } => {
+      const res = gen.solve({ seed })
+      assert.equal(res.status, 'solved', `courtyard-house seed=${seed} should solve`)
+      const { graph } = res.payload.embedded
+      const { building, derivation } = res.payload
+      const hasOpenVol = building.volumes.some((v) => v.isOpen && v.label === 'courtyard')
+      const innerFace = graph.faces.some((f) => {
+        if (f.isExterior || f.label !== 'courtyard' || f.cycles.length === 0) return false
+        const cyc = f.cycles[0]
+        return cyc.length >= 4 && cyc.every((hid) => graph.halfEdges[hid].rightFace !== EXTERIOR_FACE_LABEL)
+      })
+      return { inner: hasOpenVol && innerFace, steps: derivation.length, verts: graph.vertices.length }
+    }
+
+    let courtyardSeeds = 0
+    for (let seed = 1; seed <= 10; seed++) {
+      const check = hasInnerCourtyard(seed)
+      if (check.inner) courtyardSeeds++
+      assert.ok(check.steps > 1, `courtyard-house seed=${seed} should not stop at 1 step`)
+      assert.ok(check.verts > 4, `courtyard-house seed=${seed} should not collapse to a 4-vertex box`)
+    }
+    assert.ok(courtyardSeeds >= 9, `Expected >= 9/10 seeds with an inner courtyard, got ${courtyardSeeds}/10`)
+
+    // Explicit regression check for ticket 61 seed 19.
+    const seed19 = hasInnerCourtyard(19)
+    assert.equal(seed19.inner, true, 'courtyard-house seed 19 must produce an inner courtyard')
+    assert.ok(seed19.steps > 1, `courtyard-house seed 19 should exceed 1 step (got ${seed19.steps})`)
+    assert.ok(seed19.verts > 4, `courtyard-house seed 19 should exceed 4 vertices (got ${seed19.verts})`)
+  })
+
+  it('builds textured PBR roof shell materials (slate, standing-seam, rflat_s flat membrane) across all KHR_materials_variants palettes', () => {
+    for (const variant of DEFAULT_MATERIAL_VARIANTS) {
+      const mats = createRoofShellMaterials(variant)
+      for (const m of [mats.flatRoof, mats.mansardRoof, mats.courtyard, mats.trim]) {
+        assert.ok(m.map !== null, `${variant} ${m.name} must have albedo map`)
+        assert.ok(m.normalMap !== null, `${variant} ${m.name} must have normalMap`)
+        assert.ok(m.roughnessMap !== null, `${variant} ${m.name} must have roughnessMap`)
+      }
+
+      if (variant === 'default' || variant === 'brownstone') {
+        assert.equal(mats.mansardArchetype, 'slate')
+        assert.ok(mats.mansardRoof.metalness < 0.15)
+      } else {
+        assert.equal(mats.mansardArchetype, 'standing-seam')
+        assert.ok(mats.mansardRoof.metalness >= 0.5)
+      }
+
+      // Verify flat roof albedo stays dark and low-contrast (matches tileset rflat_s gravel/membrane, zero sparkle).
+      const flatImg = mats.flatRoof.map?.image as { readonly data?: Uint8Array } | undefined
+      const flatData = flatImg?.data
+      assert.ok(flatData && flatData.length > 0)
+      let sum = 0
+      let sum2 = 0
+      const pixels = flatData.length / 4
+      for (let i = 0; i < flatData.length; i += 4) {
+        const lum = (0.2126 * flatData[i] + 0.7152 * flatData[i + 1] + 0.0722 * flatData[i + 2]) / 255
+        sum += lum
+        sum2 += lum * lum
+      }
+      const mean = sum / pixels
+      const std = Math.sqrt(Math.max(0, sum2 / pixels - mean * mean))
+      assert.ok(
+        mean > 0.22 && mean < 0.48,
+        `${variant} flat roof luminance ${mean.toFixed(3)} should match dark rflat_s`
+      )
+      assert.ok(std < 0.06, `${variant} flat roof contrast std ${std.toFixed(4)} should stay low (zero sparkle)`)
+
+      mats.flatRoof.dispose()
+      mats.mansardRoof.dispose()
+      mats.courtyard.dispose()
+      mats.trim.dispose()
+    }
+
+    // Verify shell builder produces slope UVs on mansard roofs and never buries flat roofs under cornice trim.
+    const manorRes = new GraphGrammarGenerator('chamfered-manor', { seed: 7, targetSteps: 6 }).solve()
+    assert.equal(manorRes.status, 'solved')
+    const shell = buildExtrudedShellGroup(manorRes.payload.building, 'limestone', {
+      castShadow: true,
+      receiveShadow: true
+    })
+    let foundSlopedMansardWithUv = false
+    for (const child of shell.group.children) {
+      if (!('geometry' in child) || !('material' in child)) continue
+      const mesh = child as {
+        geometry: { getAttribute: (n: string) => { count: number } | undefined }
+        material: { name?: string; map?: unknown }
+      }
+      if (mesh.material.name?.startsWith('GrammarMansardRoof')) {
+        assert.ok(mesh.material.map != null, 'Mansard roof mesh must carry textured map')
+        const uv = mesh.geometry.getAttribute('uv')
+        assert.ok(uv && uv.count > 0, 'Mansard roof slope geometry must carry metric UVs')
+        foundSlopedMansardWithUv = true
+      }
+    }
+    assert.equal(foundSlopedMansardWithUv, true, 'Expected textured mansard roof slope mesh with UVs')
+    for (const g of shell.geometries) g.dispose()
+    for (const m of shell.materials) m.dispose()
   })
 })
 

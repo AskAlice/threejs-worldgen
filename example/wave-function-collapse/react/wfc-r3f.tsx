@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useControls } from 'leva'
+import { useThree } from '@react-three/fiber'
+import { levaStore, useControls } from 'leva'
 import {
   WFCBuilding,
   createSyntheticBuildingAssetLibrary,
@@ -12,9 +13,24 @@ import {
   type WFCModelImpl
 } from 'threejs-wave-function-collapse/react'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
-import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
+import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 const spec = panels['threejs-wave-function-collapse']
+
+const params = new URLSearchParams(location.search)
+const fpParam = params.get('footprint') as FootprintPreset | null
+const initialFootprint: FootprintPreset = fpParam && FOOTPRINT_PRESETS.includes(fpParam) ? fpParam : 'l-shape'
+const seedParam = Number(params.get('seed'))
+const initialSeed = Number.isInteger(seedParam) && seedParam > 0 ? seedParam : null
+const initialVariant = params.get('variant')
+
+const parseVec3Param = (raw: string | null): V3 | null => {
+  if (!raw) return null
+  const parts = raw.split(',').map(Number)
+  return parts.length === 3 && parts.every(Number.isFinite) ? [parts[0], parts[1], parts[2]] : null
+}
+const initialCamPos: V3 = parseVec3Param(params.get('cam')) ?? [28, 22, 30]
+const initialCamTarget: V3 = parseVec3Param(params.get('target')) ?? [0, 6, 0]
 
 interface LoadedTilesetBundle {
   readonly manifest: TilesetManifest
@@ -32,6 +48,7 @@ function resolveTilesetCandidates(): readonly string[] | null {
 }
 
 function Scene() {
+  const gl = useThree((s) => s.gl)
   const [bundle, setBundle] = useState<LoadedTilesetBundle | null>(null)
 
   useEffect(() => {
@@ -45,7 +62,7 @@ function Scene() {
           try {
             const manifest = await loadTilesetManifest(url)
             const baseUrl = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : ''
-            const library = await loadAssetLibrary(manifest, { baseUrl })
+            const library = await loadAssetLibrary(manifest, { baseUrl, renderer: gl })
             if (cancelled) {
               library.dispose()
               return
@@ -74,12 +91,17 @@ function Scene() {
       ownedLibrary?.dispose()
       setBundle(null)
     }
-  }, [])
+  }, [gl])
 
   const wfc = useSpec('WFCModel', spec.WFCModel)
   const { footprintPreset } = useControls('Sandbox', {
-    footprintPreset: { value: 'l-shape' as FootprintPreset, options: [...FOOTPRINT_PRESETS] }
+    footprintPreset: { value: initialFootprint, options: [...FOOTPRINT_PRESETS] }
   })
+
+  useEffect(() => {
+    if (initialSeed !== null) levaStore.setValueAtPath('WFCModel.seed', initialSeed, false)
+    if (initialVariant) levaStore.setValueAtPath('WFCModel.materialVariant', initialVariant, false)
+  }, [])
 
   const size = useMemo<Vec3>(() => {
     const raw = (wfc.size as Vec3 | undefined) ?? [10, 5, 10]
@@ -114,12 +136,12 @@ function Scene() {
         omit={[]}
         flatPad={{ radius: 42, falloff: 110, elevation: -0.06 }}
         clearRadius={46}
-        target={[0, 6, 0]}
+        target={initialCamTarget}
         extent={45}
         sunElevation={34}
         sunAzimuth={220}
       />
-      <View position={[28, 22, 30]} target={[0, 6, 0]} />
+      <View position={initialCamPos} target={initialCamTarget} />
       <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[52, 52]} />
         <meshStandardMaterial color="#7a7f78" roughness={0.94} />
@@ -139,4 +161,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { fov: 48, near: 0.2, far: 350_000, position: [28, 22, 30] })
+mount(<Scene />, { fov: 48, near: 0.2, far: 350_000, position: initialCamPos })

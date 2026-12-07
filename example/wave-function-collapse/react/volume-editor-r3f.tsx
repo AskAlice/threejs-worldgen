@@ -1,4 +1,5 @@
-import { Suspense, useMemo, useRef } from 'react'
+import { Suspense, useCallback, useMemo, useRef } from 'react'
+import { useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
 import {
   Building,
@@ -8,7 +9,9 @@ import {
   Fill,
   Volume,
   WFCBuilding,
+  applyTextureFilteringToLibrary,
   useVolume,
+  type ConfigSetResource,
   type VolumeBuildingHandle,
   type VolumeController,
   type VolumePickMode
@@ -61,10 +64,19 @@ function VolumeEditorBuilding({
 }
 
 function Scene() {
+  const gl = useThree((s) => s.gl)
   const volumeRef = useRef<VolumeController | null>(null)
   const buildingRef = useRef<VolumeBuildingHandle | null>(null)
   const plazaMaterial = useMemo(() => createPlazaGroundMaterial({ tileScale: 1.35, streetZ: [11.5, 17.5] }), [])
   const showGrid = params.has('grid')
+
+  const configSetLoaderOptions = useMemo(() => ({ renderer: gl }), [gl])
+  const handleConfigSetReady = useCallback(
+    (resource: ConfigSetResource) => {
+      applyTextureFilteringToLibrary(resource.library, gl)
+    },
+    [gl]
+  )
 
   const { seed, variant, tool, animateCollapse, showColliders } = useControls(
     'Volume Editor',
@@ -123,7 +135,7 @@ function Scene() {
       <gridHelper args={[72, 24, '#5a5f63', '#73787c']} position={[6, STAGE_Y + 0.015, 0]} visible={showGrid} />
 
       <Suspense fallback={null}>
-        <ConfigSet src={configSetUrl}>
+        <ConfigSet src={configSetUrl} loaderOptions={configSetLoaderOptions} onReady={handleConfigSetReady}>
           <Volume ref={volumeRef} cell={[3, 3.2, 3]} dims={[16, 10, 16]} seed={seed} origin={[-8, STAGE_Y, 0]}>
             <Fill
               box={[

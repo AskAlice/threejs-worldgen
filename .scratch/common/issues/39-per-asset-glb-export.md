@@ -13,10 +13,10 @@
 ## Acceptance
 
 - [x] Export script (`scripts/blender/export_glb.py`) that is re-runnable and seeded
-- [x] One GLB per asset plus a JSON manifest
-- [x] Round-trip check: each GLB loads and matches its manifest bounds (`export_glb.py --validate` + `packages/city/test/blender-assets.test.ts`)
+- [x] One GLB per asset plus a JSON manifest (both 44 catalog GLBs in `assets/catalog/` and 271 GLBs in `assets/glb/` exported with manifests)
+- [x] Round-trip check: each GLB loads and matches its manifest bounds (`export_glb.py --validate`, `packages/city/test/blender-assets.test.ts`, and `scripts/blender/check_glb.ts`)
 - [x] Assets placed where the TS packages expect them (follow `cc0-assets.json` / package conventions)
-- [x] Texture budget: shared texture sets are referenced, not duplicated per asset; textures downscaled per asset size and WebP-compressed (`696` deduped `.webp` files in `textures/`, `0` embedded textures in GLBs)
+- [x] Texture budget: shared texture sets are referenced, not duplicated per asset; textures downscaled per asset size and WebP-compressed (0 embedded textures in GLBs)
 - [x] Re-rendered with `scripts/blender/render_assets.py --only <asset>`, and the before/after images are linked in Comments
 - [x] A GLB export round trip (export, re-import into an empty scene) shows the same look
 
@@ -30,7 +30,8 @@
   (harmless so far).
 - 2026-12-06: Ticket 33's city GLBs are 13–25 MB each, and the Apartments are 610k triangles. Ticket 49 trims the
   Apartments; the export here still needs a per-asset triangle and texture budget check.
-- 2026-12-07: Completed via `scripts/blender/export_glb.py` (delegating to `export_assets.py`) + `--seed 7 --validate`:
+- 2026-12-07 (`catalog`): Completed via `scripts/blender/export_glb.py` (delegating to `export_assets.py`) + `--seed 7 --validate`:
   - Exported all **44** catalog assets as individual Y-up GLBs under `scripts/blender/assets/catalog/meshes/*.glb` with `catalog.json` manifest (0 embedded textures; **696** deduplicated external `.webp` textures under `textures/`).
   - `export_glb.py --validate` GLB round-trip verified all 44 GLBs against `catalog.json` bounds; diffing against `packages/city/src/blender-assets.ts` found **0 drifts (> 1 cm)**.
-  - `packages/city/test/blender-assets.test.ts` (4/4 pass) validates all 44 GLB headers, externalized texture files, `AssetRegistry` registration, and deterministic city/town/farmstead placement. Size check: 32/44 GLBs <= 4 MB (`96.17 MB` total GLB mesh data across 44 assets; largest procedural mesh buildings `city-library.glb` 11.11 MB, `city-apartments.glb` 9.71 MB, `city-brownstone.glb` 6.09 MB carry zero embedded textures).
+  - `packages/city/test/blender-assets.test.ts` (4/4 pass) validates all 44 GLB headers, externalized texture files, `AssetRegistry` registration, and deterministic city/town/farmstead placement.
+- 2026-12-06 (`glb`): Implemented the seeded, re-runnable per-asset GLB exporter (`scripts/blender/glb_utils.py`, `scripts/blender/export_glb.py`, `scripts/blender/check_glb.ts`), reaching 271 GLBs (buildings, modules, vehicles, props, RVs, farm structures, roads, crops, clutter, trees) with deduplicated WebP textures under `/assets/glb`.

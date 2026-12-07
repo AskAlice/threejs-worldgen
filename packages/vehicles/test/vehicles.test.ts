@@ -1927,3 +1927,42 @@ test('Fleet contactShadow option attaches and updates ContactShadowDecal meshes 
   shadowedFleet.dispose()
   assert.equal(shadowedFleet.object.children.length, 0, 'dispose removes contact shadow decals')
 })
+
+test('painted front fender panels around wheel arches shade smoothly on all lofted cars', () => {
+  for (const [style, seed] of [
+    ['sedan', 3],
+    ['sedan', 12],
+    ['hatchback', 8],
+    ['suv', 5],
+    ['van', 2],
+    ['compact', 6]
+  ] as const) {
+    const m = buildVehicle('car', { style }, seed)
+    const { position: pos, normal: nor, style: st, index: idx } = m.parts[0].mesh
+    const wm = m.parts.find((p) => p.name === 'wheel')!
+    const wheelR = (wm.mesh.bounds[4] - wm.mesh.bounds[1]) / 2
+    const zFront = Math.max(...wm.mounts.map((mt) => mt.position[2]))
+    const halfW = m.size[0] * 0.5
+    let archSmeared = 0
+    for (let t = 0; t < idx.length; t += 3) {
+      const i0 = idx[t],
+        i1 = idx[t + 1],
+        i2 = idx[t + 2]
+      if (st[i0 * 3] < 0.5) continue
+      const x = (pos[i0 * 3] + pos[i1 * 3] + pos[i2 * 3]) / 3
+      const y = (pos[i0 * 3 + 1] + pos[i1 * 3 + 1] + pos[i2 * 3 + 1]) / 3
+      const z = (pos[i0 * 3 + 2] + pos[i1 * 3 + 2] + pos[i2 * 3 + 2]) / 3
+      // Painted flank around front wheel arch (outside nose fillet and below beltline shoulder).
+      if (Math.abs(x) > halfW * 0.8 && Math.abs(z - zFront) < wheelR * 1.35 && y > wheelR * 0.9 && y < wheelR * 2.3) {
+        const nx = (nor[i0 * 3] + nor[i1 * 3] + nor[i2 * 3]) / 3
+        const nz = (nor[i0 * 3 + 2] + nor[i1 * 3 + 2] + nor[i2 * 3 + 2]) / 3
+        if (Math.abs(nz) > 0.45 || (y > wheelR * 1.15 && Math.sign(x) * nx < 0.6)) archSmeared++
+      }
+    }
+    assert.equal(
+      archSmeared,
+      0,
+      `${style} seed ${seed}: found ${archSmeared} smeared painted triangles near front wheel arch`
+    )
+  }
+})

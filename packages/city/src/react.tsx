@@ -1,7 +1,7 @@
 /**
  * React Three Fiber entry point: `<City>` (one settlement), `<Settlements>` (every settlement of a
  * population), `usePopulation` and `<PopulationOverlay>`, plus everything from `threejs-city` (the classes
- * are re-exported as `CityImpl`, `SettlementsImpl` and `PopulationOverlayImpl`).
+ * are re-exported as `CityImpl`, `SettlementsImpl`, `PopulationOverlayImpl` and `GdBuildingImpl`), plus `<GdBuilding>`.
  *
  * @module threejs-city/react
  */
@@ -192,3 +192,10 @@ export function PopulationOverlay({
   useFrame(() => overlay?.update())
   return overlay ? <primitive object={overlay.object} /> : null
 }
+export {
+  GdBuilding,
+  GdBuildingImpl,
+  type GdBuildingAssetsState,
+  type GdBuildingProps,
+  useGdBuildingAssets
+} from './gd-building-react.tsx'

@@ -117,6 +117,143 @@ def make_ground(coll):
     return ob
 
 
+def make_vehicle_studio_world():
+    """Procedural HDRI-like automotive studio + daylight horizon world (render-script lighting only, not baked into assets).
+
+    Gives clearcoat paint, glass and chrome crisp horizon reflections, overhead softbox highlights and dark ground
+    contrast while keeping diffuse fill balanced and the camera background clean.
+    """
+    w = bpy.data.worlds.new("Vehicle Studio HDRI")
+    if hasattr(w, "probe_resolution"):
+        for res in ("1024", "512"):
+            try:
+                w.probe_resolution = res
+                break
+            except (TypeError, ValueError):
+                pass
+    nt = w.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputWorld")
+    lp = nt.nodes.new("ShaderNodeLightPath")
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(tc.outputs["Generated"], sep.inputs["Vector"])
+
+    # Normalize ray direction Z in [-1, 1] -> [0, 1] for crisp studio horizon ramp.
+    z_norm = nt.nodes.new("ShaderNodeMapRange")
+    z_norm.inputs["From Min"].default_value = -1.0
+    z_norm.inputs["From Max"].default_value = 1.0
+    z_norm.inputs["To Min"].default_value = 0.0
+    z_norm.inputs["To Max"].default_value = 1.0
+    nt.links.new(sep.outputs["Z"], z_norm.inputs["Value"])
+
+    # Glossy environment ramp: dark studio floor below horizon (0.50), luminous bright horizon band (0.52..0.58),
+    # rich cool daylight sky above, deep zenith blue at top.
+    ramp_gloss = nt.nodes.new("ShaderNodeValToRGB")
+    cr = ramp_gloss.color_ramp
+    cr.interpolation = "LINEAR"
+    cr.elements[0].position = 0.0
+    cr.elements[0].color = (0.035, 0.038, 0.045, 1.0)
+    cr.elements[1].position = 0.485
+    cr.elements[1].color = (0.065, 0.070, 0.078, 1.0)
+    for pos, col in (
+        (0.502, (0.14, 0.145, 0.155, 1.0)),
+        (0.522, (1.00, 1.00, 1.00, 1.0)),
+        (0.565, (0.88, 0.93, 1.00, 1.0)),
+        (0.680, (0.34, 0.54, 0.86, 1.0)),
+        (1.000, (0.14, 0.28, 0.60, 1.0)),
+    ):
+        el = cr.elements.new(pos)
+        el.color = col
+    nt.links.new(z_norm.outputs["Result"], ramp_gloss.inputs["Fac"])
+
+    def _softbox_lobe(vec_dir, power, gain, color):
+        """Directional softbox / sky-highlight lobe added to the glossy HDRI environment."""
+        v = Vector(vec_dir).normalized()
+        dot = nt.nodes.new("ShaderNodeVectorMath")
+        dot.operation = "DOT_PRODUCT"
+        dot.inputs[1].default_value = (v.x, v.y, v.z)
+        nt.links.new(tc.outputs["Generated"], dot.inputs[0])
+
+        clamp = nt.nodes.new("ShaderNodeClamp")
+        nt.links.new(dot.outputs["Value"], clamp.inputs["Value"])
+
+        pw = nt.nodes.new("ShaderNodeMath")
+        pw.operation = "POWER"
+        pw.inputs[1].default_value = power
+        nt.links.new(clamp.outputs["Result"], pw.inputs[0])
+
+        mul = nt.nodes.new("ShaderNodeMath")
+        mul.operation = "MULTIPLY"
+        mul.inputs[1].default_value = gain
+        nt.links.new(pw.outputs["Value"], mul.inputs[0])
+
+        scale = nt.nodes.new("ShaderNodeVectorMath")
+        scale.operation = "SCALE"
+        scale.inputs[0].default_value = color
+        nt.links.new(mul.outputs["Value"], scale.inputs["Scale"])
+        return scale.outputs["Vector"]
+
+    # Overhead key softbox + front-right fill strip + solar sky bloom + rear rim strip for crisp clearcoat streaks.
+    lobe1 = _softbox_lobe((-0.42, -0.52, 0.74), 14.0, 5.2, (1.0, 0.97, 0.92))
+    lobe2 = _softbox_lobe((0.58, -0.55, 0.44), 16.0, 2.8, (0.92, 0.96, 1.0))
+    lobe3 = _softbox_lobe((-0.65, 0.45, 0.52), 18.0, 2.4, (0.94, 0.97, 1.0))
+    lobe4 = _softbox_lobe((0.48, 0.62, 0.62), 28.0, 6.5, (1.0, 0.94, 0.84))
+
+    def _add_vec(a, b):
+        n = nt.nodes.new("ShaderNodeVectorMath")
+        n.operation = "ADD"
+        nt.links.new(a, n.inputs[0])
+        nt.links.new(b, n.inputs[1])
+        return n.outputs["Vector"]
+
+    env_col = _add_vec(ramp_gloss.outputs["Color"], _add_vec(_add_vec(lobe1, lobe2), _add_vec(lobe3, lobe4)))
+
+    # Glossy background (high dynamic range reflections on clearcoat, glass, chrome).
+    bg_gloss = nt.nodes.new("ShaderNodeBackground")
+    nt.links.new(env_col, bg_gloss.inputs["Color"])
+    bg_gloss.inputs["Strength"].default_value = 1.15
+
+    # Diffuse ambient fill (balanced outdoor studio fill so tyres & shadow panels stay natural and clean).
+    ramp_diff = nt.nodes.new("ShaderNodeValToRGB")
+    cd = ramp_diff.color_ramp
+    cd.elements[0].position = 0.35
+    cd.elements[0].color = (0.24, 0.24, 0.25, 1.0)
+    cd.elements[1].position = 0.65
+    cd.elements[1].color = (0.64, 0.74, 0.90, 1.0)
+    nt.links.new(z_norm.outputs["Result"], ramp_diff.inputs["Fac"])
+    bg_diff = nt.nodes.new("ShaderNodeBackground")
+    nt.links.new(ramp_diff.outputs["Color"], bg_diff.inputs["Color"])
+    bg_diff.inputs["Strength"].default_value = 0.60
+
+    # Clean camera sky backdrop (calm daylight blue fading softly toward horizon).
+    ramp_cam = nt.nodes.new("ShaderNodeValToRGB")
+    cc = ramp_cam.color_ramp
+    cc.elements[0].position = 0.49
+    cc.elements[0].color = (0.70, 0.74, 0.79, 1.0)
+    cc.elements[1].position = 0.72
+    cc.elements[1].color = (0.36, 0.56, 0.84, 1.0)
+    nt.links.new(z_norm.outputs["Result"], ramp_cam.inputs["Fac"])
+    bg_cam = nt.nodes.new("ShaderNodeBackground")
+    nt.links.new(ramp_cam.outputs["Color"], bg_cam.inputs["Color"])
+    bg_cam.inputs["Strength"].default_value = 1.0
+
+    # Route: Glossy rays -> HDRI studio reflections; Diffuse rays -> balanced fill; Camera rays -> clean backdrop.
+    mix_dg = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(lp.outputs["Is Glossy Ray"], mix_dg.inputs[0])
+    nt.links.new(bg_diff.outputs[0], mix_dg.inputs[1])
+    nt.links.new(bg_gloss.outputs[0], mix_dg.inputs[2])
+
+    mix_cam = nt.nodes.new("ShaderNodeMixShader")
+    nt.links.new(lp.outputs["Is Camera Ray"], mix_cam.inputs[0])
+    nt.links.new(mix_dg.outputs[0], mix_cam.inputs[1])
+    nt.links.new(bg_cam.outputs[0], mix_cam.inputs[2])
+
+    nt.links.new(mix_cam.outputs[0], out.inputs["Surface"])
+    return w
+
+
 def make_label(text, location, size, coll, mat_label):
     cu = bpy.data.curves.new(f"Label {text}", "FONT")
     cu.body = text
@@ -211,10 +348,21 @@ def frame_camera(cam, mins, maxs, az_deg=-34.0, el_deg=22.0, lens=50.0, fill=0.7
     cam.data.clip_end = max(500.0, dist * 10.0)
 
 
-def render_stage(cam, stage_objs, filepath, az_deg=-34.0, el_deg=22.0, lens=50.0, fill=0.76):
+def render_stage(cam, stage_objs, filepath, az_deg=-34.0, el_deg=22.0, lens=50.0, fill=0.76, closeup=False, is_vehicle=False):
     bpy.context.view_layer.update()
     mins, maxs = evaluated_world_bounds(stage_objs)
-    frame_camera(cam, mins, maxs, az_deg=az_deg, el_deg=el_deg, lens=lens, fill=fill)
+    if closeup:
+        if is_vehicle:
+            # Tight 3/4 front-quarter detail framing covering front fender, wheel arch, A-pillar, mirror, lamps & grille.
+            span_y = maxs.y - mins.y
+            span_z = maxs.z - mins.z
+            sub_mins = Vector((mins.x, mins.y, mins.z + span_z * 0.03))
+            sub_maxs = Vector((maxs.x, mins.y + span_y * 0.58, maxs.z))
+            frame_camera(cam, sub_mins, sub_maxs, az_deg=-44.0, el_deg=13.5, lens=68.0, fill=0.92)
+        else:
+            frame_camera(cam, mins, maxs, az_deg=az_deg, el_deg=max(12.0, el_deg - 4.0), lens=max(lens, 65.0), fill=0.90)
+    else:
+        frame_camera(cam, mins, maxs, az_deg=az_deg, el_deg=el_deg, lens=lens, fill=fill)
     sc = bpy.context.scene
     sc.render.resolution_x = RES_X
     sc.render.resolution_y = RES_Y
@@ -283,9 +431,11 @@ def build_module_sheet(kind, mods, stage, label_mat):
     return placed
 
 
-def render_isolated_assets(out_dir, only_filter):
+def render_isolated_assets(out_dir, only_filter, closeup=False):
     reset_scene()
     cam = C.setup_scene()
+    default_world = bpy.context.scene.world
+    vehicle_world = make_vehicle_studio_world()
     P = K.palette()
 
     lib = make_collection("Asset Showcase Library", hidden=True)
@@ -481,11 +631,15 @@ def render_isolated_assets(out_dir, only_filter):
     for i, (stem, build_fn, cam_kw, gz) in enumerate(jobs, 1):
         clear_collection(stage)
         ground.location.z = gz
+        is_vehicle = stem.startswith(("car-", "tractor-"))
+        bpy.context.scene.world = vehicle_world if is_vehicle else default_world
         objs = build_fn()
-        path = os.path.join(out_dir, f"{stem}.png")
-        print(f"[{i}/{total}] Rendering {stem} -> {path}", flush=True)
-        render_stage(cam, objs, path, **cam_kw)
+        fname = f"closeup-{stem}.png" if closeup else f"{stem}.png"
+        path = os.path.join(out_dir, fname)
+        print(f"[{i}/{total}] Rendering {fname} -> {path}", flush=True)
+        render_stage(cam, objs, path, closeup=closeup, is_vehicle=is_vehicle, **cam_kw)
         rendered.append(path)
+    bpy.context.scene.world = default_world
     clear_collection(stage)
     return rendered
 
@@ -527,12 +681,18 @@ def main():
     ap = argparse.ArgumentParser(description="Render isolated Blender assets and world overviews.")
     ap.add_argument("--out", default="/tmp/gdshots/assets", help="Output directory for PNG renders.")
     ap.add_argument("--only", default="", help="Only render outputs whose filename contains this substring.")
+    ap.add_argument(
+        "--closeup",
+        action="store_true",
+        help="Render tight 3/4 detail close-ups (closeup-<stem>.png) without changing default renders.",
+    )
     args = ap.parse_args(argv)
 
     os.makedirs(args.out, exist_ok=True)
     rendered = []
-    rendered.extend(render_isolated_assets(args.out, args.only))
-    rendered.extend(render_world_overviews(args.out, args.only))
+    rendered.extend(render_isolated_assets(args.out, args.only, closeup=args.closeup))
+    if not args.closeup:
+        rendered.extend(render_world_overviews(args.out, args.only))
     print(f"Done. Rendered {len(rendered)} image(s) to {args.out}.", flush=True)
 
 

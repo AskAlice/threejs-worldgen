@@ -38,6 +38,7 @@ import {
   max,
   min,
   mix,
+  normalMap,
   normalView,
   normalWorld,
   normalize,
@@ -46,6 +47,8 @@ import {
   positionWorld,
   select,
   smoothstep,
+  texture,
+  uv,
   vec2,
   vec3
 } from 'three/tsl'
@@ -74,6 +77,7 @@ import { DEFAULT_GRAPH_GRAMMAR_OPTIONS, GraphGrammarGenerator } from './generato
 import { buildPrismaticPolyhedron3D } from './grammar-3d.ts'
 import { buildGraphGrammar } from './grammar-builder.ts'
 import { signedPolygonArea } from './half-edge.ts'
+import { createRoofShellMaterials } from './roof-materials.ts'
 import type {
   ArchitecturalExamplePreset,
   CompiledGraphGrammar,
@@ -832,18 +836,24 @@ function contourToShape(outer: readonly Vec2[], holes: readonly (readonly Vec2[]
 }
 
 /**
- * Build a `BufferGeometry` from a 3D `PolyhedralExample3D`'s sloped roof faces (`roof_slope` / `roof_flat`)
- * for mansard or hipped roof caps.
+ * Build sloped (`roof_slope`) and optional flat crown (`roof_flat`) `BufferGeometry` meshes from a
+ * 3D `PolyhedralExample3D` for mansard or hipped roof caps, with exact world-metre slope-aligned
+ * UVs (`U` horizontal along each eave, `V` up-slope from `topY`) so slate courses and standing-seam
+ * metal ribs wrap cleanly around arbitrary 45°/60°/90°/120° hip angles.
  */
-function buildRoofPolyhedronGeometry(
+function buildRoofPolyhedronGeometries(
   contour: readonly Vec2[],
   topY: number,
   roofRule: 'mansard' | 'hip',
   capHeight: number
-): BufferGeometry {
+): {
+  readonly slopeGeometry: BufferGeometry
+  readonly crownGeometry: BufferGeometry | null
+} {
   const poly = buildPrismaticPolyhedron3D(contour, 0, topY, roofRule, capHeight)
   const positions: number[] = []
   const normals: number[] = []
+  const uvs: number[] = []
   let crownPts2D: Vec2[] | null = null
 
   for (const face of poly.faces) {
@@ -859,47 +869,112 @@ function buildRoofPolyhedronGeometry(
     const idxs = face.vertexIndices
     if (idxs.length < 3) continue
     const [nx, ny, nz] = face.normal
+    const hLen = Math.hypot(nx, nz)
+    // Right-handed slope basis `(uDir, vDir, n)`: `uDir` horizontal along eave, `vDir` pointing up-slope.
+    const ux = hLen > 1e-5 ? nz / hLen : 1
+    const uz = hLen > 1e-5 ? -nx / hLen : 0
+    // `vDir = n × uDir`: y component is `nz * ux - nx * uz = hLen`.
+    const vSlopeY = Math.max(0.25, hLen)
+
     const p0 = poly.vertices[idxs[0]]
+    const u0 = p0[0] * ux + p0[2] * uz
+    const v0 = (p0[1] - topY) / vSlopeY
+
     for (let i = 1; i < idxs.length - 1; i++) {
       const p1 = poly.vertices[idxs[i]]
       const p2 = poly.vertices[idxs[i + 1]]
+      const u1 = p1[0] * ux + p1[2] * uz
+      const v1 = (p1[1] - topY) / vSlopeY
+      const u2 = p2[0] * ux + p2[2] * uz
+      const v2 = (p2[1] - topY) / vSlopeY
+
       positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2], p2[0], p2[1], p2[2])
       normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz)
+      uvs.push(u0, v0, u1, v1, u2, v2)
     }
   }
 
-  const slopeGeo = new BufferGeometry()
-  slopeGeo.setAttribute('position', new Float32BufferAttribute(positions, 3))
-  slopeGeo.setAttribute('normal', new Float32BufferAttribute(normals, 3))
+  const slopeGeometry = new BufferGeometry()
+  slopeGeometry.setAttribute('position', new Float32BufferAttribute(positions, 3))
+  slopeGeometry.setAttribute('normal', new Float32BufferAttribute(normals, 3))
+  slopeGeometry.setAttribute('uv', new Float32BufferAttribute(uvs, 2))
+  slopeGeometry.computeBoundingBox()
+  slopeGeometry.computeBoundingSphere()
 
+  let crownGeometry: BufferGeometry | null = null
   if (crownPts2D && crownPts2D.length >= 3) {
     const crownShape = contourToShape(crownPts2D, [])
     const crownGeo = new ShapeGeometry(crownShape, 1)
     crownGeo.rotateX(-Math.PI / 2)
     crownGeo.translate(0, topY + capHeight, 0)
     crownGeo.computeVertexNormals()
-    const merged = mergeBakedGeometries([
-      { geometry: slopeGeo, matrix: new Matrix4() },
-      { geometry: crownGeo, matrix: new Matrix4() }
-    ])
-    slopeGeo.dispose()
-    crownGeo.dispose()
-    if (merged) {
-      merged.computeBoundingBox()
-      merged.computeBoundingSphere()
-      return merged
-    }
+    crownGeo.computeBoundingBox()
+    crownGeo.computeBoundingSphere()
+    crownGeometry = crownGeo
   }
 
-  slopeGeo.computeBoundingBox()
-  slopeGeo.computeBoundingSphere()
-  return slopeGeo
+  return { slopeGeometry, crownGeometry }
+}
+
+/** Apply exact world-metre box-projected UVs to a local-space `BoxGeometry` before placement. */
+function applyMetricBoxUVs(geo: BufferGeometry): void {
+  const pos = geo.getAttribute('position')
+  const norm = geo.getAttribute('normal')
+  const uv = geo.getAttribute('uv')
+  if (!pos || !norm || !uv) return
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i)
+    const y = pos.getY(i)
+    const z = pos.getZ(i)
+    const ax = Math.abs(norm.getX(i))
+    const ay = Math.abs(norm.getY(i))
+    const az = Math.abs(norm.getZ(i))
+    if (ay >= ax && ay >= az) {
+      uv.setXY(i, x, z)
+    } else if (az >= ax) {
+      uv.setXY(i, x, y)
+    } else {
+      uv.setXY(i, z, y)
+    }
+  }
+  uv.needsUpdate = true
+}
+
+/** Layer `threejs-sky` micro-relief, specular AA roughness, and contact AO onto a textured roof/shell material while preserving its PBR `DataTexture` maps. */
+function enhanceTexturedShellMaterial(
+  mat: MeshStandardNodeMaterial,
+  aoOpts: { height: number; strength: number; creviceStrength: number; floor: number }
+): MeshStandardNodeMaterial {
+  const relief = worldMicroReliefNode({
+    macroScale: 0.45,
+    grainScale: 10.5,
+    albedoContrast: 0.08,
+    roughnessContrast: 0.07,
+    fadeStart: 18,
+    fadeEnd: 130
+  })
+  const uvScaled = (uv() as TslNode).mul(vec2(mat.map?.repeat.x ?? 1, mat.map?.repeat.y ?? 1)) as TslNode
+  const texCol = mat.map ? (texture(mat.map, uvScaled).rgb as TslNode) : vec3(mat.color.r, mat.color.g, mat.color.b)
+  mat.colorNode = texCol.mul(relief.albedoMod as TslNode)
+  const roughBase = mat.roughnessMap
+    ? (texture(mat.roughnessMap, uvScaled).g as TslNode).mul(mat.roughness)
+    : float(mat.roughness)
+  mat.roughnessNode = specularAARoughnessNode(
+    clamp(roughBase.add(relief.roughnessMod as TslNode), 0.25, 0.98) as TslNode,
+    0.45
+  )
+  mat.normalNode = mat.normalMap
+    ? (normalMap(texture(mat.normalMap, uvScaled), vec2(mat.normalScale.x, mat.normalScale.y)) as TslNode)
+    : bumpNormalFromHeight(relief.bumpHeight as TslNode, 0.03)
+  applyContactAO(mat, { space: 'local', ...aoOpts })
+  return mat
 }
 
 /**
  * Build the watertight continuous extruded architectural shell for an {@link ExtrudedBuildingSpec}
- * (ground plinth, continuous masonry volume, floor bands, roof deck, perimeter parapets, courtyards,
- * and mansard/hip roof caps). Returns the group plus all owned geometries/materials for disposal.
+ * (ground plinth, continuous masonry volume, textured flat roof decks, brushed-stone parapets,
+ * paved courtyards, and textured slate / standing-seam mansard or hip roof caps). Returns the
+ * group plus all owned geometries/materials for disposal.
  */
 export function buildExtrudedShellGroup(
   building: ExtrudedBuildingSpec,
@@ -915,12 +990,33 @@ export function buildExtrudedShellGroup(
   group.name = 'ExtrudedBuildingShell'
   const geometries: BufferGeometry[] = []
 
+  const roofMats = createRoofShellMaterials(variant)
   const matMasonry = createGrammarSurfaceMaterial('masonry', pal.masonry, 0.88, 0.02)
   const matPlinth = createGrammarSurfaceMaterial('plinth', pal.plinth, 0.9, 0.03)
-  const matTrim = createGrammarSurfaceMaterial('trim', pal.trim, 0.78, 0.03)
-  const matRoof = createGrammarSurfaceMaterial('roof', pal.roof, 0.94, 0.04)
-  const matMansard = createGrammarSurfaceMaterial('slate', pal.mansard, 0.56, 0.12)
-  const matCourtyard = createGrammarSurfaceMaterial('courtyard', pal.courtyard, 0.92, 0.02)
+  const matTrim = enhanceTexturedShellMaterial(roofMats.trim, {
+    height: 0.75,
+    strength: 0.3,
+    creviceStrength: 0.25,
+    floor: 0.42
+  })
+  const matRoof = enhanceTexturedShellMaterial(roofMats.flatRoof, {
+    height: 0.4,
+    strength: 0.16,
+    creviceStrength: 0.22,
+    floor: 0.48
+  })
+  const matMansard = enhanceTexturedShellMaterial(roofMats.mansardRoof, {
+    height: 0.5,
+    strength: 0.18,
+    creviceStrength: 0.24,
+    floor: 0.45
+  })
+  const matCourtyard = enhanceTexturedShellMaterial(roofMats.courtyard, {
+    height: 0.35,
+    strength: 0.2,
+    creviceStrength: 0.18,
+    floor: 0.5
+  })
   const materials: Material[] = [matMasonry, matPlinth, matTrim, matRoof, matMansard, matCourtyard]
 
   const addExtruded = (
@@ -976,25 +1072,37 @@ export function buildExtrudedShellGroup(
     const bodyHeight = Math.max(0.5, vol.height - building.plinthHeight)
     addExtruded(shape, building.plinthHeight, bodyHeight, matMasonry, false)
 
-    // 3. Dark EPDM roof membrane slab.
-    addExtruded(shape, vol.height, 0.08, matRoof, false)
-
-    // 4. Roof crown: either sloped 3D mansard/hip polyhedron or crisp cornice + parapet cap.
+    // 3. Roof crown & textured built-up flat roof deck:
+    //    Ensure the cornice band sits strictly below the roof membrane top so the dark textured
+    //    flat roof deck is always cleanly exposed (never buried by the cornice bevel).
     if (vol.roofStyle === 'mansard' || vol.roofStyle === 'hip') {
-      const capGeo = buildRoofPolyhedronGeometry(
+      addExtruded(shape, vol.height - 0.16, 0.14, matTrim, true)
+      addExtruded(shape, vol.height - 0.02, 0.1, matRoof, false)
+
+      const { slopeGeometry, crownGeometry } = buildRoofPolyhedronGeometries(
         vol.outerContour,
         vol.height + 0.08,
         vol.roofStyle,
         Math.min(2.1, building.floorHeight * 0.62)
       )
-      geometries.push(capGeo)
-      const capMesh = new Mesh(capGeo, matMansard)
-      capMesh.castShadow = shadowOpts.castShadow
-      capMesh.receiveShadow = shadowOpts.receiveShadow
-      group.add(capMesh)
+      geometries.push(slopeGeometry)
+      const slopeMesh = new Mesh(slopeGeometry, matMansard)
+      slopeMesh.castShadow = shadowOpts.castShadow
+      slopeMesh.receiveShadow = shadowOpts.receiveShadow
+      group.add(slopeMesh)
+
+      if (crownGeometry) {
+        geometries.push(crownGeometry)
+        const crownMesh = new Mesh(crownGeometry, matRoof)
+        crownMesh.castShadow = shadowOpts.castShadow
+        crownMesh.receiveShadow = shadowOpts.receiveShadow
+        group.add(crownMesh)
+      }
     } else {
-      // Continuous subtle cornice band at roof line.
-      addExtruded(shape, vol.height - 0.12, 0.2, matTrim, true)
+      // Subtle cornice band strictly below roof membrane top (`[height - 0.27, height - 0.02]`).
+      addExtruded(shape, vol.height - 0.22, 0.15, matTrim, true)
+      // Dark textured built-up membrane / gravel roof deck cleanly exposed at `height + 0.12`.
+      addExtruded(shape, vol.height - 0.02, 0.14, matRoof, false)
     }
   }
 
@@ -1015,12 +1123,14 @@ export function buildExtrudedShellGroup(
 
     const wallH = Math.max(0.12, building.parapetHeight - copingH)
     const wallGeo = new BoxGeometry(seg.length + 0.34, wallH, parapetThick)
+    applyMetricBoxUVs(wallGeo)
     wallGeo.rotateY(ry)
     wallGeo.translate(midX, topY + wallH * 0.5, midZ)
     tempParts.push(wallGeo)
     parapetEntries.push({ geometry: wallGeo, matrix: new Matrix4() })
 
     const copingGeo = new BoxGeometry(seg.length + 0.44, copingH, copingThick)
+    applyMetricBoxUVs(copingGeo)
     copingGeo.rotateY(ry)
     copingGeo.translate(midX, topY + wallH + copingH * 0.5, midZ)
     tempParts.push(copingGeo)
