@@ -1,6 +1,6 @@
 # 54: Ashlar stone material shows masonry at two scales
 
-**Status:** ready
+**Status:** in-progress
 **Blocked by:** none
 **Found:** 2026-12-06, coordinator review of ticket 52 (`renders/52/glb/dark-frame-window-test.png` in the coordinator scratchpad)
 
@@ -15,3 +15,4 @@ The pale stone wall material used around the window test (and likely the Town Ha
 - [ ] `world.py --seed 3 --check` still ok
 
 ## Comments
+- 2026-12-06 (from 43a): root cause in `scripts/blender/bake.py`: `ARCHETYPE_TO_CC0["ashlar"]` maps to `castle_brick_02_white` (small bricks) while `_procedural_overlay` draws large ashlar joints over it. Map ashlar to a dressed-stone texture (43a used `concrete_panel` locally).

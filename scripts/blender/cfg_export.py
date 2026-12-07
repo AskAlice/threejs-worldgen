@@ -203,6 +203,19 @@ def realize_and_merge_holder(holder, ref_lib_by_name, target_coll, half_x=CM.HAL
                 co = loop.vert.co
                 loop[uv_layer].uv = (co.y * sign, co.z)
 
+    # Enforce clean analytical flat normals on planar architectural faces touching spot borders
+    # (prevents bevel/smooth-normal leakage from creating normal discontinuities across adjacent tiles!).
+    for f in bm.faces:
+        f.normal_update()
+        n = f.normal
+        if max(abs(n.x), abs(n.y), abs(n.z)) > 0.995:
+            f.smooth = False
+        for v in f.verts:
+            if (abs(abs(v.co.x) - half_x) < eps or abs(abs(v.co.y) - half_y) < eps
+                    or abs(v.co.z) < eps or abs(v.co.z - z_max) < eps):
+                f.smooth = False
+                break
+
     # Sort faces by material_index so glTF exports exactly ONE primitive per unique material
     bm.faces.sort(key=lambda f: f.material_index)
 
@@ -216,12 +229,13 @@ def realize_and_merge_holder(holder, ref_lib_by_name, target_coll, half_x=CM.HAL
     ob = bpy.data.objects.new(holder.name, me)
     target_coll.objects.link(ob)
 
-    # Apply subtle architectural bevel only on interior weighted trim edges (never on boundaries!)
+    # Apply subtle architectural bevel ONLY on interior weighted trim edges (never on boundaries,
+    # and harden_normals=False so border faces retain exact analytical flat normals!).
     bv = ob.modifiers.new("Bevel", "BEVEL")
     bv.limit_method = "WEIGHT"
     bv.width = 0.008
     bv.segments = 2
-    bv.harden_normals = True
+    bv.harden_normals = False
     bv.use_clamp_overlap = True
 
     bpy.ops.object.select_all(action="DESELECT")
@@ -229,6 +243,74 @@ def realize_and_merge_holder(holder, ref_lib_by_name, target_coll, half_x=CM.HAL
     bpy.context.view_layer.objects.active = ob
     bpy.ops.object.modifier_apply(modifier="Bevel")
     return ob
+
+
+# ---- Per-building KHR_materials_variants setup (4 restrained architectural palettes) -------------------------------
+
+CFG_MATERIAL_VARIANT_NAMES = ["default", "brownstone", "limestone", "industrial"]
+
+
+def build_cfg_material_variants(M):
+    """Pre-bake 4 architectural KHR_materials_variants palettes using `toon_kit.material_variants()`.
+
+    Returns `variant_table: dict[base_mat_name -> list[bpy.types.Material]]` aligned with
+    `CFG_MATERIAL_VARIANT_NAMES`. All variant textures are externalized and SHA-256 deduplicated
+    into `textures/`, adding minimal disk overhead.
+    """
+    specs = {
+        "brick": ("default", "brick_brownstone", "brick_buff", "weathered"),
+        "limestone": ("default", "warm", "default", "cool"),
+        "trim_stone": ("default", "aged", "sun_faded", "weathered"),
+        "plinth_granite": ("default", "aged", "cool", "weathered"),
+        "shutter_green": ("default", "aged", "paint_slate", "paint_slate"),
+    }
+    table = {}
+    for key, presets in specs.items():
+        base_m = M.get(key)
+        if base_m is None:
+            continue
+        uniq_presets = list(dict.fromkeys(presets))
+        vdict = K.material_variants(base_m, variants=uniq_presets)
+        table[base_m.name] = [vdict[p] for p in presets]
+    return table
+
+
+def setup_scene_gltf_variants(variant_names):
+    """Enable Blender 5.3 native KHR_materials_variants extension and register `variant_names` on the scene."""
+    prefs = bpy.context.preferences.addons["io_scene_gltf2"].preferences
+    prefs.KHR_materials_variants_ui = True
+    sc = bpy.context.scene
+    sc.gltf2_KHR_materials_variants_variants.clear()
+    for idx, vname in enumerate(variant_names):
+        v = sc.gltf2_KHR_materials_variants_variants.add()
+        # Set variant_idx BEFORE name to avoid Blender 5.3's on_variant_name_update uniqueness recursion
+        v.variant_idx = idx
+        v.name = vname
+
+
+def attach_mesh_gltf_variants(ob, variant_names, variant_table):
+    """Attach native `KHR_materials_variants` slot mappings onto `ob.data` for all variantable materials."""
+    me = ob.data
+    me.gltf2_variant_mesh_data.clear()
+    attached = False
+    for slot_idx, base_m in enumerate(me.materials):
+        if base_m is None or base_m.name not in variant_table:
+            continue
+        v_mats = variant_table[base_m.name]
+        # Group variant indices sharing the same target material
+        by_mat = {}
+        for vi, vm in enumerate(v_mats):
+            by_mat.setdefault(vm, []).append(vi)
+        for vm, vis in by_mat.items():
+            entry = me.gltf2_variant_mesh_data.add()
+            entry.material_slot_index = slot_idx
+            entry.material = vm
+            for vi in vis:
+                vp = entry.variants.add()
+                vp.variant.variant_idx = vi
+                vp.variant.name = variant_names[vi]
+        attached = True
+    return attached
 
 
 # ---- Step 3: Export GLB + Externalize & Deduplicate Shared WebP Textures -------------------------------------------
@@ -269,16 +351,40 @@ def _externalize_glb_textures(glb_path, textures_dir, rel_tex_prefix, tex_regist
         raw = bin_buf[off:off + bv["byteLength"]]
         digest = hashlib.sha256(raw).hexdigest()[:12]
         if digest not in tex_registry:
-            mime = im.get("mimeType", "image/webp")
-            ext = "webp" if "webp" in mime else ("jpg" if "jpeg" in mime else "png")
             raw_name = im.get("name") or f"tex_{idx}"
             slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw_name).strip("_").lower()[:40] or "tex"
-            fname = f"{slug}_{digest}.{ext}"
-            out_tex = os.path.join(textures_dir, fname)
-            with open(out_tex, "wb") as tf:
-                tf.write(raw)
-            tex_registry[digest] = fname
-        im["uri"] = f"{rel_tex_prefix}/{tex_registry[digest]}"
+            # Convert each unique image to WebP ONCE via Pillow (10-20x faster than Blender re-encoding per GLB!)
+            try:
+                import io
+                from PIL import Image as PILImage
+                pil_im = PILImage.open(io.BytesIO(raw))
+                fname = f"{slug}_{digest}.webp"
+                out_tex = os.path.join(textures_dir, fname)
+                pil_im.save(out_tex, format="WEBP", quality=90)
+                tex_registry[digest] = (fname, "image/webp")
+            except Exception:
+                mime = im.get("mimeType", "image/png")
+                ext = "webp" if "webp" in mime else ("jpg" if "jpeg" in mime else "png")
+                fname = f"{slug}_{digest}.{ext}"
+                out_tex = os.path.join(textures_dir, fname)
+                with open(out_tex, "wb") as tf:
+                    tf.write(raw)
+                tex_registry[digest] = (fname, mime)
+        fname_out, mime_out = tex_registry[digest]
+        im["uri"] = f"{rel_tex_prefix}/{fname_out}"
+        im["mimeType"] = mime_out
+
+    # Ensure glTF 2.0 spec compliance for WebP textures via EXT_texture_webp
+    webp_img_indices = {i for i, im in enumerate(images) if im.get("mimeType") == "image/webp"}
+    if webp_img_indices:
+        used_ext = list(gltf.get("extensionsUsed", []))
+        if "EXT_texture_webp" not in used_ext:
+            used_ext.append("EXT_texture_webp")
+            gltf["extensionsUsed"] = used_ext
+        for tex in gltf.get("textures", []):
+            if "source" in tex and tex["source"] in webp_img_indices:
+                src_i = tex.pop("source")
+                tex.setdefault("extensions", {})["EXT_texture_webp"] = {"source": src_i}
 
     if not img_bvs:
         return
@@ -343,8 +449,7 @@ def export_merged_glb(ob, glb_path, textures_dir, tex_registry):
         export_texcoords=True,
         export_normals=True,
         export_materials="EXPORT",
-        export_image_format="WEBP",
-        export_image_quality=90,
+        export_image_format="AUTO",
     )
     _externalize_glb_textures(glb_path, textures_dir, "../textures", tex_registry)
 
@@ -359,9 +464,11 @@ def run_export_pipeline(out_dir, renders_dir=None, do_validate=True, do_roundtri
     K._mats.clear()
     K.set_daylight(True)
 
-    # 1. Build shared PBR reference material library & linked component kit
+    # 1. Build shared PBR reference material library, architectural KHR_materials_variants & linked kit
     M = CK.make_cfg_materials()
     ref_lib_by_name = {m.name: m for m in M.values() if m is not None}
+    variant_table = build_cfg_material_variants(M)
+    setup_scene_gltf_variants(CFG_MATERIAL_VARIANT_NAMES)
     kit = CK.build_kit_meshes(M)
 
     holders_coll = bpy.data.collections.new("CFG_Holders")
@@ -402,6 +509,7 @@ def run_export_pipeline(out_dir, renders_dir=None, do_validate=True, do_roundtri
             meta = subtype_meta.get(sid, {"weight": 1.0, "tags": []})
             merged_ob = realize_and_merge_holder(holder, ref_lib_by_name, merged_coll)
             if merged_ob is not None:
+                attach_mesh_gltf_variants(merged_ob, CFG_MATERIAL_VARIANT_NAMES, variant_table)
                 glb_rel = f"meshes/{sid}.glb"
                 export_merged_glb(merged_ob, os.path.join(out_dir, glb_rel), textures_dir, tex_registry)
                 exported_objs[sid] = merged_ob
@@ -440,6 +548,7 @@ def run_export_pipeline(out_dir, renders_dir=None, do_validate=True, do_roundtri
             half_x=sx * CM.HALF_W, half_y=sz * CM.HALF_W, z_max=sy * CM.CELL_H,
         )
         assert merged_ob is not None, f"Multi-block {mb_id} produced empty mesh"
+        attach_mesh_gltf_variants(merged_ob, CFG_MATERIAL_VARIANT_NAMES, variant_table)
         export_merged_glb(merged_ob, os.path.join(out_dir, mb["mesh"]), textures_dir, tex_registry)
         exported_objs[mb_id] = merged_ob
 
@@ -462,7 +571,7 @@ def run_export_pipeline(out_dir, renders_dir=None, do_validate=True, do_roundtri
         for e in CM.CONFIG_TABLE
     ]
 
-    total_tex_bytes = sum(os.path.getsize(os.path.join(textures_dir, fn)) for fn in tex_registry.values())
+    total_tex_bytes = sum(os.path.getsize(os.path.join(textures_dir, fn)) for fn, _m in tex_registry.values())
     manifest = {
         "name": "photoreal-corner-configurations",
         "version": 1,
@@ -478,6 +587,7 @@ def run_export_pipeline(out_dir, renders_dir=None, do_validate=True, do_roundtri
         "configurations": configurations_json,
         "symmetry": symmetry_table,
         "multiBlocks": multiblock_specs,
+        "materialVariants": list(CFG_MATERIAL_VARIANT_NAMES),
         "textureBudget": {
             "format": "image/webp",
             "externalizedDir": "textures",

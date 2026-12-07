@@ -345,42 +345,45 @@ def _build_wall_fire_escape(M, coll, name):
             p.box((sx - 0.016, -0.96, z_bar - 0.016), (sx + 0.016, 0.01, z_bar + 0.016), M["iron"], bevel=False)
     for px in (-1.26, -0.64, 0.0, 0.64, 1.26):
         p.box((px - 0.018, -0.96, 0.24), (px + 0.018, -0.92, 1.26), M["iron"], bevel=False)
-    # Diagonal iron stair stringers & treads climbing from (X=-0.95, Z=0.28) to (X=+0.95, Z=3.14)
-    # (stays cleanly inside Z in [0.04, 3.16] so py/ny borders stay exact!)
+    # Diagonal iron stair stringers & treads climbing from (X=-0.95, Z=0.28) to (X=+0.95, Z=3.172)
+    # Note: angled cylinder end-cap of radius 0.032 adds ~0.018 m in Z, so 3.172 keeps max Z <= 3.190 < 3.1995!
     y_st0, y_st1 = -0.84, -0.34
     for sy in (y_st0, y_st1):
-        CK.add_tube(p, (-0.98, sy, 0.28), (0.98, sy, 3.14), 0.032, M["iron"], seg=6)
-        # Parallel stair handrail
-        CK.add_tube(p, (-0.98, sy, 1.14), (0.98, sy, 3.16), 0.018, M["iron"], seg=6)
+        CK.add_tube(p, (-0.98, sy, 0.28), (0.98, sy, 3.172), 0.032, M["iron"], seg=6)
+        # Parallel stair handrail rising cleanly to landing rail above
+        CK.add_tube(p, (-0.98, sy, 1.14), (0.98, sy, 3.182), 0.018, M["iron"], seg=6)
     n_treads = 11
     for ti in range(n_treads):
         frac = (ti + 0.5) / n_treads
         tx = -0.92 + 1.84 * frac
-        tz = 0.34 + 2.74 * frac
+        tz = 0.34 + 2.78 * frac
         p.box((tx - 0.08, y_st0, tz - 0.015), (tx + 0.08, y_st1, tz + 0.015), M["iron"], bevel=False)
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
 
 
 def _build_wall_ladder(M, coll, name):
-    """Industrial steel service ladder with safety cage hoops & wall standoffs."""
+    """Industrial steel service ladder with safety cage hoops, rail splice plates & wall standoffs."""
     h = _make_holder(name, coll)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     CK.add_wall_shell_with_openings(p, M, [])
-    # Twin vertical steel rails at X = -0.22, +0.22, Y = -0.20, Z in [0.04, 3.16]
+    # Twin vertical steel rails running 0.002..3.198 so stacked ladders stitch with ZERO floating gap!
     for rx in (-0.22, 0.22):
-        CK.add_tube(p, (rx, -0.20, 0.04), (rx, -0.20, 3.16), 0.020, M["galv_dark"], seg=8)
+        CK.add_tube(p, (rx, -0.20, 0.002), (rx, -0.20, 3.198), 0.020, M["galv_dark"], seg=8)
+        # Bolted steel rail splice cuffs near bottom/top seam
+        p.box((rx - 0.028, -0.225, 0.002), (rx + 0.028, -0.175, 0.065), M["iron"], bevel=False)
+        p.box((rx - 0.028, -0.225, 3.135), (rx + 0.028, -0.175, 3.198), M["iron"], bevel=False)
         for sz in (0.35, 1.55, 2.75):
             p.box((rx - 0.025, -0.20, sz - 0.025), (rx + 0.025, 0.01, sz + 0.025), M["galv_dark"], bevel=False)
     # Horizontal rungs every 0.30 m
     for k in range(10):
         rz = 0.22 + k * 0.30
         CK.add_tube(p, (-0.22, -0.20, rz), (0.22, -0.20, rz), 0.013, M["galv_steel"], seg=8)
-    # Protective safety cage hoops (Z = 1.15, 2.05, 2.95) + 3 vertical straps
+    # Protective safety cage hoops (Z = 0.55, 1.45, 2.35, 3.05) + 3 continuous vertical straps (0.002..3.198)
     cage_r = 0.38
     cy_c = -0.56
     n_arc = 10
-    for hz in (1.15, 2.05, 2.95):
+    for hz in (0.55, 1.45, 2.35, 3.05):
         pts = [
             (cage_r * math.cos(math.pi * i / n_arc), cy_c - cage_r * math.sin(math.pi * i / n_arc))
             for i in range(n_arc + 1)
@@ -393,7 +396,7 @@ def _build_wall_ladder(M, coll, name):
     for ang in (math.pi * 0.25, math.pi * 0.5, math.pi * 0.75):
         vx = cage_r * math.cos(ang)
         vy = cy_c - cage_r * math.sin(ang)
-        CK.add_tube(p, (vx, vy, 1.10), (vx, vy, 3.12), 0.012, M["galv_dark"], seg=6)
+        CK.add_tube(p, (vx, vy, 0.002), (vx, vy, 3.198), 0.012, M["galv_dark"], seg=6)
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
 
@@ -429,8 +432,8 @@ def _build_wall_ground_door(M, coll, name):
     CK.add_wall_shell_with_openings(p, M, [(-0.72, 0.72, 0.18, 2.66)], wall_mat=M["limestone"], skip_string_x=(-0.84, 0.84))
     # Granite lower plinth flanks (strictly clear of X = +-1.50? Keep flush X in [-1.42, -0.84] & [+0.84, +1.42]
     # so X = +-1.50 border cross-section matches base wall!)
-    p.box((-1.36, -0.045, 0.13), (-0.84, 0.01, 0.68), M["plinth_granite"], bevel=True)
-    p.box((0.84, -0.045, 0.13), (1.36, 0.01, 0.68), M["plinth_granite"], bevel=True)
+    p.box((-1.36, -0.045, CK.STRING_Z1), (-0.84, 0.01, 0.68), M["plinth_granite"], bevel=True)
+    p.box((0.84, -0.045, CK.STRING_Z1), (1.36, 0.01, 0.68), M["plinth_granite"], bevel=True)
     # Stone door surround pilasters + moulded pediment hood
     for sx in (-0.80, 0.80):
         p.box((sx - 0.09, -0.12, 0.14), (sx + 0.09, 0.04, 2.74), M["trim_stone"], bevel=True)
@@ -465,15 +468,78 @@ def _build_wall_ground_door(M, coll, name):
     return h
 
 
-def _build_wall_ground_storefront(M, coll, name, is_cafe=False):
-    """Ground-floor commercial storefront with large plate-glass display, dark stocked shop interior, & awning."""
+def _build_wall_chicago_window(M, coll, name):
+    """Upper brick wall with wide tripartite Chicago studio window & bronze mullions (breaks repetition)."""
+    h = _make_holder(name, coll)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    CK.add_wall_shell_with_openings(p, M, [(-1.02, 1.02, 0.84, 2.54)])
+    CK.add_framed_window(
+        p, M, 0.0, 0.84, 2.04, 1.70,
+        frame_m=M["bronze"], muntins=(2, 1), room_style="blinds", seed=108,
+    )
+    _attach_part_child(f"{name}_mesh", p, h, coll)
+    return h
+
+
+def _build_wall_flowerbox_window(M, coll, name):
+    """Upper brick wall with shuttered sash window, wrought-iron window box & trailing greenery."""
+    h = _make_holder(name, coll)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    CK.add_wall_shell_with_openings(p, M, [(-0.60, 0.60, 0.90, 2.56)])
+    CK.add_framed_window(p, M, 0.0, 0.90, 1.20, 1.66, muntins=(1, 1), shutters=True, room_style="curtains", seed=109)
+    # Recessed wood/iron flower box sitting cleanly below sill (X in [-0.66, +0.66], Y in [-0.30, -0.02])
+    p.box((-0.66, -0.28, 0.58), (0.66, -0.02, 0.80), M["iron"], bevel=True)
+    p.box((-0.60, -0.24, 0.72), (0.60, -0.06, 0.80), M["soil"], bevel=False)
+    for sx in (-0.52, 0.52):
+        CK.add_tube(p, (sx, 0.0, 0.44), (sx, -0.24, 0.60), 0.014, M["iron"], seg=6)
+    for idx, (bx, by) in enumerate((
+        (-0.48, -0.15), (-0.30, -0.18), (-0.12, -0.14), (0.06, -0.17), (0.24, -0.15), (0.44, -0.17),
+    )):
+        _add_organic_shrub(p, M, bx, by, 0.77, 0.105, 0.125, seed=idx + 90)
+    _attach_part_child(f"{name}_mesh", p, h, coll)
+    return h
+
+
+def _build_wall_blind_arch(M, coll, name):
+    """Upper brick wall with classical recessed blind-arch pier relief & limestone impost blocks."""
+    h = _make_holder(name, coll)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    CK.add_wall_shell_with_openings(p, M, [])
+    # Subtle framed masonry piers & recessed panel relief (strictly inside X in [-1.18, +1.18])
+    p.box((-1.12, -0.04, 0.12), (-0.82, 0.01, 2.86), M["brick"], bevel=True)
+    p.box((0.82, -0.04, 0.12), (1.12, 0.01, 2.86), M["brick"], bevel=True)
+    p.box((-1.16, -0.06, 2.24), (-0.78, 0.01, 2.38), M["trim_stone"], bevel=True)
+    p.box((0.78, -0.06, 2.24), (1.16, 0.01, 2.38), M["trim_stone"], bevel=True)
+    p.box((-1.16, -0.05, 2.84), (1.16, 0.01, 2.98), M["trim_stone"], bevel=True)
+    _attach_part_child(f"{name}_mesh", p, h, coll)
+    return h
+
+
+def _build_wall_ground_storefront(M, coll, name, style="shop"):
+    """Ground-floor commercial storefront with plate-glass display, stocked shop interior, & sculpted canvas awning."""
     h = _make_holder(name, coll)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     CK.add_wall_shell_with_openings(p, M, [(-1.24, 1.24, 0.42, 2.52)], wall_mat=M["limestone"])
-    # Polished granite stallriser / bulkhead under shop glass
-    p.box((-1.26, -0.05, 0.13), (1.26, 0.22, 0.48), M["plinth_granite"], bevel=True)
-    # Bronze or dark-wood storefront mullions & transom frame
-    fm = M["door_wood"] if is_cafe else M["bronze"]
+    # Honed granite stallriser / bulkhead under shop glass
+    p.box((-1.26, -0.05, CK.STRING_Z1), (1.26, 0.22, 0.48), M["plinth_granite"], bevel=True)
+    if style == "cafe":
+        fm = M["door_wood"]
+        fascia_m = M["shutter_green"]
+        awn_pri = M["awning_green"]
+        drop, out = 0.48, 0.80
+        seed = 88
+    elif style == "boutique":
+        fm = M["iron"]
+        fascia_m = M["awning_navy"]
+        awn_pri = M["awning_navy"]
+        drop, out = 0.44, 0.74
+        seed = 90
+    else:
+        fm = M["bronze"]
+        fascia_m = M["iron"]
+        awn_pri = M["awning_red"]
+        drop, out = 0.42, 0.70
+        seed = 89
     y_gl = 0.18
     p.box((-1.24, 0.02, 0.46), (-1.16, y_gl + 0.04, 2.52), fm, bevel=False)
     p.box((1.16, 0.02, 0.46), (1.24, y_gl + 0.04, 2.52), fm, bevel=False)
@@ -484,11 +550,11 @@ def _build_wall_ground_storefront(M, coll, name, is_cafe=False):
     # Large transmissive display glass
     p.quad([(-1.16, y_gl, 0.48), (1.16, y_gl, 0.48), (1.16, y_gl, 2.44), (-1.16, y_gl, 2.44)], M["glass"])
     # Recessed stocked shop interior
-    CK.add_recessed_room_box(p, M, -1.16, 1.16, 0.48, 2.44, y_front=y_gl + 0.03, y_back=0.92, style="shop", seed=88 if is_cafe else 89)
-    # Signboard fascia frieze & striped fabric awning
-    p.box((-1.32, -0.07, 2.54), (1.32, 0.02, 2.94), M["iron"] if not is_cafe else M["shutter_green"], bevel=True)
+    CK.add_recessed_room_box(p, M, -1.16, 1.16, 0.48, 2.44, y_front=y_gl + 0.03, y_back=0.92, style="shop", seed=seed)
+    # Signboard fascia frieze & sculpted sagged canvas awning with scalloped valance
+    p.box((-1.32, -0.07, 2.54), (1.32, 0.02, 2.94), fascia_m, bevel=True)
     p.box((-1.34, -0.10, 2.94), (1.34, 0.02, 3.04), M["trim_stone"], bevel=True)
-    CK.add_striped_awning(p, M, -1.26, 1.26, 2.54, drop=0.42 if not is_cafe else 0.50, out=0.70 if not is_cafe else 0.82, stripes=8)
+    CK.add_striped_awning(p, M, -1.26, 1.26, 2.54, drop=drop, out=out, stripes=8, primary_mat=awn_pri, secondary_mat=M["awning_cream"])
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
 
@@ -498,7 +564,7 @@ def _build_wall_ground_plinth_window(M, coll, name):
     h = _make_holder(name, coll)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     CK.add_wall_shell_with_openings(p, M, [(-0.62, 0.62, 0.88, 2.48)], wall_mat=M["limestone"])
-    p.box((-1.38, -0.045, 0.13), (1.38, 0.01, 0.64), M["plinth_granite"], bevel=True)
+    p.box((-1.38, -0.045, CK.STRING_Z1), (1.38, 0.01, 0.64), M["plinth_granite"], bevel=True)
     CK.add_framed_window(p, M, 0.0, 0.88, 1.24, 1.60, muntins=(1, 1), arch=True, room_style="blinds", seed=91)
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
@@ -690,6 +756,24 @@ def _build_roof_vents(M, coll, name):
     return h
 
 
+def _build_roof_bulkhead(M, coll, name):
+    """Rooftop brick & zinc stair bulkhead access housing with steel fire door & roof coping."""
+    h = _make_holder(name, coll)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    _add_canonical_deck_slab(p, M, M["roof_membrane"])
+    z0 = HALF_H
+    # Compact brick stair-tower bulkhead (X in [-0.88, +0.88], Y in [-0.72, +0.92], Z in [z0, z0+1.52])
+    p.box((-0.88, -0.72, z0), (0.88, 0.92, z0 + 1.44), M["brick"], bevel=False)
+    p.box((-0.94, -0.78, z0 + 1.44), (0.94, 0.98, z0 + 1.54), M["trim_stone"], bevel=True)
+    p.box((-0.90, -0.74, z0), (0.90, 0.94, z0 + 0.14), M["zinc_flash"], bevel=False)
+    # Recessed steel rooftop access door on -Y face
+    p.box((-0.44, -0.76, z0 + 0.08), (0.44, -0.70, z0 + 1.32), M["galv_dark"], bevel=True)
+    p.box((-0.38, -0.74, z0 + 0.12), (0.38, -0.68, z0 + 1.26), M["galv_steel"], bevel=False)
+    CK.add_tube(p, (0.26, -0.78, z0 + 0.62), (0.26, -0.78, z0 + 0.78), 0.012, M["iron"], seg=6)
+    _attach_part_child(f"{name}_mesh", p, h, coll)
+    return h
+
+
 def _build_deck_pavers(M, coll, name):
     """Ground-deck architectural stone pavers courtyard with clean ashlar border & linear brass slot drain."""
     h = _make_holder(name, coll)
@@ -774,9 +858,9 @@ def _build_outer_corner_pilaster(M, kit, coll, name):
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     # Mitered stringcourse corner
     p.box((-0.01, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
-    # Continuous corner pilaster shaft (Z in [0.13, 3.00]) + base & Doric capital
-    p.box((-0.26, -0.05, 0.13), (0.05, 0.02, 3.00), M["trim_stone"], bevel=True)
-    p.box((-0.02, -0.05, 0.13), (0.05, 0.26, 3.00), M["trim_stone"], bevel=True)
+    # Continuous corner pilaster shaft (Z in [CK.STRING_Z1, 3.00]) + base & Doric capital
+    p.box((-0.26, -0.05, CK.STRING_Z1), (0.05, 0.02, 3.00), M["trim_stone"], bevel=True)
+    p.box((-0.02, -0.05, CK.STRING_Z1), (0.05, 0.26, 3.00), M["trim_stone"], bevel=True)
     # Capital abacus
     p.box((-0.30, -0.09, 2.94), (0.09, 0.02, 3.12), M["trim_stone"], bevel=True)
     p.box((-0.02, -0.09, 2.94), (0.09, 0.30, 3.12), M["trim_stone"], bevel=True)
@@ -795,8 +879,8 @@ def _build_outer_corner_ground(M, coll, name):
     p.box((-HALF_W, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
     p.box((-0.01, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, HALF_W, CK.STRING_Z1), M["trim_stone"], bevel=False)
     # Heavy granite ground corner pier (stays strictly away from X=-1.50, Y=+1.50, Z=0/3.2!)
-    p.box((-0.44, -0.045, 0.13), (0.045, 0.02, 0.72), M["plinth_granite"], bevel=True)
-    p.box((-0.02, -0.045, 0.13), (0.045, 0.44, 0.72), M["plinth_granite"], bevel=True)
+    p.box((-0.44, -0.045, CK.STRING_Z1), (0.045, 0.02, 0.72), M["plinth_granite"], bevel=True)
+    p.box((-0.02, -0.045, CK.STRING_Z1), (0.045, 0.44, 0.72), M["plinth_granite"], bevel=True)
     # Heavy rusticated limestone corner quoins above plinth
     for i in range(6):
         zb = 0.76 + i * 0.38
@@ -809,8 +893,22 @@ def _build_outer_corner_ground(M, coll, name):
     return h
 
 
+def _build_outer_corner_plain(M, kit, coll, name):
+    """Clean brick outer corner `00010001` with subtle vertical stone edge fillet (no heavy quoins)."""
+    h = _make_holder(name, coll)
+    _link_component(f"{name}_w1", kit["wall_half_bot"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
+    _link_component(f"{name}_w2", kit["wall_half_top"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
+    _link_component(f"{name}_w3", kit["wall_half_bot"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
+    _link_component(f"{name}_w4", kit["wall_half_top"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
+    p = K.Part(uv_scale=(1.0, 1.0, 1.0))
+    # Mitered stringcourse corner matching STRING_PROJ cleanly
+    p.box((-0.01, -CK.STRING_PROJ, CK.STRING_Z0), (CK.STRING_PROJ, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
+    _attach_part_child(f"{name}_miter", p, h, coll)
+    return h
+
+
 def _build_inner_corner_chamfer(M, kit, coll, name):
-    """Concave inner corner `01110111` with chamfered limestone fillet & utility conduit risers."""
+    """Concave inner corner `01110111` with chamfered limestone fillet & continuous utility conduit risers."""
     h = _make_holder(name, coll)
     _link_component(f"{name}_w1", kit["wall_half_bot"], h, coll, loc=(OCT_HALF, 0.0, 0.0), rot_z=0.0)
     _link_component(f"{name}_w2", kit["wall_half_top"], h, coll, loc=(OCT_HALF, 0.0, 0.0), rot_z=0.0)
@@ -819,10 +917,10 @@ def _build_inner_corner_chamfer(M, kit, coll, name):
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     # Exact canonical T x T solid corner tie post (flush Z=0..3.2!)
     p.box((-T, 0.0, 0.0), (0.0, T, CELL_H), M["brick"], bevel=False)
-    # Chamfered limestone corner fillet (Z in [0.14, 3.10]) + twin steel conduit pipes
-    p.prism([(0.0, 0.0), (0.14, 0.0), (0.0, -0.14)], 0.14, 3.10, M["trim_stone"], bevel=False, plane="XY")
-    CK.add_tube(p, (0.20, -0.045, 0.04), (0.20, -0.045, 3.16), 0.018, M["galv_dark"], seg=8)
-    CK.add_tube(p, (0.045, -0.20, 0.04), (0.045, -0.20, 3.16), 0.018, M["galv_dark"], seg=8)
+    # Chamfered limestone corner fillet (Z in [0.12, 3.198]) + continuous twin steel conduit pipes
+    p.prism([(0.0, 0.0), (0.14, 0.0), (0.0, -0.14)], 0.12, 3.198, M["trim_stone"], bevel=False, plane="XY")
+    CK.add_tube(p, (0.20, -0.045, 0.002), (0.20, -0.045, 3.198), 0.018, M["galv_dark"], seg=8)
+    CK.add_tube(p, (0.045, -0.20, 0.002), (0.045, -0.20, 3.198), 0.018, M["galv_dark"], seg=8)
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
 
@@ -837,23 +935,25 @@ def _build_inner_corner_ground(M, coll, name):
     # Canonical stringcourses on both half-walls
     p.box((0.0, -CK.STRING_PROJ, CK.STRING_Z0), (HALF_W, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
     p.box((-0.01, -HALF_W, CK.STRING_Z0), (CK.STRING_PROJ, 0.0, CK.STRING_Z1), M["trim_stone"], bevel=False)
-    # Granite lower plinth trim (interior to notch) + cast-iron downspout shoe
-    p.box((0.0, -0.045, 0.13), (1.30, 0.01, 0.64), M["plinth_granite"], bevel=True)
-    p.box((-0.01, -1.30, 0.13), (0.045, 0.0, 0.64), M["plinth_granite"], bevel=True)
-    CK.add_tube(p, (0.08, -0.08, 0.24), (0.08, -0.08, 3.16), 0.045, M["zinc_flash"], seg=10)
-    CK.add_tube(p, (0.08, -0.08, 0.24), (0.20, -0.20, 0.04), 0.050, M["iron"], seg=10)
+    # Granite lower plinth trim (interior to notch) + continuous cast-iron downspout shoe & top collar
+    p.box((0.0, -0.045, CK.STRING_Z1), (1.30, 0.01, 0.64), M["plinth_granite"], bevel=True)
+    p.box((-0.01, -1.30, CK.STRING_Z1), (0.045, 0.0, 0.64), M["plinth_granite"], bevel=True)
+    CK.add_tube(p, (0.075, -0.075, 0.24), (0.075, -0.075, 3.198), 0.042, M["zinc_flash"], seg=10)
+    CK.add_tube(p, (0.075, -0.075, 3.148), (0.075, -0.075, 3.198), 0.050, M["iron"], seg=10)
+    CK.add_tube(p, (0.075, -0.075, 0.24), (0.20, -0.20, 0.04), 0.050, M["iron"], seg=10)
     _attach_part_child(f"{name}_mesh", p, h, coll)
     return h
 
 
 def _build_parapet_pediment(M, kit, coll, name):
-    """Parapet edge `00000011` with raised stepped limestone pediment crest & decorative brick panel."""
+    """Crown parapet edge `00000011` with raised stepped limestone pediment crest & sculpted crown corbels."""
     h = _make_holder(name, coll)
     # Keep exact base linked assembly so all 6 boundary faces match 0.000 mm!
     for cx in (0, 1):
         x_pos = -OCT_HALF if cx == 0 else OCT_HALF
         _link_component(f"{name}_wb{cx}", kit["wall_half_bot"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_pr{cx}", kit["parapet_run"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
+        _link_component(f"{name}_cb{cx}", kit["cornice_corbels"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_rq{cx}", kit["roof_quad"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
     # Raised central pediment crest strictly inside X in [-1.12, +1.12]
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
@@ -866,12 +966,13 @@ def _build_parapet_pediment(M, kit, coll, name):
 
 
 def _build_parapet_scupper_rail(M, kit, coll, name):
-    """Parapet edge `00000011` with galvanized rooftop safety guardrail & zinc drainage scupper."""
+    """Crown parapet edge `00000011` with galvanized rooftop safety guardrail, zinc scupper & crown corbels."""
     h = _make_holder(name, coll)
     for cx in (0, 1):
         x_pos = -OCT_HALF if cx == 0 else OCT_HALF
         _link_component(f"{name}_wb{cx}", kit["wall_half_bot"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_pr{cx}", kit["parapet_run"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
+        _link_component(f"{name}_cb{cx}", kit["cornice_corbels"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
         _link_component(f"{name}_rq{cx}", kit["roof_quad"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
     _link_component(f"{name}_scup", kit["gutter_scupper"], h, coll, loc=(0.0, 0.0, 0.0), rot_z=0.0)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
@@ -885,15 +986,38 @@ def _build_parapet_scupper_rail(M, kit, coll, name):
     return h
 
 
+def _build_parapet_corbel_crown(M, kit, coll, name):
+    """Main top-tier crown parapet edge `00000011` with sculpted classical modillion corbels under the cornice."""
+    h = _make_holder(name, coll)
+    for cx in (0, 1):
+        x_pos = -OCT_HALF if cx == 0 else OCT_HALF
+        _link_component(f"{name}_wb{cx}", kit["wall_half_bot"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
+        _link_component(f"{name}_pr{cx}", kit["parapet_run"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
+        _link_component(f"{name}_cb{cx}", kit["cornice_corbels"], h, coll, loc=(x_pos, 0.0, 0.0), rot_z=0.0)
+        _link_component(f"{name}_rq{cx}", kit["roof_quad"], h, coll, loc=(x_pos, OCT_HALF, 0.0), rot_z=0.0)
+    return h
+
+
 def _build_parapet_corner_finial(M, kit, coll, name):
-    """Parapet outer corner `00000001` with raised carved limestone corner pier & finial cap."""
+    """Crown parapet outer corner `00000001` with carved limestone corner pier, finial cap & crown corbels."""
     h = assemble_base_config(1, kit, coll, holder_name=name)
+    # Matching crown corbels on both exposed corner half-runs
+    _link_component(f"{name}_cb0", kit["cornice_corbels"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
+    _link_component(f"{name}_cb1", kit["cornice_corbels"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
     # Raised corner pier block sitting strictly on the corner inside X in [-0.42, 0.06], Y in [-0.06, 0.42]
     p.box((-0.36, -0.02, CK.COPING_TOP_Z), (0.02, 0.36, CK.COPING_TOP_Z + 0.34), M["trim_stone"], bevel=True)
     p.box((-0.40, -0.06, CK.COPING_TOP_Z + 0.34), (0.06, 0.40, CK.COPING_TOP_Z + 0.44), M["trim_stone"], bevel=True)
     p.sphere((-0.17, 0.17, CK.COPING_TOP_Z + 0.54), 0.11, M["trim_stone"], sub=2)
     _attach_part_child(f"{name}_finial", p, h, coll)
+    return h
+
+
+def _build_parapet_corner_corbel(M, kit, coll, name):
+    """Crown parapet outer corner `00000001` with matching sculpted corbels (clean roofline without finial)."""
+    h = assemble_base_config(1, kit, coll, holder_name=name)
+    _link_component(f"{name}_cb0", kit["cornice_corbels"], h, coll, loc=(-OCT_HALF, 0.0, 0.0), rot_z=0.0)
+    _link_component(f"{name}_cb1", kit["cornice_corbels"], h, coll, loc=(0.0, OCT_HALF, 0.0), rot_z=math.pi * 0.5)
     return h
 
 
@@ -995,19 +1119,24 @@ def build_multiblocks(M, coll):
 
     # 2. Industrial Loading Dock: size [3, 1, 1] spots (9.0 m wide x 3.2 m tall x 3.0 m deep)
     #    Spans 3 consecutive ground wall spots (00110011 x 3).
+    #    Uses matching ground-floor dressed limestone outer shell + granite plinth flanks so the
+    #    X = +-4.5 border stitches seamlessly in BOTH material & geometry with adjacent ground tiles!
     name = "mb_loading_dock"
     h = _make_holder(name, coll)
     p = K.Part(uv_scale=(1.0, 1.0, 1.0))
-    # 9.0 m brick wall shell with 2 wide roll-up freight bay openings (X in [-3.4, -0.6] and [+0.6, +3.4], Z in [0.55, 2.68])
+    # 9.0 m dressed limestone wall shell with 2 wide roll-up freight bay openings (X in [-3.4, -0.6] and [+0.6, +3.4], Z in [0.55, 2.68])
     for x0, x1 in ((-4.5, -3.4), (-0.6, 0.6), (3.4, 4.5)):
-        p.box((x0, 0.0, 0.0), (x1, T, CELL_H), M["brick"], bevel=False)
-    p.box((-3.4, 0.0, 0.0), (-0.6, T, 0.55), M["brick"], bevel=False)
-    p.box((0.6, 0.0, 0.0), (3.4, T, 0.55), M["brick"], bevel=False)
-    p.box((-3.4, 0.0, 2.68), (-0.6, T, CELL_H), M["brick"], bevel=False)
-    p.box((0.6, 0.0, 2.68), (3.4, T, CELL_H), M["brick"], bevel=False)
+        p.box((x0, 0.0, 0.0), (x1, T, CELL_H), M["limestone"], bevel=False)
+    p.box((-3.4, 0.0, 0.0), (-0.6, T, 0.55), M["limestone"], bevel=False)
+    p.box((0.6, 0.0, 0.0), (3.4, T, 0.55), M["limestone"], bevel=False)
+    p.box((-3.4, 0.0, 2.68), (-0.6, T, CELL_H), M["limestone"], bevel=False)
+    p.box((0.6, 0.0, 2.68), (3.4, T, CELL_H), M["limestone"], bevel=False)
     # Canonical bottom stringcourse flanks matching adjacent wall spots at X = +-4.5!
     p.box((-4.5, -CK.STRING_PROJ, CK.STRING_Z0), (-3.75, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
     p.box((3.75, -CK.STRING_PROJ, CK.STRING_Z0), (4.5, 0.01, CK.STRING_Z1), M["trim_stone"], bevel=False)
+    # Honed granite plinth flanks matching ground_3 / ground_0 (kept strictly inside +-4.36)
+    p.box((-4.36, -0.045, CK.STRING_Z1), (-3.78, 0.01, 0.64), M["plinth_granite"], bevel=True)
+    p.box((3.78, -0.045, CK.STRING_Z1), (4.36, 0.01, 0.64), M["plinth_granite"], bevel=True)
     # Concrete raised loading platform apron (X in [-3.75, +3.75], Y in [-1.18, 0.04], Z in [0.02, 0.55])
     p.box((-3.75, -1.18, 0.02), (3.75, 0.04, 0.55), M["soffit_concrete"], bevel=True)
     # Twin corrugated steel overhead roll-up doors (one closed, one partially raised showing dark bay!)
@@ -1243,10 +1372,10 @@ def build_all_holders(M, kit, parent_coll):
             "tags": tags,
         }
 
-    # 2. Wall `00110011` subtypes (12 extra + base = 13 total; >= 8 required)
+    # 2. Wall `00110011` subtypes (16 extra + base = 17 total; >= 8 required)
     wall_subtypes = [
-        ("cfg_00110011__wall_0", _build_wall_single_window, 2.6, ["wall", "window"], None, None),
-        ("cfg_00110011__wall_1", _build_wall_paired_windows, 2.2, ["wall", "window"], None, None),
+        ("cfg_00110011__wall_0", _build_wall_single_window, 2.4, ["wall", "window"], None, None),
+        ("cfg_00110011__wall_1", _build_wall_paired_windows, 2.0, ["wall", "window"], None, None),
         ("cfg_00110011__wall_2", _build_wall_arched_window, 1.6, ["wall", "window"], None, None),
         ("cfg_00110011__wall_3", _build_wall_balcony, 1.2, ["wall", "balcony"], None, None),
         ("cfg_00110011__wall_4", _build_wall_bay_window, 1.1, ["wall", "bay"], None, None),
@@ -1259,20 +1388,29 @@ def build_all_holders(M, kit, parent_coll):
             {"py": "vladder_0", "ny": "vladder_0"}, None,
         ),
         ("cfg_00110011__wall_7", _build_wall_vent_grille, 0.8, ["wall", "mechanical"], None, None),
+        ("cfg_00110011__wall_8", _build_wall_chicago_window, 1.5, ["wall", "window"], None, None),
+        ("cfg_00110011__wall_9", _build_wall_flowerbox_window, 1.3, ["wall", "window"], None, None),
+        ("cfg_00110011__wall_10", _build_wall_blind_arch, 0.9, ["wall", "plain"], None, None),
         ("cfg_00110011__ground_0", _build_wall_ground_door, 1.4, ["wall", "ground", "entrance"], None, {"max": 0}),
         (
             "cfg_00110011__ground_1",
-            lambda M_, c_, n_: _build_wall_ground_storefront(M_, c_, n_, is_cafe=False),
-            1.8, ["wall", "ground", "storefront"],
+            lambda M_, c_, n_: _build_wall_ground_storefront(M_, c_, n_, style="shop"),
+            1.7, ["wall", "ground", "storefront"],
             {"px": "storefront_s", "nx": "storefront_s"}, {"max": 0},
         ),
         (
             "cfg_00110011__ground_2",
-            lambda M_, c_, n_: _build_wall_ground_storefront(M_, c_, n_, is_cafe=True),
-            1.4, ["wall", "ground", "storefront"],
+            lambda M_, c_, n_: _build_wall_ground_storefront(M_, c_, n_, style="cafe"),
+            1.5, ["wall", "ground", "storefront"],
             {"px": "storefront_s", "nx": "storefront_s"}, {"max": 0},
         ),
         ("cfg_00110011__ground_3", _build_wall_ground_plinth_window, 1.2, ["wall", "ground"], None, {"max": 0}),
+        (
+            "cfg_00110011__ground_4",
+            lambda M_, c_, n_: _build_wall_ground_storefront(M_, c_, n_, style="boutique"),
+            1.4, ["wall", "ground", "storefront"],
+            {"px": "storefront_s", "nx": "storefront_s"}, {"max": 0},
+        ),
     ]
     for sname, fn, wt, tags, socks, lvls in wall_subtypes:
         fn(M, parent_coll, sname)
@@ -1283,7 +1421,7 @@ def build_all_holders(M, kit, parent_coll):
             entry["levels"] = lvls
         meta[sname] = entry
 
-    # 3. Roof & Ground-deck `00001111` subtypes (6 roof + 4 ground-deck + base = 11 total)
+    # 3. Roof & Ground-deck `00001111` subtypes (7 roof + 4 ground-deck + base = 12 total)
     roof_deck_subtypes = [
         ("cfg_00001111__roof_0", _build_roof_hatch, 0.7, ["roof", "hatch"], None),
         ("cfg_00001111__roof_1", _build_roof_hvac, 1.1, ["roof", "hvac"], None),
@@ -1291,6 +1429,7 @@ def build_all_holders(M, kit, parent_coll):
         ("cfg_00001111__roof_3", _build_roof_solar, 0.9, ["roof", "solar"], None),
         ("cfg_00001111__roof_4", _build_roof_green, 0.8, ["roof", "green_roof"], None),
         ("cfg_00001111__roof_5", _build_roof_vents, 0.7, ["roof", "mechanical"], None),
+        ("cfg_00001111__roof_6", _build_roof_bulkhead, 0.6, ["roof", "mechanical"], None),
         ("cfg_00001111__deck_0", _build_deck_pavers, 1.6, ["ground", "ground_deck", "pavers"], {"max": 0}),
         ("cfg_00001111__deck_1", _build_deck_asphalt, 1.5, ["ground", "ground_deck", "asphalt"], {"max": 0}),
         ("cfg_00001111__deck_2", _build_deck_grass, 1.2, ["ground", "ground_deck", "grass"], {"max": 0}),
@@ -1303,11 +1442,14 @@ def build_all_holders(M, kit, parent_coll):
             entry["levels"] = lvls
         meta[sname] = entry
 
-    # 4. Outer corner `00010001` (2 extra + base = 3), Inner corner `01110111` (2 extra + base = 3),
-    #    Parapet edge `00000011` (2 extra + base = 3), Parapet corner `00000001` (1 extra + base = 2),
+    # 4. Outer corner `00010001` (3 extra + base = 4), Inner corner `01110111` (2 extra + base = 3),
+    #    Parapet edge `00000011` (3 extra + base = 4), Parapet corner `00000001` (2 extra + base = 3),
     #    Setback step `00111111` (1 extra + base = 2)
     _build_outer_corner_pilaster(M, kit, parent_coll, "cfg_00010001__corner_0")
     meta["cfg_00010001__corner_0"] = {"weight": 1.2, "tags": ["outer_corner"]}
+
+    _build_outer_corner_plain(M, kit, parent_coll, "cfg_00010001__corner_1")
+    meta["cfg_00010001__corner_1"] = {"weight": 1.1, "tags": ["outer_corner"]}
 
     _build_outer_corner_ground(M, parent_coll, "cfg_00010001__ground_0")
     meta["cfg_00010001__ground_0"] = {"weight": 1.6, "tags": ["outer_corner", "ground"], "levels": {"max": 0}}
@@ -1319,13 +1461,19 @@ def build_all_holders(M, kit, parent_coll):
     meta["cfg_01110111__ground_0"] = {"weight": 1.4, "tags": ["inner_corner", "ground"], "levels": {"max": 0}}
 
     _build_parapet_pediment(M, kit, parent_coll, "cfg_00000011__parapet_0")
-    meta["cfg_00000011__parapet_0"] = {"weight": 0.9, "tags": ["roof", "parapet"]}
+    meta["cfg_00000011__parapet_0"] = {"weight": 0.9, "tags": ["roof", "parapet", "crown"]}
 
     _build_parapet_scupper_rail(M, kit, parent_coll, "cfg_00000011__parapet_1")
-    meta["cfg_00000011__parapet_1"] = {"weight": 1.0, "tags": ["roof", "parapet"]}
+    meta["cfg_00000011__parapet_1"] = {"weight": 1.0, "tags": ["roof", "parapet", "crown"]}
+
+    _build_parapet_corbel_crown(M, kit, parent_coll, "cfg_00000011__parapet_2")
+    meta["cfg_00000011__parapet_2"] = {"weight": 1.6, "tags": ["roof", "parapet", "crown"]}
 
     _build_parapet_corner_finial(M, kit, parent_coll, "cfg_00000001__parapet_0")
-    meta["cfg_00000001__parapet_0"] = {"weight": 0.9, "tags": ["roof", "parapet"]}
+    meta["cfg_00000001__parapet_0"] = {"weight": 0.9, "tags": ["roof", "parapet", "crown"]}
+
+    _build_parapet_corner_corbel(M, kit, parent_coll, "cfg_00000001__parapet_1")
+    meta["cfg_00000001__parapet_1"] = {"weight": 1.3, "tags": ["roof", "parapet", "crown"]}
 
     _build_setback_ground_bulkhead(M, kit, parent_coll, "cfg_00111111__ground_0")
     meta["cfg_00111111__ground_0"] = {"weight": 1.1, "tags": ["ground", "setback"], "levels": {"max": 0}}

@@ -32,11 +32,7 @@ SHOTS = {
 
 
 def road_materials():
-    return {"asphalt": mat("Asphalt", (0.17, 0.18, 0.21), rough=0.85),
-            "sidewalk": mat("Sidewalk", (0.78, 0.76, 0.72), rough=0.8, paving=((0.62, 0.6, 0.57), 0.6)),
-            "median": mat("Median Grass", (0.3, 0.5, 0.2), rough=0.9),
-            "shoulder": mat("Road Shoulder Gravel", (0.5, 0.47, 0.42), rough=0.95),
-            "white": mat("Paint White", (0.95, 0.95, 0.92), rough=0.6), "yellow": mat("Paint Yellow", (0.98, 0.78, 0.15), rough=0.6)}
+    return R.road_materials()
 
 
 def build_world(seed, with_rural=True):

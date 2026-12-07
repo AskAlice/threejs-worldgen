@@ -256,34 +256,36 @@ def render_contact_sheets(exported_objs, out_dir):
     frame_and_render(cam, objs, p1, res_x=2400, res_y=1800, az_deg=-15.0, el_deg=48.0, lens=54.0, fill=0.86)
     rendered.append(p1)
 
-    # Sheet 2: All 13 wall (`00110011`) subtypes
+    # Sheet 2: All 17 wall (`00110011`) subtypes
     wall_ids = [
         "cfg_00110011__base_0",
         "cfg_00110011__wall_0", "cfg_00110011__wall_1", "cfg_00110011__wall_2",
         "cfg_00110011__wall_3", "cfg_00110011__wall_4", "cfg_00110011__wall_5",
-        "cfg_00110011__wall_6", "cfg_00110011__wall_7",
+        "cfg_00110011__wall_6", "cfg_00110011__wall_7", "cfg_00110011__wall_8",
+        "cfg_00110011__wall_9", "cfg_00110011__wall_10",
         "cfg_00110011__ground_0", "cfg_00110011__ground_1", "cfg_00110011__ground_2",
-        "cfg_00110011__ground_3",
+        "cfg_00110011__ground_3", "cfg_00110011__ground_4",
     ]
     _clear_collection(stage)
     objs = []
-    cols = 5
+    cols = 6
     for idx, sid in enumerate(wall_ids):
         if sid not in exported_objs:
             continue
         x = (idx % cols) * 4.8
         y = -(idx // cols) * 7.8
         objs.append(_place_clone(exported_objs[sid], stage, (x, y, 0.0)))
-        objs.append(_make_label(sid.replace("cfg_00110011__", ""), (x, y - 1.95, 0.04), 0.38, stage, mat_lbl))
+        objs.append(_make_label(sid.replace("cfg_00110011__", ""), (x, y - 1.95, 0.04), 0.36, stage, mat_lbl))
     p2 = os.path.join(out_dir, "sheet-02-subtypes-walls.png")
-    frame_and_render(cam, objs, p2, res_x=2000, res_y=1350, az_deg=-18.0, el_deg=34.0, lens=50.0, fill=0.84)
+    frame_and_render(cam, objs, p2, res_x=2200, res_y=1450, az_deg=-18.0, el_deg=34.0, lens=50.0, fill=0.84)
     rendered.append(p2)
 
-    # Sheet 3: All 11 roof & ground-deck (`00001111`) subtypes
+    # Sheet 3: All 12 roof & ground-deck (`00001111`) subtypes
     roof_ids = [
         "cfg_00001111__base_0",
         "cfg_00001111__roof_0", "cfg_00001111__roof_1", "cfg_00001111__roof_2",
         "cfg_00001111__roof_3", "cfg_00001111__roof_4", "cfg_00001111__roof_5",
+        "cfg_00001111__roof_6",
         "cfg_00001111__deck_0", "cfg_00001111__deck_1", "cfg_00001111__deck_2",
         "cfg_00001111__deck_3",
     ]
@@ -303,23 +305,23 @@ def render_contact_sheets(exported_objs, out_dir):
 
     # Sheet 4: Corner/Parapet/Setback subtypes + all 4 Multi-Blocks
     misc_ids = [
-        "cfg_00010001__base_0", "cfg_00010001__corner_0", "cfg_00010001__ground_0",
+        "cfg_00010001__base_0", "cfg_00010001__corner_0", "cfg_00010001__corner_1", "cfg_00010001__ground_0",
         "cfg_01110111__base_0", "cfg_01110111__icorner_0", "cfg_01110111__ground_0",
-        "cfg_00000011__base_0", "cfg_00000011__parapet_0", "cfg_00000011__parapet_1",
-        "cfg_00000001__base_0", "cfg_00000001__parapet_0",
+        "cfg_00000011__base_0", "cfg_00000011__parapet_0", "cfg_00000011__parapet_1", "cfg_00000011__parapet_2",
+        "cfg_00000001__base_0", "cfg_00000001__parapet_0", "cfg_00000001__parapet_1",
         "cfg_00111111__base_0", "cfg_00111111__ground_0",
     ]
     mb_ids = ["mb_grand_entrance", "mb_loading_dock", "mb_rooftop_water_tower", "mb_corner_tower_cap"]
     _clear_collection(stage)
     objs = []
-    cols = 5
+    cols = 6
     for idx, sid in enumerate(misc_ids):
         if sid not in exported_objs:
             continue
         x = (idx % cols) * 5.0
         y = -(idx // cols) * 7.2
         objs.append(_place_clone(exported_objs[sid], stage, (x, y, 0.0)))
-        objs.append(_make_label(sid.replace("cfg_", ""), (x, y - 2.05, 0.04), 0.32, stage, mat_lbl))
+        objs.append(_make_label(sid.replace("cfg_", ""), (x, y - 2.05, 0.04), 0.30, stage, mat_lbl))
     # Row 4: the 4 multi-blocks spaced generously
     mb_xs = [-1.0, 8.2, 15.6, 22.4]
     for mb_id, mx in zip(mb_ids, mb_xs):
@@ -390,12 +392,14 @@ def render_test_buildings(exported_objs, out_dir):
         c = entry["canonical"]
         if c == 51:  # Wall
             if sy == 0:
-                if sz == 6 and sx in (2, 3):
-                    return "cfg_00110011__ground_1"  # storefront shop band
+                if sz == 6 and sx == 2:
+                    return "cfg_00110011__ground_1"  # burgundy/cream shop storefront
+                if sz == 6 and sx == 3:
+                    return "cfg_00110011__ground_4"  # navy/cream boutique storefront
                 if sz == 6 and sx == 4:
                     return "cfg_00110011__ground_0"  # civic entrance door
                 if sz == 6 and sx == 5:
-                    return "cfg_00110011__ground_2"  # cafe storefront
+                    return "cfg_00110011__ground_2"  # forest-green/cream cafe storefront
                 return "cfg_00110011__ground_3"
             # Stacked wrought-iron fire escape clearly visible on the west (-X) facade (sx == 1, sz == 4)!
             if sx == 1 and sz == 4 and sy in (1, 2):
@@ -404,23 +408,31 @@ def render_test_buildings(exported_objs, out_dir):
                 return "cfg_00110011__wall_4"  # canted bay window
             if sz == 6 and sx == 4 and sy in (1, 2):
                 return "cfg_00110011__wall_3"  # Juliet balcony
+            if sz == 6 and sx == 2 and sy == 1:
+                return "cfg_00110011__wall_9"  # shuttered window with flower box
+            if sy == 3:
+                return "cfg_00110011__wall_8" if (sx + sz) % 2 == 0 else "cfg_00110011__wall_2"
             if (sx + sy + sz) % 3 == 0:
                 return "cfg_00110011__wall_1"  # paired shuttered windows
             if (sx + sy + sz) % 3 == 1:
                 return "cfg_00110011__wall_0"  # single sash window
             return "cfg_00110011__wall_2"      # arched keystone window
         if c == 17:  # Outer corner
-            return "cfg_00010001__ground_0" if sy == 0 else ("cfg_00010001__corner_0" if sy == 2 else "cfg_00010001__base_0")
+            return "cfg_00010001__ground_0" if sy == 0 else ("cfg_00010001__corner_1" if sy >= 3 else "cfg_00010001__base_0")
         if c == 119:  # Inner corner
             return "cfg_01110111__ground_0" if sy == 0 else "cfg_01110111__base_0"
-        if c == 3:  # Parapet edge (pediment crest centered over front entrance sx==4, scupper rail on sides)
-            if sx == 4 and sz in (6, 4):
+        if c == 3:  # Parapet edge: clean belt-course base_0 on lower terrace (sy==2), corbels ONLY under crown cornice (sy>=4)!
+            if sy < 4:
+                if sx == 4 and sz == 6:
+                    return "cfg_00000011__base_0"
+                return "cfg_00000011__base_0"
+            if sx == 4 and sz == 4:
                 return "cfg_00000011__parapet_0"
             if (sx + sz) % 3 == 1:
                 return "cfg_00000011__parapet_1"
-            return "cfg_00000011__base_0"
-        if c == 1:  # Parapet corner
-            return "cfg_00000001__parapet_0"
+            return "cfg_00000011__parapet_2"
+        if c == 1:  # Parapet corner: clean belt-course on lower terrace, corbelled finial on top crown!
+            return "cfg_00000001__parapet_0" if sy >= 4 else "cfg_00000001__base_0"
         if c == 15:  # Roof deck
             if (sx, sz) == (4, 5):
                 return "cfg_00001111__roof_2"  # skylight
@@ -516,7 +528,13 @@ def render_test_buildings(exported_objs, out_dir):
         if c == 63:  # Setback / ground step edge
             return "cfg_00111111__ground_0" if (sy == 0 and (sx + sz) % 2 == 0) else "cfg_00111111__base_0"
         if c == 3:
-            return "cfg_00000011__parapet_1" if (sx + sz) % 2 == 0 else "cfg_00000011__base_0"
+            # Clean belt-course parapet (no corbels!) on ground courtyard wall (sy==0);
+            # corbelled crown cornice ONLY on the main roof parapet (sy>=2)!
+            if sy == 0:
+                return "cfg_00000011__base_0"
+            return "cfg_00000011__parapet_1" if (sx + sz) % 2 == 0 else "cfg_00000011__parapet_2"
+        if c == 1:
+            return "cfg_00000001__base_0" if sy == 0 else "cfg_00000001__parapet_1"
         return f"cfg_{CM.bits8(c)}__base_0"
 
     # Also test Loading Dock on a 3-spot clean wall bay (we place a clean ground bay without yard under z=9:
@@ -550,10 +568,14 @@ def render_test_buildings(exported_objs, out_dir):
         if c == 17:
             return "cfg_00010001__ground_0" if sy == 0 else "cfg_00010001__corner_0"
         if c == 3:
-            # Pediment crest centered over front entrance axis only (no repetitive battlement look!)
+            # Clean belt-course on lower podium roof (sy==2), corbelled crown + pediment ONLY on upper crown (sy>=3)
+            if sy < 3:
+                return "cfg_00000011__base_0"
             if sz == 4 and sx in (2, 3):
                 return "cfg_00000011__parapet_0"
-            return "cfg_00000011__base_0"
+            return "cfg_00000011__parapet_2"
+        if c == 1:
+            return "cfg_00000001__base_0" if sy < 3 else "cfg_00000001__parapet_1"
         if c == 15:
             return "cfg_00001111__roof_2" if sx == 2 else "cfg_00001111__base_0"
         return f"cfg_{CM.bits8(c)}__base_0"

@@ -47,8 +47,9 @@ Z_SLOPE1 = ROOF_EAVE_Z + CELL_W * ROOF_PITCH            # 1.60 m (level-1 slope 
 Z_RIDGE = Z_SLOPE1 + HALF_W * ROOF_PITCH                # 2.35 m (3-wide roof ridge peak)
 RIDGE_CAP_H = 0.07               # raised ridge/hip tile cap thickness
 
-# Vertical boundary clearance for projecting exterior bands so py/ny footprints at Z=0 and Z=3.2 remain exact
-BAND_Z_EPS = 0.01
+# Vertical boundary clearance for projecting exterior bands so py/ny footprints at Z=0 and Z=3.2 remain exact.
+# 0.002 m sits strictly above SLICE_INSET = 0.0005 m while closing the 2 cm black slot between vertical courses!
+BAND_Z_EPS = 0.002
 
 
 # ---- Shared cell-periodic PBR material palette (tile periods divide 3.0 m / 3.2 m cleanly) --------------------------
@@ -57,10 +58,11 @@ def make_wfc_materials():
     """Return shared GLB-safe baked PBR materials with cell-commensurate metric tile periods."""
     P = K.palette()
     M = dict(P)
-    # Wall tile=(1.5, 1.6) => exactly 2x2 repeats per 3.0 m x 3.2 m cell => zero texture seams across borders!
+    # Wall tile periods divide 3.0 m x 3.2 m cleanly => zero texture seams across borders!
+    # Dressed limestone uses `concrete_panel` / `concrete` (fine brushed stone grain, zero small-brick cobbles).
     M["base_masonry"] = K.mat(
-        "WFC Base Limestone", (0.56, 0.52, 0.45), rough=0.78,
-        ashlar=((0.42, 0.39, 0.34), 5.0), tile=(1.5, 1.6), weathering=0.35,
+        "WFC Base Limestone", (0.58, 0.54, 0.47), rough=0.78,
+        ashlar=((0.44, 0.41, 0.36), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.32,
     )
     M["brick"] = K.mat(
         "WFC Historic Brick", (0.28, 0.115, 0.075), rough=0.80,
@@ -68,15 +70,15 @@ def make_wfc_materials():
     )
     M["limestone"] = K.mat(
         "WFC Civic Limestone", (0.64, 0.59, 0.49), rough=0.74,
-        ashlar=((0.50, 0.46, 0.39), 5.0), tile=(1.5, 1.6), weathering=0.30,
+        ashlar=((0.50, 0.46, 0.39), 1.0), archetype="concrete_panel", tile=(0.75, 0.533333), weathering=0.28,
     )
     M["clapboard"] = K.mat(
         "WFC Clapboard Cream", (0.72, 0.70, 0.65), rough=0.62,
         siding=((0.56, 0.54, 0.50), 1.0), tile=(1.5, 1.6), weathering=0.25,
     )
     M["trim_stone"] = K.mat(
-        "WFC Carved Limestone", (0.66, 0.62, 0.53), rough=0.72,
-        archetype="ashlar", tile=(1.5, 1.6), weathering=0.28,
+        "WFC Carved Limestone", (0.67, 0.63, 0.54), rough=0.74,
+        archetype="concrete", tile=(1.5, 1.6), weathering=0.22,
     )
     M["trim_white"] = K.mat(
         "WFC Trim Paint", (0.72, 0.70, 0.65), rough=0.50,
@@ -111,16 +113,16 @@ def make_wfc_materials():
         archetype="wood", tile=(1.2, 1.2), weathering=0.20,
     )
     M["awning_red"] = K.mat(
-        "WFC Awning Burgundy", (0.34, 0.09, 0.09), rough=0.82, sheen=0.25,
-        archetype="stucco", tile=(1.5, 1.5), weathering=0.25,
+        "WFC Awning Burgundy", (0.31, 0.082, 0.082), rough=0.86, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.40,
     )
     M["awning_cream"] = K.mat(
-        "WFC Awning Canvas", (0.68, 0.64, 0.56), rough=0.84, sheen=0.25,
-        archetype="stucco", tile=(1.5, 1.5), weathering=0.22,
+        "WFC Awning Canvas", (0.66, 0.61, 0.52), rough=0.88, sheen=0.35,
+        archetype="stucco", tile=(1.2, 1.2), weathering=0.36,
     )
     M["terracotta"] = K.mat(
         "WFC Terracotta", (0.44, 0.20, 0.12), rough=0.76,
-        archetype="ashlar", tile=(1.5, 1.5), weathering=0.32,
+        archetype="concrete", tile=(1.5, 1.5), weathering=0.30,
     )
     M["interior_core"] = K.mat(
         "WFC Solid Core", (0.14, 0.13, 0.12), rough=0.92,
@@ -523,6 +525,8 @@ def copy_module_facade(
     drop_aprons=True,
     drop_bottom_band_z=0.045,
     drop_top_band_z=None,
+    drop_edge_pilasters=False,
+    drop_clapboard_laps=False,
     offset_y=0.0,
 ):
     """Invoke a read-only building module builder (`building_types`, `suburban_types`, `rural_types`)
@@ -536,10 +540,10 @@ def copy_module_facade(
     tmp._build_interiors(label)
     tmp.bm.normal_update()
 
-    # 1. Drop unwanted external aprons (driveways/walkways) and redundant unit-cell border bands
+    # 1. Drop unwanted external aprons (driveways/walkways), redundant unit-cell border bands,
+    #    stray unit-cell boundary pilasters, or 3D clapboard ledges that would stop short of tile borders.
     to_delete = set()
     for f in tmp.bm.faces:
-        cent = f.calc_center_median()
         zs = [v.co.z for v in f.verts]
         ys = [v.co.y for v in f.verts]
         xs = [v.co.x for v in f.verts]
@@ -555,6 +559,17 @@ def copy_module_facade(
         if drop_top_band_z is not None:
             if (min(zs) >= drop_top_band_z - 1e-3 and min(ys) < K.FACE - 0.004
                     and (max(xs) - min(xs)) > 0.95):
+                to_delete.add(f)
+                continue
+        if drop_edge_pilasters:
+            # Strip vertical unit-cell boundary pilasters sitting near x = +-0.5
+            if min(ys) < K.FACE - 0.004 and (max(xs) < -0.43 or min(xs) > 0.43):
+                to_delete.add(f)
+                continue
+        if drop_clapboard_laps:
+            # Strip thin protruding horizontal 3D clapboard strips (rely on continuous metric-UV siding)
+            if (min(ys) < K.FACE - 0.004 and min(ys) > K.FACE - 0.018
+                    and (max(zs) - min(zs)) < 0.025 and (max(xs) - min(xs)) > 0.08):
                 to_delete.add(f)
                 continue
     if to_delete:
@@ -720,11 +735,14 @@ def add_cornice_brackets(p, M, x0=-1.30, x1=1.30, n=4):
 
 
 def add_flat_roof_parapet_run_pz(p, M, x0=-HALF_W, x1=HALF_W):
-    """Canonical flat roof parapet + stone coping + cornice lip along the pz (-Y_b) edge."""
-    # Cornice lip below parapet
-    p.box((x0, WALL_FACE - 0.15, BAND_Z_EPS), (x1, WALL_FACE + 0.02, 0.18), M["trim_stone"], bevel=False)
-    # Brick parapet wall (Y in [-1.25, -0.95], Z in [0.20, 0.84])
-    p.box((x0, WALL_FACE, ROOF_DECK_H), (x1, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
+    """Canonical flat roof parapet + stone coping + cornice lip along the pz (-Y_b) edge.
+
+    Cornice lip covers Z in [BAND_Z_EPS, ROOF_DECK_H] so gravel roof_deck never peeks out on exterior faces!
+    """
+    # Cornice lip below parapet (covers full slab height up to ROOF_DECK_H)
+    p.box((x0, WALL_FACE - 0.15, BAND_Z_EPS), (x1, WALL_FACE + 0.02, ROOF_DECK_H), M["trim_stone"], bevel=False)
+    # Brick parapet wall (Y in [-1.25, -0.95], Z in [0.0, 0.84] — hides slab edge on outer face!)
+    p.box((x0, WALL_FACE, 0.0), (x1, WALL_FACE + PARAPET_THICK, PARAPET_TOP_Z), M["brick"], bevel=False)
     # Stone coping cap (Y in [-1.33, -0.91], Z in [0.84, 0.92])
     p.box((x0, WALL_FACE - 0.08, PARAPET_TOP_Z), (x1, WALL_FACE + PARAPET_THICK + 0.04, COPING_TOP_Z), M["trim_stone"], bevel=False)
 

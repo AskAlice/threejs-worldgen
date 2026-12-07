@@ -1,7 +1,7 @@
 # 57: toon_kit smooth painted/brushed metal and rubber archetypes; glass-box opt-out
 
-**Status:** blocked
-**Blocked by:** 43 (part 43a renders the tilesets through `toon_kit`); run together with 54 (same file)
+**Status:** in-progress
+**Blocked by:** none (run together with 54, same files)
 **Found:** 2026-12-06, ticket 55 agent report, confirmed in coordinator review
 **Files:** `scripts/blender/toon_kit.py`, `scripts/blender/bake.py`
 
@@ -18,3 +18,4 @@
 - [ ] Before/after renders of every affected asset; GLB round trip; `world.py --seed 3 --check` ok
 
 ## Comments
+- 2026-12-06 (from 43a): add to scope: `Part.obj()` always overwrites UVs via `_project_uvs()` and forces `harden_normals = True`; add `preserve_uvs` / `harden_normals` arguments (43a worked around it with `_finalize_wfc_tile_object()` in `wfc_tiles.py`).
