@@ -212,3 +212,80 @@ test('earthLike climate follows Earth latitude belts: warm subtropics, temperate
   const plain = new World({ surface: 'sphere', radius: R, seed: 7 })
   assert.equal(plain.options.climate.latitudeExponent, 1.3)
 })
+
+test('Dunes fade into a desert beach without a berm: no hump behind the waterline (biomes #87)', () => {
+  // The water demo planet. Its dune troughs sank 0.3 × 9 m below the unshaped ground; as the coast biome took
+  // over the beach, that offset faded faster than the beach rose and lifted a ~0.9 m berm at the waterline.
+  const R = 120_000
+  const only = (shaped: boolean) =>
+    BIOMES.map((b) => ({ ...structuredClone(b), shape: shaped && b.id === 'desert' ? b.shape : ('none' as const) }))
+  const base = earthLike({ seed: 7, radius: R, origin: [12, -125] })
+  const dunes = new World({ ...base, biomes: only(true) })
+  const flat = new World({ ...base, biomes: only(false) })
+  const sea = dunes.options.seaLevel
+  const desert = dunes.options.biomes.findIndex((b) => b.id === 'desert')
+  const s = createSample()
+  type V = [number, number, number]
+  const along = (p: V, d: V, t: number): V => {
+    const q: V = [p[0] + d[0] * t, p[1] + d[1] * t, p[2] + d[2] * t]
+    const l = Math.hypot(...q) / R
+    return [q[0] / l, q[1] / l, q[2] / l]
+  }
+  const height = (w: World, q: V) => w.sampleAt(q[0], q[1], q[2], s).elevation - sea
+  const desertWeight = () => {
+    for (let k = 0; k < s.count; k++) if (s.biomes[k] === desert) return s.weights[k]
+    return 0
+  }
+  // How far the profile drops below its running maximum: a hump on the way inland.
+  const dip = (profile: number[]) => {
+    let top = -Infinity
+    let worst = 0
+    for (const h of profile) {
+      top = Math.max(top, h)
+      worst = Math.max(worst, top - h)
+    }
+    return worst
+  }
+  let checked = 0
+  const n = 120_000
+  for (let i = 0; i < n; i++) {
+    const y = 1 - (2 * (i + 0.5)) / n
+    const r = Math.sqrt(1 - y * y)
+    const a = i * Math.PI * (3 - Math.sqrt(5))
+    let p: V = [Math.cos(a) * r * R, y * R, Math.sin(a) * r * R]
+    if (Math.abs(height(flat, p)) > 6) continue
+    // Walk across world x, the way a planet's dune lines run, so a transect can follow one dune trough.
+    const len = Math.hypot(p[1], p[2]) / R
+    if (len < 0.3) continue
+    let d: V = [0, p[2] / R / len, -p[1] / R / len]
+    // Find the unshaped shoreline along d, then face inland.
+    let t = 0
+    for (let k = 0; k < 20 && Number.isFinite(t); k++) {
+      const slope = (height(flat, along(p, d, t + 6)) - height(flat, along(p, d, t - 6))) / 12
+      const step = Math.abs(slope) < 0.004 ? NaN : Math.max(-150, Math.min(150, -height(flat, along(p, d, t)) / slope))
+      t += step
+      if (Math.abs(step) < 0.3) break
+    }
+    if (!Number.isFinite(t) || Math.abs(height(flat, along(p, d, t))) > 0.3) continue
+    p = along(p, d, t)
+    if (height(flat, along(p, d, 10)) < height(flat, along(p, d, -10))) d = [-d[0], -d[1], -d[2]]
+    // Inland from the waterline across the beach, to where the desert has fully taken over from the coast.
+    const shaped: number[] = []
+    const unshaped: number[] = []
+    let peak = 0
+    for (let o = 0; o <= 140; o += 2) {
+      const q = along(p, d, o)
+      shaped.push(height(dunes, q))
+      const w = desertWeight()
+      unshaped.push(height(flat, q))
+      peak = Math.max(peak, w)
+      if (w > 0.5 && w >= peak * 0.98 && unshaped.at(-1)! > 2.2) break
+    }
+    // Only desert coasts, and only transects that stay in a trough: a dune crest is relief, not a berm.
+    if (peak < 0.5 || shaped.some((h, k) => h > unshaped[k] + 0.05)) continue
+    checked++
+    const hump = dip(shaped) - dip(unshaped)
+    assert.ok(hump < 0.25, `desert coast transect ${i}: a ${hump.toFixed(2)} m berm behind the waterline`)
+  }
+  assert.ok(checked >= 5, `only ${checked} desert coast trough transects`)
+})
