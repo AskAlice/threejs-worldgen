@@ -50,6 +50,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Research: streaming and build budget for forests and the settlement network](issues/74-research-streaming-and-build-budget-for-forests-and-networks.md) — one shared worker pool builds a world-anchored tile pyramid (16/32 m cover lattices, 64 m near, 256 m T2, 1 km T3 scatter tiles) and the settlement network as H3 region tiles with a halo and local rules; the main thread only writes tiles into persistent GPU slabs, culled by compute + indirect draws on WebGPU and per tile on WebGL2; budget ≤ 1 ms main thread (≤ 2 ms WebGL2), ≤ 256 KB upload per frame, ~0.1 worker core at 100 m/s, ≈ 290 MB GPU (≈ 110 MB WebGL2)
 - [Grilling: settlement network built in tiles](issues/76-grilling-settlement-network-in-tiles.md) — counts are
   average densities (±25%) with demos starting near a city; one local road plan (proximity graph) everywhere.
+- [Task: forest baseline — reference shots, fps and per-tier cost](issues/65-task-forest-baseline-shots-and-cost.md) — trees stop at 190–360 m and 0 draw from 1 km up; GPU per 10k trees (3070, WebGPU): T0 94 ms, today's T1 28 ms, T2 impostor ≈ 0 (≤ 0.7 ms at 1.5 km); un-culled T1 is today's cost, and the 1.5 km ring costs ~10 s main-thread placement + 2–4 ms refresh per metre, so spend on culling, ≤3k-tri T1 and streaming, not on fewer impostors
 
 ## Not yet specified
 

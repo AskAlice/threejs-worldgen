@@ -43,7 +43,7 @@ import {
   updateGlobeClipPlanes
 } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
-import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
+import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
 import {
   getDemoLoader,
   warmGrassAsync,
@@ -824,6 +824,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     onProgress: (f, d) => demoLoader.task('surface', 88).update(0.85 + f * 0.05, d)
   })
   scene.add(scatter.object)
+  exposeScatterForDebug(scatter)
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)

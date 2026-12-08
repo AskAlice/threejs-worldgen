@@ -68,7 +68,7 @@ import {
   type GlobeFlatPadOptions
 } from './globe'
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
-import { applyCleanChromeFromSearch, installDemoShot } from './demo-shot'
+import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from './demo-shot'
 import {
   createShaderWarmupDismiss,
   getDemoLoader,
@@ -1013,7 +1013,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         seed: numSeed,
         simplifiedDetail: 0.35,
         castShadow: treesOpts.castShadow ?? true,
-        renderer: treesOpts.impostors ? renderer : null,
+        // `?impostors` opts any createDemoWorld page into baked impostors (forest baseline measurements).
+        renderer: treesOpts.impostors || new URLSearchParams(search).has('impostors') ? renderer : null,
         density,
         weather: weatherUniforms ?? undefined,
         onProgress: (done, total, d) => report(0.72 + (total > 0 ? done / total : 1) * 0.09, d)
@@ -1030,6 +1031,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         warmupMs: 900,
         onProgress: (f, d) => report(0.81 + f * 0.05, d)
       })
+      exposeScatterForDebug(scatter)
       checkAborted()
     }
     report(0.86, 'Growing ground grass…')

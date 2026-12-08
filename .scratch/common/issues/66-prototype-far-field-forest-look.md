@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-**Blocked by:** 65 (Task: forest baseline). (64 resolved 2026-12-08.)
+**Blocked by:** None (can start immediately). (64 and 65 resolved 2026-12-08.)
 
 ## Question
 
