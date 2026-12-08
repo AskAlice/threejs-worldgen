@@ -115,3 +115,33 @@ test('World.sampleAt tapers coastal river waterLevel smoothly into sea without a
     `planet coastal river mouth waterLevel (${mouthLevels[mouthLevels.length - 1]}) tapers near sea`
   )
 })
+
+test('World height stays continuous across a mountain range edge (no cliff at the ridged-noise early-out)', () => {
+  // The worldgen gallery world: a straight ~0.9 m cliff used to run where the range mask crossed the
+  // `rangeMask > 0.001` early-out, because mountains = height × ridge × mask jumped from ~0.95 m to 0.
+  const world = new World({
+    seed: 7,
+    surface: 'sphere',
+    radius: 120_000,
+    origin: [90, 0],
+    seaLevel: -12,
+    continents: { landBias: 0.22 },
+    climate: { poleTemperature: 16 }
+  })
+  const s = createSample()
+  // Transect perpendicular to the old cliff line (local x, z), from inside the range out past its edge.
+  const [cx, cz, px, pz] = [74.15, -61.0, 0.9304, 0.3667]
+  const at = (o: number) => world.frame.sample(cx + px * o, cz + pz * o, s)
+  assert.ok(at(-10).mountain > 0, 'transect starts inside the mountain range mask')
+  assert.equal(at(150).mountain, 0, 'transect ends outside the mountain range mask')
+  const step = 0.05
+  let prev = at(-10).elevation
+  let worst = 0
+  let worstAt = -10
+  for (let o = -10 + step; o <= 150; o += step) {
+    const h = at(o).elevation
+    if (Math.abs(h - prev) > worst) [worst, worstAt] = [Math.abs(h - prev), o]
+    prev = h
+  }
+  assert.ok(worst < 0.05, `height jumps ${worst.toFixed(3)} m over ${step} m at offset ${worstAt.toFixed(2)} m`)
+})
