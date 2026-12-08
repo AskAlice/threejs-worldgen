@@ -21,6 +21,7 @@ import { panels } from '../shared/mpm-water.panel'
 import {
   RAIN,
   VIEWS,
+  addEnvironmentTreeline,
   check,
   height,
   puddleOptions,
@@ -95,6 +96,7 @@ function Stage() {
           fogDensity: 0.0012
         }}
         onReady={(d) => {
+          addEnvironmentTreeline(d?.sky ?? null)
           if (!d?.sun) return
           d.sun.shadow.radius = 3
           d.sun.shadow.bias = -0.0005

@@ -234,7 +234,12 @@ export class DayNight {
   /** Point the lights (and their shadow cameras) are centred on. */
   readonly target = new Vector3()
 
-  private readonly envScene = new Scene()
+  /**
+   * What the environment map captures from the origin: the unit-radius sky and cloud domes (capture near 0.1, far
+   * 10). Add distant horizon silhouettes here (a treeline, a ridge) so IBL and reflections include them, then call
+   * {@link refreshEnvironment}.
+   */
+  readonly envScene = new Scene()
   private readonly envCloudUniforms: CloudUniforms = createCloudUniforms()
   private readonly envCloudTexture: Data3DTexture
   private readonly envCloudDome: Mesh

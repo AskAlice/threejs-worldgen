@@ -44,6 +44,8 @@ import {
   cameraWorldMatrix,
   clamp,
   cross,
+  dFdx,
+  dFdy,
   determinant,
   dot,
   exp,
@@ -281,7 +283,7 @@ export const LAVA_PRESETS: Record<
         smoothing: 2.5,
         crust: '#585653',
         roughness: 0.35,
-        ropes: 0.8,
+        ropes: 0.5,
         ropeLength: 0.07,
         cracks: 1,
         crackSize: 0.3,
@@ -1548,13 +1550,41 @@ export class MPMLava {
           .div(u.ropeLength)
           .add(ropeWarp)
           .toVar()
-        const ropeFade = clamp(float(1.5).sub(fwidth(phase).div(Math.PI)), 0, 1)
+        // Ropes are folds across the flow: draw them only where the arc-length s really grows along it. Its surface
+        // gradient ∇s (from screen derivatives through the surface Jacobian) must point downstream and stay near unit
+        // length (folds compress a little where the flow slows); where particles of unrelated arc-lengths meet (the vent,
+        // merging lobes) s swirls or jumps and the folds would be bullseyes and streaks. Also fade them well below the
+        // pixel Nyquist limit (from ~0.2 cycles per pixel).
+        const dWx: any = dFdx(W),
+          dWy: any = dFdy(W)
+        const r1 = cross(dWy, N),
+          r2 = cross(N, dWx)
+        const det = dot(dWx, r1)
+        const gradS = r1
+          .mul(dFdx(sFlow))
+          .add(r2.mul(dFdy(sFlow)))
+          .div(select(abs(det).greaterThan(1e-14), det, float(1e-14)))
+          .toVar()
+        const gradLen = length(gradS)
+        const along = abs(dot(gradS, dir)).div(max(gradLen, 1e-6))
+        const ropeFade = smoothstep(0.4, 0.2, fwidth(phase).div(Math.PI * 2))
+          .mul(smoothstep(2.5, 1.5, gradLen))
+          .mul(smoothstep(0.6, 0.85, along))
         const wrinkle: any = phase
           .mul(2.4)
           .add(mx_noise_float(mc.mul(6.5)).mul(3.0))
           .toVar()
-        const wrinkleFade = clamp(float(1.5).sub(fwidth(wrinkle).div(Math.PI)), 0, 1)
-        const tilt = phase.sin().mul(ropeFade).add(wrinkle.sin().mul(0.35).mul(wrinkleFade)).mul(u.ropes).mul(crusted)
+        const wrinkleFade = smoothstep(0.4, 0.2, fwidth(wrinkle).div(Math.PI * 2)).mul(ropeFade)
+        // Towards grazing view folds foreshorten into streaks and hide their far faces: fade them (no back-facing
+        // normals mirroring the sky in stripes).
+        const edgeOn = smoothstep(0.15, 0.6, clamp(dot(N, Vw), 0, 1))
+        const tilt = phase
+          .sin()
+          .mul(ropeFade)
+          .add(wrinkle.sin().mul(0.35).mul(wrinkleFade))
+          .mul(u.ropes)
+          .mul(crusted)
+          .mul(edgeOn)
         N.assign(normalize(N.sub(dir.mul(tilt))))
         // 3D crack cells in advected coordinates: cooling joints wrap steep toes without stretching, each clast tilted in 3D.
         const q: any = mc.div(u.crackSize).toVar()
@@ -1574,47 +1604,47 @@ export class MPMLava {
           .sub(smoothstep(u.crackWidth.sub(fe), u.crackWidth.add(fe), edge))
           .mul(cellFade)
           .toVar()
-        // Vesicular basalt micro-normals in advected 3D coordinates (gas pits + glassy grain on cooling crust).
+        // Basalt micro-relief in advected 3D coordinates, as a height (metres): hummocks (5–40 cm, slope ~0.12), glassy
+        // grain (1–10 cm, ~0.18) and vesicles (gas pits 3–25 mm, ~4.6 mm deep, rim slope ~0.3), each faded out as it
+        // shrinks below a pixel (no shimmer at a distance); rougher ʻaʻā clinker more, and only on crust.
         const Ncoat: any = N.toVar()
-        const microFade = smoothstep(float(20), float(2), d).mul(crusted).toVar()
-        If(microFade.greaterThan(0.01), () => {
-          const eps = 0.008
-          const vesicle = (pos: any): any => {
-            const n1 = sampleNoise(this.noise, pos.mul(0.32))
-            const n2 = sampleNoise(this.noise, pos.mul(1.15))
-            const pits = pow(clamp(n1.w.mul(1.1), 0, 1), 3)
-              .negate()
-              .mul(0.75)
-            const grain = n2.x.sub(0.5).mul(0.45).add(n1.y.sub(0.5).mul(0.35))
-            return pits.add(grain)
-          }
+        const pixel = max(length(dFdx(W)), length(dFdy(W))).toVar() // metres per pixel here
+        const wHummock = smoothstep(0.08, 0.03, pixel),
+          wGrain = smoothstep(0.025, 0.01, pixel).toVar(),
+          wPits = smoothstep(0.006, 0.0025, pixel).toVar()
+        const microFade = crusted.mul(mix(float(0.8), float(1.4), smoothstep(0.3, 0.9, u.roughness))).toVar()
+        const pitShade = float(0).toVar()
+        If(microFade.mul(wHummock).greaterThan(0.01), () => {
+          const pits = (pos: any): any => smoothstep(0.58, 0.7, sampleNoise(this.noise, pos.mul(4)).z)
+          const relief = (pos: any): any =>
+            sampleNoise(this.noise, pos.mul(0.32))
+              .y.mul(wHummock.mul(0.08))
+              .add(sampleNoise(this.noise, pos.mul(1.15)).x.mul(wGrain.mul(0.034)))
+              .sub(pits(pos).mul(wPits.mul(0.0046)))
+          const eps = 0.0015
           const k0 = vec3(1, -1, -1),
             k1 = vec3(-1, -1, 1),
             k2 = vec3(-1, 1, -1),
             k3 = vec3(1, 1, 1)
-          const f0 = vesicle(mc.add(k0.mul(eps))),
-            f1 = vesicle(mc.add(k1.mul(eps))),
-            f2 = vesicle(mc.add(k2.mul(eps))),
-            f3 = vesicle(mc.add(k3.mul(eps)))
           const grad = k0
-            .mul(f0)
-            .add(k1.mul(f1))
-            .add(k2.mul(f2))
-            .add(k3.mul(f3))
+            .mul(relief(mc.add(k0.mul(eps))))
+            .add(k1.mul(relief(mc.add(k1.mul(eps)))))
+            .add(k2.mul(relief(mc.add(k2.mul(eps)))))
+            .add(k3.mul(relief(mc.add(k3.mul(eps)))))
             .div(eps * 4)
-          const bumpTang = grad.sub(N.mul(dot(grad, N)))
-          const bumpStrength = mix(float(0.012), float(0.024), smoothstep(0.3, 0.9, u.roughness)).mul(microFade)
-          const Nmicro = normalize(N.sub(bumpTang.mul(bumpStrength)))
+          const Nmicro = normalize(N.sub(grad.sub(N.mul(dot(grad, N))).mul(microFade)))
           Ncoat.assign(normalize(mix(N, Nmicro, 0.35)))
           N.assign(Nmicro)
+          pitShade.assign(pits(mc).mul(wPits).mul(crusted))
         })
         // Contact with the ground: the lava's own underside and toe base are shaded (no sky, little sun).
         const above = W.y.sub(u.origin.y).sub(this.groundHeight(vec2(local.x, local.z)))
         const contact = smoothstep(0, u.radius.mul(1.5), above).mul(0.5).add(0.5)
         // Basalt: Lambert + GGX sun, sky or environment ambient and reflection, plus bluish volcanic glass clearcoat on pāhoehoe.
         const NdV = clamp(dot(N, Vw), 0, 1)
-        const F = float(0.04).add(float(0.96).mul(pow(float(1).sub(NdV), 5)))
         const rough: any = mix(u.roughness, float(0.3), smoothstep(1150, 1350, Te)).toVar()
+        // Schlick with a roughness cap (rough rock never turns mirror-bright at grazing angles).
+        const F = float(0.04).add(max(float(1).sub(rough), 0.04).sub(0.04).mul(pow(float(1).sub(NdV), 5)))
         const Ls = L.sunDirection
         const H = normalize(Ls.add(Vw))
         const a2 = rough.mul(rough).mul(rough).mul(rough)
@@ -1630,7 +1660,10 @@ export class MPMLava {
           ? pmremTexture(env, reflect(Vw.negate(), N), rough).rgb.mul(u.environmentIntensity)
           : L.ambient
         const rockVar = sampleNoise(this.noise, mc.mul(0.45)).x.mul(0.28).add(0.86)
-        const albedo = u.crust.mul(rockVar).mul(float(1).sub(crack.mul(crusted).mul(0.6)))
+        const albedo = u.crust
+          .mul(rockVar)
+          .mul(float(1).sub(crack.mul(crusted).mul(0.6)))
+          .mul(float(1).sub(pitShade.mul(0.4))) // vesicle interiors: shadowed
         const diffuse = albedo.mul(L.sunColor.mul(NdL).add(ambient)).div(Math.PI)
         // Localized radiant bounce from neighboring hot magma channels onto cooled crust ridges and clasts.
         const probeStep = float(this.solver.options.cellSize * 1.65)
@@ -1656,10 +1689,10 @@ export class MPMLava {
           .mul(float(1).sub(u.clasts.mul(0.85)))
           .mul(float(1).sub(crack.mul(0.7)))
         const NdVc = clamp(dot(Ncoat, Vw), 0, 1)
+        const coatRough = float(0.3) // a glassy sheen, blurred: not a chrome mirror of the sky across every fold
         const Fc = float(0.045)
-          .add(float(0.955).mul(pow(float(1).sub(NdVc), 5)))
+          .add(float(0.655).mul(pow(float(1).sub(NdVc), 5))) // Schlick capped at 1 − roughness
           .mul(coatWeight)
-        const coatRough = float(0.15)
         const a2c = coatRough.pow(4)
         const NdHc = clamp(dot(Ncoat, H), 0, 1),
           NdLc = clamp(dot(Ncoat, Ls), 0, 1)
@@ -1672,7 +1705,7 @@ export class MPMLava {
         const coatTint = vec3(0.78, 0.9, 1.08)
         const clearcoat = coatSpec.add(coatEnv.mul(Fc).mul(coatTint))
         const lit = baseLit
-          .mul(float(1).sub(Fc.mul(0.5)))
+          .mul(float(1).sub(Fc)) // what the coat reflects does not reach the rock
           .add(clearcoat)
           .mul(contact)
         // Glow: the skin, and the cracks at the melt temperature beneath (the field's mean; dark once that has cooled).

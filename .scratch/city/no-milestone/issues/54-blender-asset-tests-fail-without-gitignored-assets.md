@@ -34,3 +34,6 @@ Fresh worktree at 2d4cc43, `npm test`: 674/683 pass, 3 fail, all `ENOENT`:
 
 - **2026-12-08** — Found while running the full gate for heightfield #01 and common #13 / #29 in a fresh worktree. Not
   caused by that work, which only touches `landing/` and `scripts/no-runtime-random.test.mjs`.
+- **2026-12-08** — Seen again by the particles agent in a fresh worktree (681 tests, 672 pass, 3 fail, same `ENOENT`). It
+  filed a duplicate as common 63, which was folded in here. It suggests the skip pattern
+  `packages/wave-function-collapse/test/socket-coherence.test.ts:44` already uses (`t.skip(...)` when the file is absent).
