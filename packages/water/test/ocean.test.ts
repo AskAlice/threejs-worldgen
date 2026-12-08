@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { PerspectiveCamera, Vector3 } from 'three/webgpu'
 // world.ts directly: the threejs-biomes barrel also exports DOM/terrain code.
 import { World } from '../../biomes/src/world.ts'
-import { Ocean, createRingGeometry } from '../src/ocean.ts'
+import { DEFAULT_OCEAN, Ocean, createRingGeometry } from '../src/ocean.ts'
+import { FftOcean } from '../src/fft.ts'
+import { createWaves, sampleWaves } from '../src/waves.ts'
 import { Lakes } from '../src/lakes.ts'
 import { computeHydrology } from '../src/hydrology.ts'
 
@@ -80,6 +82,31 @@ test('ocean: the first frame is the steady state — no time-sliced wave or norm
   const first = snapshot()
   ocean.update(0)
   assert.equal(snapshot(), first, 'a later frame at the same time is identical: there is no build-up')
+  ocean.dispose()
+})
+
+test('ocean: waveModel picks the FFT spectrum or the Gerstner sum, and the FFT maps are ready for frame one', async () => {
+  const camera = new PerspectiveCamera()
+  camera.position.set(0, 3, 0)
+  camera.updateMatrixWorld()
+  const ocean = await Ocean.create({ camera })
+  assert.equal(ocean.settings.waveModel, 'fft')
+  const maps = (ocean as any).fftMaps
+  for (const t of [...maps.displacement, ...maps.slope, ...maps.moments]) {
+    assert.equal(t.mipmaps.length, 7, 'the whole 64² mip chain is built on the CPU')
+    assert.ok(t.version > 0, 'and queued for upload before the first frame renders')
+  }
+  ocean.time = 2
+  ocean.update(0)
+  const fft = new FftOcean(DEFAULT_OCEAN.waves)
+  fft.update(2)
+  assert.ok(Math.abs(ocean.waterAt(5, 0, 7).height - fft.sample(5, 7).height) < 1e-9)
+
+  const fftMaterial = ocean.object.material
+  ocean.set({ waveModel: 'gerstner' })
+  assert.notEqual(ocean.object.material, fftMaterial, 'the material is rebuilt for the other model')
+  const g = sampleWaves(createWaves(DEFAULT_OCEAN.waves), 5, 7, 2)
+  assert.ok(Math.abs(ocean.waterAt(5, 0, 7).height - g.height) < 1e-9)
   ocean.dispose()
 })
 

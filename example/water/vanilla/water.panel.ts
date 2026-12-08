@@ -19,6 +19,7 @@ export const panels: PanelSpec = {
       defaults: DEFAULT_OCEAN,
       arrays: true,
       skip: oceanSkip,
+      choices: { waveModel: ['fft', 'gerstner'] },
       ranges: {
         absorption,
         refraction: [0, 0.2, 0.001],
