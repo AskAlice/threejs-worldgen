@@ -236,7 +236,7 @@ function sampleVolume(vol: Uint8Array, x: number, y: number, z: number): Vec3 {
 /**
  * Weather-system shift of the cloud field at body-frame point `p` (metres from the planet centre): positive
  * in storm cores, negative in the clear gaps, about 0 on average, smooth over `systemSize` (0 = off, returns 0).
- * `volume` is the seeded cloud noise ({@link getCachedCloudVolume}); `offset` is the seeded shift in system
+ * `volume` is the seeded cloud noise (`getCachedCloudVolume`); `offset` is the seeded shift in system
  * units. Mirrors the shader's `weatherAt`; keep the two in step.
  */
 export function cloudWeather(volume: Uint8Array, p: Vec3, systemSize: number, offset: Vec3 = [0, 0, 0]): number {

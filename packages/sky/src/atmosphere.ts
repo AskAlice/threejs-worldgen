@@ -216,6 +216,8 @@ export const domeDirection = () => normalize(positionLocal)
  * noise, so depth-tested domes (clouds, stars) leaked through nearer terrain in dithered patches shaped like the
  * dome's triangles (sky #03). This writes the log depth from the dome direction's exact view depth instead. Standard
  * and reversed depth keep the hardware depth, and with it early-z, which skips the cloud march behind terrain.
+ *
+ * @internal Shared by the sky's own domes; its NodeMaterial members carry three's doc links, which TypeDoc can't resolve.
  */
 export class FarDomeMaterial extends NodeMaterial {
   private readonly domeViewZ
