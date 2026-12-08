@@ -41,13 +41,14 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [75: Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — map · HITL · resolved
 - [76: Grilling: settlement network built in tiles — populations and road shape](issues/76-grilling-settlement-network-in-tiles.md) — map · HITL · resolved
 - [77: Ragdoll colliders beyond the heightfield (props, trees, other ragdolls)](issues/77-ragdoll-colliders-beyond-the-heightfield.md) — resolved
-- [78: Ragdoll landing page and demo thumbnail](issues/78-ragdoll-landing-page-and-thumbnail.md) — needs-triage
+- [78: Ragdoll landing page and demo thumbnail](issues/78-ragdoll-landing-page-and-thumbnail.md) — resolved
 - [79: Gallery and world pages cost ~2× the GPU time on WebGPU that they cost on WebGL](issues/79-gallery-and-world-pages-cost-2x-gpu-on-webgpu.md) — resolved
 - [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — resolved
 - [81: threejs-character: retargeting, partial ragdoll, foot IK and effector layers](issues/81-character-retargeting-partial-ragdoll-foot-ik-effectors.md) — needs-triage
-- [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — needs-triage
+- [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — resolved
 - [83: Other WebGPU pages force logarithmic depth and lose early-Z](issues/83-other-webgpu-pages-force-logarithmic-depth-and-lose-early-z.md) — needs-triage
 - [84: Crowd far LOD from baked bone-matrix textures](issues/84-crowd-far-lod-baked-bone-matrix-textures.md) — needs-triage
-- [85: Crowd landing page and demo thumbnail](issues/85-crowd-landing-page-and-thumbnail.md) — needs-triage
+- [85: Crowd landing page and demo thumbnail](issues/85-crowd-landing-page-and-thumbnail.md) — resolved
 - [86: Cache the sculpted livestock meshes between world builds](issues/86-cache-sculpted-livestock-meshes.md) — needs-triage
 - [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — needs-triage
+- [88: Ragdoll, character and crowd R3F demos draw the planet terrain overhead and black ground](issues/88-ragdoll-character-crowd-r3f-demos-render-terrain-overhead.md) — needs-triage

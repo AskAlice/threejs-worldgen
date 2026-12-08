@@ -46,6 +46,9 @@ const RELATED = {
   fauna: ['biomes', 'water', 'trees', 'sky'],
   weathering: ['sky', 'trees', 'city', 'grass'],
   sky: ['weathering', 'biomes', 'water', 'fauna'],
+  ragdoll: ['character', 'crowd', 'heightfield'],
+  character: ['ragdoll', 'crowd', 'heightfield'],
+  crowd: ['character', 'ragdoll', 'city', 'grass'],
   heightfield: ['grass', 'scatter', 'biomes'],
   worldgen: ['biomes', 'water', 'scatter', 'grass', 'weathering', 'sky']
 }
@@ -467,8 +470,8 @@ const FLOW = [
   ],
   [
     'Life and things',
-    ['props', 'vehicles', 'fauna'],
-    'Street furniture beside the roads, vehicles on the networks and animals in the biomes and waters that suit them.'
+    ['props', 'vehicles', 'fauna', 'ragdoll', 'character', 'crowd'],
+    'Street furniture beside the roads, vehicles on the networks, animals in the biomes and waters that suit them, and crowds of characters that run, fall and get up again.'
   ],
   [
     'Weather and sky',
