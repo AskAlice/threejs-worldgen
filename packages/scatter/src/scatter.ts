@@ -525,13 +525,15 @@ export class Scatter {
     return out
   }
 
-  /** Removes the scatter from the scene and drops its pools (reclaimed by GC, see `retire`). Layer geometries and materials are yours to dispose. */
+  /**
+   * Removes the scatter from the scene and drops its layers and pools (reclaimed by GC, see `retire`). Layer
+   * geometries and materials are yours to dispose. A late `update()` — an animation frame after `beforeunload`, or a
+   * scene hook restored by another object's unhook — then has nothing to draw instead of indexing dropped pools.
+   */
   dispose(): void {
     this.unhook()
+    this.reset()
     this.tiles.clear()
-    for (const pools of this.pools) for (const pool of pools) if (pool) this.retire(pool)
-    this.pools = []
-    this.renderKeys = []
     this.object.removeFromParent()
   }
 

@@ -26,3 +26,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [28: Rebalance shared outdoor IBL, exposure, shadow range, sun-aware aerial haze & ground in example/shared](issues/28-shared-outdoor-environment-ibl-exposure-shadows-aerial-haze-and-ground.md) — P0 · Wave 1 · done
 - [29: Complete demo index with particles & MPM sandboxes, activate world.html card & lighten OG scrim](issues/29-complete-demo-index-with-particles-mpm-demos-and-refresh-og-mosaic.md) — P0 · Wave 2
 - [30: Recapture clean chrome-free landing & OG screenshots across all upgraded demos](issues/30-recapture-chrome-free-landing-media-across-all-upgraded-demos.md) — P2 · Wave 3
+- [63: Scene `onBeforeRender` hook chains drop or resurrect siblings when disposed out of order](issues/63-scene-onbeforerender-hook-chains-break-on-non-lifo-dispose.md)

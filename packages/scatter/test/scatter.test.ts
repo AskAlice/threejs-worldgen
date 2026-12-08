@@ -570,3 +570,30 @@ test('Scatter.createAsync builds tiles cleanly and invokes onProgress', async ()
   geo.dispose()
   mat.dispose()
 })
+
+test('a disposed scatter stays inert: late update() calls and scene renders never rebuild pools (#75)', () => {
+  const camera = new PerspectiveCamera()
+  camera.position.set(0, 2, 0)
+  camera.updateMatrixWorld()
+  const geometry = new BoxGeometry()
+  const material = new MeshBasicNodeMaterial()
+  const layers = [{ name: 'box', spacing: 4, lods: [{ distance: 60, geometry, material }] }]
+
+  // The demo disposes on `beforeunload`, but its animation loop keeps calling update() until the page unloads.
+  const scatter = Scatter.create({ camera, tileSize: 20, layers })
+  assert.ok(scatter.stats.visible > 0)
+  scatter.dispose()
+  assert.doesNotThrow(() => scatter.update(Infinity), 'update() after dispose()')
+  assert.equal(scatter.object.children.length, 0, 'no pools rebuilt after dispose')
+  assert.equal(scatter.stats.visible, 0)
+
+  // Two scatters on one scene, disposed first-in-first-out: B's unhook restores A's (disposed) scene hook.
+  const scene = new Mesh()
+  const a = Scatter.create({ camera, scene, tileSize: 20, layers })
+  const b = Scatter.create({ camera, scene, tileSize: 20, layers })
+  a.dispose()
+  b.dispose()
+  const render = () => (scene.onBeforeRender as () => void)()
+  assert.doesNotThrow(render, 'scene render after both scatters are disposed')
+  assert.equal(a.object.children.length + b.object.children.length, 0)
+})

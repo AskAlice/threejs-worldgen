@@ -431,7 +431,8 @@ if (lineup) {
     simplifiedDetail: 0.25,
     castShadow: true,
     impostors: !params.has('noimpostors'),
-    impostor: { mode: 'octahedral', frames: 4, size: 256, hemisphere: true, alphaTest: 0.5 },
+    // 512 / 4 = 128 px per view: same 16-view bake as before, 4× the texels per view.
+    impostor: { mode: 'octahedral', frames: 4, size: 512, hemisphere: true, alphaTest: 0.5 },
     density: Object.fromEntries(set.map((s) => [s.name, s.density])) as Record<string, number>
   }
   const build = async (reportInitial = false) => {
