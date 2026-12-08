@@ -453,9 +453,12 @@ export class Sky {
     return layerAt(altitude, this.atmosphere.layers)
   }
 
-  /** Cloud cover 0..1 at a render-space position right now (the same field the clouds are placed from). */
-  cloudCover(x: number, y: number, z: number): number {
-    return this.clouds.coverAt(x, y, z)
+  /**
+   * Cloud cover 0..1 at a render-space position (the same field the clouds are placed from), right now
+   * or at clock time `time` (seconds, {@link SkyState.time}).
+   */
+  cloudCover(x: number, y: number, z: number, time?: number): number {
+    return this.clouds.coverAt(x, y, z, time)
   }
 
   /**

@@ -225,6 +225,12 @@ export function createWeatherSample(): WeatherSample {
   }
 }
 
+/**
+ * External cloud cover `0…1` at a point and time (see {@link Weather.setCloudSource}). Points are what
+ * {@link Weather.cloudCoverAtPoint} gets: planet-centred on spherical worlds, `(x, 0, z)` frame coordinates on flat ones.
+ */
+export type CloudSource = (x: number, y: number, z: number, time: number) => number
+
 /** The static climate at a point, from the world. Cache it for points you query often (see {@link Weather.at}). */
 export interface ClimatePoint {
   /** Temperature at this altitude, °C (before `temperatureOffset`). */
@@ -319,6 +325,7 @@ export class Weather {
   private readonly spherePos: [number, number, number] = [0, 0, 0]
   private stormIntensity = 0
   private stormLightning = 0
+  private cloudSource: CloudSource | null = null
 
   /**
    * Creates weather over `world` (or over a uniform `options.climate` without one).
@@ -344,6 +351,16 @@ export class Weather {
     const next = resolve(DEFAULT_WEATHER, input)
     if (JSON.stringify(next) === JSON.stringify(this.options)) return this
     this.options = next
+    return this.changed()
+  }
+
+  /**
+   * Takes cloud cover from an external field instead of the weather's own fronts, e.g. the drawn sky's
+   * (`threejs-sky`'s `sky.cloudCover`), so rain, snow, storms and lightning only happen under visible cloud.
+   * Storms only develop where the cover is above `precipitation.threshold`. `null` restores the fronts.
+   */
+  setCloudSource(source: CloudSource | null): this {
+    this.cloudSource = source
     return this.changed()
   }
 
@@ -425,6 +442,7 @@ export class Weather {
    * on flat worlds, matches the planar advected front field.
    */
   cloudCoverAtPoint(x: number, y: number, z: number, time: number, climate?: ClimatePoint): number {
+    if (this.cloudSource) return clamp(this.cloudSource(x, y, z, time), 0, 1)
     const o = this.options
     const seed = this.seed
     const evolve = time / o.fronts.evolution
@@ -557,8 +575,13 @@ export class Weather {
     const evolve = time / o.fronts.evolution
     let cloud = initialCloud
 
-    // Thunderstorms.
+    // Thunderstorms (under an external cloud field, only where it is overcast).
     this.evaluateStorms(ax, az, time)
+    if (this.cloudSource) {
+      const gate = smoothstep(o.precipitation.threshold, 1, initialCloud)
+      this.stormIntensity *= gate
+      this.stormLightning *= gate
+    }
     const storm = this.stormIntensity
     cloud = Math.max(cloud, smoothstep(0, 0.35, storm))
 
@@ -715,6 +738,7 @@ export class Weather {
               const x = s.cx + fx * time + Math.cos(ang) * rr
               const z = s.cz + fz * time + Math.sin(ang) * rr
               if (x < minX || x > maxX || z < minZ || z > maxZ) continue
+              if (this.cloudSource && hash01(i, j, k, this.seed + 86) >= this.stormGate(x, z, time)) continue
               out.push({ x, z, time, intensity: s.strength * life, seed: hash4(i, j, k, this.seed + 84) })
             }
           }
@@ -723,6 +747,13 @@ export class Weather {
     const added = out.splice(first).sort((p, q) => p.time - q.time || p.seed - q.seed)
     out.push(...added)
     return out
+  }
+
+  // Share of storm activity an external cloud field allows at frame (x, z), as in `finalizeSample`.
+  private stormGate(x: number, z: number, time: number): number {
+    const p = this.world?.options.surface === 'sphere' && this.frame ? this.frame.basePoint(x, z, this.spherePos) : null
+    const cover = p ? this.cloudCoverAtPoint(p[0], p[1], p[2], time) : this.cloudCoverAtPoint(x, 0, z, time)
+    return smoothstep(this.options.precipitation.threshold, 1, cover)
   }
 
   private phase(i: number, j: number): number {

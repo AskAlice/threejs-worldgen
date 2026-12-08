@@ -351,3 +351,36 @@ test('cover groups into weather systems with clear gaps between them, not unifor
   assert.ok(Math.min(...weather.means) < 0.05, 'a clear gap between systems')
   assert.ok(Math.max(...weather.means) > 0.6, 'an overcast storm core')
 })
+
+test('coverAt(x, y, z, time) is the cover the clouds show at that sky time (rain history follows the drift)', () => {
+  const light = { sun: [1, 1, 1], moon: [0, 0, 0], ambient: [0.3, 0.4, 0.5], haze: [0.6, 0.7, 0.8], hazeFade: 1 }
+  const at = (time: number) => {
+    const clouds = new Clouds({ seed: 2, coverage: 0.5, featureSize: 9000, systemSize: 45_000, wind: [6, 1.5] })
+    const state = {
+      frame: 'local',
+      time,
+      planetRadius: 120_000,
+      cameraToPlanet: [0, 120_050, 0],
+      sunDirection: [0, 1, 0]
+    }
+    clouds.update(
+      { ...state, bodyMatrix: [1, 0, 0, 0, 1, 0, 0, 0, 1], latitude: 90, longitude: 0 } as never,
+      [0, 50, 0],
+      light as never,
+      1
+    )
+    return clouds
+  }
+  const now = at(8.4e8)
+  const later = at(8.4e8 + 3 * 3600)
+  let moved = 0
+  for (let i = 0; i < 40; i++) {
+    const [x, z] = [(i % 8) * 1500 - 6000, Math.floor(i / 8) * 1500 - 3000]
+    assert.equal(now.coverAt(x, 0, z, 8.4e8), now.coverAt(x, 0, z))
+    assert.equal(now.coverAt(x, 0, z, 8.4e8 + 3 * 3600), later.coverAt(x, 0, z))
+    moved += Math.abs(now.coverAt(x, 0, z) - later.coverAt(x, 0, z))
+  }
+  assert.ok(moved > 1, `three hours of wind move the field (${moved.toFixed(2)})`)
+  now.dispose()
+  later.dispose()
+})
