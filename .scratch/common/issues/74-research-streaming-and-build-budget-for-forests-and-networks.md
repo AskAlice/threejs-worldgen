@@ -4,7 +4,7 @@
 
 **Type:** research (AFK)
 
-**Status:** ready-for-agent
+**Status:** claimed (coordinator session, research helper, 2026-12-08)
 
 **Blocked by:** None (can start immediately).
 
