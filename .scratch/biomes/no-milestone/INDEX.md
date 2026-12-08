@@ -12,6 +12,6 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [88: Replace the noise rivers with routed rivers](issues/88-replace-noise-rivers-with-routed-rivers.md) — needs-triage
 - [89: Sphere world height is noisy near the pole origin](issues/89-sphere-world-height-is-noisy-near-the-pole-origin.md) — resolved
 - [90: A straight tone seam crosses the plane terrain at 1-5 km](issues/90-plane-straight-tone-seam-across-aerial-ground.md) — resolved
-- [91: Steep terrain faces show fine hatching at 3-8 km](issues/91-fine-hatching-on-steep-faces-at-3-8-km.md) — needs-triage
+- [91: Steep terrain faces show fine hatching at 3-8 km](issues/91-fine-hatching-on-steep-faces-at-3-8-km.md) — resolved
 - [92: Plane terrain draws no ground once the camera is higher than `viewDistance`](issues/92-plane-terrain-blank-above-view-distance-altitude.md) — resolved
 - [93: Near and mid terrain detail is cut along straight lines every 4096 m](issues/93-near-detail-seams-every-4096-m.md) — needs-triage
