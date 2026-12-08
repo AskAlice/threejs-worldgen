@@ -24,6 +24,8 @@ const fauna = {
   species: 'the species list the demo picks for the biome'
 }
 
+const voxel: Record<string, [number, number, number]> = { voxel: [0, 1, 0.01], voxelSize: [0.25, 8, 0.25] }
+
 export const panels: PanelSpec = {
   'threejs-biomes': {
     WorldTerrain: {
@@ -39,7 +41,8 @@ export const panels: PanelSpec = {
         lodFactor: [0.5, 6, 0.1],
         minChunkSize: [0.5, 64, 0.5],
         viewDistance: [2000, 48_000, 500],
-        buildBudget: [1, 24, 1]
+        buildBudget: [1, 24, 1],
+        ...voxel
       }
     }
   },
@@ -110,7 +113,7 @@ export const panels: PanelSpec = {
         radius: 'read from the world',
         ...tuples('absorption', 'waves.wavelength', 'waves.direction')
       },
-      ranges: { whitecaps: [0, 1, 0.01], roughness: [0.01, 0.6, 0.01], foam: [0, 2, 0.05] }
+      ranges: { whitecaps: [0, 1, 0.01], roughness: [0.01, 0.6, 0.01], foam: [0, 2, 0.05], ...voxel }
     },
     Rivers: {
       defaults: DEFAULT_RIVERS,
@@ -120,7 +123,7 @@ export const panels: PanelSpec = {
         environment: 'a texture (an Object input)',
         ...tuples('absorption')
       },
-      ranges: { maxDistance: [400, 5000, 100], rapids: [0.5, 6, 0.1], flowSpeed: [0.2, 4, 0.05] }
+      ranges: { maxDistance: [400, 5000, 100], rapids: [0.5, 6, 0.1], flowSpeed: [0.2, 4, 0.05], ...voxel }
     }
   },
   'threejs-grass': {
@@ -162,7 +165,7 @@ export const panels: PanelSpec = {
         frame: 'tangent frame, set by the demo',
         origin: 'floating origin, moved by the demo'
       },
-      ranges: { maxDistance: [200, 2000, 20], tileSize: [24, 192, 8], buildBudget: [1, 16, 0.5] }
+      ranges: { maxDistance: [200, 2000, 20], tileSize: [24, 192, 8], buildBudget: [1, 16, 0.5], ...voxel }
     }
   },
   'threejs-fauna': {

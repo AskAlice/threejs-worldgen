@@ -861,7 +861,11 @@ const gui = createPanel([
       {
         name: 'WorldTerrain',
         target: terrainOptions,
-        onChange: (path, value) => terrain.set(patch(path, value)),
+        onChange: (path, value) => {
+          terrain.set(patch(path, value))
+          // The trees and rocks on this terrain take the same voxel style.
+          if (path[1] === 'voxel' || path[1] === 'voxelSize') setTreeEnvironment({ [path[1]]: value })
+        },
         ranges: {
           resolution: [9, 65, 8],
           lodFactor: [0.5, 6, 0.1],
@@ -869,7 +873,9 @@ const gui = createPanel([
           minChunkSize: [0.25, 64, 0.25],
           viewDistance: [1000, 100_000, 500],
           buildBudget: [1, 30, 1],
-          skirt: [0, 0.2, 0.005]
+          skirt: [0, 0.2, 0.005],
+          voxel: [0, 1, 0.01],
+          voxelSize: [0.25, 8, 0.25]
         },
         choices: { debug: ['none', 'biomes', 'lod', 'splat'] },
         skip: ['jobsPerWorker', 'keepAlive']

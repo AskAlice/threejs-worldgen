@@ -92,6 +92,10 @@ export interface ScatterSettings {
   frame: ScatterFrame | null
   /** The kinds of objects to scatter. */
   layers: ScatterLayer[]
+  /** Voxel style of the placement, 0 = off … 1 = bases on voxel column centres and yaws on quarter turns. */
+  voxel: number
+  /** Voxel edge, metres. */
+  voxelSize: number
 }
 
 /** Partial settings accepted by {@link Scatter.create}, {@link Scatter.set} and the `<Scatter>` component. */
@@ -150,7 +154,9 @@ const DEFAULTS: Omit<ScatterSettings, 'layers' | 'origin' | 'frame'> = {
   maxDistance: 600,
   buildBudget: 4,
   lodHysteresis: 0.1,
-  refreshDistance: 1
+  refreshDistance: 1,
+  voxel: 0,
+  voxelSize: 1
 }
 
 function normalizeOrigin(origin?: ScatterOrigin): [number, number, number] {
@@ -371,7 +377,7 @@ export class Scatter {
     this.object.updateMatrix()
     this.object.updateMatrixWorld(true)
 
-    const layoutKey = JSON.stringify([s.seed, s.tileSize, frameKey(frame)])
+    const layoutKey = JSON.stringify([s.seed, s.tileSize, frameKey(frame), s.voxel, s.voxelSize])
     if (layoutKey !== this.layoutKey) {
       this.layoutKey = layoutKey
       this.tiles.clear()
@@ -541,7 +547,8 @@ export class Scatter {
       iz * s.tileSize,
       s.tileSize,
       groupSeed(s.seed, group.key),
-      this.sampleHeight
+      this.sampleHeight,
+      s
     )
     return { data, lod: data.map((d) => new Int8Array(d.length / INSTANCE_STRIDE).fill(-1)) }
   }

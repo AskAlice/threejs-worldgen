@@ -22,7 +22,7 @@ import {
   type TerrainUniforms
 } from './terrain-material.ts'
 import type { Vec3 } from './noise.ts'
-import { farDetailOffset } from './detail.ts'
+import { detailOffset, farDetailOffset } from './detail.ts'
 import type { World, WorldRegion } from './world.ts'
 
 /** Every terrain setting (plain data). Change at runtime with {@link WorldTerrain.set}. */
@@ -111,8 +111,6 @@ interface Entry {
   lastSeen: number
 }
 
-const DETAIL_PERIOD = 4096
-
 /**
  * Streaming level-of-detail terrain for a {@link World}: a grid of quadtrees on flat worlds, a cube-sphere
  * of quadtrees on planets. Chunks split as the camera approaches (down to `minChunkSize`), build in Web
@@ -183,7 +181,15 @@ export class WorldTerrain {
   }
 
   /** Prefer {@link WorldTerrain.create}. */
-  constructor({ world, camera, scene, createWorker, workers, onProgress: _onProgress, ...input }: TerrainCreateOptions) {
+  constructor({
+    world,
+    camera,
+    scene,
+    createWorker,
+    workers,
+    onProgress: _onProgress,
+    ...input
+  }: TerrainCreateOptions) {
     this.world = world
     this.camera = camera
     this.input = input
@@ -243,6 +249,8 @@ export class WorldTerrain {
     this.uniforms.bump.value = m.bump
     this.uniforms.brightness.value = m.brightness
     this.uniforms.saturation.value = m.saturation
+    this.uniforms.voxel.value = m.voxel
+    this.uniforms.voxelSize.value = m.voxelSize
     if (this.material.wireframe !== m.wireframe) {
       this.material.wireframe = m.wireframe
       this.material.needsUpdate = true
@@ -521,10 +529,11 @@ export class WorldTerrain {
     mesh.receiveShadow = this.options.receiveShadow
     mesh.matrixAutoUpdate = true
     mesh.userData.level = e.key.level
+    mesh.userData.center = data.center
     mesh.userData.detailOffset = new Vector3(
-      mod(data.center[0], DETAIL_PERIOD),
-      mod(data.center[1], DETAIL_PERIOD),
-      mod(data.center[2], DETAIL_PERIOD)
+      detailOffset(data.center[0]),
+      detailOffset(data.center[1]),
+      detailOffset(data.center[2])
     )
     // Far detail uses the same trick over a much longer period so kilometre-scale noise has no seam.
     mesh.userData.farOffset = new Vector3(
@@ -596,10 +605,6 @@ export class WorldTerrain {
     if (sphere && (cy + rad < r.min[1] || cy - rad > r.max[1])) return false
     return true
   }
-}
-
-function mod(x: number, p: number): number {
-  return ((x % p) + p) % p
 }
 
 /**

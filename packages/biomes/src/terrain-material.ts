@@ -24,11 +24,14 @@ import {
   distance,
   dot,
   float,
+  floor,
+  fract,
   log2,
   max,
   min,
   mix,
   modelWorldMatrix,
+  mx_cell_noise_float,
   mx_noise_float,
   normalGeometry,
   normalView,
@@ -39,9 +42,12 @@ import {
   positionView,
   positionWorld,
   pow,
+  round,
+  select,
   sin,
   smoothstep,
   sqrt,
+  step,
   texture,
   time,
   uniform,
@@ -50,9 +56,13 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
+import { voxelDelta, voxelFaceAxis, voxelNormalView } from 'threejs-heightfield'
 import { CURVATURE_NORMAL_SCALE } from './chunk.ts'
 import {
   BUMP_OVERSAMPLE,
+  DETAIL_PERIOD,
+  detailCycles,
+  voxelOffset,
   FAR_DETAIL_OCTAVES,
   FORMATION_BEDS,
   HILL_BREAK_OCTAVES,
@@ -85,6 +95,10 @@ export interface TerrainMaterialOptions {
   saturation: number
   /** Draw as wireframe. */
   wireframe: boolean
+  /** 0 = smooth (default) … 1 = Minecraft-like blocks: the surface snaps to the voxel grid, its normals to the axes. */
+  voxel: number
+  /** Edge of a voxel, metres. */
+  voxelSize: number
 }
 
 /** Default terrain look. */
@@ -96,7 +110,9 @@ export const DEFAULT_TERRAIN_MATERIAL: TerrainMaterialOptions = {
   bump: 1,
   brightness: 1,
   saturation: 1,
-  wireframe: false
+  wireframe: false,
+  voxel: 0,
+  voxelSize: 1
 }
 
 /**
@@ -122,6 +138,10 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
     brightness: uniform(o.brightness),
     /** Saturation multiplier. */
     saturation: uniform(o.saturation),
+    /** Voxel style, 0 (smooth) … 1 (blocks). */
+    voxel: uniform(o.voxel),
+    /** Voxel edge, metres. */
+    voxelSize: uniform(o.voxelSize),
     /** Slope (rise/run) where bare rock takes over (synced from the world's `ground.rockSlope`). */
     rockSlope: uniform(0.85),
     /** Temperature (°C) below which snow settles (synced from `ground.snowTemperature`). */
@@ -204,12 +224,69 @@ function perturbNormal(height: Node<'float'>, scale: Node<'float'>, baseNormal: 
 }
 
 /**
+ * Perlin noise (the gradient set, fade and scale of `mx_noise_float`) whose lattice wraps at `period` cells per axis,
+ * so `tiledNoise(p + period) == tiledNoise(p)`. `period` holds whole numbers (exact in float32 below 2^24). Gradients
+ * come from `mx_cell_noise_float` hashed on the wrapped cell.
+ */
+const tiledNoise = Fn(([pIn, periodIn]: [Node<'vec3'>, Node<'vec3'>]) => {
+  const p = vec3(pIn).toVar()
+  const period = vec3(periodIn).toVar()
+  const cell = floor(p).toVar()
+  const f = p.sub(cell).toVar()
+  // Wrap into [0, period); the two corrections catch a quotient rounded across a whole number.
+  const i0 = cell.sub(period.mul(floor(cell.div(period)))).toVar()
+  i0.subAssign(period.mul(step(period, i0)))
+  i0.addAssign(period.mul(step(i0, vec3(-0.5))))
+  const i1 = i0.add(1).toVar()
+  i1.subAssign(period.mul(step(period, i1)))
+  const corner = (
+    cx: Node<'float'>,
+    cy: Node<'float'>,
+    cz: Node<'float'>,
+    fx: Node<'float'>,
+    fy: Node<'float'>,
+    fz: Node<'float'>
+  ) => {
+    const h = min(floor(mx_cell_noise_float(vec3(cx, cy, cz).add(0.5)).mul(16)), 15)
+    const u = select(h.lessThan(8), fx, fy)
+    const v = select(h.lessThan(4), fy, select(h.equal(12).or(h.equal(14)), fx, fz))
+    return select(fract(h.mul(0.5)).greaterThan(0.25), u.negate(), u).add(
+      select(fract(h.mul(0.25)).greaterThan(0.375), v.negate(), v)
+    )
+  }
+  const g = f.sub(1)
+  const w = f
+    .mul(f)
+    .mul(f)
+    .mul(f.mul(f.mul(6).sub(15)).add(10))
+  const z0 = mix(
+    mix(corner(i0.x, i0.y, i0.z, f.x, f.y, f.z), corner(i1.x, i0.y, i0.z, g.x, f.y, f.z), w.x),
+    mix(corner(i0.x, i1.y, i0.z, f.x, g.y, f.z), corner(i1.x, i1.y, i0.z, g.x, g.y, f.z), w.x),
+    w.y
+  )
+  const z1 = mix(
+    mix(corner(i0.x, i0.y, i1.z, f.x, f.y, g.z), corner(i1.x, i0.y, i1.z, g.x, f.y, g.z), w.x),
+    mix(corner(i0.x, i1.y, i1.z, f.x, g.y, g.z), corner(i1.x, i1.y, i1.z, g.x, g.y, g.z), w.x),
+    w.y
+  )
+  return mix(z0, z1, w.z).mul(0.982)
+}).setLayout({
+  name: 'tiledNoise',
+  type: 'float',
+  inputs: [
+    { name: 'p', type: 'vec3' },
+    { name: 'period', type: 'vec3' }
+  ]
+})
+
+/**
  * The terrain's node material: per-vertex biome soil colours, per-pixel rock / snow / sand / mud from
  * slope, temperature, height and rivers, then procedural detail that depends on the ground (rock
  * grain, snow sparkle, sand ripples, wet darkening) and micro bumps, all
  * fading out with distance so far LODs don't shimmer. Each chunk mesh must set
- * `userData.detailOffset` (its centre modulo the detail period, a `Vector3`), `userData.level` and
- * `userData.morphRange` (`Vector2(splitDistance, parentSplitDistance)`, the geomorph band).
+ * `userData.detailOffset` (its centre modulo the detail period, a `Vector3`), `userData.level`,
+ * `userData.morphRange` (`Vector2(splitDistance, parentSplitDistance)`, the geomorph band) and `userData.center` (its
+ * float64 centre, for the voxel grid).
  */
 export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {}): {
   material: MeshStandardNodeMaterial
@@ -223,11 +300,29 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   material.envMapIntensity = 0.34
   material.ior = 1.28
 
-  // Continuous detail coordinates: chunk-local position + the chunk's centre modulo a period (float32-safe at planet scale).
+  // Detail coordinates: chunk-local position + the chunk's centre modulo `DETAIL_PERIOD` (float32-safe at planet scale).
+  // The modulo jumps by a period between chunks either side of a multiple of it, so every octave and detail texture
+  // below makes whole cycles per period (`detailCycles`) and wraps there, and the jump lands on the same detail
+  // (biomes #93: the plain noise drew straight cuts every 4096 m). Octaves of `detailScale` round their cycles live.
   const offset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.detailOffset)
   const level = uniform(0).onObjectUpdate(({ object }) => object?.userData.level ?? 0)
   const pRaw = positionLocal.add(offset)
-  const p = pRaw.mul(u.detailScale)
+  const along = (axis: Node<'float'>, cycles: Node<'float'>) => axis.mul(cycles.div(DETAIL_PERIOD))
+  // Noise of `frequency` cycles per metre on the detail coordinate, warped by `warp` (noise units).
+  const tiled = (frequency: number, warp?: Node<'vec3'>) => {
+    const n = detailCycles(frequency)
+    const q = pRaw.mul(n / DETAIL_PERIOD)
+    return tiledNoise(warp ? q.add(warp) : q, vec3(n))
+  }
+  // Whole cycles per period of an octave of `frequency` × `detailScale` cycles per metre.
+  const scaledCycles = (frequency: number) => max(round(u.detailScale.mul(frequency * DETAIL_PERIOD)), 1)
+  const tiledScaled = (frequency: number) => {
+    const n = scaledCycles(frequency)
+    return tiledNoise(pRaw.mul(n.div(DETAIL_PERIOD)), vec3(n))
+  }
+  // Lattice period of a noise axis that does not run along the detail coordinate (a height or a constant): far out of
+  // its range, so it never repeats in view.
+  const FREE = 4096
 
   const vertexBase = attribute<'vec3'>('color', 'vec3')
   const climate = attribute<'vec4'>('climate', 'vec4')
@@ -254,7 +349,20 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     morphRange.x,
     distance(modelWorldMatrix.mul(positionGeometry), cameraPosition)
   )
-  material.positionNode = positionLocal.add(morph.mul(refine.oneMinus()))
+  const morphed = positionLocal.add(morph.mul(refine.oneMinus()))
+  // Voxel style (biomes #43): each vertex snaps toward the world voxel lattice, in a chunk-local frame offset by the
+  // centre modulo a whole number of voxels, so neighbours snap a shared vertex alike. With near chunks tessellated far
+  // finer than a voxel, the snapped grid forms flat block tops and vertical sides; coarse far chunks step instead.
+  const noVoxelOrigin = new Vector3()
+  const voxelOrigin = uniform(new Vector3()).onObjectUpdate(({ object }) => {
+    const d = object?.userData
+    const c = d?.center as number[] | undefined
+    if (!d || !c) return noVoxelOrigin
+    const size = u.voxelSize.value
+    const v: Vector3 = (d.voxelOrigin ??= new Vector3())
+    return v.set(voxelOffset(c[0], size), voxelOffset(c[1], size), voxelOffset(c[2], size))
+  })
+  material.positionNode = morphed.add(voxelDelta(morphed.add(voxelOrigin), u.voxel, u.voxelSize))
 
   const camDist = distance(positionWorld, cameraPosition)
   const nearRaw = smoothstep(u.detailDistance, u.detailDistance.mul(0.25), camDist)
@@ -271,7 +379,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const resolved = (wavelength: number) => smoothstep(2.4, 6.0, float(wavelength).div(max(pxDetailFootprint, 1e-4)))
   const bodyDir = normalize(positionWorld.sub(u.planetCenter))
   const dBody = dFdx(bodyDir).length().max(dFdy(bodyDir).length())
-  const triRaw = pow(abs(normalize(normalWorldGeometry)), 4)
+  // Triplanar weights follow the block faces under the voxel style, so block sides project side-on.
+  // `mix`, not `select`: exactly the geometric normal at 0, and no branch (see `voxelDelta`).
+  const triRaw = pow(abs(mix(normalize(normalWorldGeometry), voxelFaceAxis(), clamp(u.voxel, 0, 1))), 4)
   const triW = triRaw.div(max(triRaw.x.add(triRaw.y).add(triRaw.z), 1e-4))
   const planetBlend = u.usePlanetMaps.mul(smoothstep(120, 320, pxFootprint))
 
@@ -329,10 +439,10 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const midVec = Fn(() => {
     const out = vec4(0).toVar()
     If(midFade.greaterThan(0.002), () => {
-      const mMeso = mx_noise_float(pRaw.mul(0.0085)).mul(wMidMeso)
-      const mCoarse = mx_noise_float(pRaw.mul(0.024).add(vec3(mMeso.mul(0.35), 0, mMeso.mul(-0.3)))).mul(wMidCoarse)
-      const mFine = mx_noise_float(pRaw.mul(0.085).add(vec3(mCoarse.mul(0.4), 0.7, mCoarse.mul(-0.35)))).mul(wMidFine)
-      const mGrain = mx_noise_float(pRaw.mul(0.35).add(vec3(mFine.mul(0.35), 2.1, mCoarse.mul(0.25)))).mul(wMidGrain)
+      const mMeso = tiled(0.0085).mul(wMidMeso)
+      const mCoarse = tiled(0.024, vec3(mMeso.mul(0.35), 0, mMeso.mul(-0.3))).mul(wMidCoarse)
+      const mFine = tiled(0.085, vec3(mCoarse.mul(0.4), 0.7, mCoarse.mul(-0.35))).mul(wMidFine)
+      const mGrain = tiled(0.35, vec3(mFine.mul(0.35), 2.1, mCoarse.mul(0.25))).mul(wMidGrain)
       out.assign(vec4(mCoarse, mFine, mMeso, mGrain))
     })
     return out
@@ -344,10 +454,8 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const midDetailHigh = Fn(() => {
     const out = vec2(0).toVar()
     If(midFade.greaterThan(0.002), () => {
-      const mClump = mx_noise_float(pRaw.mul(0.19).add(vec3(midFine.mul(0.28), 1.9, midCoarse.mul(-0.22)))).mul(
-        wMidClump
-      )
-      const mTuft = mx_noise_float(pRaw.mul(0.85).add(vec3(midGrain.mul(0.35), 3.7, midFine.mul(-0.3)))).mul(wMidTuft)
+      const mClump = tiled(0.19, vec3(midFine.mul(0.28), 1.9, midCoarse.mul(-0.22))).mul(wMidClump)
+      const mTuft = tiled(0.85, vec3(midGrain.mul(0.35), 3.7, midFine.mul(-0.3))).mul(wMidTuft)
       out.assign(vec2(mClump, mTuft))
     })
     return out
@@ -356,21 +464,22 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const midTuft = midDetailHigh.y
   const mid = midCoarse.mul(0.32).add(midFine.mul(0.42)).add(midMeso.mul(0.22))
 
-  // Hardware-mipmapped triplanar PBR detail textures (Tier 1 Micro ~0.95 m + zero-warp irrational-ratio
-  // dual-rotation Tier 2 Near/Mid cross-faded out to 420 m with a pxFootprint horizon guard).
+  // Hardware-mipmapped triplanar PBR detail textures (Tier 1 Micro ~0.95 m + zero-warp dual-rotation Tier 2 Near/Mid
+  // cross-faded out to 420 m with a pxFootprint horizon guard). Each rotation is a Pythagorean triple (cos, sin) =
+  // (a, b) / h, so a texture of a multiple of h cycles per period still repeats whole across it once rotated (#93).
   const { soilNormalMap, soilSurfaceMap, sandNormalMap } = getTerrainDetailTextures()
+  const [cM, sM, hM] = [12 / 13, 5 / 13, 13]
+  const [cA, sA, hA] = [35 / 37, 12 / 37, 37]
+  const [cB, sB, hB] = [20 / 29, 21 / 29, 29]
   const rotUv = (uv: Node<'vec2'>) =>
-    vec2(uv.x.mul(0.9205).add(uv.y.mul(0.3907)).add(0.37), uv.y.mul(0.9205).sub(uv.x.mul(0.3907)).add(0.71))
-  const unrotNormal = (n: Node<'vec2'>) =>
-    vec2(n.x.mul(0.9205).sub(n.y.mul(0.3907)), n.y.mul(0.9205).add(n.x.mul(0.3907)))
+    vec2(uv.x.mul(cM).add(uv.y.mul(sM)).add(0.37), uv.y.mul(cM).sub(uv.x.mul(sM)).add(0.71))
+  const unrotNormal = (n: Node<'vec2'>) => vec2(n.x.mul(cM).sub(n.y.mul(sM)), n.y.mul(cM).add(n.x.mul(sM)))
   const rotUvA = (uv: Node<'vec2'>) =>
-    vec2(uv.x.mul(0.9455).sub(uv.y.mul(0.3256)).add(0.13), uv.y.mul(0.9455).add(uv.x.mul(0.3256)).add(0.41))
-  const unrotNormalA = (n: Node<'vec2'>) =>
-    vec2(n.x.mul(0.9455).add(n.y.mul(0.3256)), n.y.mul(0.9455).sub(n.x.mul(0.3256)))
+    vec2(uv.x.mul(cA).sub(uv.y.mul(sA)).add(0.13), uv.y.mul(cA).add(uv.x.mul(sA)).add(0.41))
+  const unrotNormalA = (n: Node<'vec2'>) => vec2(n.x.mul(cA).add(n.y.mul(sA)), n.y.mul(cA).sub(n.x.mul(sA)))
   const rotUvB = (uv: Node<'vec2'>) =>
-    vec2(uv.x.mul(0.682).add(uv.y.mul(0.7314)).add(0.29), uv.y.mul(0.682).sub(uv.x.mul(0.7314)).add(0.61))
-  const unrotNormalB = (n: Node<'vec2'>) =>
-    vec2(n.x.mul(0.682).sub(n.y.mul(0.7314)), n.y.mul(0.682).add(n.x.mul(0.7314)))
+    vec2(uv.x.mul(cB).add(uv.y.mul(sB)).add(0.29), uv.y.mul(cB).sub(uv.x.mul(sB)).add(0.61))
+  const unrotNormalB = (n: Node<'vec2'>) => vec2(n.x.mul(cB).sub(n.y.mul(sB)), n.y.mul(cB).add(n.x.mul(sB)))
   const applyRot = (uv: Node<'vec2'>, rotMode: 'none' | 'micro' | 'a' | 'alt') =>
     rotMode === 'micro' ? rotUv(uv) : rotMode === 'a' ? rotUvA(uv) : rotMode === 'alt' ? rotUvB(uv) : uv
   const undoRot = (n: Node<'vec2'>, rotMode: 'none' | 'micro' | 'a' | 'alt') =>
@@ -414,16 +523,19 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   }
 
   const tileScale = clamp(u.detailScale, 0.5, 1.35)
-  const uvScaleMicro = float(1.45).mul(tileScale)
-  const uvScaleA = float(0.275).mul(tileScale)
-  const uvScaleB = float(0.132).mul(tileScale)
+  // Texture repeats per metre, rounded to a multiple of `step` (the rotation's h) repeats per period.
+  const tileRepeat = (perMetre: number, step: number) =>
+    max(round(tileScale.mul((perMetre * DETAIL_PERIOD) / step)), 1).mul(step / DETAIL_PERIOD)
+  const uvScaleMicro = tileRepeat(1.45, hM)
+  const uvScaleA = tileRepeat(0.275, hA)
+  const uvScaleB = tileRepeat(0.132, hB)
   const explicitDetailLod = (scaleUv: Node<'float'>, texSize: number, maxMip: number) =>
     clamp(log2(max(effFootprint.mul(scaleUv).mul(texSize), 1e-4)), 0, maxMip)
   const lodSoilMicro = explicitDetailLod(uvScaleMicro, 512, 8)
   const lodSoilA = explicitDetailLod(uvScaleA, 512, 8)
   const lodSoilB = explicitDetailLod(uvScaleB, 512, 8)
-  const sandUvScaleMicro = float(0.65).mul(tileScale)
-  const sandUvScaleA = float(0.18).mul(tileScale)
+  const sandUvScaleMicro = tileRepeat(0.65, hM)
+  const sandUvScaleA = tileRepeat(0.18, 1)
   const lodSandMicro = explicitDetailLod(sandUvScaleMicro, 256, 7)
   const lodSandA = explicitDetailLod(sandUvScaleA, 256, 7)
   const tileBlend = smoothstep(-0.22, 0.22, midFine.mul(0.6).add(midCoarse.mul(0.4)))
@@ -466,7 +578,10 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
         const soilSurfMicro = sampleTriplanar(soilSurfaceMap, uvScaleMicro, lodSoilMicro, 'micro')
         microScalar.assign(blendTri(soilSurfMicro))
       })
-      const albedoDelta = midScalar.r.sub(0.5).mul(nearTexMix.mul(0.56)).add(microScalar.r.sub(0.5).mul(microMix.mul(0.68)))
+      const albedoDelta = midScalar.r
+        .sub(0.5)
+        .mul(nearTexMix.mul(0.56))
+        .add(microScalar.r.sub(0.5).mul(microMix.mul(0.68)))
       const roughSample = mix(midScalar.g, midScalar.g.mul(0.55).add(microScalar.g.mul(0.45)), microMix)
       const rough = mix(float(0.88), clamp(roughSample.mul(0.32).add(0.66), 0.76, 0.98), texAnyMix)
       const mineralSpec = max(midScalar.b.mul(nearTexMix), microScalar.b.mul(microMix))
@@ -486,11 +601,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const noise = Fn(() => {
     const n = vec3(0).toVar()
     If(nearMix.greaterThan(0.002), () => {
-      const patch = mx_noise_float(pRaw.mul(0.045))
-        .mul(0.6)
-        .add(mx_noise_float(pRaw.mul(0.13)).mul(0.25))
-      const grainN = mx_noise_float(p.mul(1.2)).mul(wRockGrain)
-      const sparkleN = smoothstep(0.62, 0.88, mx_noise_float(p.mul(12))).mul(wSnowSparkle)
+      const patch = tiled(0.045).mul(0.6).add(tiled(0.13).mul(0.25))
+      const grainN = tiledScaled(1.2).mul(wRockGrain)
+      const sparkleN = smoothstep(0.62, 0.88, tiledScaled(12)).mul(wSnowSparkle)
       n.assign(vec3(patch, grainN, sparkleN))
     })
     return n
@@ -577,7 +690,13 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
         normDelta.addAssign(triNormalDeltaWorld(sandMicro, 'micro').mul(microMix.mul(0.8)))
         sandScalarMicroB.assign(sandScalarMicro.b)
       })
-      crest.assign(mix(float(0.5), mix(sandScalarA.b, sandScalarMicroB.mul(0.5).add(sandScalarA.b.mul(0.5)), microMix), sandMixWeight))
+      crest.assign(
+        mix(
+          float(0.5),
+          mix(sandScalarA.b, sandScalarMicroB.mul(0.5).add(sandScalarA.b.mul(0.5)), microMix),
+          sandMixWeight
+        )
+      )
     })
     return vec4(normDelta, crest)
   })()
@@ -637,9 +756,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const hillBreak = Fn(() => {
     const h = float(0).toVar()
     If(hillSlope.mul(midDetailMix).greaterThan(0.002), () => {
-      const pHill = pRaw.div(HILL_BREAK_WAVELENGTH).add(vec3(midCoarse, midFine, midMeso).mul(0.65))
+      const warp = vec3(midCoarse, midFine, midMeso).mul(0.65)
       for (const o of HILL_BREAK_OCTAVES) {
-        const n = mx_noise_float(pHill.mul(HILL_BREAK_WAVELENGTH / o.wavelength).add(o.offset))
+        const n = tiled(1 / o.wavelength, warp.mul(HILL_BREAK_WAVELENGTH / o.wavelength).add(o.offset))
         const crease = clamp(bumpFootprint.div(o.wavelength), 1e-3, 1)
         const s = o.ridged
           ? pow(clamp(float(1).sub(sqrt(n.mul(n).add(crease.mul(crease)))), 0, 1), 1.6)
@@ -683,28 +802,38 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
 
       const strata = macroBeds.mul(0.46).add(medBeds.mul(0.34)).add(fineBeds.mul(0.2))
 
-      // Lattice wavelengths: 3.6 m of height for the bedding noise, 1.9 m for the joint network.
+      // Lattice wavelengths: 3.6 m of height for the bedding noise, 1.9 m for the joint network. Each axis that runs
+      // along the detail coordinate makes whole cycles per period; height and constant axes wrap at `FREE`.
       const triScale = band(3.6)
-      const tp = p.mul(0.22)
-      const bedX = mx_noise_float(vec3(tp.z.mul(0.55), warpedElev.mul(0.28), 1.3))
-      const bedY = mx_noise_float(vec3(tp.x.mul(0.9), 2.7, tp.z.mul(0.9)))
-      const bedZ = mx_noise_float(vec3(tp.x.mul(0.55), warpedElev.mul(0.28), 7.9))
+      const nBed = scaledCycles(0.22 * 0.55)
+      const nBedY = scaledCycles(0.22 * 0.9)
+      const elev = warpedElev.mul(0.28)
+      const bedX = tiledNoise(vec3(along(pRaw.z, nBed), elev, 1.3), vec3(nBed, FREE, FREE))
+      const bedY = tiledNoise(vec3(along(pRaw.x, nBedY), 2.7, along(pRaw.z, nBedY)), vec3(nBedY, FREE, nBedY))
+      const bedZ = tiledNoise(vec3(along(pRaw.x, nBed), elev, 7.9), vec3(nBed, FREE, FREE))
       const triBed = bedX.mul(triW.x).add(bedY.mul(triW.y)).add(bedZ.mul(triW.z)).mul(triScale)
 
-      const crackX = mx_noise_float(vec3(tp.z.mul(2.4), tp.y.mul(0.45), 4.1))
-      const crackY = mx_noise_float(vec3(tp.x.mul(1.6), 5.3, tp.z.mul(1.6)))
-      const crackZ = mx_noise_float(vec3(tp.x.mul(2.4), tp.y.mul(0.45), 11.7))
+      const nCrack = scaledCycles(0.22 * 2.4)
+      const nCrackUp = scaledCycles(0.22 * 0.45)
+      const nCrackY = scaledCycles(0.22 * 1.6)
+      const crackX = tiledNoise(vec3(along(pRaw.z, nCrack), along(pRaw.y, nCrackUp), 4.1), vec3(nCrack, nCrackUp, FREE))
+      const crackY = tiledNoise(vec3(along(pRaw.x, nCrackY), 5.3, along(pRaw.z, nCrackY)), vec3(nCrackY, FREE, nCrackY))
+      const crackZ = tiledNoise(
+        vec3(along(pRaw.x, nCrack), along(pRaw.y, nCrackUp), 11.7),
+        vec3(nCrack, nCrackUp, FREE)
+      )
       const crackField = crackX.mul(triW.x).add(crackY.mul(triW.y)).add(crackZ.mul(triW.z))
       const crack = smoothstep(0.18, 0.0, abs(crackField)).mul(band(1.9))
 
       const scree = float(0).toVar()
       If(nearMix.mul(talus).greaterThan(0.002), () => {
-        const sp = p.mul(1.9)
-        const sx = mx_noise_float(vec3(sp.z, sp.y, 13.7))
-        const sy = mx_noise_float(vec3(sp.x, 17.1, sp.z))
-        const sz = mx_noise_float(vec3(sp.x, sp.y, 23.3))
+        const nScree = scaledCycles(1.9)
+        const sp = pRaw.mul(nScree.div(DETAIL_PERIOD))
+        const sx = tiledNoise(vec3(sp.z, sp.y, 13.7), vec3(nScree, nScree, FREE))
+        const sy = tiledNoise(vec3(sp.x, 17.1, sp.z), vec3(nScree, FREE, nScree))
+        const sz = tiledNoise(vec3(sp.x, sp.y, 23.3), vec3(nScree, nScree, FREE))
         const coarse = sx.mul(triW.x).add(sy.mul(triW.y)).add(sz.mul(triW.z))
-        const fineClast = mx_noise_float(p.mul(5.2))
+        const fineClast = tiledScaled(5.2)
         scree.assign(abs(coarse).mul(1.4).sub(0.55).add(fineClast.mul(0.45)))
       })
 
@@ -948,14 +1077,15 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   }
   // TSL emits a node shared by several branches where it is first built; first built inside an `If`, it is assigned
   // only in that branch and reads 0 wherever the branch is skipped (biomes #91: past the near-detail range
-  // `pxFootprint` read 0, so no band limit applied, and `p` read 0, so the triplanar bedding noise varied with height
-  // alone and hatched steep faces with contour lines). The colour is the first output the fragment stage builds, so
+  // `pxFootprint` read 0, so no band limit applied, and the detail coordinate read 0, so the triplanar bedding noise
+  // varied with height alone and hatched steep faces with contour lines). The colour is the first output the fragment
+  // stage builds, so
   // building the shared inputs at its head puts them ahead of every branch. They are assigned, not just `.toVar()`ed:
   // three drops a var nothing reads.
   const hoist = (out: Node<'vec3'>) =>
     Fn(() => {
       float(0).toVar().assign(pxFootprint)
-      vec3(0).toVar().assign(p)
+      vec3(0).toVar().assign(pRaw)
       return out
     })()
   // Debug views swap the colour node (one recompile) instead of branching per fragment.
@@ -1053,7 +1183,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     return sw
   })()
   const planetUpView = normalize(cameraViewMatrix.mul(vec4(bodyDir, 0)).xyz)
-  const baseNormalView = normalize(mix(normalView, planetUpView, waterSpecMask.mul(float(1).sub(planetBlend.mul(0.5)))))
+  const baseNormalView = normalize(
+    mix(voxelNormalView(normalView, u.voxel), planetUpView, waterSpecMask.mul(float(1).sub(planetBlend.mul(0.5))))
+  )
   const calmSwashNormal = normalize(mix(baseNormalView, planetUpView, swashFilm.mul(0.32)))
   const midBumpScale = min(u.bump, float(1.15)).div(max(u.bump, 1e-4))
   const macroNormalView = perturbNormal(

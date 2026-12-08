@@ -676,7 +676,16 @@ function findClearOverlook(
   return { x: best.x, z: best.z }
 }
 
-const environment = { windStrength: 0.35, windSpeed: 1, wetness: 0, snow: 0, burn: 0, damage: 0 }
+const environment = {
+  windStrength: 0.35,
+  windSpeed: 1,
+  wetness: 0,
+  snow: 0,
+  burn: 0,
+  damage: 0,
+  voxel: 0,
+  voxelSize: 1
+}
 setTreeEnvironment(environment)
 const unit: [number, number, number] = [0, 1, 0.01]
 const classes: PanelClass[] = [
@@ -696,7 +705,9 @@ const classes: PanelClass[] = [
       wetness: unit,
       snow: unit,
       burn: unit,
-      damage: unit
+      damage: unit,
+      voxel: unit,
+      voxelSize: [0.25, 8, 0.25]
     }
   }
 ]
@@ -714,7 +725,9 @@ if (scatter) {
           maxDistance: [100, 2000, 10],
           buildBudget: [0.5, 20, 0.5],
           lodHysteresis: [0, 0.5, 0.01],
-          refreshDistance: [0.1, 20, 0.1]
+          refreshDistance: [0.1, 20, 0.1],
+          voxel: [0, 1, 0.01],
+          voxelSize: [0.25, 8, 0.25]
         }
       })
     ]
