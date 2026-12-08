@@ -149,3 +149,39 @@ test('createSkyDome attaches OrbitalAtmosphere overlay only when discs are enabl
   envDome.geometry.dispose()
   envDome.material.dispose()
 })
+
+test('far-dome depth comes from the dome direction under a logarithmic depth buffer (sky #03)', async () => {
+  const { Clouds } = await import('../src/clouds.ts')
+  const { Stars } = await import('../src/stars.ts')
+  const { PerspectiveCamera, Scene, WGSLNodeBuilder, WebGPURenderer } = await import('three/webgpu')
+  // The sky demo at 1 km: near 17.6 m, far 4.06e8 m. three rebuilds a `vertexNode` material's view position as
+  // P⁻¹·clip, which at 0.98 × far cancels to float32 noise, so the log depth must not come from that rebuild.
+  const camera = new PerspectiveCamera(55, 16 / 9, 17.6, 4.06e8)
+  const fragment = (object: import('three/webgpu').Mesh, logarithmicDepthBuffer: boolean) => {
+    const canvas = { width: 640, height: 360, style: {}, addEventListener() {}, removeEventListener() {} }
+    const renderer = new WebGPURenderer({ canvas: canvas as unknown as HTMLCanvasElement, logarithmicDepthBuffer })
+    renderer.hasFeature = () => true
+    const builder = new WGSLNodeBuilder(object, renderer) as unknown as {
+      scene: InstanceType<typeof Scene>
+      camera: InstanceType<typeof PerspectiveCamera>
+      fragmentShader: string
+      build(): void
+    }
+    builder.scene = new Scene()
+    builder.camera = camera
+    builder.build()
+    return builder.fragmentShader
+  }
+  const clouds = new Clouds()
+  const stars = new Stars()
+  for (const [name, object] of [
+    ['clouds', clouds.object],
+    ['stars', stars.object]
+  ] as const) {
+    const log = fragment(object as never, true)
+    assert.ok(log.includes('frag_depth'), `${name}: writes a logarithmic depth`)
+    assert.ok(!log.includes('cameraProjectionMatrixInverse'), `${name}: depth is not rebuilt from clip space`)
+    // Without a log depth buffer the hardware depth is exact: keep it (and early-z for the cloud march).
+    assert.ok(!fragment(object as never, false).includes('frag_depth'), `${name}: no depth write without log depth`)
+  }
+})
