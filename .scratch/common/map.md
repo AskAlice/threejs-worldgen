@@ -37,6 +37,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 
 <!-- one line per closed ticket -->
 - [Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — mesh ≤40 m → ≤3k-tri far mesh ≤120 m → octahedral impostors ≤1.5 km → rank-thinned impostors ≤6 km → forest-cover canopy shading in the terrain material → same cover baked into planet maps; the binding risk is CPU streaming/culling, not GPU triangles
+- [Task: forest baseline — reference shots, fps and per-tier cost](issues/65-task-forest-baseline-shots-and-cost.md) — trees stop at 190–360 m and 0 draw from 1 km up; GPU per 10k trees (3070, WebGPU): T0 94 ms, today's T1 28 ms, T2 impostor ≈ 0 (≤ 0.7 ms at 1.5 km); un-culled T1 is today's cost, and the 1.5 km ring costs ~10 s main-thread placement + 2–4 ms refresh per metre, so spend on culling, ≤3k-tri T1 and streaming, not on fewer impostors
 
 ## Not yet specified
 

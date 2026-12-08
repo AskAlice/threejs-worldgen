@@ -28,6 +28,7 @@ import {
   yieldToMain,
   yieldToPaint
 } from '../../shared/shared'
+import { exposeScatterForDebug } from '../../shared/demo-shot'
 
 // threejs-worldgen gallery: every registered asset (props and vehicles) in a fuzzy-searchable list,
 // filtered by category, kind and package, with its JSON parameters editable. Click the ground (or sea)
@@ -912,6 +913,7 @@ const floraScatter = await Scatter.createAsync({
   onProgress: (f, d) => floraTask.update(0.6 + f * 0.2, d)
 })
 scene.add(floraScatter.object)
+exposeScatterForDebug(floraScatter)
 
 const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
 {

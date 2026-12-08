@@ -53,6 +53,16 @@ export function applyCleanChromeFromSearch(search = typeof location !== 'undefin
 }
 
 /**
+ * Debug hook, opt-in with `?forestdebug`: appends a scatter instance to `window.__SCATTERS__` so headless captures can
+ * read its stats and force LOD tiers (forest baseline, `.scratch/common/research/forest-baseline.md`). No-op otherwise.
+ */
+export function exposeScatterForDebug(scatter: unknown): void {
+  if (typeof window === 'undefined' || !new URLSearchParams(location.search).has('forestdebug')) return
+  const w = window as unknown as { __SCATTERS__?: unknown[] }
+  ;(w.__SCATTERS__ ??= []).push(scatter)
+}
+
+/**
  * Installs `window.__DEMO_SHOT__` for deterministic screenshot framing and clean-chrome toggling
  * across both vanilla and React Three Fiber demo pages.
  */
