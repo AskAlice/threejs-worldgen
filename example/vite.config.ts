@@ -225,6 +225,7 @@ const packages = [
   'vehicles',
   'sky',
   'grass',
+  'ragdoll',
   'wave-function-collapse',
   'worldgen'
 ]

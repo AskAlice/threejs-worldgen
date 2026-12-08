@@ -32,3 +32,4 @@ Per CHARACTERS.md: parametric spawning, navigation over terrain and city road gr
 ## Comments
 
 - **2026-12-08** — Reconciled against working tree: nothing has been implemented. There is no `threejs-crowd` workspace under `packages/`. The only mentions of crowds are doc comments saying the city road graph and snapshot are meant for crowds to consume (`packages/city/src/graph.ts:72`, `packages/city/src/city.ts:295`), and there is no ORCA, agent spawning or crowd demo. Everything still remains. It also depends on 16 and 17, which have not started.
+- **2026-12-08** — `threejs-ragdoll` (common 16) gives agents a deterministic `RagdollSim` on any height function (well under 1 ms per 60 Hz step each, one draw call per `Ragdoll`), so a crowd can cap active ragdolls and hand settled ones back to animation. Ragdoll against ragdoll and props is common 77.

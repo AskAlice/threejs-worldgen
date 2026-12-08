@@ -17,7 +17,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [13: Rule: generation is never random — seeded and procedural, but looks random](issues/13-rule-generation-is-never-random-seeded-and-procedural-but-lo.md)
 - [14: Rule: optimized instancing and buffer geometry wherever possible](issues/14-rule-optimized-instancing-and-buffer-geometry-wherever-possi.md)
 - [15: Epic: Houdini-style ragdoll + MoGraph/Mixamo animation hybrid for crowd agents](issues/15-epic-houdini-style-ragdoll-mograph-mixamo-animation-hybrid-f.md)
-- [16: Ragdoll joint limits and motors (threejs-ragdoll)](issues/16-ragdoll-joint-limits-and-motors-threejs-ragdoll.md)
+- [16: Ragdoll joint limits and motors (threejs-ragdoll)](issues/16-ragdoll-joint-limits-and-motors-threejs-ragdoll.md) — resolved
 - [17: States, triggers and blending (threejs-character)](issues/17-states-triggers-and-blending-threejs-character.md)
 - [18: Crowds of agents (threejs-crowd)](issues/18-crowds-of-agents-threejs-crowd.md)
 - [19: Rule: no jaggies or sparkle — procedural AA (fwidth), smooth state fields, anisotropic filtering, Earth-like palettes](issues/19-rule-no-jaggies-or-sparkle-procedural-aa-fwidth-smooth-state.md)
@@ -40,3 +40,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [74: Research: streaming and build budget for forests and the settlement network](issues/74-research-streaming-and-build-budget-for-forests-and-networks.md) — map · AFK · resolved
 - [75: Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — map · HITL · resolved
 - [76: Grilling: settlement network built in tiles — populations and road shape](issues/76-grilling-settlement-network-in-tiles.md) — map · HITL · resolved
+- [77: Ragdoll colliders beyond the heightfield (props, trees, other ragdolls)](issues/77-ragdoll-colliders-beyond-the-heightfield.md) — needs-triage
+- [78: Ragdoll landing page and demo thumbnail](issues/78-ragdoll-landing-page-and-thumbnail.md) — needs-triage

@@ -32,3 +32,4 @@ Per CHARACTERS.md: Mixamo/glTF bone map + retargeting, poses as data, state mach
 ## Comments
 
 - **2026-12-08** — Reconciled against working tree: nothing has been implemented. There is no `threejs-character` workspace under `packages/`, and `packages/*/src` and `example/` have no state machine, blend tree, trigger or Mixamo/retargeting code. Everything still remains: the bone map and retargeting, state machine and crossfades, JSON triggers and actions, foot IK and effector layers.
+- **2026-12-08** — `threejs-ragdoll` (common 16) is built with this in mind: `place(position, quaternion, pose, velocity)` hands an animated pose to physics at the moment of a hit, `setTarget(pose)` takes sampled clip poses (one quaternion per body), `setStrength(curve, bodies?)` ramps strength per body over time, and `readPose`, `settled`, `kineticEnergy` and `atLimit` read it back for blending out. Contact reports for hit triggers are common 77.
