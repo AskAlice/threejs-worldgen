@@ -540,8 +540,10 @@ export class World {
     const rangeField = 0.5 + 0.5 * spread(fbm(seed + 3, x, y, z, frac(1 / m0.rangeScale, 3)))
     const rangeMask =
       smoothstep(m0.threshold, m0.threshold + 0.25, rangeField) * (1 - erosion * m0.erosionDamping) * land
+    // Skip the ridged noise only where the mask is exactly zero: any positive cut-off leaves a straight
+    // `height × cut-off × ridge` cliff (≈0.9 m at the default 950 m) along the range edge.
     const ridge =
-      rangeMask > 0.001 ? ridged(seed + 4, x, y, z, frac(1 / m0.scale, m0.octaves), m0.sharpness, minWavelength) : 0
+      rangeMask > 0 ? ridged(seed + 4, x, y, z, frac(1 / m0.scale, m0.octaves), m0.sharpness, minWavelength) : 0
     const mountainShare = ridge * rangeMask
     const mountains = m0.height * mountainShare
 
@@ -645,7 +647,7 @@ export class World {
           uz = z - wz * dist
         const rf = 0.5 + 0.5 * spread(fbm(seed + 3, ux, uy, uz, frac(1 / m0.rangeScale, 3)))
         const mask = smoothstep(m0.threshold, m0.threshold + 0.25, rf)
-        if (mask > 0.001)
+        if (mask > 0)
           upwind = Math.max(
             upwind,
             m0.height * mask * ridged(seed + 4, ux, uy, uz, frac(1 / m0.scale, 3), m0.sharpness)

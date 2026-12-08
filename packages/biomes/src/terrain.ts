@@ -343,8 +343,13 @@ export class WorldTerrain {
     const cam: Vec3 = [this.camPos.x + o.origin[0], this.camPos.y + o.origin[1], this.camPos.z + o.origin[2]]
     const maxElevation = this.maxElevation()
     const bounds = (k: ChunkKey): ChunkBounds | undefined => {
-      const d = this.entries.get(chunkId(k))?.data
-      return d ? { center: d.center, radius: d.radius, maxElevation: d.maxElevation } : undefined
+      const e = this.entries.get(chunkId(k))
+      const d = e?.data
+      if (!d) return undefined
+      // The LOD walk still relies on this chunk (e.g. a split ancestor of drawn chunks): keep it cached, or
+      // evicting it makes the next frames fall back to coarse parents while it rebuilds.
+      e.lastSeen = this.frame
+      return { center: d.center, radius: d.radius, maxElevation: d.maxElevation }
     }
     const { show, need } = selectChunks(this.world, cam, o, bounds, maxElevation, this.lodHistory)
 
