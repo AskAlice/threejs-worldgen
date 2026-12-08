@@ -59,6 +59,28 @@ export function farDetailOffset(center: number): number {
   return ((((center + half) % FAR_DETAIL_PERIOD) + FAR_DETAIL_PERIOD) % FAR_DETAIL_PERIOD) - half
 }
 
+/**
+ * Period in metres of the near and mid detail coordinates: a chunk's centre is reduced modulo it (see
+ * {@link detailOffset}), which keeps the 8 cm octaves precise in float32 anywhere on a world. Every octave and detail
+ * texture tiles on it ({@link detailCycles}), so the jump where a centre crosses a multiple of it lands on the same
+ * noise and draws no line (biomes #93).
+ */
+export const DETAIL_PERIOD = 4096
+
+/** A chunk's near-detail offset: its centre (one axis, metres) modulo {@link DETAIL_PERIOD}, in [0, period). */
+export function detailOffset(center: number): number {
+  return ((center % DETAIL_PERIOD) + DETAIL_PERIOD) % DETAIL_PERIOD
+}
+
+/**
+ * Whole cycles per {@link DETAIL_PERIOD} of a near-detail octave of `frequency` cycles per metre, rounded to a
+ * multiple of `step` (at least one step). The shader scales its coordinate to this many cycles and wraps the noise
+ * lattice (or the texture repeat) at it, so the octave tiles on the period and a wrapped coordinate is continuous.
+ */
+export function detailCycles(frequency: number, step = 1): number {
+  return Math.max(1, Math.round((frequency * DETAIL_PERIOD) / step)) * step
+}
+
 /** Seed of the CPU mirror of the far-detail field; the shader uses `mx_noise_float` instead. */
 const FAR_DETAIL_SEED = 5171
 

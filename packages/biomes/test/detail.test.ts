@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   BUMP_OVERSAMPLE,
+  DETAIL_PERIOD,
   FAR_DETAIL_OCTAVES,
   FORMATION_BEDS,
   HILL_BREAK_OCTAVES,
@@ -9,6 +11,8 @@ import {
   OCTAVE_FULL,
   OCTAVE_ZERO,
   bumpOctaveWeight,
+  detailCycles,
+  detailOffset,
   farDetailAt,
   farDetailOffset,
   farWeight,
@@ -132,4 +136,66 @@ test('formation beds stay drawn at aerial footprints and fade before they alias 
     // Coarser than the near strata's 24 m macro bed, so they add a scale instead of doubling one.
     assert.ok(b.wavelength > 48, `${b.wavelength} m bed is coarser than the near strata`)
   }
+})
+
+test('near detail is continuous across a 4096 m wrap line (biomes #93)', () => {
+  // The shader's near and mid coordinate is vertex-local + `detailOffset(chunk centre)`, which jumps by a period between
+  // chunks either side of a multiple of it. Each octave scales it to `detailCycles` whole cycles per period and wraps
+  // its noise lattice there, so at a shared point both chunks must land on the same lattice cell and fraction.
+  const lattice = (world: number, center: number, cycles: number) => {
+    const x = ((world - center + detailOffset(center)) * cycles) / DETAIL_PERIOD
+    const cell = Math.floor(x)
+    return { cell: ((cell % cycles) + cycles) % cycles, frac: x - cell }
+  }
+  // The shader's octaves: mid band, patches, hill breaks, then the `detailScale` ones (rock grain, snow sparkle,
+  // strata bedding and joints, scree, clasts) over the slider's range.
+  const fixed = [
+    0.0085,
+    0.024,
+    0.085,
+    0.35,
+    0.19,
+    0.85,
+    0.045,
+    0.13,
+    ...HILL_BREAK_OCTAVES.map((o) => 1 / o.wavelength)
+  ]
+  const scaled = [1.2, 12, 0.22 * 0.55, 0.22 * 0.9, 0.22 * 2.4, 0.22 * 0.45, 0.22 * 1.6, 1.9, 5.2]
+  const frequencies = [...fixed, ...[0.5, 1, 1.25, 4].flatMap((s) => scaled.map((f) => f * s))]
+  for (const f of frequencies) {
+    const n = detailCycles(f)
+    assert.ok(Number.isInteger(n) && n >= 1, `${n} cycles for ${f}/m`)
+    // Resolution kept: the tiled frequency is within half a cycle per period of the requested one.
+    assert.ok(Math.abs(n / DETAIL_PERIOD - f) <= 0.5 / DETAIL_PERIOD, `${n} cycles for ${f}/m`)
+    for (const [line, size] of [
+      [DETAIL_PERIOD, 64],
+      [0, 16],
+      [-2 * DETAIL_PERIOD, 1024],
+      [1555 * DETAIL_PERIOD, 512]
+    ]) {
+      for (let i = 0; i <= 8; i++) {
+        const world = line - size / 2 + (size * i) / 8
+        const a = lattice(world, line - size / 2, n)
+        const b = lattice(world, line + size / 2, n)
+        assert.equal(a.cell, b.cell, `${f}/m: cells disagree at ${world} across the line at ${line}`)
+        assert.ok(Math.abs(a.frac - b.frac) < 1e-6, `${f}/m: fractions disagree at ${world}`)
+      }
+    }
+  }
+  // The untiled frequency cuts: 0.0085/m makes 34.8 cycles per period, so the two chunks fall in different cells.
+  const raw = (world: number, center: number) => Math.floor((world - center + detailOffset(center)) * 0.0085)
+  assert.notEqual(raw(DETAIL_PERIOD, DETAIL_PERIOD - 32) % 35, raw(DETAIL_PERIOD, DETAIL_PERIOD + 32) % 35)
+  // Detail textures rotated by a Pythagorean triple (a, b) / h repeat whole across the period at a multiple of h.
+  for (const [a, b, h] of [
+    [12, 5, 13],
+    [35, 12, 37],
+    [20, 21, 29]
+  ]) {
+    const n = detailCycles(0.275, h)
+    assert.ok(Number.isInteger((n * a) / h) && Number.isInteger((n * b) / h), `${n} repeats for (${a}, ${b}) / ${h}`)
+  }
+  // No near or mid octave bypasses the tiling: plain `mx_noise_float` only reads the far coordinate.
+  const src = readFileSync(new URL('../src/terrain-material.ts', import.meta.url), 'utf8')
+  for (const call of src.matchAll(/mx_noise_float\(\s*([^\n]*)/g))
+    assert.match(call[1], /^(f\b|f\.|vec3\(fSea)/, `untiled noise on ${call[1]}`)
 })
