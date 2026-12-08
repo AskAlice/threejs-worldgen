@@ -5,6 +5,7 @@
  * colour, an exposure suggestion, and a `night` value 0..1 for other packages (lit windows, lamps).
  */
 import {
+  Color,
   CubeCamera,
   CubeRenderTarget,
   DirectionalLight,
@@ -15,9 +16,24 @@ import {
   Vector3,
   type Data3DTexture,
   type Mesh,
+  type Node,
   type Object3D,
   type WebGPURenderer
 } from 'three/webgpu'
+import {
+  abs,
+  cameraPosition,
+  densityFogFactor,
+  exp,
+  float,
+  fog,
+  length,
+  max,
+  positionWorld,
+  renderGroup,
+  select,
+  uniform
+} from 'three/tsl'
 import { configureDirectionalShadow } from './shadows.ts'
 import { createSkyDome, type SkyUniforms } from './atmosphere.ts'
 import { CLOUD_NOISE_SIZE, createCloudNoiseTexture, getCachedCloudVolume } from './cloud-noise.ts'
@@ -61,7 +77,11 @@ export interface LightingOptions {
   environmentFacesPerFrame: number
   /** Drive `scene.fog`'s colour from the horizon sky. */
   fog: boolean
-  /** Exponential fog density to set (creates `FogExp2` if needed); 0 leaves density alone. */
+  /**
+   * Exponential fog density at sea level (creates `FogExp2` if needed); 0 leaves density alone. While it is set the
+   * sky also owns `scene.fogNode`: each view ray gets this density averaged over the altitudes it passes through
+   * (thinning with the atmosphere's `mieScaleHeight`), so views down from altitude stay clear while the horizon hazes.
+   */
   fogDensity: number
   /** Multiplier on the fog colour. */
   fogBrightness: number
@@ -122,6 +142,8 @@ export interface Lighting {
   ambientIntensity: number
   /** Aerial perspective 0..1: 1 in the troposphere, fading to 0 at the Kármán line (space has no haze). */
   hazeFade: number
+  /** Altitude over which the scene haze thins by 1/e, metres (the atmosphere's Mie scale height). */
+  hazeScaleHeight: number
 }
 
 /** Extra inputs to {@link computeLighting}. */
@@ -210,8 +232,22 @@ export function computeLighting(
     night: smoothstep(options.twilight[0], options.twilight[1], state.sunElevation),
     exposure: Math.min(hi, Math.max(lo, options.exposureKey / Math.max(avg, 1e-7))),
     ambientIntensity: options.nightAmbient * smoothstep(options.twilight[0], options.twilight[1], state.sunElevation),
-    hazeFade: 1 - smoothstep(atmosphere.layers.troposphere, atmosphere.layers.karman, state.altitude)
+    hazeFade: 1 - smoothstep(atmosphere.layers.troposphere, atmosphere.layers.karman, state.altitude),
+    hazeScaleHeight: atmosphere.mieScaleHeight
   }
+}
+
+/**
+ * Mean haze density along a straight path between altitudes `h0` and `h1` (metres, clamped at sea level), relative to
+ * sea level, for haze that thins as `exp(-h / scaleHeight)`: 1 along the ground, about `scaleHeight / h` looking down
+ * from altitude `h`. The scene fog node multiplies `fogDensity` by this per fragment. Pure; mirrors the shader.
+ */
+export function hazePathDensity(h0: number, h1: number, scaleHeight: number): number {
+  const H = Math.max(scaleHeight, 1e-6),
+    a = Math.max(h0, 0) / H,
+    b = Math.max(h1, 0) / H,
+    x = b - a
+  return Math.abs(x) < 1e-3 ? Math.exp(-a) * (1 - x / 2) : (Math.exp(-a) - Math.exp(-b)) / x
 }
 
 /**
@@ -256,6 +292,13 @@ export class DayNight {
   private adapted = false
   private readonly renderer?: WebGPURenderer
   private readonly scene?: Scene
+  /** Scene haze uniforms: camera − planet centre, planet radius, haze scale height. */
+  private readonly haze = {
+    toPlanet: uniform(new Vector3(0, 6.371e6, 0)),
+    radius: uniform(6.371e6),
+    scaleHeight: uniform(1200)
+  }
+  private hazeNode: Node | null = null
 
   /**
    * @param uniforms Sky uniforms (the environment capture draws the sky from them).
@@ -358,8 +401,50 @@ export class DayNight {
         if (s.fogDensity > 0 && scene.fog instanceof FogExp2) scene.fog.density = s.fogDensity * lighting.hazeFade
       }
     }
+    this.syncHaze(state, lighting)
     this.syncEnvClouds(state)
     if (scene && this.renderer && s.environment) this.updateEnvironment(state, lighting)
+  }
+
+  /** Owns `scene.fogNode` while this sky sets the density; never replaces a host's own fog node. */
+  private syncHaze(state: SkyState, lighting: Lighting) {
+    const scene = this.scene as (Scene & { fogNode?: Node | null }) | undefined
+    if (!scene) return
+    const s = this.settings
+    const own = s.fog && s.fogDensity > 0 && scene.fog instanceof FogExp2
+    if (!own) {
+      if (this.hazeNode && scene.fogNode === this.hazeNode) scene.fogNode = null
+      return
+    }
+    const h = this.haze
+    h.toPlanet.value.set(...state.cameraToPlanet)
+    h.radius.value = state.planetRadius
+    h.scaleHeight.value = Math.max(1, lighting.hazeScaleHeight)
+    if (!scene.fogNode) scene.fogNode = this.hazeNode ??= this.createHazeNode()
+  }
+
+  /**
+   * `FogExp2` along each view ray with the density averaged over the ray's altitudes ({@link hazePathDensity}):
+   * altitudes from the planet centre, found from the camera (`cameraPosition − cameraToPlanet`).
+   */
+  private createHazeNode(): Node {
+    const h = this.haze
+    const density = uniform(0)
+      .setGroup(renderGroup)
+      .onRenderUpdate(({ scene }) => {
+        const f = scene?.fog as FogExp2 | null | undefined
+        return f?.isFogExp2 ? f.density : 0
+      })
+    const color = uniform(new Color())
+      .setGroup(renderGroup)
+      .onRenderUpdate(({ scene }) => scene?.fog?.color)
+    const H = h.scaleHeight
+    const a = max(length(h.toPlanet).sub(h.radius), 0).div(H)
+    const b = max(length(positionWorld.sub(cameraPosition.sub(h.toPlanet))).sub(h.radius), 0).div(H)
+    const x = b.sub(a)
+    const ea = exp(a.negate())
+    const mean = select(abs(x).lessThan(1e-3), ea.mul(float(1).sub(x.mul(0.5))), ea.sub(exp(b.negate())).div(x))
+    return fog(color, densityFogFactor(density.mul(mean))) as unknown as Node
   }
 
   private syncEnvClouds(state: SkyState) {
@@ -463,9 +548,11 @@ export class DayNight {
     this.face = -1
   }
 
-  /** Removes the lights, environment and render targets. */
+  /** Removes the lights, environment, haze node and render targets. */
   dispose(): void {
     this.disposeTargets()
+    const scene = this.scene as (Scene & { fogNode?: Node | null }) | undefined
+    if (scene && this.hazeNode && scene.fogNode === this.hazeNode) scene.fogNode = null
     for (const o of [this.sun, this.sun.target, this.moon, this.moon.target, this.fill]) o.removeFromParent()
     this.sun.dispose()
     this.moon.dispose()
