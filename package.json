@@ -42,6 +42,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.6",
+    "@codesandbox/sandpack-react": "^2.20.0",
     "@react-three/drei": "^10.7.9",
     "@react-three/fiber": "^9.8.1",
     "@types/node": "^26.6.4",

@@ -31,6 +31,11 @@ export const DEMOS = {
     'Live demos · threejs-worldgen procedural worlds for three.js',
     'Every threejs-worldgen live demo in one place: WebGPU sandboxes for procedural terrain, biomes, water, forests, grass, cities, traffic, wildlife, weather and sky.'
   ],
+  'viewer.html': [
+    null,
+    'Demo viewer with source · threejs-worldgen',
+    'Run any threejs-worldgen demo in three.js or React Three Fiber beside its source: a file tree of the demo and package code, with ctrl+click go-to-definition.'
+  ],
   // The old flat grass URL, now a redirect stub to the grass demo (kept so published links keep working).
   'index.html': [
     null,
