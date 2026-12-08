@@ -74,6 +74,18 @@ function assertValidRoadMesh(mesh: ReturnType<typeof roadGeometry>, label: strin
   for (let i = 0; i < mesh.index.length; i++) {
     assert.ok(mesh.index[i] < mesh.count, `${label}: index in range`)
   }
+  // The road material culls back faces: every surface shaded as facing up must be wound counter-clockwise seen from
+  // above, or it vanishes and the ground below shows through (junction cores did).
+  const part = (v: number) => road[v * 4 + 3]
+  for (let i = 0; i < mesh.index.length; i += 3) {
+    const [a, b, c] = [mesh.index[i], mesh.index[i + 1], mesh.index[i + 2]]
+    if (normal[a * 3 + 1] < 0.9) continue
+    const [ux, uz] = [position[b * 3] - position[a * 3], position[b * 3 + 2] - position[a * 3 + 2]]
+    const [vx, vz] = [position[c * 3] - position[a * 3], position[c * 3 + 2] - position[a * 3 + 2]]
+    const up = uz * vx - ux * vz
+    // Slivers (doubled area under 1e-3 m²) are invisible either way and Float32 rounding can flip them.
+    assert.ok(up > -1e-3, `${label}: upward ${part(a)}-part triangle ${i / 3} is wound facing down (culled)`)
+  }
 }
 
 function collectParts(mesh: ReturnType<typeof roadGeometry>): Set<number> {
