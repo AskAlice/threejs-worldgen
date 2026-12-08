@@ -1082,3 +1082,78 @@ def make_building(name, kind, modules, clutter, seed, size, coll, form=None):
         set_input(ob, mod, k, v)
     ob["building_type"], ob["size"] = kind["name"], list(size)
     return ob
+
+
+# ---- standalone: one building --------------------------------------------------------------------------------------
+#
+#     blender -b --factory-startup --python scripts/blender/gd_building.py -- --type "Office Tower" --seed 7 \
+#         --check --render /tmp/gd.png --save /tmp/gd.blend
+#
+# Uses the city street's materials, clutter kit, lighting and checks, so a lone building matches the street.
+
+def main():
+    import argparse
+    import os
+    import sys
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import building_types as B
+    import city_street as CS
+    import toon_kit as K
+
+    names = [t["name"] for t in B.TYPES]
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--type", default="Office Tower", choices=names)
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--save")
+    ap.add_argument("--render", help="PNG path")
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args(argv)
+
+    for ob in list(bpy.data.objects):  # start from an empty scene
+        bpy.data.objects.remove(ob)
+    kind = B.TYPES[names.index(a.type)]
+    P = K.palette()
+    lib = CS.collection("Building Library")
+    modules = B.build_modules(P, CS.collection("Building Modules", lib), [kind])
+    clutter = CS.collection("Rooftop Clutter", lib)
+    CS.build_clutter(P, clutter)
+    rng = random.Random(a.seed)
+    size = tuple(rng.randint(*kind[k]) for k in ("nx", "ny", "nz"))
+    building = make_building(kind["name"], kind, modules[kind["name"]], clutter, a.seed, size,
+                             CS.collection("Buildings", hidden=False))
+    ground = bpy.data.objects.new("Ground", bpy.data.meshes.new("Ground"))
+    p = K.Part()
+    p.box((-200, -200, -0.4), (200, 200, -0.02), K.mat("Paving", (0.62, 0.6, 0.57), rough=0.85), bevel=False)
+    p.bm.to_mesh(ground.data)
+    ground.data.materials.append(p.mats[0])
+    bpy.context.scene.collection.objects.link(ground)
+    cam = CS.setup_scene()
+
+    if a.check:
+        c = CS.instance_counts(building)
+        for slot in ("Entrance", "Wall", "Cornice", "Landmark") + (("Roof",) if building["roof"] == "flat" else ()):
+            assert c.get(f"{kind['name']} {slot}", 0) > 0, f"no {slot}: {c}"
+        assert c[f"{kind['name']} Landmark"] == 1 and c[f"{kind['name']} Entrance"] == 1, c
+        assert CS.instance_counts(building) == c, "same seed must give the same building"
+        print("building:", kind["name"], "size", size, "form", (building["footprint"], building["roof"]))
+        print("instances:", c)
+        print("check: ok")
+    if a.render:
+        w, h = kind["cell"]
+        span = max(size[0] * w, size[1] * w, size[2] * h)
+        target = (0.0, size[1] * w / 2, size[2] * h * 0.45)
+        d = 1.25 * span + 6  # front-left three-quarter view; fits the largest extent at lens 35
+        CS.look_at(cam, (target[0] - 0.5 * d, target[1] - 0.8 * d, target[2] + 0.33 * d), target)
+        cam.data.lens, cam.data.clip_end = 35, 3000
+        sc = bpy.context.scene
+        sc.render.resolution_x, sc.render.resolution_y = 1280, 1280
+        sc.render.filepath = a.render
+        bpy.ops.render.render(write_still=True)
+    if a.save:
+        bpy.ops.wm.save_as_mainfile(filepath=a.save)
+
+
+if __name__ == "__main__":
+    main()

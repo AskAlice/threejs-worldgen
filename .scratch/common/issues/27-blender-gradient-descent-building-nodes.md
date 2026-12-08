@@ -57,3 +57,21 @@ Files: `scripts/blender/toon_kit.py` (materials and primitives), `building_types
   picked from the building seed.
   Landmark bug found: U and courtyard footprints removed the centre cell, so the landmark vanished; it now falls back
   to the front centre column.
+- **2026-12-08** — `scripts/blender/assets/` (635 MB: `ts_assets.json`, `baked/`, `cc0/`, `wfc/`) is now committed through
+  Git LFS (`.gitattributes`) instead of gitignored, as asked by the user. These files were generated on 2026-12-06 by
+  the generators as of `4760ae6`; `export_ts_assets.ts`, `bake.py` and `wfc_tiles.py` have changed a lot since, so
+  regenerate them and commit the result before relying on the committed copies.
+- **2026-12-08** — Every `.blend` this work produced on this Mac (`/tmp/gd.blend`, `/tmp/street.blend`,
+  `/tmp/street-ts.blend`, `/tmp/world.blend`) and the `/tmp` renders were lost when the machine rebooted, because the
+  scripts' `--save` / `--render` examples point at `/tmp`. They are deterministic from the seed, so they can be rebuilt;
+  keep future saves somewhere durable, such as a `scripts/blender/out/` folder tracked through LFS.
+- **2026-12-08** — Can the lost scenes be rebuilt? `street.blend` and `world.blend`: yes (`city_street.py` / `world.py`
+  `--seed 3 --save <path>`; seeded `random.Random`, no unseeded randomness), though the current scripts give the newer
+  look, and the street now always uses the TypeScript trees/cars/props, so today's street is the old `street-ts.blend`
+  (same command plus `--shots street,crossing`). `gd.blend`: not with current code. `gd_building.py`'s own
+  `--save/--render/--check` entry point existed only in T3 checkpoint `7e43f41` (2026-12-06 01:44) and was removed before
+  the first commit. Restore a small `__main__` (one building, seeded) so a single building can be saved and rendered.
+- **2026-12-08** — Restored: `gd_building.py` runs standalone again, building one seeded building of any city type:
+  `blender -b --factory-startup --python scripts/blender/gd_building.py -- --type "Office Tower" --seed 7 --check --render <png> --save <blend>`.
+  It reuses the city street's materials, clutter, lighting and checks. `--check` passed for Office Tower seed 7 (T
+  footprint, 12 floors) and Brownstone seed 3 (L footprint); renders reviewed.
