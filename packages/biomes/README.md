@@ -84,7 +84,7 @@ biome can shape the ground: dunes, mesa terraces, tundra hummocks, flattened wet
 
 Not in this release yet. Each biome gets a canopy-cover target: the share of land under tree crowns, averaged over a
 few kilometres. Examples are 85% for temperate deciduous forest, 75% for taiga, 15% for temperate grassland and 5% for
-cold steppe. A seeded cover field places that much forest per biome, following the terrain. It shifts forest from one
+cold steppe, on land nobody farms or builds on. A seeded cover field places that much forest per biome, following the terrain. It shifts forest from one
 spot to another, so each biome still averages its target. Every weight will be an option; the values below are the
 defaults.
 
@@ -98,6 +98,7 @@ defaults.
 | Ridges, exposed crests | Trees are thinner and wind-shaped. |
 | Patch scale | Stands are 0.5–200 ha with irregular edges. Clearings take 5–30% of forest biomes. |
 | Roads, rail, power lines | Corridors are cleared to zero cover across their width: highway 40 m, road 20 m, rail 25 m, power line 40 m (kept as grass and low scrub). Tracks are 6 m and stay under a closed canopy. They cut through riparian strips. |
+| Settlements, farmland | Farmland is the best land within each settlement's farming radius. Fields stop at steep or wet ground, and woodlots and hedgerows stay. Urban land keeps 5–10% cover (street trees, parks), suburban 20–30% (gardens). The rest is wilderness at its biome's target. |
 
 Natural edges grade over 10–30 m: younger, shorter trees, then a shrub belt, then a tall-grass fringe. Edges against
 fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix blends

@@ -36,4 +36,6 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [70: Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — map · HITL · resolved
 - [71: Scene `onBeforeRender` hook chains drop or resurrect siblings when disposed out of order](issues/71-scene-onbeforerender-hook-chains-break-on-non-lifo-dispose.md)
 - [72: Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — map · HITL · resolved
-- [73: Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — map · HITL
+- [73: Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — map · HITL · resolved
+- [74: Research: streaming and build budget for forests and the settlement network](issues/74-research-streaming-and-build-budget-for-forests-and-networks.md) — map · AFK
+- [75: Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — map · HITL

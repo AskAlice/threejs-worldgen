@@ -45,6 +45,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — the shared settlement network is the only corridor source, in every demo and streamed to the planet; cleared widths highway 40 m, road 20 m, track 6 m (closed canopy), rail 25 m, power line 40 m of grass and low scrub; corridors are a zero-cover term in the cover field so every tier shows them; roads, rail and pylons drawn everywhere; culverts and fords on creeks, bridges on rivers
 - [Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — 22 new own generators by niche (forest floor, understory, edge, clearing/corridor, riparian, dry/high) → 38 shrubs and plants plus deadfall, stumps and a sapling age option; the 7 unplaced species all placed; understory density follows light from canopy cover; floor = litter/duff/moss ground material plus near pieces; shared option set per generator
 - [Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — deep pits become small ponds inside one tile core, else marsh; arid biomes get dry washes, semi-arid ones run only their larger creeks; noise rivers stay but their surface falls monotonically where creeks join
+- [Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — farmland is the best land within each settlement's farming radius, the rest is wilderness at its biome cover target; demos default to 1 city (~500 k), 2 towns, 20 villages, ~150 hamlets, ~450 farmsteads; farmland mix per biome (hedgerowed fields, hay meadows, olive groves and vineyards, grain and rangeland, plantations, oasis strips); land use is a cover-field term read by every tier
 
 ## Not yet specified
 
@@ -52,13 +53,8 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
   orbit, and what "trees read correctly from orbit" means visually — depends on the far-field representation.
   Also from the creek research (common 69): whether creek tiles join across the planet's cube-face edges, and whether
   riparian strips need a third, 64 m routing level for views from 1.5–10 km altitude.
-- **Streaming and build budget for dense forests on infinite worlds:** CPU placement per 64 m tile may not scale to
-  wooded hillsides out to many km (workers? GPU placement? coarser far tiles?) — depends on the tier chain. The same
-  goes for streaming the settlement network beyond its 24 km population disc and handing it to the planet corridors
-  (decided in common 68).
 - **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
   weather on far tiers (`threejs-weathering`), night.
-- **Gallery migration** onto the shared world path (it currently disables shared trees and has its own arid list).
 - **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo) and landing media refresh.
 
 ## Out of scope

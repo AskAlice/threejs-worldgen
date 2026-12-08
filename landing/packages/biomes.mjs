@@ -169,7 +169,8 @@ function Scene() {
           'Last 150 m below the treeline: krummholz',
           'Exposed ridges: thinner trees',
           'Stands of 0.5–200 ha, with clearings',
-          'Roads and power lines: straight cleared corridors'
+          'Roads and power lines: straight cleared corridors',
+          'Farmland around towns, forest beyond'
         ]
       },
       {

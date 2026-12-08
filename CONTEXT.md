@@ -87,6 +87,49 @@ _Avoid_: arroyo, wadi, dry creek
 A belt of trees and shrubs, 20–80 m wide, that follows a creek or river, even through open land.
 _Avoid_: gallery forest, riverine strip
 
+### Settlements and land use
+
+**Settlement**:
+A place where people live, ranked by population as city, town, village, hamlet or farmstead.
+_Avoid_: site, place, urban area
+
+**City**:
+A settlement of at least 100 000 people.
+_Avoid_: metropolis (a city of a million or more)
+
+**Town**:
+A settlement of 10 000 to 100 000 people.
+
+**Village**:
+A settlement of 1 000 to 10 000 people.
+
+**Hamlet**:
+A cluster of a few houses, under 1 000 people.
+
+**Farmstead**:
+A single farm: house and farm buildings standing alone in its fields.
+_Avoid_: farm (the farm is the land), homestead
+
+**Land use**:
+What a piece of land is used for: urban, suburban, farmland, wilderness or water.
+_Avoid_: zoning, land cover (land cover is what grows there)
+
+**Farmland**:
+Land worked for crops, pasture, orchards or groves.
+_Avoid_: agricultural land, fields (a field is one parcel)
+
+**Wilderness**:
+Land nobody farms or builds on; it carries its biome's cover target.
+_Avoid_: wild land, nature, unused land
+
+**Woodlot**:
+A small stand kept inside farmland, usually on steep or wet ground.
+_Avoid_: copse, grove, coppice
+
+**Farming radius**:
+How far from a settlement or farmstead its land is farmed; it grows with population.
+_Avoid_: hinterland, catchment (a catchment drains to a creek)
+
 ### Networks
 
 **Network**:
