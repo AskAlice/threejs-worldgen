@@ -1,6 +1,6 @@
 // Lander data for threejs-heightfield. Schema and conventions: see landing/build.mjs and landing/packages/grass.mjs.
 // Its own demos are the heightfield sandboxes (example/heightfield/vanilla/heightfield.html and
-// example/heightfield/react/heightfield-r3f.html); the dedicated heightfield/* captures are populated in Wave 3.
+// example/heightfield/react/heightfield-r3f.html); every image below is a capture of them under landing/media/heightfield/.
 export default {
   short: 'heightfield',
   name: 'threejs-heightfield',
