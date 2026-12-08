@@ -1628,7 +1628,9 @@ const loop = () => {
   const skyTime = s.sky.state.time
   s.field.updateFromWeather(s.weather, skyTime, 1)
   s.field.update()
-  s.rain.update(skyTime)
+  // The drops and splashes move in real seconds: at the sky's time-lapse rate they would jump seconds per frame,
+  // and every splash would respawn (and resample the ground) each frame (weathering 03).
+  s.rain.update(skyTime, now / 1000)
   s.lightning.update(skyTime)
   const w = s.rain.sample
   s.rain.setLighting(s.sky.sun.color, Math.max(0.28, s.sky.sun.intensity * 0.38 + s.lightning.flash * 1.4))

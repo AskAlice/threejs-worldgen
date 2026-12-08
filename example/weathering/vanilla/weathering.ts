@@ -926,7 +926,8 @@ renderer.setAnimationLoop(() => {
 
   field.updateFromWeather(weather, clock.time, 1)
   field.update()
-  rain.update(clock.time)
+  // Drops and splashes move in real seconds; at `clock.scale` every splash would respawn each frame (weathering 03).
+  rain.update(clock.time, now / 1000)
   lightning.update(clock.time)
   storms.update(clock.time)
   scatter?.update()

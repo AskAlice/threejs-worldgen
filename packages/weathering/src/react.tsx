@@ -221,7 +221,8 @@ export function Precipitation({ ground, ref, ...options }: PrecipitationProps): 
     }
   }, [weather, camera, hasGround])
   useEffect(() => void impl?.reset(options))
-  useFrame(() => impl?.setOrigin(origin).update(clock.time))
+  // Drops and splashes move in real seconds, whatever the `<Weather>` timeScale (weathering 03).
+  useFrame((state) => impl?.setOrigin(origin).update(clock.time, state.clock.elapsedTime))
   useImperativeHandle(ref, () => impl!, [impl])
   return impl ? <primitive object={impl.object} /> : null
 }

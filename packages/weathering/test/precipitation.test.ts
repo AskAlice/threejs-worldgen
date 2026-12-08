@@ -111,3 +111,29 @@ test('curtain shells fade smoothly with precipitation rate and snow/wind conditi
 
   rain.dispose()
 })
+
+test('update animates by its own clock, so a sped-up weather clock does not respawn every splash each frame (weathering 03)', () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const weather = new Weather({ seed: 7 }, world)
+  const camera = new PerspectiveCamera(50, 16 / 9, 0.5, 2_000_000)
+  const frame = world.frameAt(35, 42)
+  const len = Math.hypot(...frame.origin)
+  camera.position.set((frame.origin[0] / len) * 2, (frame.origin[1] / len) * 2, (frame.origin[2] / len) * 2)
+  camera.updateMatrixWorld()
+  const rain = new Precipitation({ weather, camera, override: { precipitation: 40, snowFraction: 0, wind: [6, 0] } })
+  rain.setOrigin(frame.origin)
+  let samples = 0
+  const sampleAt = world.sampleAt.bind(world)
+  world.sampleAt = ((...a: Parameters<typeof sampleAt>) => (samples++, sampleAt(...a))) as typeof world.sampleAt
+  rain.update(1000, 10)
+  const count = rain.options.splashes.count
+  samples = 0
+  // A sky clock at 144x real time (2.4 s per frame) with 60 fps animation: one real second.
+  for (let f = 1; f <= 60; f++) rain.update(1000 + f * 2.4, 10 + f / 60)
+  // Splashes live 0.28-0.42 s, so in one second each respawns about 3 times, not 60.
+  assert.ok(samples < count * 4, `${samples} ground samples for ${count} splashes`)
+  assert.ok(Math.abs(rain.uniforms.cycle.value - 11) < 1e-6)
+  // Wind drift integrates the animation clock: 1 s of 6 m/s.
+  assert.ok(Math.abs(rain.uniforms.drift.value.x - 6) < 1e-6, `drift ${rain.uniforms.drift.value.x}`)
+  rain.dispose()
+})
