@@ -22,6 +22,9 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - **Repo rules apply:** parametric options with optional realism (common 12), no `Math.random` (common 13, enforced by
   `scripts/no-runtime-random.test.mjs`), plain three.js first + optional R3F, instancing/buffer geometry (common 14),
   no jaggies or sparkle (common 19).
+- **Docs:** the forest-cover terrain rules (common 67) are published in `packages/biomes/README.md` ("Forest cover")
+  and on the biomes overview page (`landing/packages/biomes.mjs`, planned row). Both are marked planned until the
+  cover field ships. The spec must keep them in sync with the defaults that ship, and drop the planned label then.
 - **Skills:** `/grilling` + `/domain-modeling` for HITL tickets (write settled terms — forest, stand, canopy, corridor,
   creek — to a root `CONTEXT.md` as they resolve); `/prototype` for prototype tickets; research assets go in
   `.scratch/common/research/`.

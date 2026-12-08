@@ -155,6 +155,23 @@ function Scene() {
         media: { img: 'biomes/hero.jpg', alt: 'A generated valley with rivers' }
       },
       {
+        title: 'Forests that follow the land',
+        sub: 'Woodlots on the hills, strips along the creeks.',
+        planned: true,
+        wide: true,
+        body: 'Each biome gets a canopy-cover target, from 85% in deciduous forest to 15% in grassland and 5% in steppe. A seeded cover field places that much forest wherever the terrain favours it. Natural edges fade over 10–30 m. Edges against fields, roads and power lines run straight.',
+        chips: [
+          'Wetter ground: more forest',
+          'Shaded slopes: more forest',
+          'Creeks and rivers: 20–80 m tree strips',
+          'Steep slopes in open land: stay wooded',
+          'Cliffs over 45°: bare rock',
+          'Last 150 m below the treeline: krummholz',
+          'Exposed ridges: thinner trees',
+          'Stands of 0.5–200 ha, with clearings'
+        ]
+      },
+      {
         title: 'Real erosion',
         sub: 'For bounded maps.',
         planned: true,

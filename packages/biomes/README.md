@@ -80,6 +80,29 @@ Climate biomes are placed on a Whittaker diagram (temperature × moisture) and b
 Ocean, coast, mangrove, wetland, alpine, peaks, glacier and volcanic override them where their conditions hold. Each
 biome can shape the ground: dunes, mesa terraces, tundra hummocks, flattened wetlands and glacier crevasses.
 
+## Forest cover (planned)
+
+Not in this release yet. Each biome gets a canopy-cover target: the share of land under tree crowns, averaged over a
+few kilometres. Examples are 85% for temperate deciduous forest, 75% for taiga, 15% for temperate grassland and 5% for
+cold steppe. A seeded cover field places that much forest per biome, following the terrain. It shifts forest from one
+spot to another, so each biome still averages its target. Every weight will be an option; the values below are the
+defaults.
+
+| Input | Effect on forest |
+|---|---|
+| Moisture | Wetter ground gets more forest. This is the strongest term in dry biomes. |
+| Aspect | Shaded, pole-facing slopes get more forest and sun-facing slopes stay more open, more so in dry biomes. |
+| Creeks, rivers, valleys | Riparian strips 20–80 m wide follow the channels, even through steppe and savanna. |
+| Slope | Forest grows normally up to about 35°. In open biomes, steep hillsides and ravines stay wooded (land too steep to farm). Cliffs over about 45° stay bare rock. |
+| Altitude | Forest fades to krummholz over the last ~150 m below the biome's treeline, then stops. |
+| Ridges, exposed crests | Trees are thinner and wind-shaped. |
+| Patch scale | Stands are 0.5–200 ha with irregular edges. Clearings take 5–30% of forest biomes. |
+
+Natural edges grade over 10–30 m: younger, shorter trees, then a shrub belt, then a tall-grass fringe. Edges against
+fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix blends
+across an ecotone 50–200 m wide. The species come from each biome's scatter table, in its proportions. The terms are
+defined in the repository's `CONTEXT.md`.
+
 ## World options
 
 | Group | Highlights (defaults) |

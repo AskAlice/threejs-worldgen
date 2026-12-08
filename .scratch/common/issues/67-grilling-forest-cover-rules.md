@@ -78,3 +78,4 @@ ecotone, corridor, treeline, krummholz, creek and riparian strip are defined in 
 
 - **2026-12-08** — Charted by `/wayfinder` from Alice's forest request (common 63).
 - **2026-12-08** — Resolved in the coordinator session (driver, cover table, terrain rules, species mix, edges, glossary). Unblocks 68 and 70.
+- **2026-12-08** — At Alice's request, the terrain rules are now in `packages/biomes/README.md` ("Forest cover (planned)") and on the biomes overview page (`landing/packages/biomes.mjs`, planned feature row). biomes is the package the research (64, 69) gives the cover field to. Recorded on the map's Notes so the spec keeps both in sync.
