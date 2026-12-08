@@ -36,6 +36,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 ## Decisions so far
 
 <!-- one line per closed ticket -->
+- [Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — mesh ≤40 m → ≤3k-tri far mesh ≤120 m → octahedral impostors ≤1.5 km → rank-thinned impostors ≤6 km → forest-cover canopy shading in the terrain material → same cover baked into planet maps; the binding risk is CPU streaming/culling, not GPU triangles
 
 ## Not yet specified
 
