@@ -17,7 +17,8 @@ import {
   farDetailOffset,
   farWeight,
   midWeight,
-  octaveWeight
+  octaveWeight,
+  voxelOffset
 } from '../src/detail.ts'
 
 test('octave weight falls smoothly from one to zero as the pixel footprint grows', () => {
@@ -198,4 +199,30 @@ test('near detail is continuous across a 4096 m wrap line (biomes #93)', () => {
   const src = readFileSync(new URL('../src/terrain-material.ts', import.meta.url), 'utf8')
   for (const call of src.matchAll(/mx_noise_float\(\s*([^\n]*)/g))
     assert.match(call[1], /^(f\b|f\.|vec3\(fSea)/, `untiled noise on ${call[1]}`)
+})
+
+test('voxel snap puts a point shared by two chunks on one world lattice point, across a period line (biomes #43)', () => {
+  const f = Math.fround
+  // Shader mirror: chunk-local position (float32) + the chunk's voxel offset (float32 uniform), snapped to the
+  // nearest lattice point; the world position is the chunk centre + local + that delta.
+  const snapWorld = (center: number, world: number, size: number) => {
+    const local = f(world - center)
+    const p = f(local + f(voxelOffset(center, size)))
+    return center + local + (Math.floor(p / size + 0.5) * size - p)
+  }
+  for (const size of [1, 0.25, 1.5, 3]) {
+    for (const [a, b] of [
+      [4064, 4128],
+      [-40, 24],
+      [1555 * 4096 - 96, 1555 * 4096 + 32]
+    ]) {
+      for (let k = 0; k <= 16; k++) {
+        const world = (a + b) / 2 + (k - 8) * 0.37
+        const fromA = snapWorld(a, world, size)
+        const fromB = snapWorld(b, world, size)
+        assert.ok(Math.abs(fromA - fromB) < 1e-3, `size ${size}: ${world} -> ${fromA} vs ${fromB}`)
+        assert.ok(Math.abs(fromA / size - Math.round(fromA / size)) < 1e-3, `size ${size}: ${fromA} is on the lattice`)
+      }
+    }
+  }
 })

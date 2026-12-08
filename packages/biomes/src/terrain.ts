@@ -249,6 +249,8 @@ export class WorldTerrain {
     this.uniforms.bump.value = m.bump
     this.uniforms.brightness.value = m.brightness
     this.uniforms.saturation.value = m.saturation
+    this.uniforms.voxel.value = m.voxel
+    this.uniforms.voxelSize.value = m.voxelSize
     if (this.material.wireframe !== m.wireframe) {
       this.material.wireframe = m.wireframe
       this.material.needsUpdate = true
@@ -527,6 +529,7 @@ export class WorldTerrain {
     mesh.receiveShadow = this.options.receiveShadow
     mesh.matrixAutoUpdate = true
     mesh.userData.level = e.key.level
+    mesh.userData.center = data.center
     mesh.userData.detailOffset = new Vector3(
       detailOffset(data.center[0]),
       detailOffset(data.center[1]),

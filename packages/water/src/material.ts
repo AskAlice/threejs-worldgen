@@ -83,6 +83,7 @@ import {
 import { FFT_CASCADES, FFT_SIZE, type FftOcean } from './fft.ts'
 import type { WaterPrepass } from './prepass.ts'
 import { MAX_WAVES, crestSharpness, type Wave } from './waves.ts'
+import { createVoxelUniforms, voxelNormal, voxelizeMaterial } from 'threejs-heightfield'
 
 /** How water looks: colour, clarity, reflections, foam and ripples. Shared by oceans, lakes and rivers. */
 export interface WaterAppearance {
@@ -125,6 +126,10 @@ export interface WaterAppearance {
   sun: DirectionalLight | null
   /** Environment reflected (an equirect or cube texture, prefiltered for you). `null` = the sky colours. Object input. */
   environment: Texture | null
+  /** Voxel style, 0 = smooth … 1 = blocks: the surface snaps to the voxel grid and shades flat. */
+  voxel: number
+  /** Voxel edge, metres. */
+  voxelSize: number
 }
 
 /** Default look: clear tropical-ish sea water. */
@@ -145,7 +150,9 @@ export const DEFAULT_APPEARANCE: WaterAppearance = {
   detailScale: 1.4,
   detailSpeed: 0.4,
   sun: null,
-  environment: null
+  environment: null,
+  voxel: 0,
+  voxelSize: 1
 }
 
 /**
@@ -154,6 +161,8 @@ export const DEFAULT_APPEARANCE: WaterAppearance = {
  */
 export function createWaterUniforms() {
   return {
+    /** `voxel` and `voxelSize`. */
+    ...createVoxelUniforms(),
     /** `absorption`, per-channel 1/m (R, G, B). */
     absorption: uniform(new Vector3(...DEFAULT_APPEARANCE.absorption)),
     /** `scatterColor`. */
@@ -544,6 +553,8 @@ export function applyAppearance(u: WaterUniforms, a: WaterAppearance): void {
   u.detail.value = a.detail
   u.detailScale.value = Math.max(1e-4, a.detailScale)
   u.detailSpeed.value = a.detailSpeed
+  u.voxel.value = a.voxel
+  u.voxelSize.value = a.voxelSize
 }
 
 /** Uploads waves (directions, wavenumbers, amplitudes); phases are set every frame with {@link setWavePhases}. */
@@ -825,6 +836,8 @@ export function createWaterMaterial(
       return vec3(dir.x.mul(across), drop.negate(), dir.y.mul(across)).add(up.mul(dy.add(positionGeometry.y)))
     })()
   }
+
+  voxelizeMaterial(material, u)
 
   const aFlow = kind === 'flow' ? varying(attribute('aFlow', 'vec2')) : null
   const aLocal = kind === 'flow' ? varying(attribute('aLocal', 'vec2')) : null
@@ -1110,7 +1123,8 @@ export function createWaterMaterial(
     // Tangent-plane normal → model space (bent onto the sphere for oceans) → world.
     const nTangent = normalize(vec3(nx, max(ny, 0.02), nz))
     const nModel = kind === 'waves' ? tilt(nTangent, p, u.radius) : nTangent
-    const N = normalize(modelWorldMatrix.mul(vec4(nModel, 0)).xyz)
+    const nWave = normalize(modelWorldMatrix.mul(vec4(nModel, 0)).xyz)
+    const N = voxelNormal(nWave, u.voxel)
     const NdotV = max(dot(N, V), 1e-3)
     const L = u.sunDirection
     const sunUp = dot(L, U)

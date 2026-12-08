@@ -81,6 +81,17 @@ export function detailCycles(frequency: number, step = 1): number {
   return Math.max(1, Math.round((frequency * DETAIL_PERIOD) / step)) * step
 }
 
+/**
+ * A chunk's voxel-grid offset: its centre (one axis, metres) modulo a whole number of `size` voxels close to
+ * {@link DETAIL_PERIOD}. The shader snaps chunk-local position + this offset to the voxel lattice, so every chunk
+ * snaps a shared world point to the same world lattice point (no cracks at chunk seams) and the coordinate stays
+ * small enough for float32.
+ */
+export function voxelOffset(center: number, size: number): number {
+  const period = size * Math.max(1, Math.round(DETAIL_PERIOD / size))
+  return ((center % period) + period) % period
+}
+
 /** Seed of the CPU mirror of the far-detail field; the shader uses `mx_noise_float` instead. */
 const FAR_DETAIL_SEED = 5171
 

@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu'
-import type { HeightFn } from 'threejs-heightfield'
+import { DEFAULT_VOXEL, voxelSnap, type HeightFn, type VoxelOptions } from 'threejs-heightfield'
 import { poissonDisk } from './poisson.ts'
 import { fbm2, hash, hashString, mulberry32 } from './random.ts'
 
@@ -177,6 +177,8 @@ const bilerpGrid = (arr: ArrayLike<number>, cols: number, i0: number, j0: number
  * @param layers The group's layers, in priority order. `layers[0].spacing` sets the point spacing.
  * @param seed Usually {@link groupSeed}`(scatterSeed, groupName)`.
  * @param height Terrain height; points where it returns NaN are skipped.
+ * @param voxel Voxel style: `voxel` > 0 pulls each base toward the centre of its `voxelSize` voxel column and its yaw
+ *   toward a quarter turn, by that amount.
  * @returns One array per layer of {@link INSTANCE_STRIDE} floats per instance.
  */
 export function placeTile(
@@ -185,7 +187,8 @@ export function placeTile(
   z0: number,
   size: number,
   seed: number,
-  height: HeightFn
+  height: HeightFn,
+  voxel: VoxelOptions = DEFAULT_VOXEL
 ): Float32Array[] {
   const out = layers.map(() => [] as number[])
   if (!layers.length) return out.map(() => new Float32Array(0))
@@ -269,7 +272,7 @@ export function placeTile(
 
     const l = layers[pick]
     const rand = mulberry32(hash(Math.floor(u * 4294967296), seed, pick))
-    const yaw = l.randomYaw ? rand() * Math.PI * 2 : 0
+    const yaw = voxelSnap(l.randomYaw ? rand() * Math.PI * 2 : 0, voxel.voxel, Math.PI / 2)
     const s = l.scale[0] + (l.scale[1] - l.scale[0]) * rand()
     const tint = 1 + (rand() * 2 - 1) * l.colorVariation
     _q.setFromAxisAngle(UP, yaw)
@@ -281,7 +284,12 @@ export function placeTile(
       _qa.setFromUnitVectors(UP, _n)
       _q.premultiply(_qt.slerpQuaternions(IDENTITY, _qa, Math.min(1, l.align)))
     }
-    _m.compose(_p.set(x, y - l.sink, z), _q, _s.set(s, s, s))
+    _p.set(x, y - l.sink, z)
+    if (voxel.voxel > 0) {
+      const { voxel: a, voxelSize: vs } = voxel
+      _p.set(voxelSnap(x - vs / 2, a, vs) + vs / 2, voxelSnap(_p.y, a, vs), voxelSnap(z - vs / 2, a, vs) + vs / 2)
+    }
+    _m.compose(_p, _q, _s.set(s, s, s))
     const o = out[pick]
     for (let k = 0; k < 16; k++) o.push(_m.elements[k])
     o.push(yaw, s, tint, u)

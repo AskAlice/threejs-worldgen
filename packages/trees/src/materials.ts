@@ -57,6 +57,7 @@ import {
   vertexColor
 } from 'three/tsl'
 import { scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
+import { createVoxelUniforms, voxelizeMaterial } from 'threejs-heightfield'
 import { backlitSSSNode, contactAONode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { drawLeafImage } from './leaf-texture.ts'
 import { DEFAULT_TREE_PARAMS, type LeafShape, type LeafStyle, type TreeParams } from './species.ts'
@@ -84,7 +85,9 @@ export const treeUniforms = {
   /** Global burn 0..1: charred bark, scorched and missing leaves. */
   burn: uniform(0),
   /** Global damage 0..1: broken branches, missing leaf mass. */
-  damage: uniform(0)
+  damage: uniform(0),
+  /** Voxel style (`voxel` 0 = smooth … 1 = blocks) and voxel edge `voxelSize` in metres. */
+  ...createVoxelUniforms()
 }
 
 /** Settings for {@link setTreeEnvironment}. Unspecified fields keep their value. */
@@ -105,6 +108,10 @@ export interface TreeEnvironment {
   burn?: number
   /** Global damage, 0..1. */
   damage?: number
+  /** Voxel style, 0 = smooth … 1 = blocks. */
+  voxel?: number
+  /** Voxel edge, metres. */
+  voxelSize?: number
 }
 
 /** Updates the shared wind, sun and global weather of all vegetation materials. */
@@ -113,7 +120,8 @@ export function setTreeEnvironment(env: TreeEnvironment): void {
   if (env.windStrength !== undefined) u.windStrength.value = env.windStrength
   if (env.windSpeed !== undefined) u.windSpeed.value = env.windSpeed
   if (env.windDirection) u.windDirection.value.set(...env.windDirection).normalize()
-  for (const k of ['wetness', 'snow', 'burn', 'damage'] as const) if (env[k] !== undefined) u[k].value = env[k]!
+  for (const k of ['wetness', 'snow', 'burn', 'damage', 'voxel', 'voxelSize'] as const)
+    if (env[k] !== undefined) u[k].value = env[k]!
   if (env.sun) {
     env.sun.updateWorldMatrix(true, false)
     env.sun.target.updateWorldMatrix(true, false)
@@ -424,7 +432,7 @@ export function createBarkMaterial(
   m.aoNode = clamp(contactAO.mul(furrowAO), p.height <= 2.5 ? 0.64 : 0.52, 1)
   const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0))
   m.positionNode = dropped(swaying, w.damage.mul(0.45))
-  return m
+  return voxelizeMaterial(m, treeUniforms)
 }
 
 /** Options of {@link createLeafMaterial} beyond the tree params. */
@@ -533,7 +541,7 @@ export function createLeafMaterial(
     positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06))),
     thin
   )
-  return m
+  return voxelizeMaterial(m, treeUniforms, 'card')
 }
 
 /**
@@ -552,7 +560,7 @@ export function createFruitMaterial(
   m.colorNode = look.color
   m.roughnessNode = specularAARoughnessNode(look.roughness, 0.4)
   m.positionNode = dropped(positionLocal.add(windOffset(p.height, 0.01)), w.damage.add(w.burn.mul(0.5)))
-  return m
+  return voxelizeMaterial(m, treeUniforms)
 }
 
 /**
@@ -591,7 +599,7 @@ export function createRockMaterial(options: MaterialOptions = {}): MeshStandardN
     heightNode: positionGeometry.y,
     floor: 0.36
   })
-  return m
+  return voxelizeMaterial(m, treeUniforms)
 }
 
 /**

@@ -83,6 +83,25 @@ test('poisson disk: packs densely (blue noise, not sparse dart throwing)', () =>
 const flat = () => 0
 const layer = (name: string, extra: object = {}) => resolveLayer({ name, spacing: 2, ...extra })
 
+test('placement voxel style: 0 changes nothing, 1 puts bases on voxel column centres and yaws on quarter turns', () => {
+  const hill = (x: number, z: number) => 0.3 * x + 0.1 * z
+  const plain = placeTile([layer('a')], 0, 0, 30, 9, hill)[0]
+  assert.deepEqual([...placeTile([layer('a')], 0, 0, 30, 9, hill, { voxel: 0, voxelSize: 2 })[0]], [...plain])
+  const blocky = placeTile([layer('a')], 0, 0, 30, 9, hill, { voxel: 1, voxelSize: 2 })[0]
+  assert.equal(blocky.length, plain.length)
+  for (let i = 0; i < blocky.length; i += INSTANCE_STRIDE) {
+    for (const [v, offset] of [
+      [blocky[i + 12], 1],
+      [blocky[i + 13], 0],
+      [blocky[i + 14], 1]
+    ]) {
+      assert.ok(Math.abs((v - offset) / 2 - Math.round((v - offset) / 2)) < 1e-4, `${v} on the grid`)
+    }
+    const yaw = blocky[i + 16]
+    assert.ok(Math.abs(yaw / (Math.PI / 2) - Math.round(yaw / (Math.PI / 2))) < 1e-5, `yaw ${yaw}`)
+  }
+})
+
 test('placement: deterministic, respects density and filters', () => {
   const a = placeTile([layer('a')], 0, 0, 30, 9, flat)[0]
   const b = placeTile([layer('a')], 0, 0, 30, 9, flat)[0]

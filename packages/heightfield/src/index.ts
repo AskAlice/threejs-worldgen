@@ -8,6 +8,20 @@ import { Box3, Vector3, type Object3D, type Mesh, type BufferGeometry } from 'th
 
 export { merge, resolve } from './merge.ts'
 export { subscribeScene } from './scene.ts'
+export {
+  DEFAULT_VOXEL,
+  createVoxelUniforms,
+  nearestAxis,
+  voxelCardDelta,
+  voxelDelta,
+  voxelFaceAxis,
+  voxelNormal,
+  voxelNormalView,
+  voxelSnap,
+  voxelizeMaterial,
+  type VoxelOptions,
+  type VoxelUniforms
+} from './voxel.ts'
 
 /** Returns terrain height at world (x, z), or NaN where there is no terrain. */
 export type HeightFn = (x: number, z: number) => number

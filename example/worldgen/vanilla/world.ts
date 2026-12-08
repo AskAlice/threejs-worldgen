@@ -1159,7 +1159,9 @@ const ui = {
   paused: false,
   sunLongitude: -45,
   sunTilt: -5,
-  seed: String(initialSeed)
+  seed: String(initialSeed),
+  voxel: params.has('voxel') ? Number(params.get('voxel')) : 0,
+  voxelSize: params.has('voxelSize') ? Number(params.get('voxelSize')) : 1
 }
 
 try {
@@ -1250,6 +1252,7 @@ async function setView(next: ViewPreset): Promise<void> {
       surface.scatter.update(14)
       surface.grass.update(14)
       surface.fauna.update(0)
+      applyVoxel()
     }
     frameCounter = 0
     lastFpsTick = performance.now()
@@ -1416,6 +1419,20 @@ showcaseFolder
   .add(ui, 'seed')
   .name('seed (enter)')
   .onFinishChange((raw: string) => void rebuildForSeed(parseSeed(raw)))
+showcaseFolder.add(ui, 'voxel', 0, 1, 0.01).name('voxel (all)').onChange(applyVoxel)
+showcaseFolder.add(ui, 'voxelSize', 0.25, 8, 0.25).name('voxel size (all)').onChange(applyVoxel)
+applyVoxel()
+
+/** One voxel style for the whole world: terrain, trees and rocks, scatter placement and water. */
+function applyVoxel(): void {
+  const v = { voxel: ui.voxel, voxelSize: ui.voxelSize }
+  setTreeEnvironment(v)
+  if (!surface) return
+  surface.terrain.set({ material: v })
+  surface.scatter.set(v)
+  surface.ocean.set(v)
+  surface.rivers.set(v)
+}
 
 function guiControllersRefresh(): void {
   for (const c of gui.controllersRecursive()) c.updateDisplay()

@@ -56,11 +56,13 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
+import { voxelDelta, voxelFaceAxis, voxelNormalView } from 'threejs-heightfield'
 import { CURVATURE_NORMAL_SCALE } from './chunk.ts'
 import {
   BUMP_OVERSAMPLE,
   DETAIL_PERIOD,
   detailCycles,
+  voxelOffset,
   FAR_DETAIL_OCTAVES,
   FORMATION_BEDS,
   HILL_BREAK_OCTAVES,
@@ -93,6 +95,10 @@ export interface TerrainMaterialOptions {
   saturation: number
   /** Draw as wireframe. */
   wireframe: boolean
+  /** 0 = smooth (default) … 1 = Minecraft-like blocks: the surface snaps to the voxel grid, its normals to the axes. */
+  voxel: number
+  /** Edge of a voxel, metres. */
+  voxelSize: number
 }
 
 /** Default terrain look. */
@@ -104,7 +110,9 @@ export const DEFAULT_TERRAIN_MATERIAL: TerrainMaterialOptions = {
   bump: 1,
   brightness: 1,
   saturation: 1,
-  wireframe: false
+  wireframe: false,
+  voxel: 0,
+  voxelSize: 1
 }
 
 /**
@@ -130,6 +138,10 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
     brightness: uniform(o.brightness),
     /** Saturation multiplier. */
     saturation: uniform(o.saturation),
+    /** Voxel style, 0 (smooth) … 1 (blocks). */
+    voxel: uniform(o.voxel),
+    /** Voxel edge, metres. */
+    voxelSize: uniform(o.voxelSize),
     /** Slope (rise/run) where bare rock takes over (synced from the world's `ground.rockSlope`). */
     rockSlope: uniform(0.85),
     /** Temperature (°C) below which snow settles (synced from `ground.snowTemperature`). */
@@ -272,8 +284,9 @@ const tiledNoise = Fn(([pIn, periodIn]: [Node<'vec3'>, Node<'vec3'>]) => {
  * slope, temperature, height and rivers, then procedural detail that depends on the ground (rock
  * grain, snow sparkle, sand ripples, wet darkening) and micro bumps, all
  * fading out with distance so far LODs don't shimmer. Each chunk mesh must set
- * `userData.detailOffset` (its centre modulo the detail period, a `Vector3`), `userData.level` and
- * `userData.morphRange` (`Vector2(splitDistance, parentSplitDistance)`, the geomorph band).
+ * `userData.detailOffset` (its centre modulo the detail period, a `Vector3`), `userData.level`,
+ * `userData.morphRange` (`Vector2(splitDistance, parentSplitDistance)`, the geomorph band) and `userData.center` (its
+ * float64 centre, for the voxel grid).
  */
 export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {}): {
   material: MeshStandardNodeMaterial
@@ -336,7 +349,20 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     morphRange.x,
     distance(modelWorldMatrix.mul(positionGeometry), cameraPosition)
   )
-  material.positionNode = positionLocal.add(morph.mul(refine.oneMinus()))
+  const morphed = positionLocal.add(morph.mul(refine.oneMinus()))
+  // Voxel style (biomes #43): each vertex snaps toward the world voxel lattice, in a chunk-local frame offset by the
+  // centre modulo a whole number of voxels, so neighbours snap a shared vertex alike. With near chunks tessellated far
+  // finer than a voxel, the snapped grid forms flat block tops and vertical sides; coarse far chunks step instead.
+  const noVoxelOrigin = new Vector3()
+  const voxelOrigin = uniform(new Vector3()).onObjectUpdate(({ object }) => {
+    const d = object?.userData
+    const c = d?.center as number[] | undefined
+    if (!d || !c) return noVoxelOrigin
+    const size = u.voxelSize.value
+    const v: Vector3 = (d.voxelOrigin ??= new Vector3())
+    return v.set(voxelOffset(c[0], size), voxelOffset(c[1], size), voxelOffset(c[2], size))
+  })
+  material.positionNode = morphed.add(voxelDelta(morphed.add(voxelOrigin), u.voxel, u.voxelSize))
 
   const camDist = distance(positionWorld, cameraPosition)
   const nearRaw = smoothstep(u.detailDistance, u.detailDistance.mul(0.25), camDist)
@@ -353,7 +379,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const resolved = (wavelength: number) => smoothstep(2.4, 6.0, float(wavelength).div(max(pxDetailFootprint, 1e-4)))
   const bodyDir = normalize(positionWorld.sub(u.planetCenter))
   const dBody = dFdx(bodyDir).length().max(dFdy(bodyDir).length())
-  const triRaw = pow(abs(normalize(normalWorldGeometry)), 4)
+  // Triplanar weights follow the block faces under the voxel style, so block sides project side-on.
+  // `mix`, not `select`: exactly the geometric normal at 0, and no branch (see `voxelDelta`).
+  const triRaw = pow(abs(mix(normalize(normalWorldGeometry), voxelFaceAxis(), clamp(u.voxel, 0, 1))), 4)
   const triW = triRaw.div(max(triRaw.x.add(triRaw.y).add(triRaw.z), 1e-4))
   const planetBlend = u.usePlanetMaps.mul(smoothstep(120, 320, pxFootprint))
 
@@ -1155,7 +1183,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     return sw
   })()
   const planetUpView = normalize(cameraViewMatrix.mul(vec4(bodyDir, 0)).xyz)
-  const baseNormalView = normalize(mix(normalView, planetUpView, waterSpecMask.mul(float(1).sub(planetBlend.mul(0.5)))))
+  const baseNormalView = normalize(
+    mix(voxelNormalView(normalView, u.voxel), planetUpView, waterSpecMask.mul(float(1).sub(planetBlend.mul(0.5))))
+  )
   const calmSwashNormal = normalize(mix(baseNormalView, planetUpView, swashFilm.mul(0.32)))
   const midBumpScale = min(u.bump, float(1.15)).div(max(u.bump, 1e-4))
   const macroNormalView = perturbNormal(
