@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-**Blocked by:** 64 (Research: how to render forests from ground to orbit), 65 (Task: forest baseline).
+**Blocked by:** 65 (Task: forest baseline). (64 resolved 2026-12-08.)
 
 ## Question
 

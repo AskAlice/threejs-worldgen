@@ -6,7 +6,7 @@
 
 **Status:** ready-for-human
 
-**Blocked by:** 67 (Grilling: where forests grow and how dense).
+**Blocked by:** None (67, Grilling: where forests grow and how dense, resolved 2026-12-08).
 
 ## Question
 

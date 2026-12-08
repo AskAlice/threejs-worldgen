@@ -27,11 +27,12 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [29: Complete demo index with particles & MPM sandboxes, activate world.html card & lighten OG scrim](issues/29-complete-demo-index-with-particles-mpm-demos-and-refresh-og-mosaic.md) — P0 · Wave 2
 - [30: Recapture clean chrome-free landing & OG screenshots across all upgraded demos](issues/30-recapture-chrome-free-landing-media-across-all-upgraded-demos.md) — P2 · Wave 3
 - [63: Forests — distance-LOD forest cover, creeks, corridors and flora diversity](issues/63-forests-distance-lod-forest-cover-creeks-corridors-and-flora-diversity.md) — mapped: [map.md](map.md)
-- [64: Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — map · AFK
+- [64: Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — map · AFK · resolved
 - [65: Task: forest baseline — reference shots, fps and per-tier cost](issues/65-task-forest-baseline-shots-and-cost.md) — map · AFK
-- [66: Prototype: far-field forest look](issues/66-prototype-far-field-forest-look.md) — map · HITL · blocked by 64, 65
-- [67: Grilling: where forests grow and how dense](issues/67-grilling-forest-cover-rules.md) — map · HITL
-- [68: Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — map · HITL · blocked by 67
-- [69: Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — map · AFK
-- [70: Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — map · HITL · blocked by 67
+- [66: Prototype: far-field forest look](issues/66-prototype-far-field-forest-look.md) — map · HITL · blocked by 65
+- [67: Grilling: where forests grow and how dense](issues/67-grilling-forest-cover-rules.md) — map · HITL · resolved
+- [68: Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — map · HITL
+- [69: Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — map · AFK · resolved
+- [70: Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — map · HITL
 - [71: Scene `onBeforeRender` hook chains drop or resurrect siblings when disposed out of order](issues/71-scene-onbeforerender-hook-chains-break-on-non-lifo-dispose.md)
+- [72: Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — map · HITL
