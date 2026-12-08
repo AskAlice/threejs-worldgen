@@ -32,6 +32,7 @@ const hills = createHeightSampler((x, z) => Math.sin(x * 0.03) * 4) // functions
 | `createHeightSampler(terrain?, maxResolution?)` | Accepts a mesh, a height function or nothing, and returns a `HeightFn`. |
 | `slopeAt(sample, x, z, e = 0.25)` | Gradient magnitude by central differences. |
 | `raycastHeight(sample, origin, dir, maxDistance = 2000, step = 0.5)` | Ray-march then bisect against any `HeightFn`. |
+| `subscribeScene(scene, listener)` | Runs `listener` whenever `scene` renders and returns the unsubscribe function. All subscribers share one `onBeforeRender` hook per scene, so disposing objects in any order never stops or resurrects another one's updates. The worldgen packages use it for their auto-update. |
 | `type HeightFn` / `type Terrain` | `(x, z) => number` / `Object3D \| HeightFn` |
 
 Imports from `three/webgpu`, like `threejs-grass`. Full API docs: <https://askalice.github.io/threejs-worldgen/docs/>.

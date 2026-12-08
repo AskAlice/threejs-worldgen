@@ -587,13 +587,25 @@ test('a disposed scatter stays inert: late update() calls and scene renders neve
   assert.equal(scatter.object.children.length, 0, 'no pools rebuilt after dispose')
   assert.equal(scatter.stats.visible, 0)
 
-  // Two scatters on one scene, disposed first-in-first-out: B's unhook restores A's (disposed) scene hook.
+  // Two scatters on one scene, disposed first-in-first-out (common #71): disposing A must neither stop B nor,
+  // once B is disposed too, bring A's hook back.
   const scene = new Mesh()
   const a = Scatter.create({ camera, scene, tileSize: 20, layers })
   const b = Scatter.create({ camera, scene, tileSize: 20, layers })
-  a.dispose()
-  b.dispose()
   const render = () => (scene.onBeforeRender as () => void)()
+  const calls = [0, 0]
+  for (const [i, s] of [a, b].entries()) {
+    const update = s.update.bind(s)
+    s.update = (budget?: number) => {
+      calls[i]++
+      update(budget)
+    }
+  }
+  a.dispose()
+  render()
+  assert.deepEqual(calls, [0, 1], 'B keeps updating after A is disposed; A never runs')
+  b.dispose()
   assert.doesNotThrow(render, 'scene render after both scatters are disposed')
+  assert.deepEqual(calls, [0, 1], 'neither runs after both are disposed')
   assert.equal(a.object.children.length + b.object.children.length, 0)
 })

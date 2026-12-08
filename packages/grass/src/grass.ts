@@ -16,7 +16,7 @@ import {
   type GrassMapSample,
   type GrassUniforms
 } from './material.ts'
-import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
+import { createHeightSampler, subscribeScene, type HeightFn, type Terrain } from 'threejs-heightfield'
 import type { GrassMap } from './grass-map.ts'
 import {
   layoutKey as computeLayoutKey,
@@ -35,7 +35,7 @@ import {
 import { TileGeometryStore } from './grass-geometry.ts'
 import { TileStream } from './grass-tiles.ts'
 import { Retirement } from './retirement.ts'
-import { findSun, resolveTerrain, subscribeScene, writeInteractors, writeSun } from './grass-scene.ts'
+import { findSun, resolveTerrain, writeInteractors, writeSun } from './grass-scene.ts'
 
 /** Minimal renderer shape Grass needs. Pass a `WebGPURenderer` from `three/webgpu`. */
 export interface GrassRenderer {

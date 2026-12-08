@@ -1,5 +1,6 @@
 import { Group, type Camera, type Object3D } from 'three/webgpu'
 import type { LocalFrame, World } from 'threejs-biomes'
+import { subscribeScene } from 'threejs-heightfield'
 import { City, type CityStats } from './city.ts'
 import { DEFAULT_CITY, mergeOptions, type CityInput } from './options.ts'
 import { planCities, type CitySite } from './placement.ts'
@@ -66,14 +67,7 @@ export class Settlements {
     this.reset(input)
     if (scene) {
       scene.add(this.object)
-      const previous = scene.onBeforeRender
-      scene.onBeforeRender = (...args) => {
-        previous.apply(scene, args)
-        this.update()
-      }
-      this.unhook = () => {
-        scene.onBeforeRender = previous
-      }
+      this.unhook = subscribeScene(scene, () => this.update())
     }
   }
 

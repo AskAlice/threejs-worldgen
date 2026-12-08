@@ -15,6 +15,7 @@ import {
 } from 'three/webgpu'
 import { attribute, clamp, float, modelWorldMatrix, normalView, positionWorld, time as tslTime, vec4 } from 'three/tsl'
 import { hash01, seedOf } from 'threejs-biomes'
+import { subscribeScene } from 'threejs-heightfield'
 import {
   applyContactAO,
   specularAARoughnessNode,
@@ -341,14 +342,7 @@ export class Props {
     this.apply()
     if (scene) {
       scene.add(this.object)
-      const previous = scene.onBeforeRender
-      scene.onBeforeRender = (...args) => {
-        previous.apply(scene, args)
-        this.update()
-      }
-      this.unhook = () => {
-        scene.onBeforeRender = previous
-      }
+      this.unhook = subscribeScene(scene, () => this.update())
     }
   }
 

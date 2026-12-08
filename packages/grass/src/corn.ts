@@ -16,7 +16,7 @@ import {
   type MeshPhysicalNodeMaterial,
   type Object3D
 } from 'three/webgpu'
-import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
+import { createHeightSampler, subscribeScene, type HeightFn, type Terrain } from 'threejs-heightfield'
 import { FlattenMap, PLANT_STRIDE, bounds, plantRows, pointInPolygon, type CornField } from './corn-layout.ts'
 import {
   CORN_MODEL_HEIGHT,
@@ -25,7 +25,7 @@ import {
   createCornUniforms,
   type CornUniforms
 } from './corn-material.ts'
-import { findSun, resolveObject, resolveTerrain, subscribeScene, writeInteractors, writeSun } from './grass-scene.ts'
+import { findSun, resolveObject, resolveTerrain, writeInteractors, writeSun } from './grass-scene.ts'
 import type { Interactor, ObjectRef, WindOptions } from './grass-settings.ts'
 import type { GrassRenderer } from './grass.ts'
 import { hash2 } from './random.ts'

@@ -16,6 +16,7 @@ import {
 } from 'three/webgpu'
 import { batchIndirectIndex, hash } from 'three/tsl'
 import { hash01, type FlattenPath, type LocalFrame, type World } from 'threejs-biomes'
+import { subscribeScene } from 'threejs-heightfield'
 import { decorateRoads, Props, type RoadSurface } from 'threejs-props'
 import type { Climate } from './architecture.ts'
 import { buildingGeometry, detailGeometry, detailInstances, DETAIL_SHAPES } from './building-mesh.ts'
@@ -243,14 +244,7 @@ export class City {
     this.set(input)
     if (scene) {
       scene.add(this.object)
-      const previous = scene.onBeforeRender
-      scene.onBeforeRender = (...args) => {
-        previous.apply(scene, args)
-        this.update()
-      }
-      this.unhook = () => {
-        scene.onBeforeRender = previous
-      }
+      this.unhook = subscribeScene(scene, () => this.update())
     }
   }
 
