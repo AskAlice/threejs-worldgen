@@ -250,6 +250,24 @@ export function fluidRefractUV(
 }
 
 /**
+ * Screen-UV offset of the refracted background sample for a view-space surface normal (`nx`, `ny`): a ray entering the
+ * fluid bends toward -N, and screen v runs down while view y runs up, so u takes -nx and v takes +ny (particles #48).
+ */
+export function fluidRefractOffset(nx: number, ny: number, refraction: number, thick: number): [number, number] {
+  const k = refraction * Math.min(thick, 0.5)
+  return [-nx * k, ny * k]
+}
+
+/**
+ * Wet darkening (0.6…1) of the refracted background: only where the fluid touches what lies behind it (`bedDepth` from
+ * the front surface within a few particle radii of the chord `thick`), not ground metres behind a jelly's rim.
+ */
+export function fluidSoak(thick: number, bedDepth: number, radius: number): number {
+  const wet = 1 - hermite((bedDepth - thick - radius) / (3 * radius))
+  return 1 - 0.4 * hermite(thick / 0.01) * wet
+}
+
+/**
  * Attenuation factor (0…1) for underwater caustics on a pool bed: zero at/above the waterline, rising in shallow
  * clear water, decaying with depth, turbidity, foam, and sun shadow.
  */
@@ -1013,7 +1031,9 @@ export class FluidSurface {
           .mul(streak)
           .mul(float(1).sub(exp(thick.mul(u.foamDensity).negate())))
         // Through the water: validate refracted UV against sceneZ so foreground rocks/lips never bleed halos.
-        const rawOffset = (nv.xy as any).mul(u.refraction).mul(min(thick, 0.5))
+        // Bent toward -N: view x is screen u, but view y runs up and screen v down (mirrored by `fluidRefractOffset`;
+        // taking nv.xy as-is folded the background into a mirror at the jelly's side silhouettes, particles #48).
+        const rawOffset = vec2(nv.x.negate(), nv.y).mul(u.refraction).mul(min(thick, 0.5))
         const testUv = clamp((c as any).add(rawOffset), vec2(0.001), vec2(0.999)).toVar()
         const testZ = sceneZAt(testUv).toVar()
         const refractOk = smoothstep(0, FLUID_REFRACT_DEPTH_RAMP, testZ.sub(min(d, sceneZ)))
@@ -1059,7 +1079,10 @@ export class FluidSurface {
             .mul(0.55)
         )
         const absorbed: any = exp(u.absorption.mul(thick).negate())
-        const soaked = mix(float(1), float(0.6), smoothstep(0, 0.01, thick))
+        // Wet darkening only where the fluid touches the bed behind it (mirrored by `fluidSoak`): a jelly's rim over
+        // ground metres away stays clear (particles #48).
+        const wet = float(1).sub(smoothstep(u.radius, u.radius.mul(4), bedDepth.sub(thick)))
+        const soaked = mix(float(1), float(0.6), smoothstep(0, 0.01, thick).mul(wet))
         const body = mixv(litBehind.mul(absorbed).mul(soaked), u.scatterColor.mul(scatterLight).mul(0.6), scatter)
         const foamLit = u.foamColor.mul(L.ambient.add(L.sunColor.mul(NdL.mul(0.6).add(0.25)).mul(sunVis)))
         surface.assign(mixv(body.mul(float(1).sub(F)).add(reflection), foamLit, whitewater))

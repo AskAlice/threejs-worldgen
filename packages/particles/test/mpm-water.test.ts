@@ -19,7 +19,9 @@ import {
   fluidBlurSlope,
   fluidCausticAttenuation,
   fluidMistOcclusion,
-  fluidRefractUV
+  fluidRefractOffset,
+  fluidRefractUV,
+  fluidSoak
 } from '../src/fluid-surface.ts'
 import { MPMSolver } from '../src/mpm.ts'
 import {
@@ -400,6 +402,26 @@ test('FluidSurface blur keeps the slope of a steep plane and drops it at another
   // A drop 1 m in front of the pool on one side is another surface; an empty neighbour is no surface.
   assert.equal(fluidBlurSlope(6, 6, 5, b, radius), 0)
   assert.equal(fluidBlurSlope(6, 6.2, 0, b, radius), 0)
+})
+
+test('FluidSurface refraction bends toward the surface normal and soaks only the bed it touches (particles #48)', () => {
+  // A ray entering the gel bends toward -N. Through a side face turned left (view -x) it meets the background to the
+  // right; through a face turned up (view +y, screen v runs down) it meets the background below. The old offset took
+  // view x as screen u and mirrored the background into a fold at each side silhouette.
+  const [lu, lv] = fluidRefractOffset(-1, 0, 0.11, 0.3)
+  assert.ok(lu > 0 && Math.abs(lv) < 1e-12, `left-facing rim samples to the right (got ${lu}, ${lv})`)
+  const [uu, uv] = fluidRefractOffset(0, 1, 0.11, 0.3)
+  assert.ok(Math.abs(uu) < 1e-12 && uv > 0, `up-facing rim samples below (got ${uu}, ${uv})`)
+  // Offset grows with thickness up to 0.5 m, then holds.
+  assert.equal(fluidRefractOffset(-1, 0, 0.11, 2)[0], fluidRefractOffset(-1, 0, 0.11, 0.5)[0])
+  // Wet darkening: a pool on its bed, or the jelly's bottom contact, soaks; a jelly corner over ground metres behind
+  // does not (that darkened the background seen through the rim).
+  const radius = 0.05
+  assert.equal(fluidSoak(0.3, 0.3, radius), 0.6, 'surface on its bed')
+  assert.equal(fluidSoak(0.3, 0.3 + 2, radius), 1, 'bed far behind the surface')
+  assert.equal(fluidSoak(0, 0, radius), 1, 'no water')
+  const mid = fluidSoak(0.3, 0.3 + radius * 2.5, radius)
+  assert.ok(mid > 0.6 && mid < 1, `soak fades over a few radii (got ${mid})`)
 })
 
 test('FluidSurface: depth-validated refraction, caustics, tightened bilateral range & mist fade, WebGL2 fallback', () => {
