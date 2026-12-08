@@ -404,6 +404,21 @@ test('FluidSurface blur keeps the slope of a steep plane and drops it at another
   assert.equal(fluidBlurSlope(6, 6.2, 0, b, radius), 0)
 })
 
+test('FluidSurface blur keeps the slope of a strip thinner than its probe from the adjacent texels (particles #49)', () => {
+  // At ~6° the jelly's top face is a strip a few texels tall: the ±b probes fall off it, the slope dropped to 0, and the
+  // range weights cut the strip into texel blocks. The ±1 neighbours still lie on the plane.
+  const radius = 0.2,
+    b = 7
+  const plane = (x: number) => 1 / (1 / 6 + 0.0035 * x)
+  const [d0, dp1, dm1] = [plane(0), plane(1), plane(-1)]
+  const s = fluidBlurSlope(d0, 0, 0, b, radius, dp1, dm1)
+  assert.ok(Math.abs(s - (dp1 - dm1) / 2) < 1e-12, `thin strip keeps its slope (got ${s})`)
+  // The ±b pair wins when it is on the plane; an empty or off-plane ±1 pair still gives 0.
+  assert.ok(Math.abs(fluidBlurSlope(d0, plane(b), plane(-b), b, radius, dp1, dm1) - (plane(b) - plane(-b)) / (2 * b)) < 1e-12)
+  assert.equal(fluidBlurSlope(6, 0, 0, b, radius, 6, 0), 0)
+  assert.equal(fluidBlurSlope(6, 0, 0, b, radius, 6, 5), 0)
+})
+
 test('FluidSurface refraction bends toward the surface normal and soaks only the bed it touches (particles #48)', () => {
   // A ray entering the gel bends toward -N. Through a side face turned left (view -x) it meets the background to the
   // right; through a face turned up (view +y, screen v runs down) it meets the background below. The old offset took

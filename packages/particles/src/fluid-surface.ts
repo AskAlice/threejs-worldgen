@@ -304,13 +304,24 @@ export function fluidMistOcclusion(
 
 /**
  * Depth slope (metres per texel) the bilateral blur removes before range-weighting, from linear depths `d0` at the
- * pixel and `dp`/`dm` at `b` texels either side; 0 where a neighbour is empty or off the pixel's plane (another surface).
+ * pixel and `dp`/`dm` at `b` texels either side, else `dp1`/`dm1` at 1 texel either side; 0 where a neighbour is empty or
+ * off the pixel's plane (another surface).
  */
-export function fluidBlurSlope(d0: number, dp: number, dm: number, b: number, radius: number): number {
-  if (!(dp > 0 && dm > 0)) return 0
+export function fluidBlurSlope(
+  d0: number,
+  dp: number,
+  dm: number,
+  b: number,
+  radius: number,
+  dp1 = 0,
+  dm1 = 0
+): number {
   // A plane is linear in 1/depth across the screen however steep, so its bend is ~0; a drop in front of a pool is not.
-  const bend = Math.abs(d0 / dp + d0 / dm - 2) * d0
-  return bend > radius * FLUID_BILATERAL_RANGE_RADII * 1.5 ? 0 : (dp - dm) / (2 * b)
+  const planar = (p: number, q: number) =>
+    p > 0 && q > 0 && Math.abs(d0 / p + d0 / q - 2) * d0 < radius * FLUID_BILATERAL_RANGE_RADII * 1.5
+  if (planar(dp, dm)) return (dp - dm) / (2 * b)
+  // A strip thinner than 2b texels (a top face at a grazing angle): its adjacent texels still carry the slope.
+  return planar(dp1, dm1) ? (dp1 - dm1) / 2 : 0
 }
 
 /** Construction options: settings plus object inputs. */
@@ -801,10 +812,20 @@ export class FluidSurface {
         // A neighbour off the plane (a drop in front of the pool) is another surface: excluded. A plane is linear in
         // 1/depth across the screen however steep, so test its bend, not the slope's size: capping the slope flattened
         // the jelly's top face seen at a grazing angle, and the range weights then cut it into terraces (particles #47).
-        // Mirrored by `fluidBlurSlope`.
-        const onSurface = dp.greaterThan(0).and(dm.greaterThan(0))
-        const bend = abs(d0.div(select(onSurface, dp, d0)).add(d0.div(select(onSurface, dm, d0))).sub(2)).mul(d0)
-        const slope = select(onSurface.and(bend.lessThan(range.mul(1.5))), dp.sub(dm).div(b.mul(2)), float(0)).toVar()
+        // A strip thinner than 2b texels (the top face at ~6°) falls back to the adjacent texels, else the range weights
+        // cut it into texel blocks (particles #49). Mirrored by `fluidBlurSlope`.
+        const planar = (p: any, q: any) => {
+          const on = p.greaterThan(0).and(q.greaterThan(0))
+          const bend = abs(d0.div(select(on, p, d0)).add(d0.div(select(on, q, d0))).sub(2)).mul(d0)
+          return on.and(bend.lessThan(range.mul(1.5)))
+        }
+        const dp1 = this.blurInput.sample(c.add(step)).x,
+          dm1 = this.blurInput.sample(c.sub(step)).x
+        const slope = select(
+          planar(dp, dm),
+          dp.sub(dm).div(b.mul(2)),
+          select(planar(dp1, dm1), dp1.sub(dm1).div(2), float(0))
+        ).toVar()
         // Every texel out to the cap (skipping texels, or fractional offsets on this nearest-sampled float buffer, aliases
         // into stripes across the blur direction).
         Loop({ start: -14, end: 15, type: 'int', condition: '<' }, ({ i }: { i: any }) => {

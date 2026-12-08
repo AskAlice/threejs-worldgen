@@ -46,3 +46,7 @@ read as a gel artefact:
   the sheet and drop silhouettes are unchanged. fps (shared GPU, load avg ~88, so noisy): mpm 49.8 → 59.6,
   mpm-r3f 57.5 → 40.8–43, mpm-water 46.8 → 40.5, mpm-water-r3f 59.8 → 28–29.9. The change adds a negate and one
   smoothstep per pixel; the same build measured 59.6 and then 17.2 fps on mpm.html minutes apart, so the swings are load.
+- **2026-12-08** — fps check, interleaved on the same server (fluid-surface.ts at 416446c vs HEAD, alternating):
+  mpm-water-r3f before 12.9 / 19 vs after 2.6 / 28 fps, mpm-r3f before 40.9 / 51.9 vs after 37.5 / 51.0 fps, load
+  average 40–106. No consistent difference: the earlier single-run drops were load from other agents, not the change.
+  `mpm.html?check`: max |Δ| position 1.22e-6 at 24 substeps (parity with #47).
