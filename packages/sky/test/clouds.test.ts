@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ensureCloudVolumeAsync } from '../src/cloud-noise.ts'
+import { ensureCloudVolumeAsync, getCachedCloudVolume } from '../src/cloud-noise.ts'
 import { hash3, mulberry32 } from '../src/util.ts'
 import {
   CLOUD_NOISE_SIZE,
@@ -10,6 +10,7 @@ import {
   cloudDensity,
   cloudPhase,
   cloudShape,
+  cloudWeather,
   coverageThreshold,
   dualCloudPhase,
   sunTransmittance
@@ -305,4 +306,48 @@ test('ensureCloudVolumeAsync matches reference and synchronous bakeCloudNoiseVol
   for (let i = 1; i < progress.length; i++) {
     assert.ok(progress[i] >= progress[i - 1])
   }
+})
+
+test('weather systems: a smooth zero-mean field with stormy and clear regions (common #02)', () => {
+  const vol = getCachedCloudVolume(CLOUD_NOISE_SIZE, 1)
+  const S = 45_000
+  assert.equal(cloudWeather(vol, [1e5, 2e4, -3e4], 0), 0, 'systemSize 0 turns weather off')
+  assert.equal(cloudWeather(vol, [1e5, 2e4, -3e4], S), cloudWeather(vol, [1e5, 2e4, -3e4], S), 'deterministic')
+  const rand = mulberry32(hash3(5, 0xa1))
+  const w: number[] = []
+  let step = 0
+  for (let i = 0; i < 3000; i++) {
+    const p: [number, number, number] = [(rand() - 0.5) * 8 * S, (rand() - 0.5) * 8 * S, (rand() - 0.5) * 8 * S]
+    w.push(cloudWeather(vol, p, S))
+    step += Math.abs(cloudWeather(vol, [p[0] + S / 20, p[1], p[2]], S) - w[i])
+  }
+  const mean = w.reduce((a, b) => a + b, 0) / w.length
+  const sd = Math.sqrt(w.reduce((a, b) => a + (b - mean) ** 2, 0) / w.length)
+  assert.ok(Math.abs(mean) < 0.05, `zero mean: ${mean}`)
+  assert.ok(sd > 0.15 && sd < 0.4, `strong enough to empty or fill a region: sd ${sd}`)
+  assert.ok(Math.min(...w) < -0.3 && Math.max(...w) > 0.3, 'both clear gaps and storm cores exist')
+  assert.ok(step / w.length < 0.5 * sd, `smooth: a twentieth of a system moves it ${step / w.length} (sd ${sd})`)
+})
+
+test('cover groups into weather systems with clear gaps between them, not uniform dots (common #02)', () => {
+  // Mean cover of 30 km boxes across a 300 km region: without weather every box looks alike.
+  const boxes = (systemSize: number) => {
+    const clouds = new Clouds({ seed: 1, coverage: 0.35, featureSize: 9000, systemSize })
+    const means: number[] = []
+    for (let bx = 0; bx < 10; bx++)
+      for (let bz = 0; bz < 10; bz++) {
+        let sum = 0
+        for (let i = 0; i < 6; i++)
+          for (let j = 0; j < 6; j++) sum += clouds.coverAt(bx * 30_000 + i * 5000, 0, bz * 30_000 + j * 5000)
+        means.push(sum / 36)
+      }
+    clouds.dispose()
+    const m = means.reduce((a, b) => a + b, 0) / means.length
+    return { means, sd: Math.sqrt(means.reduce((a, b) => a + (b - m) ** 2, 0) / means.length) }
+  }
+  const flat = boxes(0)
+  const weather = boxes(45_000)
+  assert.ok(weather.sd > 2 * flat.sd, `systems: box sd ${weather.sd.toFixed(3)} vs ${flat.sd.toFixed(3)}`)
+  assert.ok(Math.min(...weather.means) < 0.05, 'a clear gap between systems')
+  assert.ok(Math.max(...weather.means) > 0.6, 'an overcast storm core')
 })

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Vector3 } from 'three/webgpu'
 import { Sky } from '../src/sky.ts'
 import { DEFAULT_SHOOTING_STARS, meteorsAt } from '../src/shooting-stars.ts'
-import { DEFAULT_LIGHTING, computeLighting } from '../src/day-night.ts'
+import { DEFAULT_LIGHTING, computeLighting, hazePathDensity } from '../src/day-night.ts'
 import { StarSystem } from '../src/bodies.ts'
 import { observe, type ObserverOptions } from '../src/observer.ts'
 import { DEFAULT_ATMOSPHERE } from '../src/scattering.ts'
@@ -156,4 +156,47 @@ test('Sky ground map: a sphere World in a local frame keeps its own body frame a
   assert.equal(u.useGroundMap.value, 0)
   assert.notEqual(u.groundMap.value, map)
   sky.dispose()
+})
+
+test('scene haze follows the path through the atmosphere, not camera altitude alone (sky #02)', () => {
+  const H = 450 // the demo globe's Mie scale height
+  // Mean haze density along a straight path, relative to sea level: symmetric, 1 along the ground, smooth at Δh → 0.
+  assert.ok(Math.abs(hazePathDensity(0, 0, H) - 1) < 1e-12)
+  assert.ok(Math.abs(hazePathDensity(2338, 0, H) - hazePathDensity(0, 2338, H)) < 1e-12)
+  assert.ok(Math.abs(hazePathDensity(100, 100 + 1e-4, H) - Math.exp(-100 / H)) < 1e-6)
+  assert.ok(hazePathDensity(2, 0, H) > 0.99, 'ground views keep the host fogDensity')
+  // FogExp2 fraction with the path density, as the shader does: 1 - exp(-(ρ·d·mean)²).
+  const fogged = (rho: number, d: number, mean: number) => 1 - Math.exp(-((rho * d * mean) ** 2))
+  const rho = 0.00022 // sky demo fogDensity (50 % at ≈ 3.8 km along the ground)
+  // Sky demo dolly-out: at 10 km the camera is 2.3 km up, at 30 km 9.2 km up (the small globe curves away).
+  const t10 = fogged(rho, 10_000, hazePathDensity(2338, 0, H))
+  const t30 = fogged(rho, 30_000, hazePathDensity(9217, 0, H))
+  assert.ok(t10 < 0.3, `target at 10 km is ${(t10 * 100).toFixed(0)} % fogged`)
+  assert.ok(t30 < 0.3, `target at 30 km is ${(t30 * 100).toFixed(0)} % fogged`)
+  // Altitude-only haze (the old model) buried the same target.
+  assert.ok(fogged(rho, 10_000, 1) > 0.99)
+  // The horizon still thickens: from the same 2.3 km, ground 60 km out along a grazing ray is mostly haze.
+  assert.ok(fogged(rho, 60_000, hazePathDensity(2338, 0, H)) > 0.9)
+})
+
+test('Sky drives scene haze through a path-integrated fog node it owns, and leaves a host fog node alone', async () => {
+  const { Scene } = await import('three/webgpu')
+  const scene = new Scene()
+  const sky = new Sky({ scene, lighting: { fogDensity: 0.0003 } })
+  sky.update(0)
+  const node = (scene as unknown as { fogNode?: unknown }).fogNode
+  assert.ok(node, 'fog node installed')
+  assert.ok(Math.abs((scene.fog as { density: number }).density - 0.0003) < 1e-9, 'ground density kept')
+  assert.equal(sky.lighting?.hazeScaleHeight, sky.atmosphere.mieScaleHeight)
+  // Density 0 hands fog back to the host: our node goes, a host's own node stays.
+  sky.set({ lighting: { fogDensity: 0 } })
+  sky.update(0)
+  assert.equal((scene as unknown as { fogNode?: unknown }).fogNode ?? null, null)
+  const mine = {}
+  ;(scene as unknown as { fogNode?: unknown }).fogNode = mine
+  sky.set({ lighting: { fogDensity: 0.0003 } })
+  sky.update(0)
+  assert.equal((scene as unknown as { fogNode?: unknown }).fogNode, mine)
+  sky.dispose()
+  assert.equal((scene as unknown as { fogNode?: unknown }).fogNode, mine)
 })

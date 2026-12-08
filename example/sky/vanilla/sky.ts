@@ -335,6 +335,7 @@ const gui = createPanel([
           coverage: [0, 1, 0.01],
           amount: [0, 2, 0.01],
           featureSize: [1000, 100_000, 500],
+          systemSize: [0, 400_000, 1000],
           haze: [1000, 300_000, 1000],
           depth: [500, 8000, 100],
           opacity: [0, 1, 0.01],
@@ -480,9 +481,6 @@ renderer.setAnimationLoop(() => {
     camera.updateProjectionMatrix()
     sky.shells.object.visible = ui.view !== 'ground' || sky.state.altitude > 600
     sky.update()
-    // The ground-view haze would bury a zoomed-out target: keep it at most ~30 % fogged.
-    if (scene.fog instanceof THREE.FogExp2)
-      scene.fog.density = Math.min(scene.fog.density, 0.6 / camera.position.distanceTo(controls.target))
     if (ui.view === 'ground') {
       // Past 10-20 km the planet maps carry the sea on the terrain; the wave mesh would only alias.
       ocean.uniforms.opacity.value = 1 - THREE.MathUtils.smoothstep(sky.state.altitude, 10_000, 20_000)
