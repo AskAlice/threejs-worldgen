@@ -16,6 +16,7 @@ import {
   FLUID_BILATERAL_RANGE_RADII,
   FLUID_MIST_DEPTH_FADE,
   FluidSurface,
+  fluidBlurSlope,
   fluidCausticAttenuation,
   fluidMistOcclusion,
   fluidRefractUV
@@ -383,6 +384,22 @@ test('CPU reference matches a recorded GPU water step', {
     check('affine', r.data.affine, run.affine, one ? 1e-3 : 1e-2)
     check('deformation', r.data.deformation, run.deformation, one ? 1e-6 : 1e-4)
   }
+})
+
+test('FluidSurface blur keeps the slope of a steep plane and drops it at another surface (particles #47)', () => {
+  // A plane is linear in 1/depth across the screen. Seen at a grazing angle (the jelly's top face) it falls ~1.8 m over
+  // 14 texels; zeroing its slope there let the range weights cut it into terraces.
+  const radius = 0.2,
+    b = 7
+  const plane = (x: number) => 1 / (1 / 6 + 0.0035 * x)
+  const dp = plane(b),
+    dm = plane(-b)
+  assert.ok(Math.abs(dp - dm) > radius * FLUID_BILATERAL_RANGE_RADII * 3, 'test plane is steep')
+  const s = fluidBlurSlope(plane(0), dp, dm, b, radius)
+  assert.ok(Math.abs(s - (dp - dm) / (2 * b)) < 1e-12, `steep plane keeps its slope (got ${s})`)
+  // A drop 1 m in front of the pool on one side is another surface; an empty neighbour is no surface.
+  assert.equal(fluidBlurSlope(6, 6, 5, b, radius), 0)
+  assert.equal(fluidBlurSlope(6, 6.2, 0, b, radius), 0)
 })
 
 test('FluidSurface: depth-validated refraction, caustics, tightened bilateral range & mist fade, WebGL2 fallback', () => {

@@ -81,7 +81,9 @@ export const JELLY_SURFACE: FluidSurfaceInput = {
   ior: 1.38,
   refraction: 0.11,
   roughness: 0.07,
-  edge: 0.002
+  // The spheres (`radius` 1.35 spacings) overhang the block by ~0.13 m: fade out the thin chords through that overhang
+  // so the silhouette sits on the particles instead of a translucent fringe beyond them (particles #47).
+  edge: 0.06
 }
 
 /**
