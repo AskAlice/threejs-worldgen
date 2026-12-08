@@ -239,6 +239,8 @@ export class Corn {
   private sunSearched = false
   private autoSun: DirectionalLight | null = null
   private unhook = () => {}
+  /** Set by {@link Corn.dispose}: a late `update()` (scene hook, frame loop) must not rebuild chunks. */
+  private disposed = false
 
   /**
    * Creates a corn field and builds the chunks in view so the first frame is complete.
@@ -415,6 +417,7 @@ export class Corn {
    * @param budget Milliseconds allowed for chunk builds this frame. Defaults to `settings.buildBudget`.
    */
   update(budget: number = this.settings.buildBudget): void {
+    if (this.disposed) return
     const terrain = resolveTerrain(this.terrain)
     if (terrain !== this.resolvedTerrain) this.adoptTerrain(terrain)
     const s = this.settings
@@ -485,10 +488,13 @@ export class Corn {
     this.stats.plants = plants
   }
 
-  /** Removes the corn from the scene and frees its GPU resources. */
+  /** Removes the corn from the scene and frees its GPU resources. Later `update()` calls do nothing. */
   dispose(): void {
+    this.disposed = true
     this.unhook()
     this.clearChunks()
+    this.stats.chunks = 0
+    this.stats.plants = 0
     this.flushRetired(true)
     for (const m of this.materials) m.dispose()
     this.canopyMaterial?.dispose()

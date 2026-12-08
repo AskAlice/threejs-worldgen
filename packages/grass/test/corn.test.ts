@@ -210,6 +210,20 @@ test('geometry: plant model levels of detail and the canopy surface', () => {
   assert.ok(Math.abs(topArea - (40 * 15 + 15 * 25)) < 1, `canopy area ${topArea}`)
 })
 
+test('corn: update() after dispose() is a no-op and rebuilds no chunks (grass #04)', () => {
+  const camera = new PerspectiveCamera()
+  camera.position.set(10, 2, 10)
+  const corn = new Corn({ camera, fields: [L] })
+  corn.update(Infinity)
+  assert.ok(corn.stats.chunks > 0)
+  corn.dispose()
+  const children = corn.object.children.length // the canopy surface, if any; chunk meshes are gone
+  assert.doesNotThrow(() => corn.update(Infinity), 'update() after dispose()')
+  assert.equal(corn.object.children.length, children, 'no chunk meshes rebuilt')
+  assert.equal(corn.stats.chunks, 0)
+  assert.equal(corn.stats.plants, 0)
+})
+
 test('corn: two fields on one scene update independently, disposing one leaves the other running', () => {
   const scene = new Scene()
   const camera = new PerspectiveCamera()

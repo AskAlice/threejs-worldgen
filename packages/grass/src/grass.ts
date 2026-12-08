@@ -131,6 +131,8 @@ export class Grass {
   private materialKey = ''
   private lastUpdateMs = -Infinity
   private unhook = () => {}
+  /** Set by {@link Grass.dispose}: a late `update()` (scene hook, frame loop) must not stream tiles back in. */
+  private disposed = false
 
   /**
    * Creates a grass field and builds every visible tile so the first frame is complete.
@@ -290,6 +292,7 @@ export class Grass {
   }
 
   private stepWarmup(budget: number): number {
+    if (this.disposed) return 0
     this.lastUpdateMs = performance.now()
     const s = this.settings
     // A terrain ref's object mounts (or unmounts) without a render, so the frame loop is where it is adopted.
@@ -370,10 +373,13 @@ export class Grass {
     )
   }
 
-  /** Removes the grass from the scene and frees its GPU resources. */
+  /** Removes the grass from the scene and frees its GPU resources. Later `update()` calls do nothing. */
   dispose(): void {
+    this.disposed = true
     this.unhook()
     this.stream.clear()
+    this.stats.tiles = 0
+    this.stats.instances = 0
     if (this.material) {
       const material = this.material
       this.retirement.retire(() => material.dispose())
