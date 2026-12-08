@@ -688,6 +688,8 @@ const sail = new THREE.Mesh(
   new THREE.MeshStandardNodeMaterial({ color: '#f3ede0', roughness: 0.85, side: THREE.DoubleSide })
 )
 boat.add(hull, cabin, mast, sail)
+// Modelled at half size; 2× gives a real ~9 m cruising sloop (3.6 m beam, ~10 m mast) next to 0.3 m steppe grass.
+boat.scale.setScalar(2)
 
 const boatSurfaceY = () => {
   const oY = ocean.waterAt(boat.position.x, boat.position.y, boat.position.z).surface[1]
