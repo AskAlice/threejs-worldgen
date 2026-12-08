@@ -47,6 +47,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — deep pits become small ponds inside one tile core, else marsh; arid biomes get dry washes, semi-arid ones run only their larger creeks; noise rivers stay but their surface falls monotonically where creeks join
 - [Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — farmland is the best land within each settlement's farming radius, the rest is wilderness at its biome cover target; demos default to 1 city (~500 k), 2 towns, 20 villages, ~150 hamlets, ~450 farmsteads; farmland mix per biome (hedgerowed fields, hay meadows, olive groves and vineyards, grain and rangeland, plantations, oasis strips); land use is a cover-field term read by every tier
 - [Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — the gallery drops its own flora and omits nothing: shared forests, corridors, creeks and settlements, plus an asset layer that clears around placed assets and the inspection sightline; four fixed gallery views join the reference shots
+- [Research: streaming and build budget for forests and the settlement network](issues/74-research-streaming-and-build-budget-for-forests-and-networks.md) — one shared worker pool builds a world-anchored tile pyramid (16/32 m cover lattices, 64 m near, 256 m T2, 1 km T3 scatter tiles) and the settlement network as H3 region tiles with a halo and local rules; the main thread only writes tiles into persistent GPU slabs, culled by compute + indirect draws on WebGPU and per tile on WebGL2; budget ≤ 1 ms main thread (≤ 2 ms WebGL2), ≤ 256 KB upload per frame, ~0.1 worker core at 100 m/s, ≈ 290 MB GPU (≈ 110 MB WebGL2)
 
 ## Not yet specified
 
@@ -54,6 +55,9 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
   orbit, and what "trees read correctly from orbit" means visually — depends on the far-field representation.
   Also from the creek research (common 69): whether creek tiles join across the planet's cube-face edges, and whether
   riparian strips need a third, 64 m routing level for views from 1.5–10 km altitude.
+  From the streaming research (common 74): per-tile tangent frames or per-instance radial up for scatter tiles
+  (forest-lod tilts 2.9° at 6 km), and whether scatter tiles and height lattices join across cube-face edges (H3
+  regions avoid the question for the network).
 - **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
   weather on far tiers (`threejs-weathering`), night.
 - **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo; plus the four gallery views
