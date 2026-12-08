@@ -74,3 +74,42 @@ _Avoid_: stream, brook
 **Riparian strip**:
 A belt of trees and shrubs, 20–80 m wide, that follows a creek or river, even through open land.
 _Avoid_: gallery forest, riverine strip
+
+### Networks
+
+**Network**:
+The roads, railways and power lines that link settlements; one shared network covers the whole world.
+_Avoid_: road graph, infrastructure
+
+**Highway**:
+A multi-lane paved road between the largest settlements.
+_Avoid_: motorway, freeway
+
+**Road**:
+A two-lane paved road.
+_Avoid_: street (a street is inside a settlement)
+
+**Track**:
+An unpaved dirt or gravel road between small settlements and farms.
+_Avoid_: trail, path, rail track (railways are **rail**)
+
+**Rail**:
+A railway line.
+_Avoid_: track, railroad
+
+**Power line**:
+An overhead transmission line on pylons, running in straight spans across country.
+_Avoid_: power cable, wire
+
+**Verge**:
+The mown strip of grass between a road's edge and its corridor's edge.
+_Avoid_: shoulder (a shoulder is paved or gravel), roadside
+
+**Culvert**:
+A pipe that carries a creek under a road or railway embankment.
+_Avoid_: tunnel, drain
+
+**Ford**:
+A place where a track crosses a creek through the water, over a shallow gravel bed.
+_Avoid_: crossing, wade
+

@@ -42,6 +42,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — mesh ≤40 m → ≤3k-tri far mesh ≤120 m → octahedral impostors ≤1.5 km → rank-thinned impostors ≤6 km → forest-cover canopy shading in the terrain material → same cover baked into planet maps; the binding risk is CPU streaming/culling, not GPU triangles
 - [Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — "creek tiles": D8 flow routing per 1 km tile on a world-anchored 16 m lattice with a 512 m halo (seams measured 100 % mask/direction, 99 % size), in workers, outlets = sea + noise rivers, size from catchment clamped at 0.25 km²; biomes owns the cache, `creekAt`, carve and riparian cover term, water draws creek ribbons, scatter clears channels; a coarser 32 m level carries riparian cover to ~8 km
 - [Grilling: where forests grow and how dense](issues/67-grilling-forest-cover-rules.md) — per-biome cover targets (deciduous 85%, taiga 75%, grassland 15%, steppe 5% …) realised by a seeded terrain-following cover field (moisture, shaded aspect, 20–80 m riparian strips, steep hangers in open biomes, treeline krummholz, 0.5–200 ha stands); soft natural edges, hard human ones; biome tables are the species mix, all species built on demand; terms in root CONTEXT.md
+- [Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — the shared settlement network is the only corridor source, in every demo and streamed to the planet; cleared widths highway 40 m, road 20 m, track 6 m (closed canopy), rail 25 m, power line 40 m of grass and low scrub; corridors are a zero-cover term in the cover field so every tier shows them; roads, rail and pylons drawn everywhere; culverts and fords on creeks, bridges on rivers
 
 ## Not yet specified
 
@@ -50,11 +51,12 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
   Also from the creek research (common 69): whether creek tiles join across the planet's cube-face edges, and whether
   riparian strips need a third, 64 m routing level for views from 1.5–10 km altitude.
 - **Streaming and build budget for dense forests on infinite worlds:** CPU placement per 64 m tile may not scale to
-  wooded hillsides out to many km (workers? GPU placement? coarser far tiles?) — depends on the tier chain.
+  wooded hillsides out to many km (workers? GPU placement? coarser far tiles?) — depends on the tier chain. The same
+  goes for streaming the settlement network beyond its 24 km population disc and handing it to the planet corridors
+  (decided in common 68).
 - **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
   weather on far tiers (`threejs-weathering`), night.
 - **Gallery migration** onto the shared world path (it currently disables shared trees and has its own arid list).
-- **Settlement interplay:** clearings around towns, farms and buildings beyond the city demo's `isExcludedByCity`.
 - **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo) and landing media refresh.
 
 ## Out of scope
