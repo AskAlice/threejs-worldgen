@@ -85,7 +85,7 @@ export const JELLY_SURFACE: FluidSurfaceInput = {
 }
 
 /**
- * The sandbox's world and solver: a gently sloped patch of land in a biomes world under a 96 × 64 × 96 grid at
+ * The sandbox's world and solver: a near-level patch of land in a biomes world under a 96 × 64 × 96 grid at
  * Δx = 0.3 m, and a pool of 46³ ≈ 97k particles. `dropAt(block, dropHeight)` is where a block of `block` particles
  * per edge starts, `dropHeight` m above the ground.
  */
@@ -192,7 +192,8 @@ export function jellyStats(mpm: MPMSolver, world: World, renderer?: THREE.WebGPU
   return { stats, measure, hud }
 }
 
-// A land site within 3 km whose relief over the domain is 3–8 m (sloped, not a cliff, no water).
+// A land site within 3 km whose relief over the domain is under 1.5 m (≲ 3°, no water). On steeper ground the
+// elastic block rebounds downhill and tumbles to the domain wall out of view (the CPU reference does the same).
 export function findSite(world: World, span: number): [number, number] {
   for (let r = 0; r < 3000; r += 40)
     for (let a = 0; a < 8; a++) {
@@ -206,7 +207,7 @@ export function findSite(world: World, span: number): [number, number] {
           lo = Math.min(lo, h)
           hi = Math.max(hi, h)
         }
-      if (lo > world.options.seaLevel + 2 && hi - lo > 3 && hi - lo < 8) return [x, z]
+      if (lo > world.options.seaLevel + 2 && hi - lo < 1.5) return [x, z]
     }
   return [0, 0]
 }

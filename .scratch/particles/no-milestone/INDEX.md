@@ -7,4 +7,5 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [03: Advect 3D lava crust/rope coordinates, smooth glow lights & add rocky fissure + volcanic fume](issues/03-mpm-lava-advected-crust-coords-smooth-lights-fissure-and-fume.md) — P1 · Wave 1 · resolved
 - [04: Add forest treeline PMREM, soft shadows, bank rocks, safe refraction, caustics & bilateral blur to MPM Water](issues/04-mpm-water-forest-pmrem-shadows-safe-refraction-caustics-and-filter.md) — P1 · Wave 1 · resolved
 - [05: Add alpine PBR rock/soil textures, boot/tire walker meshes, snow-cavity AO, bloom & spindrift to MPM Snow](issues/05-mpm-snow-alpine-rock-textures-boots-tires-cavity-ao-and-spindrift.md) — P1 · Wave 1 · resolved
-- [06: Keep the MPM Jelly block in view instead of tumbling down the sloped site](issues/06-mpm-jelly-tumbles-out-of-view-on-sloped-site.md) — P1 · open
+- [06: Keep the MPM Jelly block in view instead of tumbling down the sloped site](issues/06-mpm-jelly-tumbles-out-of-view-on-sloped-site.md) — P1 · ready-for-human (fps check on idle GPU)
+- [47: MPM Jelly surface shows banded white streaks on its top face and a soft halo round its silhouette](issues/47-mpm-jelly-surface-top-face-banding-and-silhouette-halo.md) — P2 · needs-triage
