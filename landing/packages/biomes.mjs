@@ -168,7 +168,8 @@ function Scene() {
           'Cliffs over 45°: bare rock',
           'Last 150 m below the treeline: krummholz',
           'Exposed ridges: thinner trees',
-          'Stands of 0.5–200 ha, with clearings'
+          'Stands of 0.5–200 ha, with clearings',
+          'Roads and power lines: straight cleared corridors'
         ]
       },
       {

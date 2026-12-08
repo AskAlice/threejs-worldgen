@@ -97,6 +97,7 @@ defaults.
 | Altitude | Forest fades to krummholz over the last ~150 m below the biome's treeline, then stops. |
 | Ridges, exposed crests | Trees are thinner and wind-shaped. |
 | Patch scale | Stands are 0.5–200 ha with irregular edges. Clearings take 5–30% of forest biomes. |
+| Roads, rail, power lines | Corridors are cleared to zero cover across their width: highway 40 m, road 20 m, rail 25 m, power line 40 m (kept as grass and low scrub). Tracks are 6 m and stay under a closed canopy. They cut through riparian strips. |
 
 Natural edges grade over 10–30 m: younger, shorter trees, then a shrub belt, then a tall-grass fringe. Edges against
 fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix blends
