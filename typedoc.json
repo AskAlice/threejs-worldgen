@@ -28,6 +28,8 @@
     "packages/sky/src/react.tsx",
     "packages/grass/src/index.ts",
     "packages/grass/src/react.tsx",
+    "packages/ragdoll/src/index.ts",
+    "packages/ragdoll/src/react.tsx",
     "packages/wave-function-collapse/src/index.ts",
     "packages/wave-function-collapse/src/react.tsx",
     "packages/worldgen/src/index.ts",

@@ -124,6 +124,11 @@ export const DEMOS = {
     'Asset gallery · threejs-worldgen procedural assets for three.js',
     'Browse the procedural assets of threejs-worldgen side by side: trees, plants, rocks, buildings, props, vehicles and animals, generated in three.js.'
   ],
+  'ragdoll/vanilla/ragdoll.html': [
+    'ragdoll',
+    'threejs-ragdoll demo · Powered ragdolls with joint limits for three.js',
+    'Live sandbox for threejs-ragdoll: a humanoid ragdoll falls and settles on terrain, with anatomical joint limits and motors whose strength you tune live.'
+  ],
   'particles/vanilla/particles.html': [
     'particles',
     'threejs-particles demo · GPU particle systems for three.js WebGPU',
@@ -158,6 +163,11 @@ export const DEMOS = {
     'heightfield',
     'threejs-heightfield React Three Fiber sandbox · useHeightSampler in R3F',
     'The threejs-heightfield sandbox in React Three Fiber: bake any mesh into a fast height, slope and ray-march lookup with the useHeightSampler hook.'
+  ],
+  'ragdoll/react/ragdoll-r3f.html': [
+    'ragdoll',
+    'threejs-ragdoll React Three Fiber demo · Powered ragdolls in R3F',
+    'The threejs-ragdoll <Ragdoll> component in React Three Fiber: a humanoid ragdoll with joint limits and motors falling onto terrain, with live controls.'
   ],
   'particles/react/particles-r3f.html': [
     'particles',
