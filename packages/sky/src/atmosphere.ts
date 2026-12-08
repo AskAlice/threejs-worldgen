@@ -6,13 +6,15 @@
  * The dome is a sphere pinned to the camera at 98% of its far plane, so it works with any depth mode
  * (standard, reversed or logarithmic) and any camera, including cube cameras for IBL.
  */
-import { BackSide, Color, Matrix3, Mesh, NodeMaterial, SphereGeometry, Vector3 } from 'three/webgpu'
+import { BackSide, Color, DataTexture, Matrix3, Mesh, NodeMaterial, SphereGeometry, Vector3 } from 'three/webgpu'
 import {
   Discard,
   Fn,
   If,
   Loop,
   abs,
+  asin,
+  atan,
   cameraFar,
   cameraNear,
   cameraPosition,
@@ -25,6 +27,7 @@ import {
   fwidth,
   interleavedGradientNoise,
   length,
+  log2,
   logarithmicDepthToViewZ,
   max,
   min,
@@ -36,7 +39,9 @@ import {
   sign,
   smoothstep,
   sqrt,
+  texture,
   uniform,
+  vec2,
   vec3,
   vec4,
   viewportDepthTexture
@@ -46,6 +51,10 @@ import { createNightLightUniforms, nightLightsNode } from './night-lights.ts'
 import type { SkyState } from './observer.ts'
 import { MULTIPLE_SCATTER_PARAMS, type AtmosphereOptions } from './scattering.ts'
 import { hexToLinear } from './util.ts'
+
+/** Placeholder bound to `groundMap` while no ground map is set. */
+export const blankGroundMap = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
+blankGroundMap.needsUpdate = true
 
 /** Creates the uniforms shared by every sky layer. `Sky` owns one set and drives it every frame. */
 export function createSkyUniforms() {
@@ -80,6 +89,17 @@ export function createSkyUniforms() {
     sunIntensity: uniform(20),
     /** Ground albedo seen through the atmosphere where no terrain is drawn (linear RGB). */
     groundColor: uniform(new Color(0.03, 0.045, 0.03)),
+    /**
+     * Optional equirectangular ground albedo used instead of `groundColor` (e.g. `threejs-biomes`
+     * `bakePlanetMaps`): longitude 0 at the centre on body +Z, south at the bottom row. See `Sky.setGroundMap`.
+     */
+    groundMap: texture(blankGroundMap),
+    /** 1 when `groundMap` is set. */
+    useGroundMap: uniform(0),
+    /** Width of `groundMap` in texels (picks its mip level). */
+    groundMapWidth: uniform(1),
+    /** Render → `groundMap` body frame (the World's frame, which can differ from the observer's in a local frame). */
+    groundMatrix: uniform(new Matrix3()),
     /** Faint night-sky glow (linear RGB radiance). */
     airglow: uniform(new Color(0.00025, 0.0004, 0.0009)),
     /** Towards the sun (render space). */
@@ -207,6 +227,23 @@ function buildAtmosphereNode(
     const hG2 = R.mul(R).sub(p2)
     const groundT = b.negate().sub(sqrt(max(hG2, 0)))
     const hitsGround = hG2.greaterThan(0).and(groundT.greaterThan(0))
+    // Ground albedo where no terrain is drawn: the host's planet map (mip from the screen footprint, picked
+    // here in uniform control flow so the equirect seam never forces the smallest mip) or one flat colour.
+    const groundN = normalize(p.add(d.mul(groundT.add(b))))
+    const groundBody = normalize(u.groundMatrix.mul(groundN))
+    const groundUv = vec2(
+      atan(groundBody.x, groundBody.z)
+        .div(2 * PI)
+        .add(0.5),
+      asin(clamp(groundBody.y, -1, 1))
+        .div(PI)
+        .add(0.5)
+    )
+    const groundTexels = length(fwidth(groundBody))
+      .mul(u.groundMapWidth)
+      .div(2 * PI)
+    const groundLod = clamp(log2(max(groundTexels, 1e-4)), 0, 12)
+    const groundAlbedo = mix(u.groundColor, u.groundMap.sample(groundUv).level(groundLod).rgb, u.useGroundMap)
 
     let altBlend: any = null
     let tSceneNode: any = null
@@ -426,7 +463,7 @@ function buildAtmosphereNode(
       // Ground seen from altitude where no terrain is drawn: Lambert albedo lit through the atmosphere,
       // moonlight and a night floor so the night side is never pitch black, and city lights.
       const gp = p.add(d.mul(groundT.add(b)))
-      const n = normalize(gp)
+      const n = groundN
       const L = lightDepth(gp.add(n.mul(1)), s)
       const sunT = extinctionOf(L.lr, L.lm, L.lo)
       const lambert = max(dot(n, s), 0).mul(1 / PI)
@@ -436,7 +473,7 @@ function buildAtmosphereNode(
         .mul(u.moonIllumination)
         .mul(1 / PI)
       color.addAssign(
-        viewT.mul(u.groundColor).mul(u.sunIntensity).mul(sunT.mul(lambert).add(ambient).add(moonLit).add(u.nightFloor))
+        viewT.mul(groundAlbedo).mul(u.sunIntensity).mul(sunT.mul(lambert).add(ambient).add(moonLit).add(u.nightFloor))
       )
       const bodyN = normalize(u.bodyMatrix.mul(n)),
         bodyS = normalize(u.bodyMatrix.mul(s))

@@ -846,6 +846,7 @@ const gui = createPanel([
           threshold: [0, 1, 0.01],
           landBias: [-0.6, 0.6, 0.01],
           hadleyBelts: [0, 2, 0.05],
+          latitudeExponent: [0.5, 4, 0.05],
           chance: [0, 1, 0.01],
           warp: [0, 1, 0.01],
           sharpness: [0.5, 4, 0.1],

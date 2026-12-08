@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createSample } from 'threejs-biomes'
+import { bakePlanetMapsAsync, createPlanetTextures, createSample } from 'threejs-biomes'
 import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
 import { classOf, createPanel } from '../../shared/panel'
 import {
@@ -255,6 +255,18 @@ env.syncLighting(sky.sun, sky.state.sunDirection)
   }
 }
 await warmTerrainAsync(env.terrain, 250, (f, d) => skyTask.update(0.75 + f * 0.15, d))
+// One whole-planet bake feeds both the far terrain (past ~120 m/px) and the sky's ground fallback (past the
+// streamed patch), so zooming out never drops to a flat colour and both show the same continents.
+const planetMaps = createPlanetTextures(
+  await bakePlanetMapsAsync(world, {
+    width: 2048,
+    height: 1024,
+    budgetMs: 12,
+    onProgress: (f, d) => skyTask.update(0.9 + f * 0.08, d)
+  })
+)
+terrain.setPlanetMaps({ albedoMap: planetMaps.albedoMap, surfaceMaskMap: planetMaps.surfaceMaskMap })
+sky.setGroundMap(planetMaps.albedoMap)
 skyTask.done('Sky ready')
 
 const skyFill = new THREE.HemisphereLight('#c4dcff', '#584e3e', 0.28)
@@ -468,6 +480,14 @@ renderer.setAnimationLoop(() => {
     camera.updateProjectionMatrix()
     sky.shells.object.visible = ui.view !== 'ground' || sky.state.altitude > 600
     sky.update()
+    // The ground-view haze would bury a zoomed-out target: keep it at most ~30 % fogged.
+    if (scene.fog instanceof THREE.FogExp2)
+      scene.fog.density = Math.min(scene.fog.density, 0.6 / camera.position.distanceTo(controls.target))
+    if (ui.view === 'ground') {
+      // Past 10-20 km the planet maps carry the sea on the terrain; the wave mesh would only alias.
+      ocean.uniforms.opacity.value = 1 - THREE.MathUtils.smoothstep(sky.state.altitude, 10_000, 20_000)
+      ocean.object.visible = ocean.uniforms.opacity.value > 0.005
+    }
     env.syncLighting(sky.sun, sky.state.sunDirection)
     env.terrain?.update()
     skyFill.intensity = 0.28 * (1 - sky.state.night * 0.9)

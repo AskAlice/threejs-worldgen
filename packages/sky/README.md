@@ -40,6 +40,7 @@ sky.state.moonIllumination                                 // 0..1, from the rea
 sky.layerAt()                                              // 'troposphere' … 'exosphere' for the camera
 sky.cloudCover(x, 0, z)                                    // 0..1: make it rain where the clouds are
 sky.setNightLights((lat, lon) => population(lat, lon))     // city lights from your own data
+sky.setGroundMap(createPlanetTextures(bakePlanetMaps(world)).albedoMap) // planet colour past the terrain
 myWindowMaterial.emissiveNode = glow.mul(sky.uniforms.night) // lit windows at night
 ```
 
