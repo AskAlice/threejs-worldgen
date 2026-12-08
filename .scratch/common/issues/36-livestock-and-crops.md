@@ -8,14 +8,14 @@
 
 **Blocked by:** 35 (landed 2026-12-06)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 ## Acceptance
 
-- [ ] R53 Cows (Holstein and brown; real anatomy, hide texture)
-- [ ] R54 Sheep (fleece mesh and texture)
-- [ ] R55 Pigs (connected tail, skin texture)
-- [ ] R56 Chickens at about 0.35 m, with wings, tail and feet
+- [x] R53 Cows (Holstein and brown; real anatomy, hide texture)
+- [x] R54 Sheep (fleece mesh and texture)
+- [x] R55 Pigs (connected tail, skin texture)
+- [x] R56 Chickens at about 0.35 m, with wings, tail and feet
 - [x] R57 Corn stalk geometry and leaf texture with alpha
 - [x] R58 Wheat: heads attached, awns, denser tufts
 - [x] R11 (rural scale part)
@@ -67,3 +67,60 @@
 - **2026-12-08** — Reconciled against working tree: the CC-BY question from the coordinator review is not answered in this ticket or anywhere else in `.scratch`. The livestock builders are unchanged since 94f4f88: `scripts/blender/rural.py:1640` cow, `:1786` sheep, `:1903` pig and `:1993` chicken. Later commits 50b3caf and 68d0958 only touched the silo, hay bale, crop counts and kit materials. R57/R58/R11 stay done; R53–R56 still wait on the licence answer and scanned or professionally modelled animals.
 - **2026-12-08** — Licence question answered by Alice: **design our own models** — no CC0 or CC-BY third-party scans. Next pass on R53–R56 must reach real anatomy (musculature, correct proportions, believable hide/fleece/skin) through our own sculpting in `scripts/blender/rural.py` (e.g. higher-res anatomical lofts or skinned base meshes plus baked hair/skin maps). Status back to `ready-for-agent`.
 - **2026-12-08** — The forest map's settlement-clearings decision (common 73) sets the farmland mix per biome: mixed crops and pasture with apple orchards (temperate), hay meadows (taiga), olive groves, vineyard rows and wheat (Mediterranean), big grain fields and rangeland (steppe, savanna), plantation rows (tropical), irrigated oasis strips (desert). The crop generators here should cover that list.
+- **2026-12-08** — R53–R56 redone as our own sculpted models (no downloads; every texture baked by `rural.py`).
+  Status → resolved.
+  - **Method.**
+    - Each animal is a signed-distance sculpt (`_Sculpt`). It has smooth unions of ellipsoids and round cones for the
+      muscle masses, plus subtractions for hollows, eye sockets and the cleft between the hams.
+    - It is meshed with OpenVDB, decimated and unwrapped with Smart UV Project. Custom normals come from the SDF
+      gradient.
+    - One 1024² hide, fleece, skin or feather atlas is baked from a 3D shading function: base colour, ORM, and a
+      tangent-space normal with micro detail. It comes out as glTF PBR plus `KHR_materials_sheen`.
+    - The texture cache key is mesh + UVs + shading bytecode, so unrelated edits don't re-bake.
+    - Removed `_catmull_clark_bm`, `_add_organic_loft` and the per-species ear and material helpers; one `_ear_mats`
+      replaces them.
+  - **R53 cows.**
+    - Holstein: withers, a deep brisket, ribs and hook bones, a sunken flank, hocks, an udder, a bovine wedge skull with
+      a wet muzzle.
+    - Patches have Worley-feathered hair edges and vary per seed.
+    - Brown beef cow: red-brown coat with a darker head, no cartoon white face.
+  - **R54 sheep.**
+    - Suffolk (black face and legs) and white-face, chosen by seed parity.
+    - Fleece is a body mesh with Worley lock relief. It has creases, weathered tips, wool on forearm and thigh, and a
+      docked tail.
+    - The head has a Roman nose, deep jaw and blunt muzzle, with ears set below the wool cap.
+  - **R55 pig.**
+    - Large White sow: long level barrel, hams and shoulders, a dished face, a snout disc with nostrils, erect ears.
+    - The corkscrew tail is joined at the rump.
+    - Pink skin with flush, bristles, pores and mud.
+  - **R56 hens.**
+    - Height 0.37 m. Folded wings, a tail of blade feathers, hackles, a small five-point comb, wattles, and an
+      eye of 4 mm radius.
+    - Scaled shanks and four toes.
+    - Feathers are anisotropic Worley scales. White hens have white earlobes; brown hens have gold hackles and a dark
+      tail.
+  - **Triangles per animal** (instanced in farms): Holstein 7,280, brown cow 7,388, sheep 5,780, pig 5,842, hen 3,098.
+  - **GLB per animal** (geometry, plus 1024² basecolor, normal and ORM textures): cows 232–236 KB, sheep 206–208 KB,
+    pig 183 KB, hens 101 KB.
+  - **Evidence** (shot dir `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-bbd67234-3a409e69564eb820/96e9edfb-4367-470a-81c0-dc5be5fc5ad2/scratchpad/shots/w3g-livestock`):
+    - before/after with `render_assets.py --only livestock`: `before-after.jpg` (`before/`, `after/`)
+    - close-ups at about 2 m: `after-close-2m.jpg`; clay side views: `after-clay-side.jpg`
+    - farm distance: `after-farm-25m.png`, `after-farm-40m.png`, `after-farm-25m-crop2x.png`,
+      `after-farm-40m-crop3x.png`
+    - GLB round trip: `glb-roundtrip-sheet.jpg`. The top row is the source and the bottom row is the re-import into an
+      empty scene. They match: 1 mesh each, same triangle counts and materials.
+  - **World check** (`world.py --seed 3 --check`):
+    - `check: ok`, 0 warnings. Rural counts are unchanged: 21 cows, 41 sheep, 15 pigs, 42 chickens.
+    - Timings, cold and warm, all on a shared machine with a high load average:
+      - before (load about 36): 77.9 s cold, 37.0 s warm.
+      - A/B at the same load, HEAD vs new: 62.0 / 67.5 s vs 67.2 / 89.6 s, so about +13 s warm. Each run re-sculpts
+        and re-meshes every animal, which is filed as common 86.
+      - final run (load 95–220): 92.1 s.
+  - **Gates.** typecheck, test (774/774), check:options and check:manifests all pass. No fps change, because nothing in
+    the web runtime changed.
+  - **Not committed.** The new baked PNGs under `scripts/blender/assets/baked/` (LFS) are left out, per the brief. They
+    regenerate on the first build.
+  - **Known limits.**
+    - From a raised side view the pig shows a slight waist between shoulders and hams.
+    - Cow legs are clean tapered columns, with no tendon detail below the hock.
+  - **Biome crops.** The 2026-12-08 list of crops per biome had no box here. It moved to common 87.

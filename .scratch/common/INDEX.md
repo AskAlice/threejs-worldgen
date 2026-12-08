@@ -46,3 +46,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — needs-triage
 - [81: threejs-character: retargeting, partial ragdoll, foot IK and effector layers](issues/81-character-retargeting-partial-ragdoll-foot-ik-effectors.md) — needs-triage
 - [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — needs-triage
+- [86: Cache the sculpted livestock meshes between world builds](issues/86-cache-sculpted-livestock-meshes.md) — needs-triage
+- [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — needs-triage
