@@ -216,7 +216,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const pRaw = positionLocal.add(offset)
   const p = pRaw.mul(u.detailScale)
 
-  const base = attribute<'vec3'>('color', 'vec3')
+  const vertexBase = attribute<'vec3'>('color', 'vec3')
   const climate = attribute<'vec4'>('climate', 'vec4')
   const biome = attribute<'vec3'>('biomeColor', 'vec3')
 
@@ -261,6 +261,33 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const triRaw = pow(abs(normalize(normalWorldGeometry)), 4)
   const triW = triRaw.div(max(triRaw.x.add(triRaw.y).add(triRaw.z), 1e-4))
   const planetBlend = u.usePlanetMaps.mul(smoothstep(120, 320, pxFootprint))
+
+  // Spherical planet equirectangular maps, sampled once (explicit mip from the body-direction footprint, so the
+  // longitude seam never forces the smallest mip). Past 120-320 m/px `planetBlend` swaps the whole shaded colour for
+  // the map, so close-to-9 km aerial views keep crisp procedural relief without map smearing.
+  const equirect = (dir: Node<'vec3'>) =>
+    vec2(
+      atan(dir.x, dir.z)
+        .div(2 * Math.PI)
+        .add(0.5),
+      asin(clamp(dir.y, -1, 1))
+        .div(Math.PI)
+        .add(0.5)
+    )
+  const explicitLod = (width: Node<'float'>) => clamp(log2(max(dBody.mul(width).div(2 * Math.PI), 1e-4)), 0, 8)
+  const planetUv = equirect(bodyDir)
+  const planetLod = explicitLod(u.planetMapWidth).mul(u.usePlanetMaps)
+  const albedoTex = u.albedoMap.sample(planetUv).level(planetLod)
+  const maskTex = u.surfaceMaskMap.sample(planetUv).level(planetLod)
+  // Macro albedo hand-off (biomes #79). The vertex colour is one biome mix that only changes across biome
+  // borders (kilometres apart), and the near/mid/far detail layers modulate it by a few percent, so between
+  // the near detail band and the orbital switch above (about 1-100 km up) the land read as one flat colour.
+  // The planet map carries the macro colour (climate belts, dunes, taiga, tonal mottling, macro rock and
+  // snow): once a pixel covers a few metres it becomes the soil base colour, and every per-pixel override
+  // and detail layer still applies on top, so the terrain fades into exactly the colour the orbital map
+  // shows. Texels touching water (coasts, rivers) keep the vertex colour so the map's ocean never tints a beach.
+  const macroHandoff = u.usePlanetMaps.mul(smoothstep(3, 18, effFootprint)).mul(smoothstep(0.35, 0.05, maskTex.r))
+  const base = mix(vertexBase, albedoTex.rgb, macroHandoff)
 
   // Mid-scale non-repeating world-space detail (~4.5 m, ~12 m, ~42 m, ~118 m) using geometric-mean
   // `effFootprint` so shallow grazing plains retain natural organic breakup without periodic stripes.
@@ -464,7 +491,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const farOffset = uniform(new Vector3()).onObjectUpdate(({ object }) => object?.userData.farOffset)
   const farPacked = Fn(() => {
     const out = vec3(0).toVar()
-    If(farBand.mul(u.detail).greaterThan(0.002), () => {
+    If(u.detail.greaterThan(0.002), () => {
       const f = positionLocal.add(farOffset)
       const fRaw = float(0).toVar()
       const fBump = float(0).toVar()
@@ -482,7 +509,6 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   })()
   const farDetail = farPacked.x.mul(farBand).mul(u.detail)
   const farBump = farPacked.y.mul(farBand).mul(u.detail)
-  const farTone = farPacked.z.mul(farBand).mul(u.detail)
 
   // Ground overrides per pixel (smooth, noise-broken edges at any LOD): steep → rock, cold → snow,
   // near the waterline → sand, along rivers → mud.
@@ -792,18 +818,17 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   color = color
     .mul(mid.mul(midDetailMix).mul(0.11).add(1))
     .mul(mix(vec3(1), midTone, midDetailMix.mul(submerge.oneMinus()).mul(0.22)))
-  // Kilometre-scale brightness and biome-modulated hue variation; farDetail already carries the far-band opacity.
-  const farHue = mix(vec3(0.93, 0.96, 1.03), vec3(1.07, 1.01, 0.91), smoothstep(-0.45, 0.45, farTone))
-  color = color.mul(farDetail.mul(0.22).add(1)).mul(
-    mix(
-      vec3(1),
-      farHue,
-      farBand
-        .mul(clamp(u.detail, 0, 1.25))
-        .mul(submerge.oneMinus())
-        .mul(0.5)
-    )
-  )
+  // Kilometre-scale ground cover (biomes #79): the far octaves (2.4 km / 760 m / 240 m, each faded out at its own
+  // Nyquist footprint) patch the land between drier, lighter ground and denser, darker-greener cover, the albedo
+  // spread aerial imagery shows from 1 to 100 km. It reads the raw octaves, not the `farBand`-faded ones: that
+  // distance cross-fade (1.3-5.9 km in the demo) left 1-5 km with neither mid octaves (already past Nyquist) nor
+  // far ones, one flat colour. The same factor rides on the orbital map below, so the patches carry on past it.
+  const coverTone = farPacked.z.mul(clamp(u.detail, 0, 1))
+  const coverLum = farPacked.x.mul(clamp(u.detail, 0, 1))
+  // The octave sum has σ ≈ 0.14, so these gains put one σ at about ±25 % albedo, the field/scrub/woodland range.
+  const farCoverTint = mix(vec3(1.14, 1.07, 0.9), vec3(0.72, 0.84, 0.7), smoothstep(-0.16, 0.16, coverTone))
+  const farMod = mix(vec3(1), farCoverTint.mul(coverLum.mul(1.1).add(1)), submerge.oneMinus().mul(0.85))
+  color = color.mul(farMod)
   color = color
     .mul(mix(float(1), float(0.56), wet.mul(0.75)))
     .mul(mix(float(1), float(0.28), wetDark))
@@ -813,21 +838,6 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const lum = color.dot(vec3(0.2126, 0.7152, 0.0722))
   color = mix(vec3(lum), color, u.saturation).mul(u.brightness)
 
-  // Spherical planet equirectangular maps: delayed until orbital pixel footprints (120-320 m/px)
-  // so all close-to-9 km aerial views render crisp procedural terrain relief without map smearing.
-  const equirect = (dir: Node<'vec3'>) =>
-    vec2(
-      atan(dir.x, dir.z)
-        .div(2 * Math.PI)
-        .add(0.5),
-      asin(clamp(dir.y, -1, 1))
-        .div(Math.PI)
-        .add(0.5)
-    )
-  const explicitLod = (width: Node<'float'>) => clamp(log2(max(dBody.mul(width).div(2 * Math.PI), 1e-4)), 0, 8)
-  const planetUv = equirect(bodyDir)
-  const planetLod = explicitLod(u.planetMapWidth).mul(u.usePlanetMaps)
-
   // Subtle direct-albedo macro relief accentuation paired with physical `aoNode` below to avoid double darkening.
   const cavityStrength = float(1).sub(planetBlend.mul(0.65))
   const macroCavityStrength = cavityStrength.mul(smoothstep(5, 22, camDist))
@@ -835,11 +845,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const ridgeLit = smoothstep(-0.08, 0.45, dot(normalWorldGeometry, u.sunDirection))
   const ridgeAccent = float(1).add(ridge.mul(0.18).mul(ridgeLit).mul(macroCavityStrength))
   color = color.mul(cavityAO).mul(ridgeAccent)
-  const albedoTex = u.albedoMap.sample(planetUv).level(planetLod)
-  const maskTex = u.surfaceMaskMap.sample(planetUv).level(planetLod)
   const mapLum = albedoTex.rgb.dot(vec3(0.2126, 0.7152, 0.0722))
   const orbitalAlbedo = mix(vec3(mapLum), albedoTex.rgb, 1.18).mul(u.brightness).mul(0.95)
-  color = mix(color, orbitalAlbedo, planetBlend)
+  color = mix(color, orbitalAlbedo.mul(mix(farMod, vec3(1), maskTex.r)), planetBlend)
 
   const ndotl = dot(bodyDir, u.sunDirection)
   const cloudDriftU = u.cloudOffset.div(2 * Math.PI)

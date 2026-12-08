@@ -106,6 +106,11 @@ export interface ClimateOptions {
   equatorTemperature: number
   /** Planets: sea-level temperature at the poles (°C). */
   poleTemperature: number
+  /**
+   * Planets: shape of the equator-to-pole curve, which blends by `|sin latitude| ^ latitudeExponent`. Higher keeps
+   * the tropics and mid-latitudes warm and packs the cold towards the poles (Earth ≈ 2.6).
+   */
+  latitudeExponent: number
   /** Flat worlds: °C lost per km towards −Z (a latitude stand-in). */
   latitudeGradient: number
   /** °C lost per km of altitude (Earth ≈ 6.5). */
@@ -304,6 +309,7 @@ export const DEFAULT_WORLD: WorldOptions = {
     temperatureScale: 9000,
     equatorTemperature: 28,
     poleTemperature: -18,
+    latitudeExponent: 1.3,
     latitudeGradient: 0,
     lapseRate: 6.5,
     moistureScale: 5200,
@@ -633,7 +639,7 @@ export class World {
     const above = Math.max(0, h - sea)
     let temperature: number
     if (sphere) {
-      const t = Math.abs(Math.sin(lat)) ** 1.3
+      const t = Math.abs(Math.sin(lat)) ** cl.latitudeExponent
       temperature =
         lerp(cl.equatorTemperature, cl.poleTemperature, t) +
         cl.temperatureRange * 0.5 * spread(fbm(seed + 8, x, y, z, frac(1 / cl.temperatureScale, 3)))
@@ -1304,6 +1310,7 @@ function sanitize(o: WorldOptions): WorldOptions {
   o.climate.temperatureScale = positive(o.climate.temperatureScale, 1)
   o.climate.moistureScale = positive(o.climate.moistureScale, 1)
   o.climate.hadleyBelts = positive(o.climate.hadleyBelts, 0)
+  o.climate.latitudeExponent = positive(o.climate.latitudeExponent, 0.1)
   o.volcanoes.regionSize = positive(o.volcanoes.regionSize, 1)
   o.volcanoes.radius = positive(o.volcanoes.radius, 0.01)
   o.rules.blend = positive(o.rules.blend, 0.01)
@@ -1390,6 +1397,8 @@ export function earthLike(input: WorldInput = {}): WorldInput {
     climate: {
       equatorTemperature: 30,
       poleTemperature: -24,
+      // Earth's zonal means (≈ 25 °C at 20°, 13 °C at 40°, −15 °C at 75°): temperate belts, not taiga at 40°.
+      latitudeExponent: 2.6,
       temperatureRange: 10,
       temperatureScale: Math.round(28_000 * s),
       lapseRate: 6.5,

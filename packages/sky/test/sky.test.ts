@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { Vector3 } from 'three/webgpu'
 import { Sky } from '../src/sky.ts'
 import { DEFAULT_SHOOTING_STARS, meteorsAt } from '../src/shooting-stars.ts'
 import { DEFAULT_LIGHTING, computeLighting } from '../src/day-night.ts'
@@ -125,5 +126,34 @@ test('Sky constructs in Node, syncs low-step clouds into DayNight.envScene, and 
   sky.update(0.016)
   assert.equal(envScene.children.find((c) => c.name === 'Clouds')?.visible, false)
   assert.equal(sky.clouds.transmittanceAt(0, 0, 0), 1)
+  sky.dispose()
+})
+
+test('Sky ground map: a sphere World in a local frame keeps its own body frame and planet centre', async () => {
+  const { DataTexture } = await import('three/webgpu')
+  const world = { options: { surface: 'sphere', radius: 120_000, origin: [90, 0] as [number, number] } }
+  // The observer's latitude only places the sun; the World's tangent point (the north pole) is the render origin.
+  const sky = new Sky({ world, observer: { latitude: 47, longitude: 8 } })
+  sky.update(0)
+  const u = sky.uniforms
+  assert.equal(u.useGroundMap.value, 0)
+  const map = new DataTexture(new Uint8Array(8 * 4 * 4), 8, 4)
+  sky.setGroundMap(map)
+  assert.equal(u.useGroundMap.value, 1)
+  assert.equal(u.groundMap.value, map)
+  assert.equal(u.groundMapWidth.value, 8)
+  // Render +y (up at the origin) maps to body +Y (the World's north pole), not the observer's 47° N.
+  const up = new Vector3(0, 1, 0).applyMatrix3(u.groundMatrix.value)
+  assert.ok(up.distanceTo(new Vector3(0, 1, 0)) < 1e-9, `${up.toArray()}`)
+  // A camera 50 km east of the origin sees the same planet the terrain is on, centred R below the origin.
+  ;(sky as unknown as { camera: { matrixWorld: { elements: number[] }; updateMatrixWorld(): void } }).camera = {
+    matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 50_000, 1000, 0, 1] },
+    updateMatrixWorld() {}
+  }
+  sky.update(0)
+  assert.deepEqual(u.cameraToPlanet.value.toArray(), [50_000, 121_000, 0])
+  sky.setGroundMap(null)
+  assert.equal(u.useGroundMap.value, 0)
+  assert.notEqual(u.groundMap.value, map)
   sky.dispose()
 })

@@ -186,3 +186,29 @@ test('ground.grassCover leans grassy soil towards its turf so land reads as gras
   )
   assert.ok(new World().options.ground.grassCover > 0, 'grass cover is on by default')
 })
+
+test('earthLike climate follows Earth latitude belts: warm subtropics, temperate mid-latitudes, cold caps', () => {
+  const R = 120_000
+  const w = new World(earthLike({ seed: 7, radius: R }))
+  const s = createSample()
+  // Mean temperature around a parallel (noise and terrain average out over 120 longitudes).
+  const meanT = (lat: number) => {
+    let t = 0
+    const la = (lat * Math.PI) / 180
+    for (let lon = -180; lon < 180; lon += 3) {
+      const lo = (lon * Math.PI) / 180
+      w.sampleAt(R * Math.cos(la) * Math.sin(lo), R * Math.sin(la), R * Math.cos(la) * Math.cos(lo), s)
+      t += s.temperature
+    }
+    return t / 120
+  }
+  // Earth's zonal means: about 25 °C at 20°, 13 °C at 40°, 0 °C at 60°, −15 °C at 75°.
+  assert.ok(meanT(20) > 20, `20°: ${meanT(20).toFixed(1)} °C`)
+  const t40 = meanT(40)
+  assert.ok(t40 > 6 && t40 < 18, `40°: ${t40.toFixed(1)} °C`)
+  assert.ok(meanT(-40) > 6, `−40°: ${meanT(-40).toFixed(1)} °C`)
+  assert.ok(meanT(75) < -8, `75°: ${meanT(75).toFixed(1)} °C`)
+  // Other planets keep the default, colder curve.
+  const plain = new World({ surface: 'sphere', radius: R, seed: 7 })
+  assert.equal(plain.options.climate.latitudeExponent, 1.3)
+})

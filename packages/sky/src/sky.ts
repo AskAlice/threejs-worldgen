@@ -4,12 +4,20 @@
  * exposure, `night`).
  */
 import { Group, Vector3, type Camera, type Scene, type Texture, type WebGPURenderer } from 'three/webgpu'
-import { applyAtmosphere, applySkyState, createSkyDome, createSkyUniforms, type SkyUniforms } from './atmosphere.ts'
+import {
+  applyAtmosphere,
+  applySkyState,
+  blankGroundMap,
+  createSkyDome,
+  createSkyUniforms,
+  type SkyUniforms
+} from './atmosphere.ts'
 import { StarSystem, type SystemInput } from './bodies.ts'
 import { DEFAULT_LIGHTING, DayNight, computeLighting, type Lighting, type LightingOptions } from './day-night.ts'
 import {
   DEFAULT_OBSERVER,
   defaultSkyState,
+  localToBody,
   observe,
   sunTimes,
   type ObserverOptions,
@@ -205,6 +213,8 @@ export class Sky {
   private clockKey = ''
   private lastCamera: Vec3 = [0, 0, 0]
   private lightsTexture: Texture | null = null
+  /** Render → World body frame when it differs from the observer's (a sphere World seen in a local frame). */
+  private groundFrame: number[] | null = null
   private resolvedShells: ResolvedShell[] = []
   private unsubscribe = () => {}
 
@@ -300,6 +310,9 @@ export class Sky {
       this.marchKey = marchKey
       this.rebuildDome()
     }
+    // The ground map belongs to the World: in a local frame its tangent point (not the observer's
+    // latitude/longitude, which only places the sun) is the render origin.
+    this.groundFrame = planet && s.observer.frame === 'local' ? localToBody(w.origin[0], w.origin[1]) : null
     u.sunColor.value.setRGB(...kelvinToRgb(this.system.star.temperature))
     u.sunDiscIntensity.value = s.sun.discIntensity
     u.moonBrightness.value = s.moon.brightness
@@ -371,7 +384,7 @@ export class Sky {
       cam[2] = e[14]
     }
     const s = this.settings
-    observe(this.system, this.clock.time, s.observer, cam, this.state)
+    observe(this.system, this.clock.time, s.observer, cam, this.state, this.world?.options.surface === 'sphere')
     const lighting = computeLighting(this.state, this.atmosphere, s.lighting, {
       starTemperature: this.system.star.temperature,
       moonSkyIntensity: s.moon.skyGlow
@@ -382,6 +395,7 @@ export class Sky {
     this.state.layer = layerAt(this.state.altitude, this.atmosphere.layers)
     const u = this.uniforms
     applySkyState(u, this.state)
+    u.groundMatrix.value.fromArray(this.groundFrame ?? this.state.bodyMatrix)
     u.sunAngularRadius.value *= s.sun.discScale
     u.moonAngularRadius.value *= s.moon.discScale
     this.stars.update(this.state)
@@ -457,6 +471,21 @@ export class Sky {
       field = this.lightsTexture = bakeNightLights(field, w, h)
     }
     setNightLightsTexture(this.uniforms.nightLights, field)
+    return this
+  }
+
+  /**
+   * Sets the ground albedo the atmosphere shows where no terrain is drawn (beyond the terrain's reach, in
+   * streaming holes, from orbit without a terrain mesh): an equirectangular texture in the World's body
+   * frame (longitude 0 at the centre on +Z, south at the bottom row), e.g. `threejs-biomes`
+   * `createPlanetTextures(bakePlanetMaps(world)).albedoMap`, so the far planet matches the near terrain.
+   * `null` goes back to the flat `atmosphere.groundColor`.
+   */
+  setGroundMap(map: Texture | null): this {
+    const u = this.uniforms
+    u.groundMap.value = map ?? blankGroundMap
+    u.useGroundMap.value = map ? 1 : 0
+    u.groundMapWidth.value = (map?.image as { width?: number } | undefined)?.width ?? 1
     return this
   }
 
