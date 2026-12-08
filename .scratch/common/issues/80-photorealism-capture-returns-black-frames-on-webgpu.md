@@ -43,3 +43,4 @@ and layers page background → canvas → DOM; WebGL keeps the plain CDP screens
   non-black frames, WebGPU matching WebGL, HUD and panel overlays layered on top. `forest-shot.mjs --only gallery`
   still writes the composited frame. The agents' out-of-repo `demo-shot.mjs` harness has its own size-based pick and
   should import `screenshotPage` from `capture.mjs` too (see water 86).
+- **2026-12-08** — Coordinator: the out-of-repo agent harness (`demo-shot.mjs`) had the same size-ratio choice. It now always takes the canvas readback in WebGPU mode and keeps the size test only for WebGL. Verified on `water/vanilla/water.html` (WebGPU, headless): a real frame with the HUD composited over it.
