@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Object3D } from 'three/webgpu'
 import { World } from 'threejs-biomes'
@@ -17,8 +17,16 @@ import {
 import { validateTileset, type TilesetManifest } from 'threejs-wave-function-collapse'
 import { AssetRegistry, blenderAssets } from 'threejs-worldgen'
 
-test('blender: catalog.json has all 44 standalone GLBs with valid headers and externalized textures', () => {
+// scripts/blender/assets/ is gitignored Blender pipeline output: the real-asset checks skip in a fresh clone.
+const skipWithoutBlenderOutput = (t: TestContext, path: string): boolean => {
+  if (existsSync(path)) return false
+  t.skip(`gitignored Blender output missing (${path}); run the Blender pipeline`)
+  return true
+}
+
+test('blender: catalog.json has all 44 standalone GLBs with valid headers and externalized textures', (t) => {
   const catalogPath = fileURLToPath(new URL('../../../scripts/blender/assets/catalog/catalog.json', import.meta.url))
+  if (skipWithoutBlenderOutput(t, catalogPath)) return
   const catalogDir = dirname(catalogPath)
   const manifest = JSON.parse(readFileSync(catalogPath, 'utf8')) as BlenderCatalogManifest
 
@@ -116,8 +124,9 @@ test('blender: planCityBlenderAssets places deterministic non-overlapping buildi
   assert.ok(seenIds.has('farm-harvestore-silo'))
 })
 
-test('wfc: planCitySocketWfcBuildings solves deterministically against real Blender tileset.json', async () => {
+test('wfc: planCitySocketWfcBuildings solves deterministically against real Blender tileset.json', async (t) => {
   const tilesetPath = fileURLToPath(new URL('../../../scripts/blender/assets/wfc/tileset.json', import.meta.url))
+  if (skipWithoutBlenderOutput(t, tilesetPath)) return
   const manifest = JSON.parse(readFileSync(tilesetPath, 'utf8')) as TilesetManifest
   const validation = validateTileset(manifest)
   assert.equal(validation.valid, true, validation.issues.map((i) => i.message).join('; '))

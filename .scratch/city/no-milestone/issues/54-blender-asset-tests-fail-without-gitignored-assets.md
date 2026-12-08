@@ -7,10 +7,10 @@ runners for `ci.yml`, `pages.yml` and `release.yml`) they throw `ENOENT`.
 
 **Blocked by:** None (can start immediately)
 
-**Status:** needs-triage
+**Status:** resolved
 
-- [ ] `npm test` passes in a fresh `git clone` + `npm ci` with no Blender outputs on disk
-- [ ] The real-asset checks still run (and fail on bad data) wherever the assets exist, or the minimal fixtures they
+- [x] `npm test` passes in a fresh `git clone` + `npm ci` with no Blender outputs on disk
+- [x] The real-asset checks still run (and fail on bad data) wherever the assets exist, or the minimal fixtures they
   need are committed
 
 ## Evidence
@@ -37,3 +37,10 @@ Fresh worktree at 2d4cc43, `npm test`: 674/683 pass, 3 fail, all `ENOENT`:
 - **2026-12-08** — Seen again by the particles agent in a fresh worktree (681 tests, 672 pass, 3 fail, same `ENOENT`). It
   filed a duplicate as common 63, which was folded in here. It suggests the skip pattern
   `packages/wave-function-collapse/test/socket-coherence.test.ts:44` already uses (`t.skip(...)` when the file is absent).
+- **2026-12-08** — Took the first option (skip with a visible reason). The three tests in
+  `packages/city/test/blender-assets.test.ts` and `packages/city/test/wfc-buildings.test.ts` call `t.skip(...)` when
+  their gitignored file is missing. This is the same pattern `packages/wave-function-collapse/test/socket-coherence.test.ts:44`
+  uses, and the skip message names the missing path. Evidence: a fresh worktree after `npm ci` gives 689 tests, 680 pass,
+  0 fail, 9 skipped. With the main checkout's `scripts/blender/assets` symlinked in, all 7 tests in both files run and
+  pass, with 0 skipped. The trade-off is that CI still never checks real assets. Committing the small JSON manifests
+  (`catalog.json`, `tileset.json`, `configset.json`) stays open as a follow-up if that coverage is wanted.

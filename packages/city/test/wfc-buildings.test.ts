@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { World } from 'threejs-biomes'
@@ -54,8 +54,13 @@ test('wfc: mode off builds procedural buildings only, mode synthetic builds non-
   wfcCity.dispose()
 })
 
-test('wfc: planCityWfcBuildings synthesizes multiple archetypes deterministically against real Blender configset.json', async () => {
+test('wfc: planCityWfcBuildings synthesizes multiple archetypes deterministically against real Blender configset.json', async (t) => {
   const cfgPath = fileURLToPath(new URL('../../../scripts/blender/assets/cfg/configset.json', import.meta.url))
+  // scripts/blender/assets/ is gitignored Blender pipeline output: skip in a fresh clone.
+  if (!existsSync(cfgPath)) {
+    t.skip(`gitignored Blender output missing (${cfgPath}); run the Blender pipeline`)
+    return
+  }
   const raw = JSON.parse(readFileSync(cfgPath, 'utf8')) as ConfigSetManifest
   const manifest = normalizeConfigSetManifest(raw)
   const validation = validateConfigSet(manifest)
