@@ -20,7 +20,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { findWorkingChrome } from '../../../../scripts/photorealism/capture.mjs'
+import { findWorkingChrome, screenshotPage } from '../../../../scripts/photorealism/capture.mjs'
 
 const args = process.argv.slice(2)
 const flag = (k, def = null) => {
@@ -118,17 +118,10 @@ class Browser {
     return null
   }
   async shot(path) {
-    const cdp = Buffer.from((await this.send('Page.captureScreenshot', { format: 'jpeg', quality: 88 })).data, 'base64')
-    const b64 = await this.js(`new Promise((resolve) => requestAnimationFrame(() => {
-      try {
-        const c = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
-        const u = c.toDataURL('image/jpeg', 0.9); resolve(u.startsWith('data:image/jpeg;base64,') ? u.slice(23) : null);
-      } catch { resolve(null) }
-    }))`, 20_000).catch(() => null)
-    const canvas = b64 ? Buffer.from(b64, 'base64') : null
+    const cdp = { send: (m, p) => this.send(m, p), evalJs: (e) => this.js(e) }
+    const buf = await screenshotPage(cdp, { webgpu: !WEBGL, format: 'jpeg', quality: 88, width: 1280, height: 720 })
     mkdirSync(join(path, '..'), { recursive: true })
-    // The WebGPU canvas reads back black through CDP; a real frame from toDataURL is >> 40 KB at 1280x720.
-    writeFileSync(path, canvas && canvas.length > 40_000 ? canvas : cdp)
+    writeFileSync(path, buf)
   }
   async close() {
     try { this.ws?.close() } catch {}

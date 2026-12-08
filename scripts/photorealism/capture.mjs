@@ -51,6 +51,85 @@ export function findWorkingChrome() {
   )
 }
 
+/**
+ * Screenshots the viewport through CDP. Headless Chrome started for WebGPU (`--disable-vulkan-surface`, no display)
+ * never composites a WebGPU canvas into `Page.captureScreenshot`: the canvas area comes back black while the canvas
+ * itself holds the frame. So with `webgpu`, the largest canvas is read back in the page (`toDataURL` inside a
+ * `requestAnimationFrame`), the DOM is captured on a transparent background with that canvas hidden, and the two are
+ * layered page background → canvas → DOM. Every headless WebGPU capture must go through here; picking between the
+ * CDP image and a readback by file size returns the black CDP image whenever the frame compresses small.
+ *
+ * `cdp` needs `send(method, params)` and `evalJs(expression, awaitPromise)`. Returns the encoded image as a Buffer.
+ * ponytail: only the largest canvas is read back; a page with two WebGPU canvases needs each one layered.
+ */
+export async function screenshotPage(cdp, { webgpu, format = 'jpeg', quality = 86, width, height }) {
+  const clip = { x: 0, y: 0, width, height, scale: 1 }
+  const cdpShot = async (fmt) =>
+    (await cdp.send('Page.captureScreenshot', { format: fmt, ...(fmt === 'jpeg' ? { quality } : {}), clip })).data
+  if (!webgpu) return Buffer.from(await cdpShot(format), 'base64')
+
+  const read = await cdp
+    .evalJs(
+      `new Promise((resolve) => requestAnimationFrame(() => {
+        try {
+          const c = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+          if (!c || !c.width || !c.height) return resolve(false);
+          const r = c.getBoundingClientRect();
+          const bg = [document.body, document.documentElement].map((e) => e && getComputedStyle(e).backgroundColor)
+            .find((v) => v && v !== 'transparent' && v !== 'rgba(0, 0, 0, 0)') ?? '#fff';
+          window.__shotLayers__ = { frame: c.toDataURL('image/png'), rect: [r.x, r.y, r.width, r.height], bg };
+          window.__shotCanvas__ = c;
+          c.dataset.shotVisibility = c.style.visibility;
+          c.style.visibility = 'hidden';
+          const s = document.createElement('style');
+          s.id = '__shot_transparent__';
+          s.textContent = 'html, body { background: transparent !important; }';
+          document.head.appendChild(s);
+          resolve(true);
+        } catch { resolve(false); }
+      }))`,
+      true
+    )
+    .catch(() => false)
+  if (!read) return Buffer.from(await cdpShot(format), 'base64')
+
+  let dom
+  try {
+    await cdp.send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } })
+    dom = await cdpShot('png')
+  } finally {
+    await cdp.send('Emulation.setDefaultBackgroundColorOverride').catch(() => {})
+    await cdp
+      .evalJs(`(() => {
+        document.getElementById('__shot_transparent__')?.remove();
+        const c = window.__shotCanvas__;
+        if (c) { c.style.visibility = c.dataset.shotVisibility ?? ''; delete c.dataset.shotVisibility; }
+        delete window.__shotCanvas__;
+      })()`)
+      .catch(() => {})
+  }
+  const mime = format === 'png' ? 'image/png' : 'image/jpeg'
+  const merged = await cdp.evalJs(
+    `(async () => {
+      const { frame, rect, bg } = window.__shotLayers__;
+      delete window.__shotLayers__;
+      const load = (src) => new Promise((ok, err) => { const i = new Image(); i.onload = () => ok(i); i.onerror = err; i.src = src; });
+      const [canvasImg, domImg] = await Promise.all([load(frame), load('data:image/png;base64,${dom}')]);
+      const out = document.createElement('canvas');
+      out.width = ${width};
+      out.height = ${height};
+      const ctx = out.getContext('2d');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(canvasImg, rect[0], rect[1], rect[2], rect[3]);
+      ctx.drawImage(domImg, 0, 0, out.width, out.height);
+      return out.toDataURL('${mime}', ${quality / 100}).split(',')[1];
+    })()`,
+    true
+  )
+  return Buffer.from(merged, 'base64')
+}
+
 class ChromeWorker {
   constructor(bin, useWebGpu, viewport) {
     this.bin = bin
@@ -253,13 +332,7 @@ class ChromeWorker {
       true
     ).catch(() => null)
 
-    // Capture screenshot
-    const shotData = await this.send('Page.captureScreenshot', {
-      format,
-      ...(format === 'jpeg' ? { quality } : {}),
-      clip: { x: 0, y: 0, width: this.viewport.width, height: this.viewport.height, scale: 1 }
-    })
-    const buf = Buffer.from(shotData.data, 'base64')
+    const buf = await screenshotPage(this, { webgpu: this.useWebGpu, format, quality, ...this.viewport })
 
     // Non-blank sanity check via canvas sampling if possible + minimum byte size
     const pixelStats = await this.evalJs(`(() => {
