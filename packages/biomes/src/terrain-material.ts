@@ -51,7 +51,15 @@ import {
   vec4
 } from 'three/tsl'
 import { CURVATURE_NORMAL_SCALE } from './chunk.ts'
-import { FAR_DETAIL_OCTAVES, MID_DETAIL_BAND, OCTAVE_FULL, OCTAVE_ZERO } from './detail.ts'
+import {
+  BUMP_OVERSAMPLE,
+  FAR_DETAIL_OCTAVES,
+  HILL_BREAK_OCTAVES,
+  HILL_BREAK_WAVELENGTH,
+  MID_DETAIL_BAND,
+  OCTAVE_FULL,
+  OCTAVE_ZERO
+} from './detail.ts'
 import { SEA_BANDS } from './seabed.ts'
 import { getTerrainDetailTextures } from './terrain-detail-textures.ts'
 
@@ -178,6 +186,9 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
 export type TerrainUniforms = ReturnType<typeof createTerrainUniforms>
 
 // Screen-space bump from a procedural height (Mikkelsen, "Bump Mapping Unparametrized Surfaces on the GPU").
+// `det / |sx × sy|` is the cosine between the shading normal and the rasterized face. Skirt walls copy their border's
+// normal, so there it collapses and the gradient of the height down the wall shaded a dotted dark line along LOD seams
+// (#20); the bump fades out where the face turns away from the normal.
 function perturbNormal(height: Node<'float'>, scale: Node<'float'>, baseNormal: Node<'vec3'> = normalView) {
   const sx = dFdx(positionView)
   const sy = dFdy(positionView)
@@ -185,7 +196,8 @@ function perturbNormal(height: Node<'float'>, scale: Node<'float'>, baseNormal: 
   const r1 = sy.cross(n)
   const r2 = n.cross(sx)
   const det = sx.dot(r1)
-  const dh = vec2(dFdx(height), dFdy(height)).mul(scale)
+  const facing = smoothstep(0.5, 0.8, det.abs().div(max(sx.cross(sy).length(), 1e-12)))
+  const dh = vec2(dFdx(height), dFdy(height)).mul(scale).mul(facing)
   const grad = det.sign().mul(dh.x.mul(r1).add(dh.y.mul(r2)))
   return det.abs().mul(n).sub(grad).normalize()
 }
@@ -614,22 +626,25 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
 
   const hillSlope = smoothstep(0.16, 0.42, slope).mul(submerge.oneMinus()).mul(snow.oneMinus())
   const hillDist = smoothstep(28, 75, camDist)
-  const wHillBreak = smoothstep(42, 8.5, effFootprint).mul(smoothstep(52, 12, pxFootprint))
+  // The hills feed the screen-space bump, so each octave is band-limited like `bumpOctaveWeight` and the ridged
+  // octave's `|n|` crease is rounded over a few pixels. On a crest seen edge-on a pixel spans metres down the slope, and
+  // relief the bump's pixel-quad derivative cannot follow shaded as a dotted dark line along the crest (#20).
+  const bumpFootprint = pxFootprint.mul(BUMP_OVERSAMPLE)
   const hillBreak = Fn(() => {
     const h = float(0).toVar()
     If(hillSlope.mul(midDetailMix).greaterThan(0.002), () => {
-      const pHill = pRaw.mul(0.036).add(vec3(midCoarse, midFine, midMeso).mul(0.65))
-      const baseHill = mx_noise_float(pHill)
-        .mul(0.4)
-        .add(mx_noise_float(pHill.mul(2.7).add(7.1)).mul(0.35))
-      const ridgeHill = pow(clamp(float(1).sub(abs(mx_noise_float(pHill.mul(1.85).add(11.3)))), 0, 1), 1.6)
-        .mul(2)
-        .sub(1)
-        .mul(0.58)
-      const cragHill = mx_noise_float(pHill.mul(4.8).add(3.3))
-        .mul(smoothstep(18, 4.0, pxFootprint))
-        .mul(0.42)
-      h.assign(baseHill.add(ridgeHill).add(cragHill).mul(wHillBreak))
+      const pHill = pRaw.div(HILL_BREAK_WAVELENGTH).add(vec3(midCoarse, midFine, midMeso).mul(0.65))
+      for (const o of HILL_BREAK_OCTAVES) {
+        const n = mx_noise_float(pHill.mul(HILL_BREAK_WAVELENGTH / o.wavelength).add(o.offset))
+        const crease = clamp(bumpFootprint.div(o.wavelength), 1e-3, 1)
+        const s = o.ridged
+          ? pow(clamp(float(1).sub(sqrt(n.mul(n).add(crease.mul(crease)))), 0, 1), 1.6)
+              .mul(2)
+              .sub(1)
+          : n
+        const w = smoothstep(o.wavelength * OCTAVE_FULL, o.wavelength * OCTAVE_ZERO, bumpFootprint).oneMinus()
+        h.addAssign(s.mul(w.mul(o.amplitude)))
+      }
     })
     return h
   })()
