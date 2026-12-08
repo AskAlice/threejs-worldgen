@@ -16,6 +16,17 @@ export const FAR_DETAIL_OCTAVES = [
   { wavelength: 240, amplitude: 0.2 }
 ] as const
 
+/**
+ * Formation-scale rock bedding: wavelength in metres of height and relative amplitude. The shader's strata beds
+ * (24 m and finer) are gone once a pixel covers 12 m, which left mountains seen from 5-50 km as flat rock; these
+ * beds are each band-limited by {@link octaveWeight} on the pixel footprint, so one of them is always resolved.
+ */
+export const FORMATION_BEDS = [
+  { wavelength: 62, amplitude: 0.4 },
+  { wavelength: 170, amplitude: 0.35 },
+  { wavelength: 440, amplitude: 0.25 }
+] as const
+
 /** Wavelength in metres of the broadest hill-break octave (the mid band's slope-scale relief). */
 export const HILL_BREAK_WAVELENGTH = 1 / 0.036
 

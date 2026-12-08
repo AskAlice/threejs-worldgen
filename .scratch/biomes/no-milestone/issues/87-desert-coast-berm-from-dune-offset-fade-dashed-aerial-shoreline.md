@@ -2,7 +2,7 @@
 
 **Priority:** P2
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** resolved
 
 Seen on `water/vanilla/water.html` (planet, default coast) from 2–6 km up: a pale/dark dashed rim runs along
 the desert waterline. Found while checking common #04 (seabed depth shading). It is not the seabed or the water:
@@ -25,51 +25,26 @@ the desert waterline. Found while checking common #04 (seabed depth shading). It
 - The dune phase alternates along the shore (crest vs trough), so the ridge/cavity sign alternates too: dashes at
   the dune period.
 
-**Why it was not fixed in #04.** Making dunes purely additive, which drops the offset, passes the test below and
-removes the berm. But it shifts desert heights, and the water demo's `locateCoast()` argmax then picks a different
-hero site, a dark forest coast instead of the desert beach. Fading only the offset over a broad height band
-(`smoothstep(sea, sea + 20 | 40, h)`) also moves the site.
+**Why it was not fixed in #04.** Making dunes purely additive, which drops the offset, removes the berm. But it shifts
+desert heights, and the water demo's `locateCoast()` argmax then picked a different hero site. Fading only the offset
+over a broad height band (`smoothstep(sea, sea + 20 | 40, h)`) also moved the site.
 
-So the fix needs one of:
-- a decision to accept a new demo site, or
-- the demo pinning its coast site,
+**Fix (2026-12-08).** The trough offset is capped by the ground's own height above sea:
+`trough = min(0.3 × amount, 0.3 × max(0, h − sea))` (`packages/biomes/src/world.ts`, `dunes` case). Inland of
+`sea + amount` (9 m) nothing changes; on the beach the trough can never sink faster than the beach rises
+(rate ≤ 0.3 × (1 + 1.75) < 1 for any `coastHeight`), so the berm and the lagoons behind it are gone, and dune troughs
+no longer dip under the sea next to a desert shore. Desert heights inland are unchanged, so the demo site does not move.
+The dashes came from the berm itself: with the berm gone there was nothing narrow left for the per-vertex curvature to
+alias on, so `chunk.ts` was left alone.
 
-and other agents' work (boat, flora, grass) is tuned to the current site.
-
-- [ ] Dune shaping cannot raise the ground where it fades (no berm at desert waterlines)
-- [ ] Regression test: on the water demo planet (`earthLike({ seed: 7, radius: 120_000, origin: [12, -125] })`),
-  desert-only dune shaping never lowers the ground below the unshaped world. The test (fails on the current code,
-  passes with the additive form) is below.
-- [ ] The water demo's coast site is either kept (pinned) or re-approved
-- [ ] 6 km aerial of the demo coast shows no dashed waterline rim
-
-```ts
-test('Dune shaping only adds relief, so where dunes fade at a coast the ground cannot rise into a berm', () => {
-  const only = (shaped: boolean) =>
-    BIOMES.map((b) => ({ ...structuredClone(b), shape: shaped && b.id === 'desert' ? b.shape : ('none' as const) }))
-  const base = earthLike({ seed: 7, radius: 120_000, origin: [12, -125] })
-  const dunes = new World({ ...base, biomes: only(true) })
-  const flat = new World({ ...base, biomes: only(false) })
-  const desert = dunes.options.biomes.findIndex((b) => b.id === 'desert')
-  const s = createSample()
-  const t = createSample()
-  let checked = 0
-  const n = 6000
-  for (let i = 0; i < n; i++) {
-    const y = 1 - (2 * (i + 0.5)) / n
-    const r = Math.sqrt(1 - y * y)
-    const a = i * Math.PI * (3 - Math.sqrt(5))
-    dunes.sampleAt(Math.cos(a) * r * 120_000, y * 120_000, Math.sin(a) * r * 120_000, s)
-    let w = 0
-    for (let k = 0; k < s.count; k++) if (s.biomes[k] === desert) w = s.weights[k]
-    if (w < 0.02) continue
-    flat.sampleAt(Math.cos(a) * r * 120_000, y * 120_000, Math.sin(a) * r * 120_000, t)
-    checked++
-    assert.ok(s.elevation >= t.elevation - 1e-9, `dunes lowered the ground at desert weight ${w.toFixed(2)}`)
-  }
-  assert.ok(checked > 40)
-})
-```
+- [x] Dune shaping cannot raise the ground where it fades (no berm at desert waterlines)
+- [x] Regression test: on the water demo planet (`earthLike({ seed: 7, radius: 120_000, origin: [12, -125] })`),
+  desert coast transects that follow a dune trough have no hump behind the waterline
+  (`packages/biomes/test/world.test.ts`, "Dunes fade into a desert beach without a berm"). It fails on the old offset
+  (a 0.68 m berm on the first transect) and passes with the cap (largest residual 0.14 m, from troughs deepening as the
+  desert weight keeps rising inland).
+- [x] The water demo's coast site is either kept (pinned) or re-approved
+- [x] 6 km aerial of the demo coast shows no dashed waterline rim
 
 ## Comments
 
@@ -81,3 +56,22 @@ test('Dune shaping only adds relief, so where dunes fade at a coast the ground c
   - Focus moves per variant (`?dunefix=` temp switch): none `[100888,47351,-44491]`, additive / broad-40
     `[115604,-8790,-30958]`, broad-20 `[-94583,24842,69548]`.
 - **2026-12-08** — Coordinator: held until biomes 20 (dotted line on ridge crests) is fixed. Both look like the per-vertex curvature (`ridgeAccent`/`cavityAO`) aliasing on features narrower than an aerial level's vertex spacing; 20's fix may remove the dashes here, leaving only the dune-offset berm in `World.sampleAt`.
+- **2026-12-08** — Fixed in `World.sampleAt` (see **Fix** above). Evidence:
+  - Test first: the transect test failed on the old formula (`desert coast transect 31411: a 0.68 m berm`); across
+    120 000 Fibonacci probes, 9 trough-line desert coast transects had 0.20–1.08 m berms before and ≤ 0.14 m after.
+    The ticket's original "dunes never lower the ground" test was dropped: it only passes with the additive form,
+    which moves desert heights and the demo site.
+  - Site: `locateCoast()` run in node before and after gives the same site (lat −4.184, lon 104.985, focus
+    `[115604, −8790, −30958]`). The site had already moved off the desert beach to a mangrove coast with biomes 83's
+    `latitudeExponent` (`4583369`), not because of this fix, so nothing was pinned.
+  - Screenshots:
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-56ba73ef-2d51bb07127840c3/7b3fe1da-e647-4afd-b343-c3f5f0e085bc/scratchpad/shots/water-desert-ab.jpg`: water demo, desert coast at −19.07°, 97.15°, 6 km (top) and 2 km (bottom), old left /
+      fixed right. The dark dashes and pools behind the shore are gone.
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-56ba73ef-2d51bb07127840c3/7b3fe1da-e647-4afd-b343-c3f5f0e085bc/scratchpad/shots/before/dA/a2k.jpg` vs `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-56ba73ef-2d51bb07127840c3/7b3fe1da-e647-4afd-b343-c3f5f0e085bc/scratchpad/shots/after/dA/a2k.jpg`: terrain demo, desert coast at 25.80°, −170.92°, 2 km. A bead
+      chain along the waterline before, clean after.
+    - `/tmp/claude-1000/-home-alice--t3-worktrees-threejs-worldgen-t3-56ba73ef-2d51bb07127840c3/7b3fe1da-e647-4afd-b343-c3f5f0e085bc/scratchpad/shots/orig2k-ab.jpg`: the focus this ticket was filed at, 2 km, old left / fixed right.
+  - The curvature in `chunk.ts` was not changed: no dashes were left at 2 or 6 km after the berm fix.
+  - Gates: `npm run typecheck`, biomes tests 52/52.
+  - fps, `water.html` default view, fix off → on in one session (load average 100–680 from other agents): WebGL2
+    51.9 → 53.3; WebGPU 2.3 → 1.9 (the shared GPU starved WebGPU in both runs). The change is one `min()` per sample
+    on the CPU, with no shader change, so no cost is expected or measured.

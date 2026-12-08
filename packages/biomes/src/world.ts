@@ -705,7 +705,12 @@ export class World {
           const len = Math.hypot(wx, wz) || 1
           const phase = (x * wx + z * wz) / len / 70 + 1.8 * fbm(seed + 10, x, y, z, frac(1 / 260, 3))
           const crest = 1 - Math.abs(Math.sin(phase * Math.PI))
-          h += w * a * (crest * crest * (0.6 + 0.4 * fbm(seed + 11, x, y, z, frac(1 / 500, 2))) - 0.3)
+          // Troughs sink up to 0.3 × amount below the unshaped ground, but never by more than 0.3 × the ground's
+          // own height above sea. A fixed offset fades with `w` faster than the beach rises where the coast biome
+          // takes over, and lifted a berm at desert waterlines (biomes #87). With this cap the trough's rate of
+          // change with height stays below 0.3 × (1 + 1.75) < 1 for any `coastHeight`, so the shore keeps rising.
+          const trough = Math.min(0.3 * a, 0.3 * Math.max(0, h - sea))
+          h += w * (a * crest * crest * (0.6 + 0.4 * fbm(seed + 11, x, y, z, frac(1 / 500, 2))) - trough)
           break
         }
         case 'terraces': {
@@ -918,8 +923,9 @@ export class World {
     const g = o.ground
     // Overrides: steep ground is rock, cold ground is snow, the waterline is sand, river banks are mud.
     const rock = smoothstep(g.rockSlope * 0.7, g.rockSlope, slope)
+    // Steep ground sheds snow: each unit of slope counts as 2.5 °C warmer (as in the terrain shader).
     const snow =
-      smoothstep(g.snowTemperature + 1.5, g.snowTemperature - 1.5, sample.temperature) *
+      smoothstep(g.snowTemperature + 1.5, g.snowTemperature - 1.5, sample.temperature + 2.5 * slope) *
       (1 - smoothstep(1.2, 1.8, slope))
     const sand = smoothstep(g.sandBand, g.sandBand * 0.3, Math.abs(sample.elevation - o.seaLevel)) * (1 - rock)
     const mud = sample.river * 0.8

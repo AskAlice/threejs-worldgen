@@ -6,7 +6,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [02: Volumetric atmosphere and clouds](issues/02-volumetric-atmosphere-and-clouds.md) — resolved
 - [03: Seamless LOD swaps](issues/03-seamless-lod-swaps.md)
 - [04: Seabed depth shading](issues/04-seabed-depth-shading.md) — resolved
-- [05: Aerial-range ground detail](issues/05-aerial-range-ground-detail.md)
+- [05: Aerial-range ground detail](issues/05-aerial-range-ground-detail.md) — resolved
 - [06: Inland water via Rivers and Lakes](issues/06-inland-water-via-rivers-and-lakes.md)
 - [07: Particles exported API is documented and honest](issues/07-particles-exported-api-documented-and-honest.md)
 - [08: One R3F wrapper lifecycle hook](issues/08-one-r3f-wrapper-lifecycle-hook.md)

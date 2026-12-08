@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   BUMP_OVERSAMPLE,
   FAR_DETAIL_OCTAVES,
+  FORMATION_BEDS,
   HILL_BREAK_OCTAVES,
   MID_DETAIL_BAND,
   OCTAVE_FULL,
@@ -105,5 +106,22 @@ test('hill-break relief octaves fade out before the screen-space bump undersampl
       bumpOctaveWeight(o.wavelength, 1) <= octaveWeight(o.wavelength, 1),
       `${name} bump band stricter than colour`
     )
+  }
+})
+
+test('formation beds stay drawn at aerial footprints and fade before they alias (common #05)', () => {
+  // Rock strata pixel footprints in the terrain demo (52° fov, 720 px, camera 1 rad above the horizon):
+  // about 9 m at 5 km up, 36 m at 20 km and 90 m at 50 km. Some bed must be fully drawn at each.
+  for (const footprint of [9, 36, 90]) {
+    assert.ok(
+      FORMATION_BEDS.some((b) => octaveWeight(b.wavelength, footprint) === 1),
+      `a formation bed is fully drawn at ${footprint} m/px`
+    )
+  }
+  for (const b of FORMATION_BEDS) {
+    // Gone by the time a pixel spans half a bed of height, so they never alias into stripes.
+    assert.equal(octaveWeight(b.wavelength, b.wavelength * OCTAVE_ZERO), 0)
+    // Coarser than the near strata's 24 m macro bed, so they add a scale instead of doubling one.
+    assert.ok(b.wavelength > 48, `${b.wavelength} m bed is coarser than the near strata`)
   }
 })
