@@ -37,6 +37,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 
 <!-- one line per closed ticket -->
 - [Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — mesh ≤40 m → ≤3k-tri far mesh ≤120 m → octahedral impostors ≤1.5 km → rank-thinned impostors ≤6 km → forest-cover canopy shading in the terrain material → same cover baked into planet maps; the binding risk is CPU streaming/culling, not GPU triangles
+- [Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — "creek tiles": D8 flow routing per 1 km tile on a world-anchored 16 m lattice with a 512 m halo (seams measured 100 % mask/direction, 99 % size), in workers, outlets = sea + noise rivers, size from catchment clamped at 0.25 km²; biomes owns the cache, `creekAt`, carve and riparian cover term, water draws creek ribbons, scatter clears channels; a coarser 32 m level carries riparian cover to ~8 km
 
 ## Not yet specified
 
