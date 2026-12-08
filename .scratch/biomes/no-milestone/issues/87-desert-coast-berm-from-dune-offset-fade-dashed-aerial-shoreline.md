@@ -80,3 +80,4 @@ test('Dune shaping only adds relief, so where dunes fade at a coast the ground c
     `biomes` and `lod` debug views.
   - Focus moves per variant (`?dunefix=` temp switch): none `[100888,47351,-44491]`, additive / broad-40
     `[115604,-8790,-30958]`, broad-20 `[-94583,24842,69548]`.
+- **2026-12-08** — Coordinator: held until biomes 20 (dotted line on ridge crests) is fixed. Both look like the per-vertex curvature (`ridgeAccent`/`cavityAO`) aliasing on features narrower than an aerial level's vertex spacing; 20's fix may remove the dashes here, leaving only the dune-offset berm in `World.sampleAt`.
