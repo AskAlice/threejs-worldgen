@@ -43,6 +43,6 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [77: Ragdoll colliders beyond the heightfield (props, trees, other ragdolls)](issues/77-ragdoll-colliders-beyond-the-heightfield.md) — needs-triage
 - [78: Ragdoll landing page and demo thumbnail](issues/78-ragdoll-landing-page-and-thumbnail.md) — needs-triage
 - [79: Gallery and world pages cost ~2× the GPU time on WebGPU that they cost on WebGL](issues/79-gallery-and-world-pages-cost-2x-gpu-on-webgpu.md) — needs-triage
-- [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — needs-triage
+- [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — resolved
 - [81: threejs-character: retargeting, partial ragdoll, foot IK and effector layers](issues/81-character-retargeting-partial-ragdoll-foot-ik-effectors.md) — needs-triage
 - [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — needs-triage
