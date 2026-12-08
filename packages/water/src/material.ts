@@ -291,6 +291,37 @@ export function screenReflectionWeight(roughness: number): number {
   return 1 - t * t * (3 - 2 * t)
 }
 
+/** Minimum rise (R·U) of the reflected direction: sky lookups and the screen-space march both use it. */
+const HORIZON_LIFT = 0.03
+/** Metres above the reflecting point over which a screen-space hit fades in; below it is the bed. */
+const SURFACE_HIT_FADE = 0.08
+
+/**
+ * Direction a reflection is looked up and traced along: the mirrored ray `r`, lifted just above the
+ * horizon (`up`) when a grazing wave back-slope sends it level or downwards. The sky lookup and the
+ * screen-space march share it, so such a ray meets the hull or bank at the waterline instead of
+ * falling back to the sky only where it is steep enough. The shader mirrors this exactly.
+ */
+export function reflectionDirection(
+  r: readonly [number, number, number],
+  up: readonly [number, number, number]
+): [number, number, number] {
+  const lift = Math.max(HORIZON_LIFT - (r[0] * up[0] + r[1] * up[1] + r[2] * up[2]), 0)
+  const d = [r[0] + up[0] * lift, r[1] + up[1] * lift, r[2] + up[2] * lift]
+  const l = Math.hypot(d[0], d[1], d[2])
+  return [d[0] / l, d[1] / l, d[2] / l]
+}
+
+/**
+ * Reflection weight of a screen-space hit by its height above the reflecting point (metres): a
+ * reflected ray only rises, so a hit below the point is the bed seen through the water, not a
+ * reflection. Fades in over a few centimetres for depth-texel error. The shader mirrors this.
+ */
+export function surfaceHitWeight(above: number): number {
+  const t = Math.min(1, Math.max(0, above / SURFACE_HIT_FADE))
+  return t * t * (3 - 2 * t)
+}
+
 /**
  * Reflection weight of a screen-space hit by its distance from the frame's border (UV): 1 inside,
  * fading to 0 over `width` so a traced hit blends into the environment without a visible seam.
@@ -1090,9 +1121,10 @@ export function createWaterMaterial(
     // Reflection: environment map, or a sky gradient with horizon scattering and solar Mie glow.
     const R = reflect(V.negate(), N)
     const RdotU = dot(R, U)
-    // Keep sky/environment lookups in the upper hemisphere so grazing wave back-slopes
-    // never sample the PMREM's dark olive ground hemisphere (single-bounce self-occlusion).
-    const Rsky = normalize(R.add(U.mul(max(float(0.03).sub(RdotU), float(0)))))
+    // Keep sky/environment lookups and the screen-space march in the upper hemisphere so grazing wave
+    // back-slopes never sample the PMREM's dark olive ground hemisphere (single-bounce self-occlusion)
+    // and trace the waterline of what stands in the water. `reflectionDirection` mirrors this.
+    const Rsky = normalize(R.add(U.mul(max(float(HORIZON_LIFT).sub(RdotU), float(0)))))
     const RdotL = max(dot(Rsky, L), 0)
     const horizonBand = float(1).sub(smoothstep(0, 0.22, max(RdotU, 0)))
     const mieGlow = pow(RdotL, 14)
@@ -1192,7 +1224,10 @@ export function createWaterMaterial(
     )
     const coverage = smoothstep(0.002, band, depth)
     if (prepass) {
-      const mirrored = normalize(cameraViewMatrix.mul(vec4(R, 0)).xyz).toVar()
+      // March the same lifted direction the sky fallback looks up: a back-slope ray that sees the sky
+      // just above the horizon must also meet a hull or bank at its waterline, or every grazing (high
+      // Fresnel) spot falls back to pale sky with only its steeper rim tracing the object: dark outlines.
+      const mirrored = normalize(cameraViewMatrix.mul(vec4(Rsky, 0)).xyz).toVar()
       const rayEnd = positionView.add(mirrored.mul(float(REFLECTION_REACH))).toVar()
       If(rayEnd.z.greaterThan(cameraNear.negate()), () => {
         // A ray coming back towards the camera stops at the near plane.
@@ -1243,18 +1278,19 @@ export function createWaterMaterial(
           from.assign(select(crossed, from, s))
         })
       })
-      // Water reflects the air hemisphere only: reject sub-surface bed hits and fade gently over ultra-shallow shoals
-      // so half-res prepass depth texels never trace dark shoreline contours onto shallow sandbars.
+      // Water reflects the air hemisphere only: the lifted ray only rises, so a hit below the reflecting
+      // point is the bed seen through the water (`surfaceHitWeight` mirrors the fade). A height ramp
+      // offset above the surface would reject every waterline hit of a grazing ray. Ultra-shallow shoals
+      // fade by water depth instead, so half-res prepass depth texels never trace dark contours onto sandbars.
       const hitPos = getViewPosition(hitUv, prepass.depth(hitUv), cameraProjectionMatrixInverse)
       const above = dot(hitPos.sub(positionView), cameraViewMatrix.mul(vec4(U, 0)).xyz)
       const zDiff = prepass.viewZ(hitUv).sub(hitRayZ)
       const maxThick = max(float(2.0), dist.mul(0.06))
       const validHit = hit.and(zDiff.greaterThanEqual(float(-0.25))).and(zDiff.lessThan(maxThick))
       const edge = max(min(min(hitUv.x, float(1).sub(hitUv.x)), min(hitUv.y, float(1).sub(hitUv.y))), 0)
-      const weight = max(smoothstep(0.15, 0.55, above), 0)
+      const weight = smoothstep(0, SURFACE_HIT_FADE, above)
         .mul(smoothstep(0.12, 0.5, depth))
         .mul(smoothstep(0, 0.08, edge))
-        .mul(smoothstep(-0.02, 0.04, RdotU))
         .mul(smoothstep(0.08, 0.45, rough).oneMinus())
         .mul(smoothstep(6, 1.5, footprint))
       const traced = select(validHit, weight, float(0))
