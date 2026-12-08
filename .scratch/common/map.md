@@ -60,6 +60,8 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
   From the streaming research (common 74): per-tile tangent frames or per-instance radial up for scatter tiles
   (forest-lod tilts 2.9° at 6 km), and whether scatter tiles and height lattices join across cube-face edges (H3
   regions avoid the question for the network).
+  From the planet zoom-gap fix (biomes 79): the planet map bake has a free channel for cover (albedo alpha, after the
+  biome recolour step), and the terrain material's far tint already blends into the planet map.
 - **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
   weather on far tiers (`threejs-weathering`), night.
 - **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo; plus the four gallery views
