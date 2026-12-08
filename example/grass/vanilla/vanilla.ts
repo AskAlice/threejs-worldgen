@@ -5,7 +5,11 @@ import { createGlobePatchGeometry } from '../../shared/globe'
 import { createDemoWorld, createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
 
 // `?embed`: chrome-less background mode used by the landing page (no UI, slow camera drift).
-const embed = new URLSearchParams(location.search).has('embed')
+// `?cam=x,y,z,tx,ty,tz` (y above ground; `_` also separates) and `?type=billboards`: fixed framings for LOD screenshots.
+const search = new URLSearchParams(location.search)
+const embed = search.has('embed')
+const cam = search.get('cam')?.split(/[,_]/).map(Number)
+const initialType = search.get('type') === 'billboards' ? 'billboards' : 'blades'
 
 const env = await createDemoWorld({
   omit: ['grass', 'terrain'],
@@ -15,8 +19,9 @@ const env = await createDemoWorld({
 })
 const { renderer, scene, camera, height } = env
 const controls = env.controls!
-camera.position.set(-4, height(-4, 10) + 1.7, 10)
-controls.target.set(2, height(2, -6) + 0.6, -6)
+const [cx, cy, cz, tx, ty, tz] = cam?.length === 6 && cam.every(Number.isFinite) ? cam : [-4, 1.7, 10, 2, 0.6, -6]
+camera.position.set(cx, height(cx, cz) + cy, cz)
+controls.target.set(tx, height(tx, tz) + ty, tz)
 controls.update()
 
 const terrain = new THREE.Mesh(
@@ -45,6 +50,7 @@ const grass = await Grass.create({
   scene,
   renderer,
   terrain: height,
+  type: initialType,
   tileSize: 25,
   maxDistance: 180,
   lods: [
@@ -64,7 +70,7 @@ Object.assign(window, { demo: { scene, camera, controls, grass, env, renderer } 
 const gui = new GUI({ title: 'threejs-grass' })
 const params = {
   preset: 'kentuckyBluegrass',
-  type: 'blades',
+  type: initialType,
   maxDistance: 180,
   interaction: 1,
   windStrength: 0.45,

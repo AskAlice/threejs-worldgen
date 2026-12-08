@@ -183,6 +183,21 @@ export function windGust(u: WindUniforms, xz: Node<'vec2'>) {
   return { gust, swirl }
 }
 
+/**
+ * Fraction (0..1) of full blade density at `dist` metres from the camera: the four LODs, piecewise-linear.
+ * Continuous in distance, so thinning happens blade-by-blade instead of popping at tile boundaries.
+ */
+export function lodDensityNode(u: GrassUniforms, dist: Node<'float'>) {
+  const d = u.lodDistances
+  const k = u.lodDensities
+  const seg = (a: any, b: any) =>
+    dist
+      .sub(a)
+      .div(max(b.sub(a), 1e-3))
+      .clamp(0, 1)
+  return mix(mix(mix(k.x, k.y, seg(d.x, d.y)), k.z, seg(d.y, d.z)), k.w, seg(d.z, d.w))
+}
+
 const LOD_COLORS = [new Color('#ff4d4d'), new Color('#ffd23f'), new Color('#4dd96b'), new Color('#4da6ff')]
 
 /**
@@ -216,16 +231,8 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const toView = viewLocal.xz.sub(root.xz)
   const dist = length(toView)
 
-  // Density fraction, piecewise-linear across the 4 LOD distances. Continuous in distance,
-  // so thinning happens blade-by-blade instead of popping at tile boundaries.
   const d = u.lodDistances
-  const k = u.lodDensities
-  const seg = (a: any, b: any) =>
-    dist
-      .sub(a)
-      .div(max(b.sub(a), 1e-3))
-      .clamp(0, 1)
-  const density = mix(mix(mix(k.x, k.y, seg(d.x, d.y)), k.z, seg(d.y, d.z)), k.w, seg(d.z, d.w))
+  const density = lodDensityNode(u, dist)
   const thin = float(1).sub(smoothstep(density.mul(0.75), density, aParams.z))
   // Cap lateral thickening so mid-far LOD blades/billboards never bloat into dark dots.
   const widthCompensation = min(density.max(0.05).sqrt().reciprocal(), float(billboard ? 2.4 : 2.8))
