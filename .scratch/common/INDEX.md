@@ -52,3 +52,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [86: Cache the sculpted livestock meshes between world builds](issues/86-cache-sculpted-livestock-meshes.md) — needs-triage
 - [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — needs-triage
 - [88: Ragdoll, character and crowd R3F demos draw the planet terrain overhead and black ground](issues/88-ragdoll-character-crowd-r3f-demos-render-terrain-overhead.md) — needs-triage
+- [89: Ragdoll human body and fantasy clothing](issues/89-ragdoll-human-body-and-fantasy-clothing.md) — ready-for-agent
