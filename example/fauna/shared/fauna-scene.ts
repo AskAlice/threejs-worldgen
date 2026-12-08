@@ -690,7 +690,10 @@ export async function createCoastalFlora(opts: {
     preset: 'utahSteppe',
     detail: 'ambient',
     tileSize: 25,
-    maxDistance: 175,
+    // Same reach as the shared demo world's ambient grass. Past the last LOD (110 m) the biome turf
+    // (`ground.grassCover`) already reads as grass, and blades there are sub-pixel specks. 175 m cost
+    // 180 tiles / ~94k blades for them; 110 m costs 82 / ~43k (grass #05).
+    maxDistance: 110,
     maxBladeHeight: 0.3,
     cameraClearance: 2.6,
     minAltitude: seaLevel + 0.85,

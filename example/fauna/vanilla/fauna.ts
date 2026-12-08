@@ -32,7 +32,7 @@ import {
   mountLivestockHerd,
   type CoastalFloraHandle
 } from '../shared/fauna-scene'
-import { createDemoWorld, getDemoLoader, warmGrassAsync, yieldToMain } from '../../shared/shared'
+import { createDemoWorld, detectWebGPU, getDemoLoader, warmGrassAsync, yieldToMain } from '../../shared/shared'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 // Sandbox for threejs-fauna. Default: every fish species swimming in place underwater with PMREM IBL,
@@ -46,7 +46,8 @@ const hud = document.getElementById('hud')
 const demoLoader = getDemoLoader()
 const rendererTask = isWorld ? null : demoLoader.task('renderer', 20, 'Initializing WebGPU renderer…')
 
-const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
+// detectWebGPU retries a cold-start null adapter; three gives up after one and silently runs WebGL2 (fauna #03).
+const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: !(await detectWebGPU(params)) })
 renderer.toneMapping = THREE.AgXToneMapping
 renderer.toneMappingExposure = 1.05
 renderer.shadowMap.enabled = true
@@ -318,6 +319,7 @@ async function worldMode() {
   Object.assign(globalThis, {
     fauna,
     THREE,
+    renderer,
     world,
     terrain,
     sky,
