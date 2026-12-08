@@ -139,11 +139,18 @@ export function follow(ragdoll: Ragdoll, camera: Camera, target: Vector3, dt: nu
 /** `?freeze=<seconds>`: stop the physics at that simulated time (for screenshots of a fall). */
 export const FREEZE = Number.parseFloat(new URLSearchParams(location.search).get('freeze') ?? '')
 
-/** One line of state for the HUD. */
+let lastHit = '—'
+
+/** One line of state for the HUD, with the hardest contact event since the last call. */
 export function describe(ragdoll: Ragdoll): string {
   const { sim } = ragdoll
   let limits = 0
   for (let j = 0; j < sim.desc.joints.length; j++) if (sim.atLimit(j)) limits++
   const p = sim.bodies[0].position
-  return `${sim.settled ? 'at rest' : 'moving'} · t ${sim.time.toFixed(1)} s · kinetic ${sim.kineticEnergy().toFixed(0)} J · ${limits}/${sim.desc.joints.length} joints at a limit · pelvis (${p.x.toFixed(1)}, ${p.y.toFixed(2)}, ${p.z.toFixed(1)})`
+  const hits = ragdoll.drainContacts()
+  if (hits.length) {
+    const e = hits.reduce((a, b) => (b.magnitude > a.magnitude ? b : a))
+    lastHit = `${e.body} ← ${e.tag} ${e.speed.toFixed(1)} m/s ${e.magnitude.toFixed(0)} N·s (${hits.length} events)`
+  }
+  return `${sim.settled ? 'at rest' : 'moving'} · t ${sim.time.toFixed(1)} s · kinetic ${sim.kineticEnergy().toFixed(0)} J · ${limits}/${sim.desc.joints.length} joints at a limit · pelvis (${p.x.toFixed(1)}, ${p.y.toFixed(2)}, ${p.z.toFixed(1)})\nhardest contact ${lastHit}`
 }

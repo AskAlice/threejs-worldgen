@@ -20,6 +20,7 @@ export const panels: PanelSpec = {
         gravity: [-20, 0, 0.01],
         physicsHz: [30, 240, 1],
         substeps: [1, 30, 1],
+        contactThreshold: [0, 50, 0.1],
         maxAngularVelocity: [5, 100, 1]
       }
     }

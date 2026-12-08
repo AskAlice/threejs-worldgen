@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Vector3 } from 'three/webgpu'
+import { Quaternion, Vector3 } from 'three/webgpu'
+import { ColliderSet, RagdollSim, RagdollWorld, createHumanoid } from 'threejs-ragdoll'
 import { Character, DEFAULT_CHARACTER, type CharacterOptions } from '../src/index.ts'
 
 const DT = 1 / 60
@@ -158,5 +159,77 @@ test('events, nearby objects and live options', () => {
     /nope/
   )
   assert.equal(c.options.triggers[0].name, 'fire', 'a rejected set changes nothing')
+  c.dispose()
+})
+
+test('the physics feeds the triggers: a knocked-down ragdoll hears the ground and the crate it lands on', () => {
+  const colliders = new ColliderSet()
+  colliders.add({ shape: 'box', center: [0, 0.3, 3.6], size: [3, 0.6, 1], tag: 'crate' })
+  const c = new Character(
+    {
+      vars: { ...DEFAULT_CHARACTER.vars, speed: 4.5 },
+      triggers: [
+        ...DEFAULT_CHARACTER.triggers,
+        { name: 'ground', when: { contact: { tag: 'ground' } }, do: [{ addVar: { name: 'ground', value: 1 } }] },
+        {
+          name: 'crate',
+          when: { impact: { tag: 'crate', minSpeed: 1 } },
+          do: [{ addVar: { name: 'crate', value: 1 } }]
+        }
+      ]
+    },
+    { terrain: () => 0, colliders }
+  )
+  run(c, 0.8)
+  assert.ok(c.position.z < 2.5, `ran to ${c.position.z} m`)
+  c.hit({ body: 'chest', impulse: new Vector3(0, 0, 10), speed: 12 })
+  run(c, 2)
+  assert.equal(c.mode, 'ragdoll')
+  assert.ok(c.vars.ground > 0, 'contact with the ground')
+  assert.ok(c.vars.crate > 0, 'an impact on the crate')
+  assert.ok(Math.max(...c.ragdoll.sim.bodies.map((b) => b.position.z)) < 4.1, 'it did not pass through the crate')
+  c.dispose()
+})
+
+test('in a world, a ragdoll thrown into a standing character knocks it down through its triggers', () => {
+  const world = new RagdollWorld()
+  const c = new Character({}, { terrain: () => 0 })
+  c.ragdoll.sim.tag = 'hero'
+  world.add(c.ragdoll.sim)
+  const thrown = new RagdollSim(createHumanoid(), { strength: 0 }, () => 0)
+  thrown.tag = 'body'
+  thrown.place(
+    new Vector3(-1.2, 1.1, 0),
+    new Quaternion().setFromAxisAngle(new Vector3(0, 0, 1), -1.2),
+    undefined,
+    new Vector3(13, 0, 0)
+  )
+  world.add(thrown)
+  assert.equal(c.ragdoll.sim.kinematic, true, 'an animated character is a kinematic obstacle')
+  const heard: string[] = []
+  for (let i = 0; i < 60 && c.mode === 'animated'; i++) {
+    c.update(DT)
+    world.step(DT)
+    for (const e of thrown.drainContacts()) heard.push(e.tag)
+  }
+  assert.equal(c.mode, 'ragdoll')
+  assert.equal(c.lastTrigger, 'knockdown')
+  assert.equal(c.ragdoll.sim.kinematic, false, 'a ragdolled character is simulated')
+  assert.ok(heard.includes('hero'), `the thrown one heard ${[...new Set(heard)]}`)
+  // In the world, the world steps the physics; the character only reads it.
+  const t = c.ragdoll.sim.time
+  c.update(DT)
+  assert.equal(c.ragdoll.sim.time, t)
+  world.step(DT)
+  assert.ok(c.ragdoll.sim.time > t)
+  c.dispose()
+})
+
+test('hit() stays a manual path next to the physics contacts', () => {
+  const c = runner()
+  run(c, 0.5)
+  c.hit({ body: 'head', speed: 4, tag: 'snowball' })
+  c.update(DT)
+  assert.equal(c.state, 'flinch', 'a manual hit with no impulse still triggers')
   c.dispose()
 })

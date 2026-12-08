@@ -36,6 +36,11 @@ export interface RagdollOptions {
   physicsHz: number
   /** Solver substeps per physics step (more is stiffer and steadier). */
   substeps: number
+  /**
+   * Smallest growth in a touching contact's impulse from one physics step to the next, in N·s, that reports it again
+   * as a contact event (a new contact always reports). Higher is quieter.
+   */
+  contactThreshold: number
   /** Collide bodies with each other (except jointed neighbours and pairs that touch at rest). */
   selfCollision: boolean
   /** Angular speed cap in rad/s, against explosions after deep penetrations. */
@@ -59,6 +64,7 @@ export const DEFAULT_RAGDOLL: RagdollOptions = {
   gravity: -9.81,
   physicsHz: 60,
   substeps: 10,
+  contactThreshold: 2,
   selfCollision: true,
   maxAngularVelocity: 30,
   debugLimits: false

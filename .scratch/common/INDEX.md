@@ -40,7 +40,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [74: Research: streaming and build budget for forests and the settlement network](issues/74-research-streaming-and-build-budget-for-forests-and-networks.md) — map · AFK · resolved
 - [75: Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — map · HITL · resolved
 - [76: Grilling: settlement network built in tiles — populations and road shape](issues/76-grilling-settlement-network-in-tiles.md) — map · HITL · resolved
-- [77: Ragdoll colliders beyond the heightfield (props, trees, other ragdolls)](issues/77-ragdoll-colliders-beyond-the-heightfield.md) — needs-triage
+- [77: Ragdoll colliders beyond the heightfield (props, trees, other ragdolls)](issues/77-ragdoll-colliders-beyond-the-heightfield.md) — resolved
 - [78: Ragdoll landing page and demo thumbnail](issues/78-ragdoll-landing-page-and-thumbnail.md) — needs-triage
 - [79: Gallery and world pages cost ~2× the GPU time on WebGPU that they cost on WebGL](issues/79-gallery-and-world-pages-cost-2x-gpu-on-webgpu.md) — needs-triage
 - [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — needs-triage
