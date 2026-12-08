@@ -1,6 +1,6 @@
 # 36: Livestock and crops with real anatomy
 
-**What to build:** Replace the box livestock with organic meshes (sculpted or CC0-scanned) with hide, wool and skin textures, at real scale. Upgrade the crop meshes.
+**What to build:** Replace the box livestock with organic meshes we design ourselves (no third-party scans or models; decided 2026-12-08) with hide, wool and skin textures, at real scale. Upgrade the crop meshes.
 
 **GLB constraint:** only changes that survive a glTF/GLB export of the asset: mesh geometry, normals, UVs, vertex colours and glTF PBR materials (base colour, metallic-roughness, normal, occlusion and emissive image textures; KHR transmission, IOR, clearcoat, sheen, specular, emissive_strength). Procedural shader nodes must be baked to image textures. No render, lighting, world, layout or camera changes. The source review is ticket 28 (common).
 
@@ -8,7 +8,7 @@
 
 **Blocked by:** 35 (landed 2026-12-06)
 
-**Status:** needs-info
+**Status:** ready-for-agent
 
 ## Acceptance
 
@@ -65,3 +65,4 @@
   - The agent's note about `toon_kit.mat()` sheen round-trip parity went to 52; the `Farmer.field` plant-count report
     went to 51.
 - **2026-12-08** — Reconciled against working tree: the CC-BY question from the coordinator review is not answered in this ticket or anywhere else in `.scratch`. The livestock builders are unchanged since 94f4f88: `scripts/blender/rural.py:1640` cow, `:1786` sheep, `:1903` pig and `:1993` chicken. Later commits 50b3caf and 68d0958 only touched the silo, hay bale, crop counts and kit materials. R57/R58/R11 stay done; R53–R56 still wait on the licence answer and scanned or professionally modelled animals.
+- **2026-12-08** — Licence question answered by Alice: **design our own models** — no CC0 or CC-BY third-party scans. Next pass on R53–R56 must reach real anatomy (musculature, correct proportions, believable hide/fleece/skin) through our own sculpting in `scripts/blender/rural.py` (e.g. higher-res anatomical lofts or skinned base meshes plus baked hair/skin maps). Status back to `ready-for-agent`.
