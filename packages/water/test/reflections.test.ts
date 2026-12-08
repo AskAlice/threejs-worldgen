@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fresnel, screenEdgeFade, screenReflectionWeight } from '../src/material.ts'
+import {
+  fresnel,
+  reflectionDirection,
+  screenEdgeFade,
+  screenReflectionWeight,
+  surfaceHitWeight
+} from '../src/material.ts'
 
 test('fresnel: reflectivity head-on, 1 at grazing, monotonic in between', () => {
   assert.equal(fresnel(1, 0.02), 0.02, 'looking straight down gives F0')
@@ -65,4 +71,40 @@ test('fallback selection: a hit at the frame edge or on rough water reads the en
   assert.equal(weight(true, 0.5, 0.5, 0.6), 0, 'a hit on rough water is environment')
   assert.ok(weight(true, 0.52, 0.5, 0.06) > 0.9, 'just inside the border still traces')
   assert.ok(weight(true, 0.5, 0.5, 0.2) > 0.5, 'slightly rough water still traces mostly')
+})
+
+test('reflection direction: grazing back-slopes trace just above the horizon, as the sky lookup does', () => {
+  const up = [0, 1, 0] as const
+  const dot = (a: readonly number[], b: readonly number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+  const ray = (rise: number) => {
+    const l = Math.hypot(1, rise)
+    return [1 / l, rise / l, 0] as const
+  }
+
+  const steep = ray(0.4)
+  const kept = reflectionDirection(steep, up)
+  assert.ok(Math.hypot(kept[0] - steep[0], kept[1] - steep[1]) < 1e-12, 'a ray clearly above the horizon is unchanged')
+  for (const rise of [0.02, 0, -0.05, -0.3]) {
+    const d = reflectionDirection(ray(rise), up)
+    assert.ok(Math.abs(Math.hypot(...d) - 1) < 1e-12, 'unit length')
+    assert.ok(dot(d, up) > 0.02, `R·U ${rise}: marched above the horizon, never into the bed`)
+  }
+  // Continuous across the lift threshold, so the trace never pops against the sky fallback.
+  const a = reflectionDirection(ray(0.0301), up)
+  const b = reflectionDirection(ray(0.0299), up)
+  assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < 1e-3)
+})
+
+test('surface hit weight: hits above the reflecting point trace, sub-surface ones fall back', () => {
+  // A grazing ray lifted to the horizon meets a hull 5 m away ~0.15 m above the water: a reflection.
+  assert.ok(surfaceHitWeight(5 * 0.03) > 0.99, 'a hull hit near the waterline is fully traced')
+  assert.equal(surfaceHitWeight(1.2), 1, 'well above the surface')
+  assert.equal(surfaceHitWeight(0), 0, 'level with the reflecting point')
+  assert.equal(surfaceHitWeight(-0.3), 0, 'the bed seen through the water is not a reflection')
+  let previous = 0
+  for (let i = -10; i <= 20; i++) {
+    const w = surfaceHitWeight(i / 100)
+    assert.ok(w >= previous - 1e-12 && w >= 0 && w <= 1, 'rises with height')
+    previous = w
+  }
 })

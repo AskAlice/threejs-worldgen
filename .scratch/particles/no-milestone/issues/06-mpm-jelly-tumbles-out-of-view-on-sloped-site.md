@@ -4,10 +4,10 @@
 
 **Priority:** P1
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
-- [ ] With default params the jelly lands, bounces and settles inside the default camera view (centroid stays in frame for ≥ 10 s), on both `mpm.html` and `mpm-r3f.html`
-- [ ] The block does not visibly pile up against the domain boundary
+- [x] With default params the jelly lands, bounces and settles inside the default camera view (centroid stays in frame for ≥ 10 s), on both `mpm.html` and `mpm-r3f.html`
+- [x] The block does not visibly pile up against the domain boundary
 - [ ] `?check` parity and `mpm.test.ts` still pass; fps ≥ 30
 
 ## Owned Files
@@ -25,3 +25,12 @@
 
 ## Comments
 - **2026-12-08** — Found while verifying particles #01 `?check` (HUD mean 4.36 m/s at t 4.7 s, jelly out of frame).
+- **2026-12-08** — Fixed in `findSite` (example/particles/shared/mpm-scene.ts:195): accept only sites with < 1.5 m
+  relief over the 28.8 m domain (≲ 3°) instead of 3–8 m. The first match is now (80, 0), 1.41 m relief (1.9°).
+  `dropAt`, the camera and both pages are unchanged; `check()` keeps its own slope scene. Measured from the GPU
+  particle centroid in headless WebGPU Chrome. Before: drift 12.7 m, out of frame by t ≈ 5 s, 0.71 m from the
+  domain wall. After, on `mpm.html` and `mpm-r3f.html` over 11–13 s of sim: drift 0.80–0.98 m, centroid NDC
+  ≤ 0.34, ≥ 11.0 m from every wall. `?check` on both pages: max |Δ| GPU vs CPU position 1.22e-6, velocity
+  7.93e-6. Particles tests 77/77 (incl. `mpm.test.ts`). Box 3 stays open on fps only: the GPU was at 100 % from
+  other agents' headless runs. Back-to-back A/B on `mpm.html` measured HEAD 3–10 rAF fps (HUD 17–19) and the fix
+  5–11 (HUD 14–22), so there is no attributable regression, but ≥ 30 fps still needs a check on an idle GPU.
