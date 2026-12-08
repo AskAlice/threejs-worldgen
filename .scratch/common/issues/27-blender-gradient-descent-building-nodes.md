@@ -61,3 +61,7 @@ Files: `scripts/blender/toon_kit.py` (materials and primitives), `building_types
   Git LFS (`.gitattributes`) instead of gitignored, as asked by the user. These files were generated on 2026-12-06 by
   the generators as of `4760ae6`; `export_ts_assets.ts`, `bake.py` and `wfc_tiles.py` have changed a lot since, so
   regenerate them and commit the result before relying on the committed copies.
+- **2026-12-08** — Every `.blend` this work produced on this Mac (`/tmp/gd.blend`, `/tmp/street.blend`,
+  `/tmp/street-ts.blend`, `/tmp/world.blend`) and the `/tmp` renders were lost when the machine rebooted, because the
+  scripts' `--save` / `--render` examples point at `/tmp`. They are deterministic from the seed, so they can be rebuilt;
+  keep future saves somewhere durable, such as a `scripts/blender/out/` folder tracked through LFS.
