@@ -15,6 +15,20 @@ export {
   type StrengthPreset
 } from './options.ts'
 export {
+  ColliderSet,
+  colliderDistance,
+  segmentParam,
+  type BoxCollider,
+  type CapsuleCollider,
+  type Collider,
+  type ColliderSetOptions,
+  type SphereCollider,
+  type Vec3
+} from './colliders.ts'
+export type { ContactEvent } from './contacts.ts'
+export { RagdollWorld } from './world.ts'
+export {
+  GROUND_TAG,
   RagdollBody,
   RagdollSim,
   type BodyDesc,

@@ -1,0 +1,644 @@
+import {
+  CapsuleGeometry,
+  Color,
+  Group,
+  InstancedMesh,
+  Matrix4,
+  MeshStandardNodeMaterial,
+  Object3D,
+  Vector3
+} from 'three/webgpu'
+import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
+import { Character, DEFAULT_CHARACTER, type CharacterOptions, type Trigger } from 'threejs-character'
+import { Ragdoll, RagdollWorld, createHumanoid, segmentParam, type ColliderSet } from 'threejs-ragdoll'
+import { orcaVelocity, type OrcaAgent, type OrcaObstacle } from './orca.ts'
+import { DEFAULT_CROWD, type CrowdOptions } from './options.ts'
+import { findRoute, nearestNode, roadNode, type RoadNetwork } from './roads.ts'
+
+/** Inputs of a {@link Crowd} that aren't JSON options. */
+export interface CrowdDeps {
+  /** The ground: a mesh or group (baked once) or an `(x, z) => y` height function. Default: flat ground at y = 0. */
+  terrain?: Terrain
+  /** Static colliders (props, tree trunks): the agents steer around them, and their ragdolls hit them. */
+  colliders?: ColliderSet | null
+  /** Streets to walk (a `threejs-city` road graph fits): agents spawn on them and route along them to random nodes. */
+  roads?: RoadNetwork | null
+  /** Where agents may spawn and wander (say, above the water and off the cliffs). Default: anywhere. */
+  walkable?: (x: number, z: number) => boolean
+}
+
+/** A grass interactor (`threejs-grass` `Interactor`): an object whose position bends the blades within `radius`. */
+export interface CrowdInteractor {
+  object: Object3D
+  radius: number
+}
+
+/** One member of a {@link Crowd}: a `threejs-character` with a goal. */
+export class Agent {
+  /** Its place in {@link Crowd.agents}. */
+  readonly index: number
+  /** The character: its graph, triggers, variables and ragdoll. */
+  readonly character: Character
+  /** Height in metres. */
+  readonly height: number
+  /** Preferred speed, m/s. */
+  readonly speed: number
+  /** Where it is heading now (the next road node, or a point in the area). */
+  readonly goal = new Vector3()
+  /** Road nodes still ahead, by id (empty without roads). */
+  route: number[] = []
+  /** Animating at `farHz` (far from the focus). */
+  far = false
+  /** @internal Its own random stream (goals, routes, jitter), so agents don't depend on each other's draws. */
+  readonly random: () => number
+  /** @internal Seconds spent on the current goal. */
+  goalTime = 0
+  /** @internal The road node it last reached (−1: none). */
+  node = -1
+
+  constructor(index: number, character: Character, height: number, speed: number, random: () => number) {
+    this.index = index
+    this.character = character
+    this.height = height
+    this.speed = speed
+    this.random = random
+  }
+}
+
+const REFERENCE = createHumanoid()
+const ARRIVE = 2
+const RAGDOLL_RADIUS = 0.5
+const SKIN = ['#f1c9a5', '#e0ac85', '#c68863', '#8d5a3b', '#5c3a24']
+const SHIRT = ['#3f6fb5', '#c94f3d', '#e2b33c', '#4c9a5f', '#7d4fa8', '#e8e4da', '#2b2f36', '#d9774a', '#3aa6a0']
+const PANTS = ['#2d3a55', '#3b3b3b', '#6b5a43', '#4a5a3a', '#1f2228', '#857b6c']
+/** Which colour each body wears: skin, shirt, pants or shoes. */
+const WEAR: Record<string, 0 | 1 | 2 | 3> = {
+  hips: 2,
+  spine: 1,
+  chest: 1,
+  neck: 0,
+  head: 0,
+  leftUpperArm: 1,
+  rightUpperArm: 1,
+  leftLowerArm: 0,
+  rightLowerArm: 0,
+  leftUpperLeg: 2,
+  rightUpperLeg: 2,
+  leftLowerLeg: 2,
+  rightLowerLeg: 2,
+  leftFoot: 3,
+  rightFoot: 3
+}
+const _m = new Matrix4()
+const _s = new Vector3()
+const _c = new Color()
+const _p = new Vector3()
+const _a = new Vector3()
+const _b = new Vector3()
+const _min = new Vector3()
+const _max = new Vector3()
+const _out = { x: 0, z: 0 }
+
+/** A seeded random stream in [0, 1) (mulberry32). */
+function random(seed: number): () => number {
+  let a = seed >>> 0
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = Math.imul(a ^ (a >>> 15), a | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+/** Far agents tick once every this many ticks: the whole fraction of `physicsHz` nearest `farHz`. */
+const everyOf = (o: CrowdOptions) => Math.max(1, Math.round(o.physicsHz / Math.max(1, o.farHz)))
+const mix = (seed: number, i: number) => (Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(i + 1, 0xc2b2ae35)) >>> 0
+
+/**
+ * The triggers with the ragdoll cap: every trigger that would make the character a ragdoll also needs a free slot
+ * (`ragdollSlots > 0`, a variable the crowd writes before each agent steps), unless it already is one.
+ */
+export function capTriggers(triggers: readonly Trigger[]): Trigger[] {
+  return triggers.map((t) =>
+    t.do.some((a) => 'ragdoll' in a)
+      ? {
+          ...t,
+          when: { all: [t.when, { any: [{ var: { name: 'ragdollSlots', op: '>', value: 0 } }, { ragdoll: {} }] }] }
+        }
+      : t
+  )
+}
+
+/**
+ * A crowd of `threejs-character` agents on the terrain (or a road network). Each agent runs its own state machine and
+ * triggers; the crowd spawns them from a seed, gives them goals (random points in the area, or routes along the
+ * roads), steers them around each other and the props with ORCA, and steps their ragdolls together in one
+ * `RagdollWorld`, so a knocked-down agent tumbles into the others and they feel it. At most `maxRagdolls` are
+ * physical at once; a settled one gets up and runs on. Drawn in 15 instanced draw calls (one per body part) however
+ * many agents there are; agents far from {@link Crowd.focus} animate at a lower rate.
+ *
+ * Deterministic: everything runs on a fixed tick, and the same options, focus and hits give the same crowd.
+ *
+ * @example
+ * ```ts
+ * const crowd = new Crowd({ count: 150, radius: 40 }, { terrain: heightFn, colliders })
+ * scene.add(crowd.object)
+ * renderer.setAnimationLoop(() => {
+ *   crowd.focus.copy(camera.position)
+ *   crowd.update(clock.getDelta())
+ *   renderer.render(scene, camera)
+ * })
+ * crowd.hitSphere(ball.position, 0.4, ball.velocity, 20) // knocks down whoever the ball touches
+ * ```
+ */
+export class Crowd {
+  /** Add this to the scene: the instanced body parts. */
+  readonly object = new Group()
+  /** Current settings. Change them with {@link Crowd.set} or {@link Crowd.reset}. */
+  readonly options: CrowdOptions
+  /** The agents, in spawn order. */
+  agents: Agent[] = []
+  /** The world their ragdolls collide in (with each other: a ragdoll hits the animated agents too). */
+  readonly world = new RagdollWorld()
+  /** Where the camera (or player) is: near it agents animate at full rate and the grass interactors follow them. */
+  readonly focus = new Vector3()
+  /** Grass interactors on the agents nearest {@link Crowd.focus}; hand this list to a `threejs-grass` field. */
+  readonly interactors: CrowdInteractor[] = []
+  /** Seconds simulated. */
+  time = 0
+  /** Fixed ticks simulated. */
+  tick = 0
+  private readonly deps: CrowdDeps
+  private readonly height: HeightFn
+  private readonly material = new MeshStandardNodeMaterial({ roughness: 0.75, metalness: 0 })
+  private meshes: InstancedMesh[] = []
+  private accumulator = 0
+  private active = 0
+  /** Far agents tick once every this many ticks. */
+  private every = 1
+  private readonly orca: OrcaAgent[] = []
+  private readonly grid = new Map<number, number[]>()
+  private readonly neighbors: OrcaAgent[] = []
+  private readonly distances: number[] = []
+  private readonly obstacles: OrcaObstacle[] = []
+  private readonly ids: number[] = []
+  private readonly order: number[] = []
+
+  /**
+   * @param input Settings; anything left out uses {@link DEFAULT_CROWD}.
+   * @param deps The ground, the props, the roads and where agents may go.
+   */
+  constructor(input: Partial<CrowdOptions> = {}, deps: CrowdDeps = {}) {
+    this.options = structuredClone({ ...DEFAULT_CROWD, ...input })
+    this.deps = deps
+    this.height = createHeightSampler(deps.terrain)
+    this.object.name = 'Crowd'
+    this.focus.set(this.options.center[0], 0, this.options.center[1])
+    this.every = everyOf(this.options)
+    this.spawn()
+    this.setInteractors()
+  }
+
+  /** Agents that are ragdolls now. */
+  get ragdolls(): number {
+    return this.active
+  }
+
+  /**
+   * Changes some settings. `seed`, `count`, `center`, `radius`, `heights` and `speeds` spawn the crowd again;
+   * `character` and `ragdoll` go to every agent; the rest apply from the next tick.
+   */
+  set(input: Partial<CrowdOptions>): this {
+    const o = this.options
+    const next = structuredClone(input)
+    const differs = (k: keyof CrowdOptions) => next[k] !== undefined && JSON.stringify(next[k]) !== JSON.stringify(o[k])
+    const respawn = (['seed', 'count', 'center', 'radius', 'heights', 'speeds'] as const).some(differs)
+    const character = differs('character')
+    const ragdoll = differs('ragdoll') || differs('physicsHz') || differs('farHz')
+    Object.assign(o, next)
+    this.every = everyOf(o)
+    if (respawn) this.spawn()
+    else {
+      if (character) for (const a of this.agents) a.character.reset(this.characterOptions(a.index))
+      if (ragdoll) for (const a of this.agents) a.character.ragdoll.reset(this.ragdollOptions(a))
+    }
+    this.setInteractors()
+    return this
+  }
+
+  /** Sets every setting: the ones left out go back to {@link DEFAULT_CROWD}. */
+  reset(input: Partial<CrowdOptions> = {}): this {
+    return this.set({ ...DEFAULT_CROWD, ...input })
+  }
+
+  /**
+   * Advances `dt` seconds in fixed ticks of `1 / physicsHz` (at most two per call, so a slow frame plays slower
+   * instead of piling up work): steering, then every agent's triggers and animation (or ragdoll), then the physics;
+   * then draws.
+   */
+  update(dt = 1 / 60): void {
+    const step = 1 / Math.max(1, this.options.physicsHz)
+    this.accumulator = Math.min(this.accumulator + Math.max(0, dt), 2 * step)
+    while (this.accumulator >= step) {
+      this.step(step)
+      this.accumulator -= step
+    }
+    this.draw()
+  }
+
+  /**
+   * Hits every agent a sphere touches (a thrown ball, a boulder, a blast) on the body it touches, as
+   * `character.hit` with an impulse of `velocity × mass` and the sphere's speed, tagged `tag`: its triggers decide
+   * (the default ones knock it down from 10 m/s, or stagger it). Agents in `skip` are left out, and the ones hit are
+   * added to it, so a projectile checked every frame hits each agent once.
+   * @returns The agents hit.
+   */
+  hitSphere(
+    center: Vector3,
+    radius: number,
+    velocity: Vector3,
+    mass: number,
+    tag = 'projectile',
+    skip?: Set<Agent>
+  ): Agent[] {
+    const hit: Agent[] = []
+    const reach = radius + 2.5
+    for (const a of this.agents) {
+      if (skip?.has(a)) continue
+      const root = a.character.position
+      if (Math.abs(root.x - center.x) > reach || Math.abs(root.z - center.z) > reach) continue
+      for (const body of a.character.ragdoll.sim.bodies) {
+        _p.set(0, body.halfHeight, 0).applyQuaternion(body.quaternion)
+        _a.copy(body.position).sub(_p)
+        _b.copy(body.position).add(_p)
+        _p.copy(_a).lerp(_b, segmentParam(center, _a, _b))
+        const d = _p.distanceTo(center)
+        if (d > radius + body.radius) continue
+        const n = _a.subVectors(center, _p).divideScalar(d || 1)
+        a.character.hit({
+          body: body.name,
+          impulse: velocity.clone().multiplyScalar(mass),
+          point: _p.clone().addScaledVector(n, body.radius),
+          speed: velocity.length(),
+          tag
+        })
+        hit.push(a)
+        skip?.add(a)
+        break
+      }
+    }
+    return hit
+  }
+
+  /** Frees the GPU resources and the agents' ragdolls. */
+  dispose(): void {
+    this.clear()
+    this.material.dispose()
+  }
+
+  /** Removes every agent and its meshes. */
+  private clear() {
+    for (const a of this.agents) {
+      this.world.remove(a.character.ragdoll.sim)
+      a.character.dispose()
+      a.character.ragdoll.dispose()
+    }
+    this.agents = []
+    for (const m of this.meshes) {
+      this.object.remove(m)
+      m.dispose()
+      m.geometry.dispose()
+    }
+    this.meshes = []
+    this.active = 0
+  }
+
+  private characterOptions(i: number): Partial<CharacterOptions> {
+    const c = this.options.character
+    return {
+      ...c,
+      seed: mix(this.options.seed, i) % 1000003,
+      vars: { ...(c.vars ?? DEFAULT_CHARACTER.vars), speed: 0, turn: 0 },
+      triggers: capTriggers(c.triggers ?? DEFAULT_CHARACTER.triggers)
+    }
+  }
+
+  private ragdollOptions(a: { height: number; far: boolean }) {
+    const o = this.options
+    return { ...o.ragdoll, height: a.height, physicsHz: a.far ? o.physicsHz / this.every : o.physicsHz }
+  }
+
+  /** Spawns the agents and builds their meshes. */
+  private spawn() {
+    this.clear()
+    const o = this.options
+    const pick = random(o.seed)
+    const roads = this.deps.roads
+    const placed: Vector3[] = []
+    const gap = 2 * o.agentRadius + 0.2
+    for (let i = 0; i < Math.max(0, Math.round(o.count)); i++) {
+      const own = random(mix(o.seed, i))
+      const height = o.heights[0] + (o.heights[1] - o.heights[0]) * own()
+      const speed = o.speeds[0] + (o.speeds[1] - o.speeds[0]) * own()
+      // Rejection sampling from the crowd's stream: inside the area (or on a street), walkable, clear of the props
+      // and of the agents placed so far; the last try is kept if none fits.
+      const at = new Vector3()
+      let node = -1
+      for (let tries = 0; tries < 60; tries++) {
+        node = roads?.edges.length ? this.onRoad(pick, at) : -1
+        if (!roads?.edges.length) this.inArea(pick, at)
+        if (this.clear2(at, gap, placed)) break
+      }
+      placed.push(at)
+      const ragdoll = new Ragdoll(this.ragdollOptions({ height, far: false }), {
+        terrain: this.deps.terrain,
+        colliders: this.deps.colliders
+      })
+      const character = new Character(this.characterOptions(i), { terrain: this.deps.terrain, ragdoll })
+      const agent = new Agent(i, character, height, speed, own)
+      agent.node = node
+      character.place(at, own() * Math.PI * 2)
+      this.world.add(ragdoll.sim)
+      this.newGoal(agent)
+      this.agents.push(agent)
+    }
+    this.buildMeshes()
+  }
+
+  /** A random point in the area into `out`. */
+  private inArea(pick: () => number, out: Vector3) {
+    const o = this.options
+    const r = o.radius * Math.sqrt(pick())
+    const a = pick() * Math.PI * 2
+    out.set(o.center[0] + Math.cos(a) * r, 0, o.center[1] + Math.sin(a) * r)
+  }
+
+  /** A random point on a random street into `out`; returns the node it walks to first. */
+  private onRoad(pick: () => number, out: Vector3): number {
+    const { edges } = this.deps.roads!
+    const e = edges[Math.floor(pick() * edges.length)]
+    const a = roadNode(this.deps.roads!, e.a)!
+    const b = roadNode(this.deps.roads!, e.b)!
+    const t = pick()
+    const side = (pick() - 0.5) * 2
+    const len = Math.hypot(b.x - a.x, b.z - a.z) || 1
+    out.set(a.x + (b.x - a.x) * t - ((b.z - a.z) / len) * side, 0, a.z + (b.z - a.z) * t + ((b.x - a.x) / len) * side)
+    return pick() < 0.5 ? e.a : e.b
+  }
+
+  /** Whether an agent fits at `p`: walkable, clear of the props, and `gap` from the agents in `placed`. */
+  private clear2(p: Vector3, gap: number, placed: Vector3[]) {
+    if (this.deps.walkable && !this.deps.walkable(p.x, p.z)) return false
+    for (const q of placed) if ((p.x - q.x) ** 2 + (p.z - q.z) ** 2 < gap * gap) return false
+    const colliders = this.deps.colliders
+    if (!colliders) return true
+    const g = this.ground(p.x, p.z)
+    const r = this.options.agentRadius
+    _min.set(p.x - r, g, p.z - r)
+    _max.set(p.x + r, g + 1.9, p.z + r)
+    this.ids.length = 0
+    for (const id of colliders.query(_min, _max, this.ids)) {
+      const shape = colliders.shape(id)!
+      for (const y of [0.3, 1, 1.6]) if (shape.distance(_p.set(p.x, g + y, p.z), _a) < r) return false
+    }
+    return true
+  }
+
+  private ground(x: number, z: number) {
+    const g = this.height(x, z)
+    return Number.isFinite(g) ? g : 0
+  }
+
+  /** Picks the agent's next goal: the next node of its route (a new route at the end), or a point in the area. */
+  private newGoal(a: Agent) {
+    a.goalTime = 0
+    const roads = this.deps.roads
+    if (roads?.edges.length) {
+      if (!a.route.length) {
+        const from = a.node >= 0 ? a.node : nearestNode(roads, a.character.position.x, a.character.position.z)
+        const to = roads.nodes[Math.floor(a.random() * roads.nodes.length)].id
+        a.route = findRoute(roads, from, to)
+        if (a.node < 0 || !a.route.length || a.route[0] !== from) a.route.unshift(from)
+      }
+      const id = a.route[0]
+      const n = roadNode(roads, id)!
+      a.goal.set(n.x, 0, n.z)
+      return
+    }
+    for (let tries = 0; tries < 20; tries++) {
+      this.inArea(a.random, a.goal)
+      if (!this.deps.walkable || this.deps.walkable(a.goal.x, a.goal.z)) break
+    }
+  }
+
+  /** One fixed tick. */
+  private step(h: number) {
+    const o = this.options
+    this.lod()
+    this.steer(h)
+    for (const a of this.agents) {
+      // A far agent ticks once every `every` ticks, its turn staggered by its index so the work spreads evenly.
+      if (!this.due(a)) continue
+      const c = a.character
+      const was = c.mode
+      c.vars.ragdollSlots = Math.max(0, o.maxRagdolls - this.active)
+      c.update(a.far ? h * this.every : h)
+      if (c.mode !== was) this.active += c.mode === 'ragdoll' ? 1 : -1
+    }
+    this.world.step(h)
+    this.time += h
+    this.tick++
+  }
+
+  /** Whether the agent steps this tick (near ones every tick, far ones every `every`th). */
+  private due(a: Agent) {
+    return !a.far || (this.tick + a.index) % this.every === 0
+  }
+
+  /**
+   * Far agents (not ragdolls) animate at `physicsHz / every`, the whole fraction of `physicsHz` nearest `farHz`;
+   * 10% hysteresis so they don't flip at the edge.
+   */
+  private lod() {
+    const o = this.options
+    for (const a of this.agents) {
+      const c = a.character
+      const d = Math.hypot(c.position.x - this.focus.x, c.position.z - this.focus.z)
+      const far = c.mode === 'animated' && (a.far ? d > o.lodDistance * 0.95 : d > o.lodDistance * 1.05)
+      if (far === a.far) continue
+      a.far = far
+      c.ragdoll.set({ physicsHz: far ? o.physicsHz / this.every : o.physicsHz })
+    }
+  }
+
+  /** ORCA: each animated agent's velocity toward its goal, clear of its neighbours and the props, as `speed` and `turn`. */
+  private steer(h: number) {
+    const o = this.options
+    const cell = Math.max(0.5, o.neighborDistance)
+    const key = (x: number, z: number) => (Math.floor(x / cell) + 0x8000) * 0x10000 + (Math.floor(z / cell) + 0x8000)
+    // The agents as ORCA sees them, bucketed in a grid of neighbourDistance cells.
+    for (const list of this.grid.values()) list.length = 0
+    this.agents.forEach((a, i) => {
+      const c = a.character
+      const s = (this.orca[i] ??= { x: 0, z: 0, vx: 0, vz: 0, px: 0, pz: 0, radius: 0, maxSpeed: 0 })
+      const ragdoll = c.mode === 'ragdoll'
+      const p = ragdoll ? c.ragdoll.sim.bodies[0].position : c.position
+      const v = ragdoll ? 0 : (c.vars.velocity ?? 0)
+      s.x = p.x
+      s.z = p.z
+      s.vx = Math.sin(c.heading) * v
+      s.vz = Math.cos(c.heading) * v
+      s.radius = ragdoll ? RAGDOLL_RADIUS : o.agentRadius
+      s.maxSpeed = a.speed
+      const k = key(p.x, p.z)
+      const list = this.grid.get(k)
+      if (list) list.push(i)
+      else this.grid.set(k, [i])
+    })
+    const nd2 = o.neighborDistance * o.neighborDistance
+    const colliders = this.deps.colliders
+    for (const a of this.agents) {
+      const c = a.character
+      if (c.mode === 'ragdoll' || !this.due(a)) continue
+      const self = this.orca[a.index]
+      // Goal: the next one when it arrives (or takes far too long to).
+      a.goalTime += a.far ? h * this.every : h
+      let dx = a.goal.x - self.x
+      let dz = a.goal.z - self.z
+      let dist = Math.hypot(dx, dz)
+      if (dist < ARRIVE || a.goalTime > 10 + (3 * dist) / a.speed) {
+        if (a.route.length) a.node = a.route.shift()!
+        this.newGoal(a)
+        dx = a.goal.x - self.x
+        dz = a.goal.z - self.z
+        dist = Math.hypot(dx, dz)
+      }
+      // Preferred velocity with a sliver of seeded jitter: exactly symmetric encounters deadlock ORCA.
+      const jitter = a.random() * Math.PI * 2
+      self.px = (dx / (dist || 1)) * a.speed + Math.cos(jitter) * 0.02
+      self.pz = (dz / (dist || 1)) * a.speed + Math.sin(jitter) * 0.02
+      // The nearest maxNeighbors animated agents within reach; ragdolls are obstacles.
+      this.neighbors.length = this.distances.length = this.obstacles.length = 0
+      const cx = Math.floor(self.x / cell)
+      const cz = Math.floor(self.z / cell)
+      for (let ix = cx - 1; ix <= cx + 1; ix++)
+        for (let iz = cz - 1; iz <= cz + 1; iz++) {
+          const list = this.grid.get((ix + 0x8000) * 0x10000 + (iz + 0x8000))
+          if (!list) continue
+          for (const j of list) {
+            if (j === a.index) continue
+            const other = this.orca[j]
+            const d2 = (other.x - self.x) ** 2 + (other.z - self.z) ** 2
+            if (d2 > nd2) continue
+            if (this.agents[j].character.mode === 'ragdoll') {
+              this.obstacles.push(other)
+              continue
+            }
+            let at = this.neighbors.length
+            while (at > 0 && this.distances[at - 1] > d2) at--
+            if (at >= o.maxNeighbors) continue
+            this.neighbors.splice(at, 0, other)
+            this.distances.splice(at, 0, d2)
+            if (this.neighbors.length > o.maxNeighbors) {
+              this.neighbors.length = o.maxNeighbors
+              this.distances.length = o.maxNeighbors
+            }
+          }
+        }
+      if (colliders) this.propObstacles(colliders, self)
+      orcaVelocity(self, this.neighbors, this.obstacles, o.timeHorizon, h, _out)
+      // Turn toward the new velocity; slow down while facing away from it.
+      const speed = Math.hypot(_out.x, _out.z)
+      let err = speed > 1e-3 ? Math.atan2(_out.x, _out.z) - c.heading : 0
+      err -= Math.round(err / (2 * Math.PI)) * 2 * Math.PI
+      c.vars.turn = Math.max(-o.maxTurn, Math.min(o.maxTurn, err * 6))
+      c.vars.speed = speed * Math.max(0, Math.cos(err))
+    }
+  }
+
+  /** The props near an agent as ORCA obstacles: spheres and trunks as circles, boxes by their closest point. */
+  private propObstacles(colliders: ColliderSet, self: OrcaAgent) {
+    const nd = this.options.neighborDistance
+    const g = this.ground(self.x, self.z)
+    _min.set(self.x - nd, g, self.z - nd)
+    _max.set(self.x + nd, g + 1.9, self.z + nd)
+    this.ids.length = 0
+    for (const id of colliders.query(_min, _max, this.ids)) {
+      const s = colliders.shape(id)!
+      _p.set(self.x, g + 1, self.z)
+      if (s.kind === 2) {
+        // A box: its closest point at hip height, as a point obstacle.
+        const d = s.distance(_p, _a)
+        if (d > nd) continue
+        _p.addScaledVector(_a, -d)
+        this.obstacles.push({ x: _p.x, z: _p.z, radius: 0 })
+        continue
+      }
+      _p.copy(s.a).lerp(s.b, segmentParam(_p, s.a, s.b))
+      this.obstacles.push({ x: _p.x, z: _p.z, radius: s.radius })
+    }
+  }
+
+  /** The 15 instanced meshes, one per body part, at the reference humanoid's size; each agent scales its own. */
+  private buildMeshes() {
+    const n = this.agents.length
+    this.meshes = REFERENCE.bodies.map((body) => {
+      const half = Math.hypot(body.b[0] - body.a[0], body.b[1] - body.a[1], body.b[2] - body.a[2]) / 2
+      const mesh = new InstancedMesh(new CapsuleGeometry(body.radius, 2 * half, 3, 10), this.material, Math.max(1, n))
+      mesh.name = `Crowd.${body.name}`
+      mesh.count = n
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      mesh.frustumCulled = false // the agents spread over the area; the instance bounds would go stale as they move
+      this.object.add(mesh)
+      return mesh
+    })
+    for (const a of this.agents) {
+      const r = random(mix(this.options.seed ^ 0x51ed, a.index))
+      const wear = [SKIN, SHIRT, PANTS, PANTS].map((palette) => palette[Math.floor(r() * palette.length)])
+      wear[3] = r() < 0.5 ? '#1c1c1f' : '#6b4a32'
+      REFERENCE.bodies.forEach((body, k) => {
+        this.meshes[k].setColorAt(a.index, _c.set(wear[WEAR[body.name] ?? 0]))
+      })
+    }
+    this.draw()
+  }
+
+  /** Writes every agent's bodies into the instanced meshes, and moves the grass interactors. */
+  private draw() {
+    for (const a of this.agents) {
+      const k = a.height / 1.75
+      _s.set(k, k, k)
+      a.character.ragdoll.sim.bodies.forEach((b, i) => {
+        this.meshes[i].setMatrixAt(a.index, _m.compose(b.position, b.quaternion, _s))
+      })
+    }
+    for (const m of this.meshes) m.instanceMatrix.needsUpdate = true
+    if (!this.interactors.length) return
+    // Interactors: the agents nearest the focus (ties by index), at their root or their pelvis while ragdolls.
+    const order = this.order
+    order.length = this.agents.length
+    for (let i = 0; i < order.length; i++) order[i] = i
+    const d = (i: number) => this.agents[i].character.position.distanceToSquared(this.focus)
+    order.sort((i, k) => d(i) - d(k) || i - k)
+    this.interactors.forEach((it, i) => {
+      const a = this.agents[order[i]]
+      if (!a) {
+        it.object.position.set(0, -1e5, 0)
+        return
+      }
+      it.object.position.copy(
+        a.character.mode === 'ragdoll' ? a.character.ragdoll.sim.bodies[0].position : a.character.position
+      )
+      it.radius = this.options.interactorRadius
+    })
+  }
+
+  /** Grows or shrinks the interactor list to `interactors`. */
+  private setInteractors() {
+    const n = Math.max(0, Math.round(this.options.interactors))
+    while (this.interactors.length > n) this.interactors.pop()
+    while (this.interactors.length < n)
+      this.interactors.push({ object: new Object3D(), radius: this.options.interactorRadius })
+    this.draw()
+  }
+}

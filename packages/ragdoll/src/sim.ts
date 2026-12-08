@@ -1,5 +1,7 @@
 import { Quaternion, Vector3 } from 'three/webgpu'
 import type { HeightFn } from 'threejs-heightfield'
+import type { ColliderSet } from './colliders.ts'
+import { ContactTracker, type ContactEvent, type Touch } from './contacts.ts'
 import { clampSwingTwist, toRotationVector, type JointLimits } from './joint.ts'
 import {
   DEFAULT_RAGDOLL,
@@ -9,6 +11,7 @@ import {
   type StrengthCurve,
   type StrengthPreset
 } from './options.ts'
+import type { RagdollWorld } from './world.ts'
 
 /** One rigid body of a {@link RagdollDesc}: a capsule (a sphere when `a` equals `b`). */
 export interface BodyDesc {
@@ -146,7 +149,21 @@ interface Contact {
   body: RagdollBody
   r: Vector3
   n: Vector3
+  /** The contact pair's record for events, and the other side's when it is another ragdoll's kinematic body. */
+  touch: Touch | null
+  mirror: Touch | null
 }
+
+/** Tag of the height-function ground in {@link ContactEvent}s. */
+export const GROUND_TAG = 'ground'
+/** Contact events kept for a sim nobody drains. */
+const MAX_PENDING = 256
+/** Contact pair keys: other thing × KEY + body index (so at most KEY bodies per ragdoll). */
+const KEY = 256
+/** Other-thing ids of another ragdoll's bodies start here (ids below are the ground, 0, and colliders, 1 + id). */
+const OTHER_RAGDOLL = 2 ** 25
+let nextId = 0
+const NONE: readonly ContactEvent[] = Object.freeze([])
 
 // Scratch, so a step allocates nothing.
 const _a = new Vector3()
@@ -168,6 +185,15 @@ const _i1 = new Vector3()
 const _j0 = new Vector3()
 const _j1 = new Vector3()
 const _rel = new Quaternion()
+const _e0 = new Vector3()
+const _e1 = new Vector3()
+const _sp = new Vector3()
+const _sn = new Vector3()
+const _v1 = new Vector3()
+const _v2 = new Vector3()
+const _imp = new Vector3()
+const _pt = new Vector3()
+const _ids: number[] = []
 /** Fastest a contact pushes a body out of ground it was already inside, m/s (see solveGround). */
 const MAX_DEPENETRATION = 2
 const LIMIT_SHOWN = Math.cos((0.5 * Math.PI) / 180 / 2) // `atLimit` from 0.5° past a limit
@@ -278,11 +304,33 @@ export class RagdollSim {
   time = 0
   /** Whether the root body has been still (below 0.2 m/s and 0.5 rad/s) for half a second. */
   settled = false
+  /**
+   * Static colliders it hits besides the ground (props, tree trunks, rocks); one set can serve many ragdolls. Null:
+   * none.
+   */
+  colliders: ColliderSet | null = null
+  /** What other ragdolls' contact events say they hit when they hit this one. */
+  tag = 'ragdoll'
+  /**
+   * In a {@link RagdollWorld}: moved from outside (an animated character placing it every frame) instead of simulated.
+   * Ragdolls bounce off its bodies, which don't move, and it still hears those hits ({@link drainContacts}).
+   */
+  kinematic = false
+  /** The {@link RagdollWorld} stepping it, if any (set by `RagdollWorld.add`). */
+  world: RagdollWorld | null = null
+  /** @internal Unique per sim, for contact pair keys. */
+  readonly id = nextId++
+  /** @internal World-space bounds of each body for this step's broadphase: min x, y, z, max x, y, z per body. */
+  readonly bounds: Float64Array
   private readonly joints: Joint[]
   private readonly pairs: [RagdollBody, RagdollBody][] = []
   private readonly contacts: Contact[] = []
   private contactCount = 0
   private stillFor = 0
+  private readonly tracker: ContactTracker
+  private pending: ContactEvent[] = []
+  /** This step's collider candidates: body index, collider id, flattened. */
+  private readonly candidates: number[] = []
 
   /**
    * @param desc Bodies and joints at the neutral pose; the bodies start there.
@@ -294,6 +342,8 @@ export class RagdollSim {
     this.options = { ...DEFAULT_RAGDOLL, ...input }
     this.ground = height ?? null
     this.bodies = desc.bodies.map((b) => new RagdollBody(b))
+    this.bounds = new Float64Array(this.bodies.length * 6)
+    this.tracker = new ContactTracker(this.options.contactThreshold)
     this.joints = desc.joints.map((j) => {
       const parent = this.bodies[j.parent]
       const child = this.bodies[j.child]
@@ -363,8 +413,20 @@ export class RagdollSim {
   set(input: Partial<RagdollOptions>): this {
     if (input.groundCell !== undefined && input.groundCell !== this.options.groundCell) this.cells.clear()
     Object.assign(this.options, input)
+    this.tracker.threshold = this.options.contactThreshold
     this.applyLimits()
     return this
+  }
+
+  /**
+   * Takes the contact events since the last call: one per contact a body made, or pressed harder (by more than
+   * `contactThreshold`), in each physics step. Only the latest 256 wait for a caller that never drains.
+   */
+  drainContacts(): readonly ContactEvent[] {
+    if (!this.pending.length) return NONE
+    const out = this.pending
+    this.pending = []
+    return out
   }
 
   private applyLimits() {
@@ -493,25 +555,80 @@ export class RagdollSim {
     return e
   }
 
-  /** Advances `dt` seconds as one step of `options.substeps` substeps. */
+  /**
+   * Advances `dt` seconds as one step of `options.substeps` substeps, alone: a {@link RagdollWorld} member steps with
+   * the world instead, to collide with the other ragdolls in it.
+   */
   step(dt: number): void {
-    const o = this.options
-    const n = Math.max(1, Math.round(o.substeps))
+    const n = Math.max(1, Math.round(this.options.substeps))
     const h = dt / n
+    this.beginStep(dt)
     for (let s = 0; s < n; s++) {
-      this.integrate(h)
-      this.contactCount = 0
-      for (const j of this.joints) this.solveJoint(j, h)
-      if (this.ground) for (const b of this.bodies) this.solveGround(b, h)
-      if (o.selfCollision) for (const [a, b] of this.pairs) this.solvePair(a, b)
-      this.updateVelocities(h)
-      for (const j of this.joints) this.dampJoint(j, h)
-      this.dampContacts()
+      this.solveSubstep(h)
+      this.finishSubstep(h)
     }
-    this.time += dt
-    const root = this.bodies[0]
-    this.stillFor = root.velocity.length() < 0.2 && root.angularVelocity.length() < 0.5 ? this.stillFor + dt : 0
-    this.settled = this.stillFor >= 0.5
+    this.endStep(dt)
+  }
+
+  /** @internal Starts a step: contact bookkeeping and the collider broadphase (bounds grown by this step's motion). */
+  beginStep(dt: number): void {
+    this.tracker.begin()
+    this.candidates.length = 0
+    const margin = 0.05
+    this.bodies.forEach((b, i) => {
+      ends(b, _e0, _e1)
+      const grow =
+        b.radius +
+        margin +
+        (this.kinematic ? 0 : (b.velocity.length() + b.angularVelocity.length() * b.halfHeight) * dt)
+      const o = i * 6
+      this.bounds[o] = Math.min(_e0.x, _e1.x) - grow
+      this.bounds[o + 1] = Math.min(_e0.y, _e1.y) - grow
+      this.bounds[o + 2] = Math.min(_e0.z, _e1.z) - grow
+      this.bounds[o + 3] = Math.max(_e0.x, _e1.x) + grow
+      this.bounds[o + 4] = Math.max(_e0.y, _e1.y) + grow
+      this.bounds[o + 5] = Math.max(_e0.z, _e1.z) + grow
+      if (!this.colliders || this.kinematic || b.invMass === 0) return
+      _v1.set(this.bounds[o], this.bounds[o + 1], this.bounds[o + 2])
+      _v2.set(this.bounds[o + 3], this.bounds[o + 4], this.bounds[o + 5])
+      _ids.length = 0
+      for (const id of this.colliders.query(_v1, _v2, _ids)) this.candidates.push(i, id)
+    })
+  }
+
+  /** @internal First half of a substep: predict, then joints, ground, colliders and self-collision. */
+  solveSubstep(h: number): void {
+    const o = this.options
+    this.integrate(h)
+    this.contactCount = 0
+    for (const j of this.joints) this.solveJoint(j, h)
+    if (this.ground) for (let i = 0; i < this.bodies.length; i++) this.solveGround(this.bodies[i], i, h)
+    if (this.colliders) this.solveColliders(h)
+    if (o.selfCollision) for (const [a, b] of this.pairs) this.solvePair(a, b)
+  }
+
+  /** @internal Second half of a substep: velocities from the moves, then joint and contact damping. */
+  finishSubstep(h: number): void {
+    this.updateVelocities(h)
+    for (const j of this.joints) this.dampJoint(j, h)
+    this.dampContacts()
+  }
+
+  /** @internal Ends a step: time, rest, and this step's contact events. */
+  endStep(dt: number): void {
+    if (!this.kinematic) {
+      this.time += dt
+      const root = this.bodies[0]
+      this.stillFor = root.velocity.length() < 0.2 && root.angularVelocity.length() < 0.5 ? this.stillFor + dt : 0
+      this.settled = this.stillFor >= 0.5
+    }
+    this.tracker.end(this.pending)
+    if (this.pending.length > MAX_PENDING) this.pending.splice(0, this.pending.length - MAX_PENDING)
+  }
+
+  /** @internal The contact record of body `i` against thing `other` (see KEY), created on first touch this step. */
+  touch(i: number, other: number, tag: string): Touch {
+    return this.tracker.touch(other * KEY + i, this.bodies[i].name, tag)
   }
 
   private integrate(h: number) {
@@ -589,52 +706,95 @@ export class RagdollSim {
     push(j.parent, _p, a1, -1)
   }
 
-  private solveGround(b: RagdollBody, h: number) {
+  private solveGround(b: RagdollBody, i: number, h: number) {
     if (b.invMass === 0) return
     const ends = b.halfHeight > b.radius ? 3 : b.halfHeight > 0 ? 2 : 1
     for (let e = 0; e < ends; e++) {
       const y = ends === 1 ? 0 : e === 2 ? 0 : e === 0 ? -b.halfHeight : b.halfHeight
-      const sp = _a.set(0, y, 0).applyQuaternion(b.quaternion).add(b.position)
-      const g = this.groundAt(sp.x, sp.z, _n)
+      const sp = _sp.set(0, y, 0).applyQuaternion(b.quaternion).add(b.position)
+      const g = this.groundAt(sp.x, sp.z, _sn)
       if (!(g === g)) continue
-      const depth = b.radius - (sp.y - g) * _n.y
+      const depth = b.radius - (sp.y - g) * _sn.y
       if (depth <= 0) continue
-      const r = _r1.copy(sp).addScaledVector(_n, -b.radius).sub(b.position) // deepest point, from the centre of mass
-      // Penetration made by this substep's own motion is undone in full. Older penetration (ground that jumps under a
-      // moving sample: rough or badly sampled terrain) comes out at MAX_DEPENETRATION at most, or it would be a launch.
-      _q.copy(b.quaternion).invert()
-      const moved = _d
-        .copy(r)
-        .add(b.position)
-        .sub(_c.copy(r).applyQuaternion(_q).applyQuaternion(b.prevQuaternion).add(b.prevPosition))
-      const fix = Math.min(depth, Math.max(0, -moved.dot(_n)) + MAX_DEPENETRATION * h)
-      const w = wPos(b, r, _n)
-      const dl = fix / w
-      _p.copy(_n).multiplyScalar(dl)
-      push(b, _p, r, 1)
-      // Static friction, positional: undo the tangential slide of the contact point this substep, up to μ·λn.
-      _q.copy(b.quaternion).invert()
-      const local = _b.copy(r).applyQuaternion(_q) // contact point in body space (pose before this push is close enough)
-      const prev = _c.copy(local).applyQuaternion(b.prevQuaternion).add(b.prevPosition)
-      const now = _d.copy(r).add(b.position)
-      const slide = now.sub(prev)
-      slide.addScaledVector(_n, -slide.dot(_n))
-      const len = slide.length()
-      if (len > 1e-9) {
-        slide.divideScalar(len)
-        const jt = len / wPos(b, r, slide)
-        const max = this.options.friction * dl
-        _p.copy(slide).multiplyScalar(-(jt < max ? jt : max))
-        push(b, _p, r, 1)
-      }
-      const contact =
-        this.contacts[this.contactCount] ??
-        (this.contacts[this.contactCount] = { body: b, r: new Vector3(), n: new Vector3() })
-      contact.body = b
-      contact.r.copy(r)
-      contact.n.copy(_n)
-      this.contactCount++
+      this.solveStatic(b, sp, _sn, depth, h, this.touch(i, 0, GROUND_TAG), null)
     }
+  }
+
+  /** Bodies against the static colliders this step's broadphase found near them. */
+  private solveColliders(h: number) {
+    const set = this.colliders!
+    const c = this.candidates
+    for (let k = 0; k < c.length; k += 2) {
+      const i = c[k]
+      const shape = set.shape(c[k + 1])
+      if (!shape) continue
+      const b = this.bodies[i]
+      ends(b, _e0, _e1)
+      // The capsule's ends, and the point of its core deepest in the shape when that is away from both ends.
+      const deep = b.halfHeight > 0 ? shape.deepest(_e0, _e1) : 0
+      const samples = b.halfHeight === 0 ? 1 : deep > 0.15 && deep < 0.85 ? 3 : 2
+      for (let s = 0; s < samples; s++) {
+        const t = samples === 1 ? 0 : s === 2 ? deep : s
+        if (s) ends(b, _e0, _e1) // the last sample's push moved it
+        _sp.copy(_e0).lerp(_e1, t)
+        const depth = b.radius - shape.distance(_sp, _sn)
+        if (depth <= 0) continue
+        this.solveStatic(b, _sp, _sn, depth, h, this.touch(i, 1 + c[k + 1], shape.tag), null)
+      }
+    }
+  }
+
+  /**
+   * @internal A contact against something that does not move (ground, collider, kinematic body): body `b`'s core point
+   * `sp` is `depth` too close along unit `n` (out of the obstacle). Pushes it out (capped for old penetration), applies
+   * static friction, records it for damping and adds the impulses to `touch` (and, negated, to `mirror`).
+   */
+  solveStatic(b: RagdollBody, sp: Vector3, n: Vector3, depth: number, h: number, touch: Touch, mirror: Touch | null) {
+    const r = _r1.copy(sp).addScaledVector(n, -b.radius).sub(b.position) // deepest point, from the centre of mass
+    const speed = Math.max(0, -_v1.crossVectors(b.angularVelocity, r).add(b.velocity).dot(n))
+    // Penetration made by this substep's own motion is undone in full. Older penetration (ground that jumps under a
+    // moving sample: rough or badly sampled terrain) comes out at MAX_DEPENETRATION at most, or it would be a launch.
+    _q.copy(b.quaternion).invert()
+    const moved = _d
+      .copy(r)
+      .add(b.position)
+      .sub(_c.copy(r).applyQuaternion(_q).applyQuaternion(b.prevQuaternion).add(b.prevPosition))
+    const fix = Math.min(depth, Math.max(0, -moved.dot(n)) + MAX_DEPENETRATION * h)
+    const w = wPos(b, r, n)
+    const dl = fix / w
+    _p.copy(n).multiplyScalar(dl)
+    push(b, _p, r, 1)
+    _pt.copy(r).add(b.position)
+    _imp.copy(_p).divideScalar(h)
+    touch.add(_imp, _pt, n, speed)
+    if (mirror) mirror.add(_imp.negate(), _pt, _v2.copy(n).negate(), speed)
+    // Static friction, positional: undo the tangential slide of the contact point this substep, up to μ·λn.
+    _q.copy(b.quaternion).invert()
+    const local = _b.copy(r).applyQuaternion(_q) // contact point in body space (pose before this push is close enough)
+    const prev = _c.copy(local).applyQuaternion(b.prevQuaternion).add(b.prevPosition)
+    const now = _d.copy(r).add(b.position)
+    const slide = now.sub(prev)
+    slide.addScaledVector(n, -slide.dot(n))
+    const len = slide.length()
+    if (len > 1e-9) {
+      slide.divideScalar(len)
+      const jt = len / wPos(b, r, slide)
+      const max = this.options.friction * dl
+      _p.copy(slide).multiplyScalar(-(jt < max ? jt : max))
+      push(b, _p, r, 1)
+      _imp.copy(_p).divideScalar(h)
+      touch.push(_imp)
+      mirror?.push(_imp.negate())
+    }
+    const contact =
+      this.contacts[this.contactCount] ??
+      (this.contacts[this.contactCount] = { body: b, r: new Vector3(), n: new Vector3(), touch: null, mirror: null })
+    contact.body = b
+    contact.r.copy(r)
+    contact.n.copy(n)
+    contact.touch = touch
+    contact.mirror = mirror
+    this.contactCount++
   }
 
   /** Ground height at (x, z), with its normal in `normal` (up where the slope can't be had). */
@@ -741,13 +901,134 @@ export class RagdollSim {
   /** Removes the normal velocity at every contact of this substep (no bounce). */
   private dampContacts() {
     for (let i = 0; i < this.contactCount; i++) {
-      const { body: b, r, n } = this.contacts[i]
+      const { body: b, r, n, touch, mirror } = this.contacts[i]
       const vn = _a.crossVectors(b.angularVelocity, r).add(b.velocity).dot(n)
       if (vn >= 0) continue
       const w = wPos(b, r, n)
       _p.copy(n).multiplyScalar(-vn / w)
       b.velocity.addScaledVector(_p, b.invMass)
       b.angularVelocity.add(invInertiaTimes(b, _c.crossVectors(r, _p), _d))
+      touch?.push(_p)
+      mirror?.push(_p.negate())
     }
   }
+}
+
+/** @internal Contact key of body `i` of `sim` as the other thing (see KEY). */
+export const ragdollKey = (sim: RagdollSim, i: number): number => OTHER_RAGDOLL + sim.id * KEY + i
+
+/** @internal A contact between two simulated bodies, for the world's damping. */
+export interface PairContact {
+  a: RagdollBody
+  b: RagdollBody
+  ra: Vector3
+  rb: Vector3
+  n: Vector3
+  ta: Touch
+  tb: Touch
+}
+
+/** Displacement this substep of the point at offset `r` from `b`'s centre of mass, into `out`. */
+function pointMotion(b: RagdollBody, r: Vector3, out: Vector3): Vector3 {
+  _q.copy(b.quaternion).invert()
+  return out
+    .copy(r)
+    .add(b.position)
+    .sub(_c.copy(r).applyQuaternion(_q).applyQuaternion(b.prevQuaternion).add(b.prevPosition))
+}
+
+/**
+ * @internal Body `ia` of `sa` against body `ib` of `sb`, two different ragdolls: a kinematic one is an obstacle for the
+ * other (a static contact), two simulated ones push each other apart by their masses with friction. Returns the pair
+ * contact to damp, filled into `slot`, or null.
+ */
+export function solveBodies(
+  sa: RagdollSim,
+  ia: number,
+  sb: RagdollSim,
+  ib: number,
+  h: number,
+  slot: PairContact
+): PairContact | null {
+  const a = sa.bodies[ia]
+  const b = sb.bodies[ib]
+  ends(a, _i0, _i1)
+  ends(b, _j0, _j1)
+  closestPoints(_i0, _i1, _j0, _j1, _r1, _r2)
+  _n.subVectors(_r1, _r2)
+  const dist = _n.length()
+  const pen = a.radius + b.radius - dist
+  if (pen <= 0) return null
+  if (dist > 1e-9) _n.divideScalar(dist)
+  else if (_n.subVectors(a.position, b.position).lengthSq() > 1e-18) _n.normalize()
+  else _n.set(0, 1, 0)
+  const ta = sa.touch(ia, ragdollKey(sb, ib), sb.tag)
+  const tb = sb.touch(ib, ragdollKey(sa, ia), sa.tag)
+  if (sb.kinematic || b.invMass === 0) {
+    _sp.copy(_r1)
+    _sn.copy(_n)
+    sa.solveStatic(a, _sp, _sn, pen, h, ta, tb)
+    return null
+  }
+  const ra = slot.ra.copy(_r1).addScaledVector(_n, -a.radius).sub(a.position)
+  const rb = slot.rb.copy(_r2).addScaledVector(_n, b.radius).sub(b.position)
+  const n = slot.n.copy(_n)
+  _v1.crossVectors(a.angularVelocity, ra).add(a.velocity)
+  _v2.crossVectors(b.angularVelocity, rb).add(b.velocity)
+  const speed = Math.max(0, -_v1.sub(_v2).dot(n))
+  const closing = pointMotion(a, ra, _v1)
+    .sub(pointMotion(b, rb, _v2))
+    .dot(n)
+  const fix = Math.min(pen, Math.max(0, -closing) + MAX_DEPENETRATION * h)
+  const w = wPos(a, ra, n) + wPos(b, rb, n)
+  if (w === 0) return null
+  const dl = fix / w
+  _p.copy(n).multiplyScalar(dl)
+  push(a, _p, ra, 1)
+  push(b, _p, rb, -1)
+  _pt.copy(ra).add(a.position)
+  _imp.copy(_p).divideScalar(h)
+  ta.add(_imp, _pt, n, speed)
+  tb.add(_imp.negate(), _pt, _e0.copy(n).negate(), speed)
+  // Static friction between the two, positional, as on the ground.
+  const slide = pointMotion(a, ra, _v1).sub(pointMotion(b, rb, _v2))
+  slide.addScaledVector(n, -slide.dot(n))
+  const len = slide.length()
+  if (len > 1e-9) {
+    slide.divideScalar(len)
+    const wt = wPos(a, ra, slide) + wPos(b, rb, slide)
+    const max = ((sa.options.friction + sb.options.friction) / 2) * dl
+    const jt = Math.min(len / wt, max)
+    _p.copy(slide).multiplyScalar(-jt)
+    push(a, _p, ra, 1)
+    push(b, _p, rb, -1)
+    _imp.copy(_p).divideScalar(h)
+    ta.push(_imp)
+    tb.push(_imp.negate())
+  }
+  slot.a = a
+  slot.b = b
+  slot.ta = ta
+  slot.tb = tb
+  return slot
+}
+
+/** @internal Removes the closing normal velocity of a pair contact (no bounce), after both bodies' velocity update. */
+export function dampPair(c: PairContact): void {
+  const { a, b, ra, rb, n } = c
+  const vn = _a
+    .crossVectors(a.angularVelocity, ra)
+    .add(a.velocity)
+    .sub(_b.crossVectors(b.angularVelocity, rb).add(b.velocity))
+    .dot(n)
+  if (vn >= 0) return
+  const w = wPos(a, ra, n) + wPos(b, rb, n)
+  if (w === 0) return
+  _p.copy(n).multiplyScalar(-vn / w)
+  a.velocity.addScaledVector(_p, a.invMass)
+  a.angularVelocity.add(invInertiaTimes(a, _c.crossVectors(ra, _p), _d))
+  b.velocity.addScaledVector(_p, -b.invMass)
+  b.angularVelocity.sub(invInertiaTimes(b, _c.crossVectors(rb, _p), _d))
+  c.ta.push(_p)
+  c.tb.push(_p.negate())
 }

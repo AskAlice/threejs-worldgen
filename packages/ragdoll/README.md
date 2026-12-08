@@ -64,6 +64,9 @@ dependencies; the core never imports them.
 | `createPose`, `poseFromAngles` | Poses: one rotation per body away from the neutral stance, from joint angles in degrees |
 | `clampSwingTwist`, `swingTwist`, `jointRotation` | The joint limit maths: swing-twist decomposition, elliptical cones (asymmetric ranges), twist ranges, hinges |
 | `STRENGTH_PRESETS`, `sampleCurve` | Strength over time: `limp`, `stunned`, `writhe`, `brace`, `full` |
+| `ColliderSet`, `colliderDistance` | Static colliders besides the ground (spheres, capsules, boxes: rocks, trunks, props) in a grid broadphase |
+| `RagdollWorld` | Several ragdolls stepped together so they pile up; kinematic members (animated characters) are moving obstacles |
+| `ContactEvent`, `GROUND_TAG` | Contact reports per step: body, other tag, impulse vector and size, normal speed, point, normal |
 
 ## Options
 
@@ -80,6 +83,7 @@ Every option is plain JSON with a default (`DEFAULT_RAGDOLL`), and every one is 
 | `friction`, `groundCell` | 0.8, 0.1 m | Ground friction, and the grid the height function is sampled and remembered on |
 | `gravity`, `physicsHz`, `substeps` | −9.81, 60, 10 | The step |
 | `selfCollision`, `maxAngularVelocity` | true, 30 rad/s | Limb against limb; a spin cap |
+| `contactThreshold` | 2 N·s | How much a touching contact's impulse must grow in one step to report again |
 | `debugLimits` | false | Draws a body red while its joint is on a limit |
 
 ## Joints and motors
@@ -93,6 +97,35 @@ A motor is a compliant angular constraint from the child's current rotation to t
 Its stiffness is `strength · (2π · motorFrequency)² · I`, with `I` the inertia of everything below the joint about it,
 so a frequency means the same on a hand as on a leg. Each substep it may push at most the joint's peak torque, so a
 weak motor holds part of a pose and a strong one holds all of it.
+
+## Props, trees and other ragdolls
+
+Besides the height function, a ragdoll hits the static colliders of a `ColliderSet` and, in a `RagdollWorld`, other
+ragdolls. Colliders are plain JSON; one set serves any number of ragdolls, and its grid keeps a query as cheap among
+ten thousand colliders as among ten.
+
+```ts
+import { ColliderSet, RagdollWorld } from 'threejs-ragdoll'
+
+const colliders = new ColliderSet()
+colliders.add({ shape: 'box', center: [2, 0.5, 0], size: [1, 1, 1], tag: 'crate' })
+colliders.add({ shape: 'capsule', a: [-1, 0, 3], b: [-1, 6, 3], radius: 0.3, tag: 'tree' })
+const a = new Ragdoll({}, { terrain: heightFn, colliders })
+const b = new Ragdoll({}, { terrain: heightFn, colliders })
+const world = new RagdollWorld().add(a.sim).add(b.sim) // a and b now pile up instead of passing through
+
+renderer.setAnimationLoop(() => {
+  world.step(1 / 60) // a member's update() only draws it
+  a.update()
+  b.update()
+  for (const hit of a.drainContacts()) console.log(hit.body, 'hit', hit.tag, hit.speed, 'm/s', hit.magnitude, 'N·s')
+})
+```
+
+Each physics step reports one `ContactEvent` per contact a body makes (`ground`, a collider's `tag`, the other
+ragdoll's `sim.tag`) and per contact pressed harder by more than `contactThreshold`; a body lying still says nothing.
+A `sim.kinematic` member of a world (an animated character, placed every frame) isn't simulated: the others bounce
+off it, and it hears what hit it. `threejs-character` turns these events into its `impact` and `contact` triggers.
 
 ## For characters and crowds
 

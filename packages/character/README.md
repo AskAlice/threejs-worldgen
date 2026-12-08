@@ -70,6 +70,11 @@ Actions: `setState`, `ragdoll: { mode: 'powered' \| 'limp', strength?, target? }
 first one that fires changes state (`setState`, `ragdoll`, `getUp`), the rest still set variables and emit. `cooldown`
 spaces one trigger's firings and `once` fires it once.
 
+Hits come from the physics and from `hit()`. The ragdoll's contact events (the ground, `threejs-ragdoll` colliders
+passed as `colliders`, other ragdolls in a `RagdollWorld`) feed `impact` and `contact` each tick, with the other
+thing's tag; `hit({ body, impulse, speed, tag })` adds hits the physics doesn't simulate. In a `RagdollWorld` an
+animated character is a kinematic obstacle, so a ragdoll thrown into it can knock it down.
+
 The defaults: a hit at 10 m/s or more knocks it down (powered ragdoll, `writhe` strength curve, curling up to
 protect itself), a softer one makes it flinch, a 2.5 m fall knocks it down too, and a ragdoll settled for a second
 gets up if `health` is above 0.
@@ -100,8 +105,6 @@ Every option is plain JSON with a default (`DEFAULT_CHARACTER`), and every one i
 
 ## Not yet
 
-- Contacts: hits come from `hit()` (a game's own collision, or thrown objects). Ragdoll contact reports from the
-  solver will feed the same `impact` and `contact` conditions.
 - Partial ragdoll (one arm limp while the legs run) needs a per-body kinematic mode in `threejs-ragdoll`.
 - Skinned meshes: clips drive the 15 ragdoll bodies; a bone map to a skinned (Mixamo) skeleton, foot IK and
   retargeting come later.

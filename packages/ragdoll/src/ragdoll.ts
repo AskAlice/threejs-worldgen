@@ -10,6 +10,8 @@ import {
   Vector3
 } from 'three/webgpu'
 import { createHeightSampler, type Terrain } from 'threejs-heightfield'
+import type { ColliderSet } from './colliders.ts'
+import type { ContactEvent } from './contacts.ts'
 import { createHumanoid } from './humanoid.ts'
 import { DEFAULT_RAGDOLL, type RagdollOptions, type StrengthCurve, type StrengthPreset } from './options.ts'
 import { RagdollSim, type RagdollPose } from './sim.ts'
@@ -18,6 +20,8 @@ import { RagdollSim, type RagdollPose } from './sim.ts'
 export interface RagdollDeps {
   /** The ground: a mesh or group (baked once) or an `(x, z) => y` height function. Default: flat ground at y = 0. */
   terrain?: Terrain
+  /** Static colliders (props, tree trunks) it hits besides the ground; see {@link RagdollSim.colliders}. */
+  colliders?: ColliderSet | null
 }
 
 // Crash-test dummy colours: torso, head and limbs a shade apart so the joints read.
@@ -58,6 +62,7 @@ export class Ragdoll {
   sim: RagdollSim
   private readonly material = new MeshStandardNodeMaterial({ roughness: 0.62, metalness: 0 })
   private readonly height
+  private readonly colliders: ColliderSet | null
   private mesh: BatchedMesh | null = null
   private geometries: CapsuleGeometry[] = []
   /** Per body: the joint to its parent (−1 for the root), and whether it is drawn red now. */
@@ -74,6 +79,7 @@ export class Ragdoll {
   constructor(input: Partial<RagdollOptions> = {}, deps: RagdollDeps = {}) {
     this.options = { ...DEFAULT_RAGDOLL, ...input }
     this.height = createHeightSampler(deps.terrain)
+    this.colliders = deps.colliders ?? null
     this.object.name = 'Ragdoll'
     this.sim = this.build()
   }
@@ -81,6 +87,7 @@ export class Ragdoll {
   private build(): RagdollSim {
     const { height, mass } = this.options
     const sim = new RagdollSim(createHumanoid({ height, mass }), this.options, this.height)
+    sim.colliders = this.colliders
     this.disposeMesh()
     this.geometries = sim.bodies.map((b) => new CapsuleGeometry(b.radius, 2 * b.halfHeight, 6, 16))
     const vertices = this.geometries.reduce((n, g) => n + g.attributes.position.count, 0)
@@ -122,6 +129,9 @@ export class Ragdoll {
     const pose = old.readPose()
     const position = old.bodies[0].position.clone()
     this.sim = this.build()
+    this.sim.tag = old.tag
+    this.sim.kinematic = old.kinematic
+    old.world?.replace(old, this.sim)
     // readPose holds each body's world rotation away from neutral, so it goes back with no extra root rotation.
     this.sim.place(position, new Quaternion(), pose)
     this.sim.time = old.time
@@ -164,11 +174,21 @@ export class Ragdoll {
     return this
   }
 
+  /** Takes the contact events of its body since the last call; see {@link RagdollSim.drainContacts}. */
+  drainContacts(): readonly ContactEvent[] {
+    return this.sim.drainContacts()
+  }
+
   /**
    * Advances the physics by `dt` seconds in fixed steps of `1 / physicsHz` (at most four per call, so a long frame
-   * plays slower instead of piling up work), then moves the capsules.
+   * plays slower instead of piling up work), then moves the capsules. In a {@link RagdollWorld} the world steps the
+   * physics, and this only moves the capsules.
    */
   update(dt = 1 / 60): void {
+    if (this.sim.world) {
+      this.sync()
+      return
+    }
     const step = 1 / Math.max(1, this.options.physicsHz)
     this.accumulator = Math.min(this.accumulator + Math.max(0, dt), 4 * step)
     while (this.accumulator >= step) {

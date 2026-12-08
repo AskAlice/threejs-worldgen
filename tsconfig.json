@@ -105,6 +105,12 @@
       "threejs-character/react": [
         "./packages/character/src/react.tsx"
       ],
+      "threejs-crowd": [
+        "./packages/crowd/src/index.ts"
+      ],
+      "threejs-crowd/react": [
+        "./packages/crowd/src/react.tsx"
+      ],
       "threejs-wave-function-collapse": [
         "./packages/wave-function-collapse/src/index.ts"
       ],

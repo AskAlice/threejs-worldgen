@@ -1,6 +1,6 @@
 import { Group, Quaternion, Vector3 } from 'three/webgpu'
 import { createHeightSampler, slopeAt, type HeightFn, type Terrain } from 'threejs-heightfield'
-import { Ragdoll, createPose, poseFromAngles } from 'threejs-ragdoll'
+import { Ragdoll, createPose, poseFromAngles, type ColliderSet } from 'threejs-ragdoll'
 import { createRuntime, enterState, graphSamples, stepGraph, type GraphRuntime, type Sample } from './graph.ts'
 import { DEFAULT_CHARACTER, type CharacterOptions } from './options.ts'
 import { blendPoses, getUpHeading, lyingSide, sampleClip, type JointAngles, type Pose } from './pose.ts'
@@ -27,6 +27,8 @@ export interface CharacterDeps {
    * `Ragdoll` on the same terrain, disposed with the character.
    */
   ragdoll?: Ragdoll
+  /** Static colliders (props, tree trunks) the default ragdoll hits besides the ground; see `threejs-ragdoll`. */
+  colliders?: ColliderSet | null
 }
 
 /** A hit on the character, for the `impact` and `contact` trigger conditions (see {@link Character.hit}). */
@@ -132,7 +134,7 @@ export class Character {
     this.vars = { ...this.options.vars }
     this.height = createHeightSampler(deps.terrain)
     this.owned = !deps.ragdoll
-    this.ragdoll = deps.ragdoll ?? new Ragdoll({}, { terrain: deps.terrain })
+    this.ragdoll = deps.ragdoll ?? new Ragdoll({}, { terrain: deps.terrain, colliders: deps.colliders })
     this.object.name = 'Character'
     this.object.add(this.ragdoll.object)
     this.rt = createRuntime(this.options.graph)
@@ -193,6 +195,7 @@ export class Character {
     this.grounded = true
     this.peak = this.position.y
     this._mode = 'animated'
+    this.ragdoll.sim.kinematic = true // an obstacle, not simulated, in a RagdollWorld
     this.getUp = 0
     this.hits.length = 0
     this.pose()
@@ -202,7 +205,9 @@ export class Character {
 
   /**
    * Reports a hit (or, without an impulse, a touch) on one body, for the `impact` and `contact` conditions of the next
-   * tick. While the character is a ragdoll, or once a trigger makes it one, the impulse also pushes the body.
+   * tick. While the character is a ragdoll, or once a trigger makes it one, the impulse also pushes the body. The
+   * physics reports its own contacts (the ground, colliders, other ragdolls in a `RagdollWorld`) the same way, so this
+   * is for hits it does not simulate: a bullet, a spell, a scripted shove.
    * @throws If the body name is not one of the ragdoll's bodies.
    */
   hit(hit: Hit): this {
@@ -249,6 +254,9 @@ export class Character {
   /** One fixed tick: triggers, then the root and the graph (animated) or the physics (ragdoll). */
   private step(h: number) {
     const o = this.options
+    // The physics' contact events since the last tick (this ragdoll's steps, or its world's) become hits.
+    for (const e of this.ragdoll.sim.drainContacts())
+      this.hits.push({ event: { body: e.body, impulse: e.magnitude, speed: e.speed, tag: e.tag } })
     const { fired, actions } = runTriggers(o.triggers, this.context(), this.memory, this.time)
     if (fired.length) this.lastTrigger = fired[0]
     for (const a of actions) this.apply(a)
@@ -319,6 +327,7 @@ export class Character {
     this.worldPose(_hips)
     _v.set(Math.sin(this.heading) * this.speed, this.vy, Math.cos(this.heading) * this.speed)
     this.ragdoll.place(_hips, IDENTITY, this.world, _v)
+    this.ragdoll.sim.kinematic = false
     this._mode = 'ragdoll'
     this.ragdollTime = this.settledFor = 0
     this.getUp = 0

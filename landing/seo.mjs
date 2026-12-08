@@ -134,6 +134,11 @@ export const DEMOS = {
     'threejs-character demo · Animation states, triggers and ragdoll blending for three.js',
     'Live sandbox for threejs-character: a character runs a blend tree of idle, walk and run, gets knocked into a powered ragdoll by thrown balls, and gets up again.'
   ],
+  'crowd/vanilla/crowd.html': [
+    'crowd',
+    'threejs-crowd demo · Crowds of animated agents with ORCA avoidance for three.js',
+    'Live sandbox for threejs-crowd: 120 animated agents steer around each other and the props, and a ball knocks them into writhing ragdolls that get up again.'
+  ],
   'particles/vanilla/particles.html': [
     'particles',
     'threejs-particles demo · GPU particle systems for three.js WebGPU',
@@ -178,6 +183,11 @@ export const DEMOS = {
     'character',
     'threejs-character React Three Fiber demo · Character states and triggers in R3F',
     'The threejs-character <Character> component in React Three Fiber: a state machine, JSON triggers and ragdoll get-up blending, with live controls.'
+  ],
+  'crowd/react/crowd-r3f.html': [
+    'crowd',
+    'threejs-crowd React Three Fiber demo · Agent crowds in R3F',
+    'The threejs-crowd <Crowd> component in React Three Fiber: seeded agents, ORCA avoidance, a ragdoll cap and instanced drawing, with live controls.'
   ],
   'particles/react/particles-r3f.html': [
     'particles',
