@@ -44,10 +44,20 @@ export const HILL_BREAK_OCTAVES = [
 
 /**
  * Period in metres of the far-detail coordinates. Chunk centres are reduced modulo it to stay in
- * float32 range, so the pattern repeats once per period; 256 km keeps the repeat out of an aerial
- * frame and is 64× the old 4 km detail period (which would have seamed every 4 km).
+ * float32 range (see {@link farDetailOffset}); 256 km keeps the wrap out of an aerial frame and is 64× the
+ * old 4 km detail period (which would have seamed every 4 km).
  */
 export const FAR_DETAIL_PERIOD = 262_144
+
+/**
+ * A chunk's far-detail offset: its centre (one axis, metres) wrapped into [−period/2, period/2). The shader's
+ * noise is not periodic, so the wrap is a seam; centring it puts that seam ±131 km out instead of through the
+ * plane origin and a planet's axes, where `centre mod period` drew a straight tone line (biomes #90).
+ */
+export function farDetailOffset(center: number): number {
+  const half = FAR_DETAIL_PERIOD / 2
+  return ((((center + half) % FAR_DETAIL_PERIOD) + FAR_DETAIL_PERIOD) % FAR_DETAIL_PERIOD) - half
+}
 
 /** Seed of the CPU mirror of the far-detail field; the shader uses `mx_noise_float` instead. */
 const FAR_DETAIL_SEED = 5171
