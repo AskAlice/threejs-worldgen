@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-particles` (`mpm-snow.ts`: 7.0/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] `Walker` (`mpm-snow-scene.ts:500-518`) renders recognizable sculpted winter boots (lugged sole, cuff, snow dusting) and treaded tires with rims instead of bare brown `RoundedBox` / `Cylinder` blocks
 - [x] Exposed alpine rock walls, gully scree, and grassy beds use procedural triplanar normal + roughness PBR textures (`terrain`/`bed`), with raised `scene.environmentIntensity` (`~0.38`) producing realistic cool blue shadow fill against bright sunlit snow
 - [x] `snowMaterial` (`packages/particles/src/mpm-snow.ts`) evaluates snow heightfield curvature cavity AO inside compressed footprint walls and avalanche trenches alongside subtle HDR bloom for crisp ice-grain sparkle
-- [ ] `?scene=avalanche` spawns an airborne billowing spindrift powder plume (`ParticleSystem`, `shading: 'smoke'`) from fast-moving avalanche particles; `packages/particles` tests (`mpm-snow.test.ts`) & `?check` pass
+- [x] `?scene=avalanche` spawns an airborne billowing spindrift powder plume (`ParticleSystem`, `shading: 'smoke'`) from fast-moving avalanche particles; `packages/particles` tests (`mpm-snow.test.ts`) & `?check` pass
 
 ## Owned Files (Disjoint Scope)
 *Do not edit `system.ts`, `fluid-surface.ts`, `mpm.ts`, `mpm-lava.ts`, or `packages/particles/src/index.ts` (parallel `particles #01–#04` run concurrently).*
@@ -34,3 +34,4 @@
 
 ## Comments
 - **2026-12-08** — Reconciled against working tree: `Walker` uses sculpted lugged boots with fleece cuff and snow dusting plus 24-lug treaded tires with alloy rims (example/particles/shared/mpm-snow-scene.ts:1028-1474; the boot shows in the latest mpm-snow QA capture); triplanar alpine rock/scree/turf PBR (:273, 610-660) with `environmentIntensity: 0.38` (vanilla/mpm-snow.ts:73, react/mpm-snow-r3f.tsx:88); heightfield curvature cavity AO (`snowCavityGeneric`, packages/particles/src/mpm-snow.ts:371-468,786-796) plus subtle bloom (vanilla/mpm-snow.ts:136-139); avalanche `SPINDRIFT` `shading: 'smoke'` plume (mpm-snow-scene.ts:204-240, vanilla/mpm-snow.ts:95-99). Remaining: `mpm-snow.test.ts` passes but the browser `?check` parity run was not verified.
+- **2026-12-08** — `?scene=avalanche` spindrift verified: after `__ADVANCE_AVALANCHE__(1.8)` the `shading: 'smoke'` powder plume billows off the fast front (capture `mpm-snow-avalanche.jpg`, 57–60 fps). `?check` on `mpm-snow.html` / `mpm-snow-r3f.html`: 24-substep max error pos 1.26e-6 / vel 5.85e-5 / F 9.87e-6 / Jp 8.05e-6, no console errors; `mpm-snow.test.ts` passes.

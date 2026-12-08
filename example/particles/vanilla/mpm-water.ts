@@ -12,6 +12,7 @@ import {
 import {
   RAIN,
   VIEWS,
+  addEnvironmentTreeline,
   check,
   releaseDam,
   height,
@@ -86,6 +87,7 @@ async function sandbox() {
   const camera = stage.camera as THREE.PerspectiveCamera
   const controls = stage.controls!
   const sun = stage.sun!
+  addEnvironmentTreeline(stage.sky)
   sun.shadow.radius = 3
   sun.shadow.bias = -0.0005
   sun.shadow.normalBias = 0.015

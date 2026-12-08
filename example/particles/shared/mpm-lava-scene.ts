@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js'
 import {
   clamp,
   dFdx,
@@ -277,7 +278,13 @@ function rockNoise3(x: number, y: number, z: number, seed: number): number {
 }
 
 function sculptBasaltRock(sx: number, sy: number, sz: number, seed: number): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(1, 2)
+  // Indexed (the icosahedron is a triangle soup with per-face normals: shared vertices keep the cleavage-cut rock smooth
+  // between fractures instead of flat-shaded facets); world-space shading needs no uv.
+  const ico = new THREE.IcosahedronGeometry(1, 3)
+  ico.deleteAttribute('normal')
+  ico.deleteAttribute('uv')
+  const geo = mergeVertices(ico)
+  ico.dispose()
   const pos = geo.attributes.position
   const rng = seededPrng(seed)
   // Three random cleavage planes flatten sides into angular basalt fractures instead of smooth spheres.
