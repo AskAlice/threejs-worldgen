@@ -568,6 +568,15 @@ export function roadGeometry(
 
     const armY = arms.map((arm) => yEdgeAt(arm.edge, arm.isA ? arm.trim : arm.len - arm.trim) + o.offset)
     const centerY = n.y + o.offset
+    // Road surface of an arm beside (x, z): its profile at the point's distance along the arm, clamped to the
+    // junction. Corner kerbs blend the two arms' surfaces, so a crest or a dip at the node is not cut by a chord
+    // between the arms' trim heights (which would sag the corner below the ground flattened under the roads).
+    const armSurfaceAt = (arm: JunctionArm, x: number, z: number) => {
+      const along = Math.min(arm.trim, Math.max(0, (x - n.x) * arm.ux + (z - n.z) * arm.uz))
+      return yEdgeAt(arm.edge, arm.isA ? along : arm.len - along) + o.offset
+    }
+    const cornerY = (a0: JunctionArm, a1: JunctionArm, x: number, z: number, t: number) =>
+      armSurfaceAt(a0, x, z) * (1 - t) + armSurfaceAt(a1, x, z) * t
     const ringPts: [number, number, number][] = []
 
     for (let k = 0; k < deg; k++) {
@@ -606,7 +615,7 @@ export function roadGeometry(
           const ang = c.ang0 + c.sweep * t
           const px = c.cx + Math.cos(ang) * c.R
           const pz = c.cz + Math.sin(ang) * c.R
-          const y = y0 + (y1 - y0) * t
+          const y = cornerY(a0, a1, px, pz, t)
           pushKerb(px, y, pz, -Math.cos(ang), -Math.sin(ang), a0.sw + (a1.sw - a0.sw) * t, a0.hw + (a1.hw - a0.hw) * t)
         }
       } else if (c.kind === 'bevel') {
@@ -624,15 +633,23 @@ export function roadGeometry(
           bnx = -bnx
           bnz = -bnz
         }
-        pushKerb(tx0, y0 * 0.75 + y1 * 0.25, tz0, bnx, bnz, a0.sw, a0.hw)
-        pushKerb(tx1, y0 * 0.25 + y1 * 0.75, tz1, bnx, bnz, a1.sw, a1.hw)
+        pushKerb(tx0, cornerY(a0, a1, tx0, tz0, 0.25), tz0, bnx, bnz, a0.sw, a0.hw)
+        pushKerb(tx1, cornerY(a0, a1, tx1, tz1, 0.75), tz1, bnx, bnz, a1.sw, a1.hw)
       } else if (c.kind === 'straight') {
         const midX = n.x + (a0.rx * a0.hw + a1.lx * a1.hw) * 0.5
         const midZ = n.z + (a0.rz * a0.hw + a1.lz * a1.hw) * 0.5
         const mnx = (a0.rx + a1.lx) * 0.5,
           mnz = (a0.rz + a1.lz) * 0.5
         const ml = Math.hypot(mnx, mnz) || 1
-        pushKerb(midX, (y0 + y1) * 0.5, midZ, mnx / ml, mnz / ml, (a0.sw + a1.sw) * 0.5, (a0.hw + a1.hw) * 0.5)
+        pushKerb(
+          midX,
+          cornerY(a0, a1, midX, midZ, 0.5),
+          midZ,
+          mnx / ml,
+          mnz / ml,
+          (a0.sw + a1.sw) * 0.5,
+          (a0.hw + a1.hw) * 0.5
+        )
       } else {
         // Reflex outside corner: wrap cleanly around node n.
         const segs = Math.max(2, Math.ceil((c.sweep / Math.PI) * 6))
@@ -642,7 +659,7 @@ export function roadGeometry(
           const r = a0.hw + (a1.hw - a0.hw) * t
           const px = n.x + Math.cos(ang) * r
           const pz = n.z + Math.sin(ang) * r
-          const y = y0 + (y1 - y0) * t
+          const y = cornerY(a0, a1, px, pz, t)
           pushKerb(px, y, pz, Math.cos(ang), Math.sin(ang), a0.sw + (a1.sw - a0.sw) * t, r)
         }
       }
@@ -675,7 +692,8 @@ export function roadGeometry(
         const j = (i + 1) % ringPts.length
         const p = ringPts[i],
           q = ringPts[j]
-        const ny = (q[2] - n.z) * (p[0] - n.x) - (q[0] - n.x) * (p[2] - n.z)
+        // Up component of (p - n) × (q - n): wind each fan triangle counter-clockwise seen from above (front face up).
+        const ny = (p[2] - n.z) * (q[0] - n.x) - (p[0] - n.x) * (q[2] - n.z)
         if (ny >= 0) m.triangle(cIdx, rIdx[i], rIdx[j])
         else m.triangle(cIdx, rIdx[j], rIdx[i])
       }
@@ -940,23 +958,35 @@ function emitCornerVerge(
   }
 }
 
-function triOriented(m: MeshBuilder, a: P3, b: P3, c: P3, uvs: number[], hint: P3) {
+/** How far triangle (a, b, c), wound as given, faces along `hint` (its doubled area times the cosine). */
+function facing(a: P3, b: P3, c: P3, hint: P3): number {
   const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
     e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
   const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
-  if (n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] < 0) {
+  return n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2]
+}
+
+function triOriented(m: MeshBuilder, a: P3, b: P3, c: P3, uvs: number[], hint: P3) {
+  if (facing(a, b, c, hint) < 0) {
     m.tri([a, c, b], [uvs[0], uvs[1], uvs[4], uvs[5], uvs[2], uvs[3]])
   } else m.tri([a, b, c], uvs)
 }
 
 function quad(m: MeshBuilder, p: P3[], uvs: number[], hint: P3) {
-  const [a, b, , d] = p
-  const e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
-    e2 = [d[0] - a[0], d[1] - a[1], d[2] - a[2]]
-  const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]]
-  if (n[0] * hint[0] + n[1] * hint[1] + n[2] * hint[2] < 0) {
-    m.quad([p[3], p[2], p[1], p[0]], [uvs[6], uvs[7], uvs[4], uvs[5], uvs[2], uvs[3], uvs[0], uvs[1]])
-  } else m.quad(p, uvs)
+  const [a, b, c, d] = p
+  // A quad folded over itself (outer corner points crossing at a tight fillet) has halves facing opposite ways: orient
+  // each half on its own so neither is wound away from the hint and culled.
+  // (Judged by both halves, not one corner: a concave corner's own normal can point the other way.)
+  const f0 = facing(a, b, c, hint),
+    f1 = facing(a, c, d, hint)
+  if (f0 * f1 < 0) {
+    triOriented(m, a, b, c, uvs.slice(0, 6), hint)
+    triOriented(m, a, c, d, [uvs[0], uvs[1], uvs[4], uvs[5], uvs[6], uvs[7]], hint)
+    return
+  }
+  // Reversed from `a`, so the split keeps the a–c diagonal the halves were judged on.
+  if (f0 + f1 < 0) m.quad([a, d, c, b], [uvs[0], uvs[1], uvs[6], uvs[7], uvs[4], uvs[5], uvs[2], uvs[3]])
+  else m.quad(p, uvs)
 }
 
 function pier(

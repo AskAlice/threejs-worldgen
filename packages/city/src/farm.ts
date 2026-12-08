@@ -160,7 +160,7 @@ export interface FarmOptions {
   headland: number
   /** Fields and yard float this far above the ground (hides terrain mesh facets). */
   fieldOffset: number
-  /** Field mesh grid step. */
+  /** Field mesh grid step, metres (fine enough to follow the drawn ground's relief between its vertices). */
   fieldStep: number
   /** Farmhouse: width (along the yard front) and depth ranges, floors. */
   farmhouse: { width: [number, number]; depth: [number, number]; floors: [number, number] }
@@ -220,7 +220,7 @@ export const DEFAULT_FARM: FarmOptions = {
   streaks: 0.07,
   headland: 9,
   fieldOffset: 0.18,
-  fieldStep: 6,
+  fieldStep: 2,
   farmhouse: { width: [10, 14], depth: [8, 11], floors: [1, 2] },
   barn: {
     width: [12, 16],

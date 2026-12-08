@@ -40,7 +40,7 @@ import { roadGeometry } from './road-mesh.ts'
 import { Site } from './site.ts'
 import { loadBlenderAssets, loadBlenderCatalog } from './blender-assets.ts'
 import { CityBlenderView, planCityBlenderAssets, type CityBlenderPlan } from './blender-city.ts'
-import { modifierPoint, padModifier, roadModifiers } from './terrain.ts'
+import { cityModifiers, modifierPoint, resettleBuilding } from './terrain.ts'
 import {
   CityWfcView,
   getSyntheticCitySocketWfcBundle,
@@ -411,13 +411,12 @@ export class City {
     const t = o.terrain
     if (t.flatten) {
       const to = (x: number, z: number, y: number) => modifierPoint(this.world, this.frame, x, z, y)
-      // Pads first, roads last: later modifiers win where they overlap.
-      const pads = t.flattenLots ? plan.buildings.filter((b) => b.stilts === 0).map((b) => padModifier(b, to, t)) : []
-      this.modifiers = [...pads, ...roadModifiers(plan.graph, plan.profiles, to, t)]
+      this.modifiers = cityModifiers(plan, to, t, (x, z) => this.frame.height(x, z))
       // One change notification for the whole batch.
       this.world.options.modifiers.push(...this.modifiers)
       this.world.set({})
     }
+    for (const b of plan.buildings) resettleBuilding(b, (x, z) => this.frame.height(x, z), t)
     this.index.clear()
     for (const b of plan.buildings) {
       const seen = new Set<number>()
@@ -925,19 +924,25 @@ export class City {
       this.object.add(this.roads)
     }
 
-    // A farm's fields and yard, hugging the ground: the yard follows the flattened pads, fields lie clear of them.
+    // A farm's fields and yard, hugging the ground as drawn (the planning grid misses its relief between samples).
     const farm = plan.farm
     if (farm) {
-      const ground = (x: number, z: number) =>
-        pointInPolygon(x, z, farm.apron) ? this.frame.height(x, z) : site.height(x, z)
+      const heights = new Map<string, number>() // grid corners are shared by up to four cells
+      const ground = (x: number, z: number) => {
+        const k = `${x},${z}`
+        let h = heights.get(k)
+        if (h === undefined) heights.set(k, (h = this.frame.height(x, z)))
+        return h
+      }
       const fm = o.farm
-      const data = fieldGeometry(farm, origin, ground, {
+      const look = {
         rowContrast: fm.rowContrast,
         tramlines: fm.tramlines,
         yardColor: fm.yardColor,
         offset: fm.fieldOffset,
         step: fm.fieldStep
-      })
+      }
+      const data = fieldGeometry(farm, origin, ground, look, (x, z) => site.height(x, z))
       if (data.count) {
         const material = createFieldMaterial(this.uniforms, fm)
         this.materials.push(material)

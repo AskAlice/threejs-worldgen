@@ -93,8 +93,12 @@ by value; a third argument debounces that (`usePopulation(world, input, 150)`) f
    (penthouses, balconies), houses (gable, hip, skillion or flat roofs, L-shaped wings, chimneys, stilts) and sheds
    (saw-tooth roofs). Materials, roofs and details come from an architecture picked from the climate at the centre:
    `temperate`, `cold` (steep roofs, timber), `arid` (adobe, flat roofs), `mediterranean`, `tropical`, `wetland` (stilts).
-6. **Terrain**: each road gets a graded profile (max grade, smoothed); `FlattenPath` modifiers along the roads (bridges
-   excluded) and pads under buildings are registered on the world in one batch and removed on `dispose()`.
+6. **Terrain**: each road gets a graded profile (max grade, smoothed); `cityModifiers` registers `FlattenPath`
+   modifiers on the world in one batch (removed on `dispose()`): road verges, then pads under buildings (highest floor
+   first), then every paved strip again in short pieces, highest first, so the lowest bed wins wherever pads, verges or
+   roads overlap and the ground never rises through a road (bridges stay open over water; approaches near the ground
+   are pinned). `resettleBuilding` then lifts a floor to any street that reaches its walls and drops the walls below
+   the lowest ground around them.
 
 **Farms** (`size: 'farmstead'`, `planFarm`): the farmyard takes the first dry spot within `farm.search` of the
 settlement whose ground is no steeper than `farm.maxSlope` (none: no farm). In it stand a farmhouse (the region's
