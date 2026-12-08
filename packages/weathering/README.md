@@ -38,6 +38,16 @@ renderer.setAnimationLoop(() => {
 })
 ```
 
+Beyond its region a `StateField` reads `field.far`: the land mean of wetness and snow from its last weather pass
+(burn and damage stay 0), so a 1 km field around the camera does not end in a snow line on distant hills.
+
+To make rain, snow, storms and lightning follow clouds you draw yourself (for example `threejs-sky`'s), give the
+weather their cover: `weather.setCloudSource((x, y, z, time) => sky.cloudCover(x, y, z, time))`. It receives the
+points `cloudCoverAtPoint` gets (planet-centred on spherical worlds, `(x, 0, z)` on flat ones), so convert to render
+space if they differ. Run the weather on the sky's clock (`sky.state.time`) so `time` means the same to both: wet
+ground and snow integrate past cover, which is then the clouds that drifted over. Storms only develop where the
+cover passes `precipitation.threshold`.
+
 ## React Three Fiber
 
 ```tsx

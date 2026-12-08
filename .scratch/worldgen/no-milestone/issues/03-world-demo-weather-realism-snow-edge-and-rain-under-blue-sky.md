@@ -6,15 +6,15 @@ rain and storm presets drop rain on sunlit ground under a clear blue sky for at 
 
 **Blocked by:** None (can start immediately).
 
-**Status:** needs-triage
+**Status:** resolved
 
 **Type:** bug
 
-- [ ] `world.html?clean&weather=snow&view=forest`: no visible snow/no-snow boundary on terrain in frame (the field
+- [x] `world.html?clean&weather=snow&view=forest`: no visible snow/no-snow boundary on terrain in frame (the field
       fades out with distance, or a far-field snow term covers terrain outside the `StateField`)
-- [ ] `world.html?clean&weather=rain` and `weather=storm`: once rain is falling at the camera, the sky over the camera
+- [x] `world.html?clean&weather=rain` and `weather=storm`: once rain is falling at the camera, the sky over the camera
       is overcast (clouds cover it, direct sun and hard shadows dimmed)
-- [ ] The HUD fps line agrees with the frame meter (or the discrepancy is explained)
+- [x] The HUD fps line agrees with the frame meter (or the discrepancy is explained)
 
 ## Evidence
 
@@ -35,3 +35,50 @@ Captured 2026-12-08 with the headless WebGPU harness at seed 7, 12–15 s settle
 
 - **2026-12-08** — Filed while capturing landing media for worldgen #29; the lander avoids these frames (snow is shown
   at the coastal view, no rain/storm stills).
+- **2026-12-08** — Root causes (WebGPU, seed 7, headless harness):
+  1. **Two cloud fields.** Rain came from `threejs-weathering`'s fronts while the drawn sky stayed at coverage 0.25,
+     and the page synced cover only to the hidden `WeatherClouds`.
+  2. **Two clocks.** The weather ran on `weatherTime` (30×); the sky and its cloud drift ran on the sky clock (600 s
+     day, ~144×).
+  3. **`Precipitation` and `Lightning` had no `setOrigin`.** They read the weather at the equator, so the snow preset
+     rained at +8 °C at the camera.
+  4. **`StateField` read 0 outside its 1 km square,** which drew the snow line.
+  5. **The HUD's own fps counter** averaged in the ≥1 s stalls that the page meter drops.
+
+  Fixes:
+  - weathering: `Weather.setCloudSource(fn)` makes cover, rain, snow, storms and lightning follow an external cloud
+    field. `StateField.far` (the land mean of the last pass) shades terrain beyond the field.
+  - sky: `sky.cloudCover(x, y, z, time)` gives the cover the drifting clouds have at any clock time.
+  - world page:
+    - The source is `sky.cloudCover × coverage`, and the surface weather runs on `sky.state.time`, so wet ground and
+      snow integrate the clouds that actually passed.
+    - Each preset sets the sky. The wet presets use an overcast deck (coverage 1, no weather-system gaps); breezy and
+      clear keep 0.25 / 0.05 cumulus, which never rains.
+    - The sun is dimmed by `clouds.transmittanceAt` at the camera, eased over 1.5 s because single clouds cross in
+      about a second at the time-lapse rate.
+    - Rain and lightning get `setOrigin(world.frame.origin)`.
+    - The HUD reads `installDemoFpsCounter()`.
+    - The 30× slider now drives only the orbit view, renamed "orbit weather speed".
+
+  Evidence, page evals once per second for 16 s after an 8 s settle:
+  - `weather=rain` and `storm`: sky cover at the camera 1.0 in every sample, rain 4.1 mm/h, cloud transmittance
+    0.02, sun intensity 0.15 → 0.08 (no hard shadows in the stills). `weather=breezy`: cover 0, no rain, sun 3.2.
+  - Before the overcast deck, the series showed rain only in samples with cover 1.0.
+  - `weather=snow&view=forest`: field snow 1.0 at 0, 50, 150, 300, 500, 700 and 1000 m along the view, and
+    `field.far` snow 1.0. The still shows trees, ground and the far hill white with no boundary; it rains under the
+    rain preset at +12 °C with snow 0.
+  - HUD vs meter in the same frame: 37/36.9, 51/51.4, 50/49.7, 55/55.4, 46/46.4, 18/18.2.
+
+  Cost: the sky cloud source is not slower than the weather's own cover (`StateField.updateFromWeather` 3.2 vs
+  3.9 ms per frame). That overshoot of its 1 ms budget is filed as
+  [weathering 03](../../../weathering/no-milestone/issues/03-statefield-update-overshoots-its-time-budget.md).
+
+  fps (demo-shot, 4 s window after a 10 s settle; machine load average 18–165 from other agents):
+
+  | view | fps |
+  |---|---|
+  | snow forest | 32.6 |
+  | rain | 43.8 |
+  | coastal | 47.3 |
+  | orbit | 59.9 |
+  | storm (three runs) | 22.1, 19.9, 39.9 |

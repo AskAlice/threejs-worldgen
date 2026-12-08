@@ -140,7 +140,9 @@ sheets where cover is high, and cirrus streaks along the wind, all drifting with
 single-scattering model: dark bases, bright tops, a forward-scattering silver lining, the planet's shadow at dusk and
 haze with distance. A detailed layer covers `range` around the camera (fewer, bigger splats far away). A planet-wide
 layer of large flat splats takes over from orbit, and the two cross-fade with altitude. `sky.cloudCover(x, y, z)`
-returns the same field, so rain and shadows can line up with the clouds.
+returns the same field, so rain and shadows can line up with the clouds. Pass a clock time
+(`sky.cloudCover(x, y, z, time)`, seconds like `sky.state.time`) for the cover the drifting clouds had or will have
+then, e.g. to accumulate rain on the ground.
 
 ### Nights
 

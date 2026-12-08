@@ -7,7 +7,7 @@ import {
   Vector4,
   type Node
 } from 'three/webgpu'
-import { min, positionWorld, smoothstep, uniform } from 'three/tsl'
+import { min, mix, positionWorld, smoothstep, uniform } from 'three/tsl'
 import { STATE_CHANNELS, type MaterialStates, type StateChannel } from './states.ts'
 import type { ClimatePoint, SurfaceSample, Weather } from './weather.ts'
 import { smoothSample } from './sampling.ts'
@@ -62,6 +62,12 @@ export class StateField {
   version = 0
   /** `xy` = field minimum relative to render-space zero, `zw` = size. */
   readonly bounds = uniform(new Vector4())
+  /**
+   * States outside the region (wetness, snow, burn, damage): the land mean of the last full
+   * {@link StateField.updateFromWeather} pass, so terrain beyond the field keeps the regional weather
+   * instead of ending at a hard line. Burn and damage are local marks and stay 0. Zero until a pass completes.
+   */
+  readonly far = uniform(new Vector4())
 
   private origin: [number, number] = [0, 0]
   private dirty = true
@@ -150,19 +156,20 @@ export class StateField {
     return this
   }
 
-  /** All four states at (x, z), bilinear. Zero outside the region. */
+  /** All four states at (x, z), bilinear. {@link StateField.far} outside the region. */
   sample(x: number, z: number, out: MaterialStates = { wetness: 0, snow: 0, burn: 0, damage: 0 }): MaterialStates {
     for (let c = 0; c < 4; c++) out[STATE_CHANNELS[c]] = this.value(STATE_CHANNELS[c], x, z)
     return out
   }
 
-  /** One state at (x, z), bilinear. Zero outside the region. */
+  /** One state at (x, z), bilinear. {@link StateField.far} outside the region. */
   value(channel: StateChannel, x: number, z: number): number {
     const n = this.options.resolution
+    const c = STATE_CHANNELS.indexOf(channel)
     const fi = (x - this.minX) / this.texel - 0.5,
       fj = (z - this.minZ) / this.texel - 0.5
-    if (fi < -0.5 || fj < -0.5 || fi > n - 0.5 || fj > n - 0.5) return 0
-    return bilinear(this.data, n, fi, fj, STATE_CHANNELS.indexOf(channel))
+    if (fi < -0.5 || fj < -0.5 || fi > n - 0.5 || fj > n - 0.5) return this.far.value.getComponent(c)
+    return bilinear(this.data, n, fi, fj, c)
   }
 
   /**
@@ -293,6 +300,7 @@ export class StateField {
     this.changed()
     if (this.weatherRow < n) return false
     this.weatherRow = 0
+    this.updateFar()
     return true
   }
 
@@ -306,14 +314,14 @@ export class StateField {
   }
 
   /**
-   * The four states as TSL nodes at a render-space XZ position (default `positionWorld.xz`). Zero
-   * outside the region. Pass the result straight to `applyMaterialStates`.
+   * The four states as TSL nodes at a render-space XZ position (default `positionWorld.xz`).
+   * {@link StateField.far} outside the region. Pass the result straight to `applyMaterialStates`.
    */
   node(xz: Node<'vec2'> = positionWorld.xz): StateNodes {
     const uv = xz.sub(this.bounds.xy).div(this.bounds.zw)
     const edge = min(uv, uv.oneMinus())
     const inside = smoothstep(0, 0.04, edge.x).mul(smoothstep(0, 0.04, edge.y))
-    const s = (smoothSample(this.texture, uv, this.bounds.zw, xz, this.texel) as Node<'vec4'>).mul(inside)
+    const s = mix(this.far, smoothSample(this.texture, uv, this.bounds.zw, xz, this.texel) as Node<'vec4'>, inside)
     return { wetness: s.x, snow: s.y, burn: s.z, damage: s.w }
   }
 
@@ -336,6 +344,21 @@ export class StateField {
       this.climate[k + 2] = c.elevation
       this.climate[k + 3] = c.water ? 1 : 0
     }
+  }
+
+  // Land mean of wetness and snow (water texels are skipped: they would read as wet, snowless land).
+  private updateFar(): void {
+    const n = this.options.resolution
+    let wet = 0,
+      snow = 0,
+      land = 0
+    for (let k = 0; k < n * n * 4; k += 4) {
+      if (this.climate![k + 3] > 0) continue
+      wet += this.data[k]
+      snow += this.data[k + 1]
+      land++
+    }
+    this.far.value.set(land ? wet / land : 0, land ? snow / land : 0, 0, 0)
   }
 
   private changed(): this {

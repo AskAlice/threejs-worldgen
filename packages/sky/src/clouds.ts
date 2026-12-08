@@ -910,12 +910,15 @@ export class Clouds {
   }
 
   /**
-   * Cloud cover 0..1 in the weather field at a render-space position right now (drifting with the
-   * wind). Use it to align rain, shadows or gameplay with the clouds.
+   * Cloud cover 0..1 in the weather field at a render-space position (drifting with the wind), right
+   * now or at sky-clock `time` (seconds, like `SkyState.time`). Use it to align rain, shadows or
+   * gameplay with the clouds; `time` lets a rain history follow the clouds that passed.
    */
-  coverAt(x: number, y: number, z: number): number {
+  coverAt(x: number, y: number, z: number, time?: number): number {
     const [tx, tz] = this.toTangent([x, y, z])
-    const p = this.fieldPoint(tx - this.wind[0], tz - this.wind[1])
+    const o = this.settings
+    const [wx, wz] = time === undefined ? this.wind : [o.wind[0] * time, -o.wind[1] * time]
+    const p = this.fieldPoint(tx - wx, tz - wz)
     const systems = this.settings.systemSize > 0 ? Math.max(200, this.settings.systemSize * this.scale) : 0
     const weather = systems ? cloudWeather(getCachedCloudVolume(CLOUD_NOISE_SIZE, this.seed), p, systems, this.offset) : 0
     return cloudCover(this.scaled(), this.seed, p, 0, weather)

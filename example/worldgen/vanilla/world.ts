@@ -42,7 +42,7 @@ import {
   syncGlobeTerrain,
   updateGlobeClipPlanes
 } from '../../shared/globe'
-import { keepAboveGround } from '../../shared/shared'
+import { installDemoFpsCounter, keepAboveGround } from '../../shared/shared'
 import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
 import {
   getDemoLoader,
@@ -149,6 +149,17 @@ const WEATHER_CONFIGS: Record<WeatherPreset, Parameters<Weather['set']>[0]> = {
     storms: { chance: 0.1 },
     wind: { speed: 9, gustiness: 0.45 }
   }
+}
+
+// The surface weather's cloud cover is the drawn sky's (weather.setCloudSource), so each preset sets the sky.
+// Fair-weather cumulus (low coverage) never rains; the wet presets drop the weather systems' clear gaps for an
+// overcast deck, so it rains or snows under it.
+const SKY_CLOUDS: Record<WeatherPreset, { coverage: number; systemSize: number }> = {
+  breezy: { coverage: 0.25, systemSize: DEMO_GLOBE_CLOUDS.systemSize ?? 0 },
+  clear: { coverage: 0.05, systemSize: DEMO_GLOBE_CLOUDS.systemSize ?? 0 },
+  rain: { coverage: 1, systemSize: 0 },
+  storm: { coverage: 1, systemSize: 0 },
+  snow: { coverage: 1, systemSize: 0 }
 }
 
 const VEGETATION_SPECIES: VegetationSpecies[] = [
@@ -651,7 +662,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
       environmentIntensity: 0.58,
       sunIntensity: 3.6
     },
-    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 },
+    clouds: { ...DEMO_GLOBE_CLOUDS, ...SKY_CLOUDS[weatherPreset] },
     onProgress: (f, d) => surfaceTask.update(0.22 + f * 0.22, d)
   })
   Object.assign(sky.sun.shadow.camera, { left: -170, right: 170, top: 170, bottom: -170, near: 1, far: 700 })
@@ -661,6 +672,11 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
   const weather = new Weather({ seed, ...WEATHER_CONFIGS[weatherPreset] }, world)
+  // Rain, snow, storms and lightning follow the clouds the sky draws (planet-centred point -> render space),
+  // scaled by the sky's coverage so scattered fair-weather cumulus stays dry. The surface weather runs on the
+  // sky's clock (see the loop), so a past time is the cover of the clouds that drifted over then.
+  const [ox, oy, oz] = world.frame.origin
+  weather.setCloudSource((x, y, z, time) => sky.cloudCover(x - ox, y - oy, z - oz, time) * sky.settings.clouds.coverage)
   const clouds = await WeatherClouds.create({
     weather,
     camera,
@@ -969,8 +985,9 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   grass.setOrigin(world.frame.origin, world.frame)
   await warmGrassAsync(grass, 250)
 
-  const rain = new Precipitation({ weather, camera })
-  const lightning = new Lightning({ weather, camera, radius: 4500 })
+  // Render space is the planet frame shifted by world.frame.origin; without it they read the weather at the equator.
+  const rain = new Precipitation({ weather, camera }).setOrigin(world.frame.origin)
+  const lightning = new Lightning({ weather, camera, radius: 4500 }).setOrigin(world.frame.origin)
   scene.add(rain.object, lightning.object)
 
   return {
@@ -1252,8 +1269,6 @@ async function setView(next: ViewPreset): Promise<void> {
       surface.grass.update(14)
       surface.fauna.update(0)
     }
-    frameCounter = 0
-    lastFpsTick = performance.now()
     guiControllersRefresh()
   } finally {
     switchingView = false
@@ -1265,6 +1280,7 @@ function setWeatherPreset(preset: WeatherPreset): void {
   ui.weather = preset
   const cfg = WEATHER_CONFIGS[preset]
   surface?.weather.set(cfg)
+  surface?.sky.set({ clouds: SKY_CLOUDS[preset] })
   if (orbit) {
     orbit.weather.set(cfg)
     orbit.clouds.rebake(0)
@@ -1403,7 +1419,7 @@ showcaseFolder
   .add(ui, 'timeOfDay', 0, 24, 0.05)
   .name('time of day')
   .onChange((h: number) => surface?.sky.setTimeOfDay(h))
-showcaseFolder.add(ui, 'timeScale', 0, 3600, 1).name('weather speed')
+showcaseFolder.add(ui, 'timeScale', 0, 3600, 1).name('orbit weather speed')
 showcaseFolder.add(ui, 'paused')
 showcaseFolder
   .add(ui, 'sunLongitude', -180, 180, 1)
@@ -1497,13 +1513,13 @@ const tmpColor = new THREE.Color()
 const skyBlueTint = new THREE.Color('#275d9b')
 let weatherTime = 15.5 * 3600
 let lastTick = performance.now()
-let lastFpsTick = performance.now()
-let frameCounter = 0
-let fps = 60
+// The HUD reads the page's frame meter, so both show the same number (the meter skips >1 s stalls, which a
+// per-loop counter averaged in and read as ~1 fps after every hitch).
+const fpsMeter = installDemoFpsCounter()
 let slowSyncTick = 0
 let windSyncTick = 0
 let skyFogSynced = -1
-let skyCloudSynced = -1
+let sunCloud = 1
 let surfaceEnvSynced: THREE.Texture | null = null
 let lastWindSpeed = -1
 let readyPosted = false
@@ -1513,15 +1529,9 @@ const loop = () => {
   const dt = Math.min(0.1, Math.max(0, (now - lastTick) / 1000))
   lastTick = now
 
-  frameCounter++
-  if (now - lastFpsTick > 450) {
-    fps = (frameCounter * 1000) / (now - lastFpsTick)
-    frameCounter = 0
-    lastFpsTick = now
-  }
-
   if (!ui.paused) weatherTime += dt * ui.timeScale
 
+  const fps = fpsMeter?.getStats().fps ?? 0
   const fpsText = fps < 10 ? fps.toFixed(1) : fps.toFixed(0)
 
   if (activeView === 'orbit' && orbit) {
@@ -1596,6 +1606,13 @@ const loop = () => {
 
   s.sky.follow(s.controls.target)
   s.sky.update(ui.paused ? 0 : dt)
+  // Overcast dims the direct sun (and with it the hard shadows); sky.update re-sets the intensity every frame.
+  // Eased over ~1.5 s: at the sky's time-lapse rate single clouds cross the sun in about a second.
+  const { sunDirection: sd, up } = s.sky.state
+  const sunUp = Math.max(0, sd[0] * up[0] + sd[1] * up[1] + sd[2] * up[2])
+  const cp = s.camera.position
+  sunCloud += (s.sky.clouds.transmittanceAt(cp.x, cp.y, cp.z, sunUp) - sunCloud) * Math.min(1, dt / 1.5)
+  s.sky.sun.intensity *= sunCloud
   syncGlobeTerrain(s.terrain, s.world, s.sky.state.sunDirection)
   const alt = Math.max(0, s.sky.state.altitude)
   s.ocean.object.visible = alt < 20_000
@@ -1607,25 +1624,23 @@ const loop = () => {
   }
   ui.timeOfDay = s.sky.state.solarTime
 
-  s.field.updateFromWeather(s.weather, weatherTime, 1)
+  // One clock: the surface weather reads the sky's (the clouds drift with it), not the orbit view's weatherTime.
+  const skyTime = s.sky.state.time
+  s.field.updateFromWeather(s.weather, skyTime, 1)
   s.field.update()
-  s.rain.update(weatherTime)
-  s.lightning.update(weatherTime)
+  s.rain.update(skyTime)
+  s.lightning.update(skyTime)
   const w = s.rain.sample
   s.rain.setLighting(s.sky.sun.color, Math.max(0.28, s.sky.sun.intensity * 0.38 + s.lightning.flash * 1.4))
-  s.clouds.setSunDirection(s.sky.sun.position).setLightningFlash(s.lightning.flash).update(weatherTime)
+  s.clouds.setSunDirection(s.sky.sun.position).setLightningFlash(s.lightning.flash).update(skyTime)
 
-  // Periodically sync atmospheric fog, cloud coverage, wind sway, and water reflections.
+  // Periodically sync atmospheric fog, wind sway, and water reflections.
   if (now - slowSyncTick > 1500) {
     slowSyncTick = now
     const fog = Math.round((0.00012 + w.fog * 0.0045 + Math.min(1, w.precipitation / 12) * 0.0018) * 1e5) / 1e5
     if (fog !== skyFogSynced) {
       skyFogSynced = fog
       s.sky.set({ lighting: { fogDensity: fog } })
-    }
-    if (Math.abs(w.cloudCover - skyCloudSynced) > 0.08) {
-      skyCloudSynced = w.cloudCover
-      s.clouds.set({ coverage: (w.cloudCover - 0.32) * 0.7 })
     }
   }
 
@@ -1683,7 +1698,7 @@ const loop = () => {
     const mm = Math.floor((s.sky.state.solarTime - hh) * 60)
     setHudText(
       `${backendLabel} · ${fpsText} fps · ${s.sites[activeView === 'orbit' ? 'coastal' : activeView].label} · seed ${currentSeed}\n` +
-        `${biome} · ${s.world.height(s.camera.position.x, s.camera.position.z).toFixed(1)} m ground · ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · ${w.type} ${w.precipitation.toFixed(1)} mm/h\n` +
+        `${biome} · ${s.world.height(s.camera.position.x, s.camera.position.z).toFixed(1)} m ground · ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} · cloud ${Math.round(w.cloudCover * 100)}% · ${w.type} ${w.precipitation.toFixed(1)} mm/h\n` +
         `terrain ${ts.visible}/${ts.cached} chunks · rivers ${s.rivers.stats.meshes} · trees ${sc.visible} · grass ${gs.instances.toLocaleString()} · fauna ${fishCount}🐟 ${birdCount}🐦`
     )
   }
