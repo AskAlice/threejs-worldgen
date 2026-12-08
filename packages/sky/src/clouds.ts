@@ -57,6 +57,7 @@ import {
 import { farDomePosition, domeDirection } from './atmosphere.ts'
 import type { SkyState } from './observer.ts'
 import { surfaceFrame } from './observer.ts'
+import { CLOUD_NOISE_SIZE, bakeCloudNoiseVolume, createCloudNoiseTexture, getCachedCloudVolume } from './cloud-noise.ts'
 import {
   hash3,
   hexToLinear,
@@ -237,167 +238,7 @@ export function beerPowder(tau: number, extinction = 0.0035): number {
   return 2 * Math.exp(-x) * (1 - Math.exp(-2 * x))
 }
 
-/** Side length (texels) of the tileable 3D Perlin–Worley cloud noise volume. */
-export const CLOUD_NOISE_SIZE = 128
-
-const PERLIN_GRAD3: readonly [number, number, number][] = [
-  [1, 1, 0],
-  [-1, 1, 0],
-  [1, -1, 0],
-  [-1, -1, 0],
-  [1, 0, 1],
-  [-1, 0, 1],
-  [1, 0, -1],
-  [-1, 0, -1],
-  [0, 1, 1],
-  [0, -1, 1],
-  [0, 1, -1],
-  [0, -1, -1]
-]
-
-/**
- * Bakes a seamless tileable `size³` 3D Perlin–Worley volume (`RGBA`, `Uint8Array`):
- * - `R`: Perlin–Worley base cloud shape (median ≈ 0.51, aligned with {@link coverageThreshold}).
- * - `G`, `B`, `A`: 3 octaves of tileable Worley `1 - F1` cauliflower erosion noise.
- * Pure (no GPU) and deterministic in `seed`.
- */
-export function bakeCloudNoiseVolume(size = CLOUD_NOISE_SIZE, seed = 1): Uint8Array {
-  const n = Math.max(8, Math.floor(size))
-  const out = new Uint8Array(n * n * n * 4)
-  const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
-  const lerp = (a: number, b: number, t: number) => a + (b - a) * t
-
-  const perlinOctave = (period: number, x: number, y: number, z: number): number => {
-    const sx = (x * period) / n
-    const sy = (y * period) / n
-    const sz = (z * period) / n
-    const x0 = Math.floor(sx),
-      y0 = Math.floor(sy),
-      z0 = Math.floor(sz)
-    const fx = sx - x0,
-      fy = sy - y0,
-      fz = sz - z0
-    const u = fade(fx),
-      v = fade(fy),
-      w = fade(fz)
-    const gradDot = (dx: number, dy: number, dz: number) => {
-      const ix = (x0 + dx) % period
-      const iy = (y0 + dy) % period
-      const iz = (z0 + dz) % period
-      const g = PERLIN_GRAD3[hash3(ix ^ seed, iy ^ (period * 131), iz ^ 0x9e37) % 12]
-      return g[0] * (fx - dx) + g[1] * (fy - dy) + g[2] * (fz - dz)
-    }
-    const val = lerp(
-      lerp(lerp(gradDot(0, 0, 0), gradDot(1, 0, 0), u), lerp(gradDot(0, 1, 0), gradDot(1, 1, 0), u), v),
-      lerp(lerp(gradDot(0, 0, 1), gradDot(1, 0, 1), u), lerp(gradDot(0, 1, 1), gradDot(1, 1, 1), u), v),
-      w
-    )
-    return 0.5 + 0.5 * val
-  }
-
-  const makeWorleyPoints = (period: number, salt: number): Float32Array => {
-    const pts = new Float32Array(period * period * period * 3)
-    const rand = mulberry32(hash3(seed, period, salt))
-    for (let i = 0; i < pts.length; i++) pts[i] = 0.08 + 0.84 * rand()
-    return pts
-  }
-
-  const worleyAt = (period: number, pts: Float32Array, x: number, y: number, z: number): number => {
-    const sx = ((x + 0.5) * period) / n
-    const sy = ((y + 0.5) * period) / n
-    const sz = ((z + 0.5) * period) / n
-    const cx = Math.floor(sx),
-      cy = Math.floor(sy),
-      cz = Math.floor(sz)
-    const fx = sx - cx,
-      fy = sy - cy,
-      fz = sz - cz
-    let minD2 = 10
-    for (let dz = -1; dz <= 1; dz++) {
-      const wz = (cz + dz + period) % period
-      for (let dy = -1; dy <= 1; dy++) {
-        const wy = (cy + dy + period) % period
-        for (let dx = -1; dx <= 1; dx++) {
-          const wx = (cx + dx + period) % period
-          const idx = ((wz * period + wy) * period + wx) * 3
-          const px = dx + pts[idx] - fx
-          const py = dy + pts[idx + 1] - fy
-          const pz = dz + pts[idx + 2] - fz
-          const d2 = px * px + py * py + pz * pz
-          if (d2 < minD2) minD2 = d2
-        }
-      }
-    }
-    return 1 - Math.min(1, Math.sqrt(minD2) / 0.95)
-  }
-
-  const perlinPeriods = [4, 8, 16, 32].filter((p) => p <= n)
-  const wPts0 = makeWorleyPoints(4, 11)
-  const wPts1 = makeWorleyPoints(8, 23)
-  const wPts2 = makeWorleyPoints(16, 37)
-  const wPts3 = makeWorleyPoints(24, 53)
-
-  for (let z = 0; z < n; z++) {
-    for (let y = 0; y < n; y++) {
-      for (let x = 0; x < n; x++) {
-        let pSum = 0,
-          pAmp = 0.5,
-          pNorm = 0
-        for (const p of perlinPeriods) {
-          pSum += pAmp * perlinOctave(p, x, y, z)
-          pNorm += pAmp
-          pAmp *= 0.5
-        }
-        const perlinFbm = pSum / pNorm
-        const w0 = worleyAt(4, wPts0, x, y, z)
-        const w1 = worleyAt(8, wPts1, x, y, z)
-        const w2 = worleyAt(16, wPts2, x, y, z)
-        const w3 = worleyAt(24, wPts3, x, y, z)
-        const worleyFbm = 0.625 * w0 + 0.25 * w1 + 0.125 * w2
-        const pw = Math.max(0, Math.min(1, (perlinFbm - (1 - worleyFbm) * 0.25) / 0.75 + 0.025))
-        const g = Math.max(0, Math.min(1, 0.625 * w1 + 0.25 * w2 + 0.125 * w3))
-        const b = Math.max(0, Math.min(1, 0.65 * w2 + 0.35 * w3))
-        const a = Math.max(0, Math.min(1, w3))
-        const k = ((z * n + y) * n + x) * 4
-        out[k] = Math.round(pw * 255)
-        out[k + 1] = Math.round(g * 255)
-        out[k + 2] = Math.round(b * 255)
-        out[k + 3] = Math.round(a * 255)
-      }
-    }
-  }
-  return out
-}
-
-const volumeCache = new Map<string, Uint8Array>()
-
-function getCachedCloudVolume(size: number, seed: number): Uint8Array {
-  const key = `${seed}|${size}`
-  let buf = volumeCache.get(key)
-  if (!buf) {
-    if (volumeCache.size >= 4) {
-      const oldest = volumeCache.keys().next().value
-      if (oldest !== undefined) volumeCache.delete(oldest)
-    }
-    buf = bakeCloudNoiseVolume(size, seed)
-    volumeCache.set(key, buf)
-  }
-  return buf
-}
-
-/** Creates a linear-filtered, tileable 3D Perlin–Worley `Data3DTexture` for {@link cloudColorNode}. */
-export function createCloudNoiseTexture(seed = 1, size = CLOUD_NOISE_SIZE): Data3DTexture {
-  const data = new Uint8Array(getCachedCloudVolume(size, seed))
-  const tex = new Data3DTexture(data, size, size, size)
-  tex.format = RGBAFormat
-  tex.type = UnsignedByteType
-  tex.minFilter = tex.magFilter = LinearFilter
-  tex.generateMipmaps = false
-  tex.wrapS = tex.wrapT = tex.wrapR = RepeatWrapping
-  tex.unpackAlignment = 1
-  tex.needsUpdate = true
-  return tex
-}
+export { CLOUD_NOISE_SIZE, bakeCloudNoiseVolume, createCloudNoiseTexture }
 
 /** Shared snapshot published by `Clouds.update` so `DayNight.envScene` mirrors live clouds. */
 export interface CloudEnvSnapshot {
@@ -808,18 +649,25 @@ export function createCloudDome(
 }
 
 /** Builds the cloud dome material: one camera-pinned sphere, raymarched per pixel. */
-function cloudMaterial(u: CloudUniforms, noiseTex: Data3DTexture, steps: number, lightSteps: number): NodeMaterial {
+function cloudMaterial(
+  u: CloudUniforms,
+  noiseTex: Data3DTexture,
+  steps: number,
+  lightSteps: number,
+  sceneOcclusion = true
+): NodeMaterial {
   const { color, transmittance } = cloudColorNode(u, noiseTex, {
     steps,
     lightSteps,
     jitter: true,
-    sceneOcclusion: true
+    sceneOcclusion
   })
   const m = new NodeMaterial()
   m.side = BackSide
   m.transparent = true
   m.premultipliedAlpha = true
   m.depthWrite = false
+  m.depthTest = !sceneOcclusion
   m.fog = false
   m.vertexNode = farDomePosition()
   m.colorNode = vec4(color, float(1).sub(transmittance))
@@ -846,7 +694,12 @@ export class Clouds {
   private anchor = { up: [0, 1, 0] as Vec3, east: [1, 0, 0] as Vec3, north: [0, 0, -1] as Vec3 }
   private frame: 'local' | 'planet' = 'local'
   private planetCenter: Vec3 = [0, 0, 0]
-  private marchKey = ''
+  private marchKey = `${DEFAULT_CLOUDS.steps}|${DEFAULT_CLOUDS.lightSteps}`
+  private activeSteps = DEFAULT_CLOUDS.steps
+  private activeLightSteps = DEFAULT_CLOUDS.lightSteps
+  private groundMat: NodeMaterial | null = null
+  private orbitMat: NodeMaterial | null = null
+  private aboveDeck = false
   private wind: [number, number] = [0, 0]
 
   /** Creates the cloud dome; anything not given uses {@link DEFAULT_CLOUDS}. */
@@ -854,14 +707,31 @@ export class Clouds {
     const initialSeed = seedOf(input.seed ?? DEFAULT_CLOUDS.seed)
     this.noiseTexture = createCloudNoiseTexture(initialSeed, CLOUD_NOISE_SIZE)
     this.bakedSeed = initialSeed
-    this.object = new Mesh(
-      new SphereGeometry(1, 48, 24),
-      cloudMaterial(this.uniforms, this.noiseTexture, DEFAULT_CLOUDS.steps, DEFAULT_CLOUDS.lightSteps)
-    )
+    this.groundMat = cloudMaterial(this.uniforms, this.noiseTexture, this.activeSteps, this.activeLightSteps, false)
+    this.object = new Mesh(new SphereGeometry(1, 48, 24), this.groundMat)
     this.object.name = 'Clouds'
     this.object.frustumCulled = false
     this.object.renderOrder = -999
     this.set(input)
+  }
+
+  private materialFor(aboveDeck: boolean): NodeMaterial {
+    if (aboveDeck) {
+      return (this.orbitMat ??= cloudMaterial(
+        this.uniforms,
+        this.noiseTexture,
+        this.activeSteps,
+        this.activeLightSteps,
+        true
+      ))
+    }
+    return (this.groundMat ??= cloudMaterial(
+      this.uniforms,
+      this.noiseTexture,
+      this.activeSteps,
+      this.activeLightSteps,
+      false
+    ))
   }
 
   /** Merges settings. */
@@ -896,17 +766,18 @@ export class Clouds {
     u.cirrusThreshold.value = coverageThreshold(o.coverage, 1)
     u.cirrusDensity.value = o.cirrus.amount > 0 ? Math.min(1.5, o.cirrus.amount) * 0.35 : 0
     this.object.visible = o.enabled
-    const marchKey = `${Math.round(o.steps)}|${Math.round(o.lightSteps)}`
+    const nextSteps = Math.max(4, Math.round(o.steps))
+    const nextLightSteps = Math.max(1, Math.round(o.lightSteps))
+    const marchKey = `${nextSteps}|${nextLightSteps}`
     if (marchKey !== this.marchKey) {
       this.marchKey = marchKey
-      const old = this.object.material as NodeMaterial
-      this.object.material = cloudMaterial(
-        u,
-        this.noiseTexture,
-        Math.max(4, Math.round(o.steps)),
-        Math.max(1, Math.round(o.lightSteps))
-      )
-      if (old) old.dispose()
+      this.activeSteps = nextSteps
+      this.activeLightSteps = nextLightSteps
+      this.groundMat?.dispose()
+      this.orbitMat?.dispose()
+      this.groundMat = null
+      this.orbitMat = null
+      this.object.material = this.materialFor(this.aboveDeck)
     }
     return this
   }
@@ -1032,10 +903,9 @@ export class Clouds {
     const aboveDeck = camAlt > u.top.value + 50
     const nextOrder = aboveDeck ? 2 : -999
     if (this.object.renderOrder !== nextOrder) this.object.renderOrder = nextOrder
-    const mat = this.object.material as NodeMaterial
-    if (mat.depthTest === aboveDeck) {
-      mat.depthTest = !aboveDeck
-      mat.needsUpdate = true
+    if (aboveDeck !== this.aboveDeck) {
+      this.aboveDeck = aboveDeck
+      this.object.material = this.materialFor(aboveDeck)
     }
     // Cirrus streaks run along the wind, not along the render axes.
     const drift = Math.hypot(this.wind[0], this.wind[1])
@@ -1046,7 +916,10 @@ export class Clouds {
   /** Frees GPU resources. */
   dispose(): void {
     this.object.removeFromParent()
-    ;(this.object.material as NodeMaterial).dispose()
+    this.groundMat?.dispose()
+    this.orbitMat?.dispose()
+    this.groundMat = null
+    this.orbitMat = null
     this.object.geometry.dispose()
     this.noiseTexture.dispose()
   }

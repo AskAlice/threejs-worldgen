@@ -100,13 +100,24 @@ interface ScoredCandidate {
   areaKm2: number
 }
 
-/**
- * Places a central-place hierarchy of settlements and land-only transport corridors across the dry,
- * habitable landmasses of a spherical {@link World}. Uses global H3 cells (`getRes0Cells` -> children)
- * to sample coastal harbors, river valleys, temperature, and terrain slope fairly around the globe, and
- * assigns orbital-scale angular footprints so city lights appear realistic rather than oversized blobs.
- */
-export function generatePlanetPopulation(world: World, options: PlanetPopulationOptions = {}): PlanetPopulationResult {
+interface PlanetPopContext {
+  readonly world: World
+  readonly R: number
+  readonly sea: number
+  readonly seed: number
+  readonly maxSettlements: number
+  readonly buildCorridors: boolean
+  readonly maxElevation: number
+  readonly scale: number
+  readonly density: number
+  readonly rng: () => number
+  readonly sample: ReturnType<typeof createSample>
+  readonly candidates: ScoredCandidate[]
+  readonly res: number
+  readonly roots: readonly string[]
+}
+
+function createPlanetPopContext(world: World, options: PlanetPopulationOptions): PlanetPopContext {
   const seed = seedOf(options.seed ?? world.options.seed)
   const rng = mulberry32(seed + 9173)
   const density = clamp(options.density ?? 1, 0.05, 3)
@@ -119,48 +130,70 @@ export function generatePlanetPopulation(world: World, options: PlanetPopulation
   const scale = R / 60_000
   const maxElevation = sea + 1600 * scale
   const sample = createSample()
-
   const candidates: ScoredCandidate[] = []
   const roots = getRes0Cells()
-  for (const root of roots) {
-    const cells = cellToChildren(root, res)
-    for (const cell of cells) {
-      const [lat, lon] = cellToLatLng(cell)
-      const dir = latLonToDir(lat, lon)
-      world.sampleAt(dir[0] * R, dir[1] * R, dir[2] * R, sample)
-      if (sample.elevation <= sea + 0.5) continue
-      if (sample.temperature < -6) continue
-      if (sample.elevation > maxElevation || sample.mountain > 0.65) continue
 
-      // Deserts stay nearly uninhabited unless situated on a coast or river oasis.
-      const aridPenalty = smoothstep(0.08, 0.28, sample.moisture + sample.valley * 0.4 + sample.river * 0.5)
-      if (aridPenalty < 0.08) continue
-
-      const thermal = Math.exp(-(((sample.temperature - 16) / 13) ** 2))
-      const moisture = smoothstep(0.08, 0.34, sample.moisture) * smoothstep(1.0, 0.78, sample.moisture)
-      const coastal =
-        smoothstep(0.22, 0.0, sample.continentalness) * smoothstep(260 * scale, 5 * scale, sample.elevation - sea)
-      const valley = sample.valley * 0.85 + sample.river * 0.55
-      const lowland = smoothstep(950 * scale, 15 * scale, sample.elevation - sea)
-      const flatBonus = 0.4 + 0.6 * sample.erosion
-      const regionalFactor = 0.55 + 0.9 * rng()
-
-      const habitability =
-        (thermal * (0.45 + 0.55 * moisture) * lowland * flatBonus * aridPenalty + coastal * 0.85 + valley * 0.75) *
-        regionalFactor
-
-      if (habitability < 0.2) continue
-      candidates.push({
-        lat,
-        lon: wrapLonDeg(lon),
-        dir,
-        score: habitability,
-        coastal,
-        areaKm2: cellArea(cell, UNITS.km2)
-      })
-    }
+  return {
+    world,
+    R,
+    sea,
+    seed,
+    maxSettlements,
+    buildCorridors,
+    maxElevation,
+    scale,
+    density,
+    rng,
+    sample,
+    candidates,
+    res,
+    roots
   }
+}
 
+function scanPlanetRootCell(ctx: PlanetPopContext, root: string): void {
+  const { world, R, sea, maxElevation, scale, rng, sample, candidates, res } = ctx
+  const cells = cellToChildren(root, res)
+  for (const cell of cells) {
+    const [lat, lon] = cellToLatLng(cell)
+    const dir = latLonToDir(lat, lon)
+    world.sampleAt(dir[0] * R, dir[1] * R, dir[2] * R, sample)
+    if (sample.elevation <= sea + 0.5) continue
+    if (sample.temperature < -6) continue
+    if (sample.elevation > maxElevation || sample.mountain > 0.65) continue
+
+    // Deserts stay nearly uninhabited unless situated on a coast or river oasis.
+    const aridPenalty = smoothstep(0.08, 0.28, sample.moisture + sample.valley * 0.4 + sample.river * 0.5)
+    if (aridPenalty < 0.08) continue
+
+    const thermal = Math.exp(-(((sample.temperature - 16) / 13) ** 2))
+    const moisture = smoothstep(0.08, 0.34, sample.moisture) * smoothstep(1.0, 0.78, sample.moisture)
+    const coastal =
+      smoothstep(0.22, 0.0, sample.continentalness) * smoothstep(260 * scale, 5 * scale, sample.elevation - sea)
+    const valley = sample.valley * 0.85 + sample.river * 0.55
+    const lowland = smoothstep(950 * scale, 15 * scale, sample.elevation - sea)
+    const flatBonus = 0.4 + 0.6 * sample.erosion
+    const regionalFactor = 0.55 + 0.9 * rng()
+
+    const habitability =
+      (thermal * (0.45 + 0.55 * moisture) * lowland * flatBonus * aridPenalty + coastal * 0.85 + valley * 0.75) *
+      regionalFactor
+
+    if (habitability < 0.2) continue
+    candidates.push({
+      lat,
+      lon: wrapLonDeg(lon),
+      dir,
+      score: habitability,
+      coastal,
+      areaKm2: cellArea(cell, UNITS.km2)
+    })
+  }
+}
+
+function finishPlanetPopulation(ctx: PlanetPopContext): PlanetPopulationResult {
+  const { world, R, sea, seed, maxSettlements, buildCorridors, maxElevation, scale, density, rng, sample, candidates } =
+    ctx
   candidates.sort((a, b) => b.score - a.score)
 
   const settlements: PlanetSettlement[] = []
@@ -330,6 +363,47 @@ export function generatePlanetPopulation(world: World, options: PlanetPopulation
   for (const s of settlements) totalPopulation += s.population
 
   return { settlements, corridors, totalPopulation }
+}
+
+/**
+ * Places a central-place hierarchy of settlements and land-only transport corridors across the dry,
+ * habitable landmasses of a spherical {@link World}. Uses global H3 cells (`getRes0Cells` -> children)
+ * to sample coastal harbors, river valleys, temperature, and terrain slope fairly around the globe, and
+ * assigns orbital-scale angular footprints so city lights appear realistic rather than oversized blobs.
+ */
+export function generatePlanetPopulation(world: World, options: PlanetPopulationOptions = {}): PlanetPopulationResult {
+  const ctx = createPlanetPopContext(world, options)
+  for (const root of ctx.roots) {
+    scanPlanetRootCell(ctx, root)
+  }
+  return finishPlanetPopulation(ctx)
+}
+
+/**
+ * Asynchronous time-sliced variant of {@link generatePlanetPopulation} yielding every `budgetMs` (`12 ms`)
+ * so the browser event loop stays responsive while scoring global H3 settlement cells.
+ */
+export async function generatePlanetPopulationAsync(
+  world: World,
+  options: PlanetPopulationOptions & { budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+): Promise<PlanetPopulationResult> {
+  const ctx = createPlanetPopContext(world, options)
+  const budgetMs = Math.max(4, options.budgetMs ?? 12)
+  const total = Math.max(1, ctx.roots.length)
+  let sliceStart = performance.now()
+  for (let i = 0; i < ctx.roots.length; i++) {
+    scanPlanetRootCell(ctx, ctx.roots[i])
+    if (performance.now() - sliceStart >= budgetMs && i + 1 < ctx.roots.length) {
+      options.onProgress?.(((i + 1) / total) * 0.85, `Placing planetary cities (${i + 1}/${total})…`)
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
+  }
+  options.onProgress?.(0.9, 'Connecting planetary corridors…')
+  if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  const res = finishPlanetPopulation(ctx)
+  options.onProgress?.(1, 'Planetary population ready…')
+  return res
 }
 
 /** Options for {@link renderPlanetNightLights}. */

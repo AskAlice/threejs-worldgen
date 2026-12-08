@@ -99,6 +99,77 @@ export function groupSeed(seed: number, group: string): number {
   return hash(seed, hashString(group))
 }
 
+function buildScatterHeightGrid(
+  x0: number,
+  z0: number,
+  size: number,
+  height: HeightFn,
+  needNormal: boolean,
+  pointCount: number
+) {
+  const g = Math.max(5, Math.min(12, Math.ceil(Math.sqrt(pointCount) / 2.5)))
+  const step = size / g
+  const invStep = g / size
+  const hCols = g + 3
+  const cCols = g + 1
+  const heights = new Float64Array(hCols * hCols)
+  for (let hz = 0; hz < hCols; hz++) {
+    const wz = z0 + (hz - 1) * step
+    const row = hz * hCols
+    for (let hx = 0; hx < hCols; hx++) heights[row + hx] = height(x0 + (hx - 1) * step, wz)
+  }
+  const dxArr = needNormal ? new Float32Array(cCols * cCols) : null
+  const dzArr = needNormal ? new Float32Array(cCols * cCols) : null
+  const devArr = new Float32Array(cCols * cCols)
+  const inv2Step = 0.5 / step
+  for (let cz = 0; cz < cCols; cz++) {
+    const hz = cz + 1
+    for (let cx = 0; cx < cCols; cx++) {
+      const hx = cx + 1
+      const ci = cz * cCols + cx
+      const hc = heights[hz * hCols + hx]
+      const hl = heights[hz * hCols + (hx - 1)]
+      const hr = heights[hz * hCols + (hx + 1)]
+      const hd = heights[(hz - 1) * hCols + hx]
+      const hu = heights[(hz + 1) * hCols + hx]
+      if (hc === hc && hl === hl && hr === hr && hd === hd && hu === hu) {
+        if (dxArr && dzArr) {
+          dxArr[ci] = (hr - hl) * inv2Step
+          dzArr[ci] = (hu - hd) * inv2Step
+        }
+        devArr[ci] = Math.max(Math.abs(hl - 2 * hc + hr), Math.abs(hd - 2 * hc + hu)) * 0.25
+      } else {
+        devArr[ci] = Infinity
+      }
+    }
+  }
+  const smooth = new Uint8Array(g * g)
+  for (let j = 0; j < g; j++) {
+    for (let i = 0; i < g; i++) {
+      const c00 = j * cCols + i
+      const c10 = c00 + 1
+      const c01 = c00 + cCols
+      const c11 = c01 + 1
+      const h00 = heights[(j + 1) * hCols + (i + 1)]
+      const h10 = heights[(j + 1) * hCols + (i + 2)]
+      const h01 = heights[(j + 2) * hCols + (i + 1)]
+      const h11 = heights[(j + 2) * hCols + (i + 2)]
+      if (h00 === h00 && h10 === h10 && h01 === h01 && h11 === h11) {
+        const maxDev = Math.max(devArr[c00], devArr[c10], devArr[c01], devArr[c11])
+        if (maxDev <= 0.05) smooth[j * g + i] = 1
+      }
+    }
+  }
+  return { x0, z0, size, g, invStep, hCols, cCols, heights, dxArr, dzArr, smooth }
+}
+
+const bilerpGrid = (arr: ArrayLike<number>, cols: number, i0: number, j0: number, tx: number, tz: number): number => {
+  const i00 = j0 * cols + i0
+  const a = arr[i00] + (arr[i00 + 1] - arr[i00]) * tx
+  const b = arr[i00 + cols] + (arr[i00 + cols + 1] - arr[i00 + cols]) * tx
+  return a + (b - a) * tz
+}
+
 /**
  * Places the instances of one group of layers (layers sharing a point set) inside one tile. Pure and deterministic:
  * the result depends only on the arguments, so tiles stitch and can be generated in any order (or in a worker).
@@ -122,19 +193,52 @@ export function placeTile(
   const needNormal = layers.some((l) => l.minSlope > 0 || Number.isFinite(l.maxSlope) || l.align > 0)
   const clusterSeeds = layers.map((l) => hash(seed, hashString(l.name), 7))
   const probs = new Float64Array(layers.length)
+  const pointCount = points.length / 3
+  const hGrid = pointCount >= 96 ? buildScatterHeightGrid(x0, z0, size, height, needNormal, pointCount) : null
 
   for (let p = 0; p < points.length; p += 3) {
     const x = points[p]
     const z = points[p + 1]
     const u = points[p + 2]
-    const y = height(x, z)
+    let y: number
+    let dx = 0
+    let dz = 0
+    let usedGrid = false
+    if (hGrid) {
+      const lx = x - x0
+      const lz = z - z0
+      if (lx >= 0 && lx < size && lz >= 0 && lz < size) {
+        const fx = lx * hGrid.invStep
+        const fz = lz * hGrid.invStep
+        const gi = Math.min(hGrid.g - 1, Math.floor(fx))
+        const gj = Math.min(hGrid.g - 1, Math.floor(fz))
+        if (hGrid.smooth[gj * hGrid.g + gi]) {
+          const tx = fx - gi
+          const tz = fz - gj
+          y = bilerpGrid(hGrid.heights, hGrid.hCols, gi + 1, gj + 1, tx, tz)
+          if (needNormal) {
+            dx = bilerpGrid(hGrid.dxArr!, hGrid.cCols, gi, gj, tx, tz)
+            dz = bilerpGrid(hGrid.dzArr!, hGrid.cCols, gi, gj, tx, tz)
+          }
+          usedGrid = true
+        } else {
+          y = height(x, z)
+        }
+      } else {
+        y = height(x, z)
+      }
+    } else {
+      y = height(x, z)
+    }
     if (y !== y) continue
     let slope = 0
     if (needNormal) {
-      const e = 0.5
-      const dx = (height(x + e, z) - height(x - e, z)) / (2 * e)
-      const dz = (height(x, z + e) - height(x, z - e)) / (2 * e)
-      if (dx !== dx || dz !== dz) continue
+      if (!usedGrid) {
+        const e = 0.5
+        dx = (height(x + e, z) - height(x - e, z)) / (2 * e)
+        dz = (height(x, z + e) - height(x, z - e)) / (2 * e)
+        if (dx !== dx || dz !== dz) continue
+      }
       slope = Math.hypot(dx, dz)
       _n.set(-dx, 1, -dz).normalize()
     }

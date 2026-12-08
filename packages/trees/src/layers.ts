@@ -74,9 +74,11 @@ export interface VegetationOptions {
   castShadow?: boolean
   /** Weather inputs for every generated material (see `WeatherInputs`); defaults follow the global `treeUniforms`. */
   weather?: WeatherInputs
+  /** Optional progress callback invoked between species/variant builds and material texture generation. */
+  onProgress?: (done: number, total: number, detail: string) => void
 }
 
-const DEFAULT_LOD_DISTANCES: [number, number, number] = [35, 110, 600]
+const DEFAULT_LOD_DISTANCES: [number, number, number] = [28, 85, 420]
 
 /**
  * Builds scatter layers for a set of species: a few generated variants each, with a full mesh, a simplified mesh and
@@ -98,6 +100,21 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
   const seed = options.seed ?? 1
   const [nearD, midD, farD] = options.lodDistances ?? DEFAULT_LOD_DISTANCES
   const layers: ScatterLayer[] = []
+  let totalVariants = 0
+  for (const sp of options.species) {
+    totalVariants += Math.max(1, Math.round(sp.variants ?? options.variants ?? 3))
+  }
+  const total = Math.max(1, totalVariants)
+  let completed = 0
+  let sliceStart = performance.now()
+  const yieldIfNeeded = async (detail: string, count = completed): Promise<void> => {
+    options.onProgress?.(Math.min(count, total), total, detail)
+    if (performance.now() - sliceStart >= 12 && typeof setTimeout === 'function') {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
+  }
+
   for (const sp of options.species) {
     const isRock = sp.name in rocks && !(sp.name in speciesPresets)
     const preset = isRock ? undefined : (speciesPresets as Record<string, TreeParams | undefined>)[sp.name]
@@ -109,6 +126,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const size = isRock ? rock.size : tree.height
     const k = Math.min(3, Math.max(0.12, size / 15))
     const mo = { weather: options.weather }
+    await yieldIfNeeded(`Generating ${sp.name} materials…`)
     const materialsFor = (o: typeof mo): Material | Material[] =>
       isRock
         ? createRockMaterial(o)
@@ -124,6 +142,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const density = userDensity ? (x: number, z: number) => share * userDensity(sp.name, x, z) : share
 
     for (let v = 0; v < variants; v++) {
+      await yieldIfNeeded(`Growing ${sp.name} (${v + 1}/${variants})…`)
       const vSeed = hash(seed, hashString(sp.name), v)
       let full: BufferGeometry
       let simple: BufferGeometry
@@ -131,7 +150,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         full = generateRock(rock, vSeed)
         simple = generateRock({ ...rock, detail: Math.max(1, rock.detail - 2) }, vSeed)
       } else {
-        const [a, b] = generateTreeLevels(tree, vSeed, [1, options.simplifiedDetail ?? 0.35])
+        const [a, b] = generateTreeLevels(tree, vSeed, [1, options.simplifiedDetail ?? 0.22])
         full = mergeTreeGeometry(a)
         simple = mergeTreeGeometry(b)
       }
@@ -153,6 +172,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
           treeUniforms.windStrength.value = wind
         }
       }
+      const layerCastShadow = (options.castShadow ?? true) && (isRock ? size >= 2.0 : size >= 3.5)
       layers.push({
         name: `${sp.name}#${v}`,
         group: sp.group ?? sp.name,
@@ -170,13 +190,15 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         sink: sp.sink ?? (isRock ? size * 0.1 : 0.05),
         colorVariation: sp.colorVariation ?? 0.12,
         lods: [
-          { distance: nearD * k, geometry: full, material },
-          { distance: (impostor ? midD : farD) * k, geometry: simple, material }
+          { distance: nearD * k, geometry: full, material, castShadow: layerCastShadow },
+          { distance: (impostor ? midD : farD) * k, geometry: simple, material, castShadow: false }
         ],
         impostor,
-        castShadow: options.castShadow ?? true,
+        castShadow: layerCastShadow,
         receiveShadow: true
       })
+      completed++
+      await yieldIfNeeded(`Growing ${sp.name} (${completed}/${total})…`, completed)
     }
     // Only ever cloned by the bake (never rendered themselves).
     for (const m of [bakeMaterials ?? []].flat()) m.dispose()

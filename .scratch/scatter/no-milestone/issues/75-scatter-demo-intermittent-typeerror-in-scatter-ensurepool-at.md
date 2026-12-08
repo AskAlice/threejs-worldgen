@@ -36,3 +36,7 @@ Related: #8, #44
 ---
 <sub>Migrated from Linear ASK-252 · created 2026-10-11 by Alice Knag · </sub>
 <!-- linear-id: ASK-252 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: not fixed. `Scatter.ensurePool` (packages/scatter/src/scatter.ts:623-632) still dereferences `layer.lods` / `layer.impostor!` with no guard; a guard was added in 87bea99 and deliberately removed in 7dd9b55 ("no caller reaches that state"), and the new `createAsync` warmup (scatter.ts ~259-285) changes startup timing without addressing the reported race. No cold-load repro or impostor-weather fps measurement is recorded, and `applyImpostorWeather` (packages/trees/src/materials.ts:628-669) still runs the weather terms unconditionally; both to-do items remain.

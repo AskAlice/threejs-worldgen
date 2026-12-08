@@ -49,6 +49,7 @@ import {
 import {
   DEMO_PACKAGES,
   createExclusionPredicate,
+  detectWebGPU,
   resolveDepthBufferMode,
   resolveDemoPackages,
   type DemoPackage,
@@ -68,10 +69,19 @@ import {
 } from './globe'
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
 import { applyCleanChromeFromSearch, installDemoShot } from './demo-shot'
+import {
+  createShaderWarmupDismiss,
+  getDemoLoader,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint,
+  type LoaderTask
+} from './loading'
 
 export {
   DEMO_PACKAGES,
   createExclusionPredicate,
+  detectWebGPU,
   resolveDepthBufferMode,
   resolveDemoPackages,
   type DemoPackage,
@@ -244,6 +254,26 @@ export interface DemoWorldOptions {
   vehicles?: DemoVehiclesOptions
   /** Query string override (defaults to `location.search` in browsers). */
   search?: string
+  /** Loading overlay coordinator options, or `false` to opt out (default: enabled). */
+  loading?: boolean | DemoWorldLoadingOptions
+  /** Time-sliced pre-first-frame terrain warmup budget in ms (default `24`). */
+  terrainWarmupMs?: number
+  /** Progress callback in `0..1` with status detail string during world initialization. */
+  onProgress?: (fraction: number, detail: string) => void
+  /** Optional abort signal to cancel initialization cleanly across React remounts. */
+  signal?: AbortSignal
+}
+
+/** Configuration for `#demo-loader` integration inside {@link createDemoWorld}. */
+export interface DemoWorldLoadingOptions {
+  /** Override the `DemoLoader` task ID (defaults to `'world'`). */
+  taskId?: string
+  /** Relative weight of the `DemoWorld` stage in multi-task `DemoLoader` coordinators (defaults to `60`). */
+  weight?: number
+  /** Dismiss `getDemoLoader()` once initial frames render via `env.render()` (defaults to `true`). */
+  autoDone?: boolean
+  /** Optional card title shown by `#demo-loader`. */
+  title?: string
 }
 
 /** Handles returned by {@link createDemoWorld}. */
@@ -473,107 +503,86 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   const hasBloom = Boolean(options.bloom)
   const embed = options.embed ?? false
 
+  const loadingCfg = options.loading
+  const loadingEnabled = loadingCfg !== false
+  const loadingObj = typeof loadingCfg === 'object' ? loadingCfg : {}
+  const loader = loadingEnabled ? getDemoLoader(loadingObj.title ? { title: loadingObj.title } : undefined) : null
+  const worldTask: LoaderTask | null = loader
+    ? loader.task(loadingObj.taskId ?? 'world', loadingObj.weight ?? 60, 'Initializing WebGPU renderer…')
+    : null
+  const autoDone = loadingEnabled && (loadingObj.autoDone ?? true)
+
+  const report = (fraction: number, detail: string) => {
+    worldTask?.update(fraction, detail)
+    options.onProgress?.(fraction, detail)
+  }
+  const checkAborted = () => {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+  }
+
   // ---- Core Renderer / Scene / Camera / OrbitControls ----
   let ownedRenderer = false
   let renderer = options.renderer
   let isWebGPU = false
-
-  if (!renderer) {
-    ownedRenderer = true
-    const params = new URLSearchParams(search)
-    const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-    const hasGpu = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter().catch(() => null)) !== null
-    const depth = resolveDepthBufferMode({
-      depthBuffer: options.depthBuffer,
-      webgpu: hasGpu,
-      hasWater: enabled.water && (options.water?.ocean !== false || options.water?.rivers !== false),
-      hasBloom
-    })
-    renderer = new THREE.WebGPURenderer({
-      antialias: true,
-      alpha: false,
-      ...depth,
-      forceWebGL: params.has('webgl') || !hasGpu
-    })
-    renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
-    renderer.setSize(innerWidth, innerHeight)
-    renderer.toneMapping = options.toneMapping ?? THREE.ACESFilmicToneMapping
-    renderer.toneMappingExposure = options.exposure ?? 0.86
-    renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFShadowMap
-    document.body.appendChild(renderer.domElement)
-    await renderer.init()
-  } else {
-    if (renderer.hasInitialized?.() === false) await renderer.init()
-    if (options.toneMapping !== undefined) renderer.toneMapping = options.toneMapping
-    if (options.exposure !== undefined) renderer.toneMappingExposure = options.exposure
-    renderer.shadowMap.enabled = true
-    renderer.shadowMap.type = THREE.PCFShadowMap
-  }
-  const activeRenderer: THREE.WebGPURenderer = renderer
-  isWebGPU = (activeRenderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
-
   const scene = options.scene ?? new THREE.Scene()
-  const baseMinNear =
-    options.near ??
-    (options.camera instanceof THREE.PerspectiveCamera && options.camera.near > 0 && options.camera.near < 0.2
-      ? options.camera.near
-      : 0.2)
-  const camera =
-    options.camera ??
-    new THREE.PerspectiveCamera(options.fov ?? 50, innerWidth / innerHeight, baseMinNear, options.far ?? 350_000)
+  let ownedControls = false
+  let controls: OrbitControls | null = null
+  let terrain: WorldTerrain | null = null
+  let waterPrepass: WaterPrepass | null = null
+  let ocean: Ocean | null = null
+  let rivers: Rivers | null = null
+  let scatter: Scatter | null = null
+  let scatterLayers: ScatterLayer[] = []
+  let grass: Grass | null = null
+  let props: Props | null = null
+  let vehicles: Fleet | null = null
+  let pipeline: THREE.RenderPipeline | null = null
+  let bloomPass: ReturnType<typeof bloom> | null = null
+  let sky: Sky | null = null
+  let resizeHandler: (() => void) | null = null
 
-  const ownedControls = options.controls === undefined
-  const controls =
-    options.controls === null
-      ? null
-      : (options.controls ??
-        (() => {
-          const c = new OrbitControls(camera, activeRenderer.domElement)
-          c.enableDamping = true
-          c.maxDistance = options.maxDistance ?? 350_000
-          if (options.minDistance !== undefined) c.minDistance = options.minDistance
-          if (options.maxPolarAngle !== undefined) c.maxPolarAngle = options.maxPolarAngle
-          return c
-        })())
-
-  if (options.cameraPosition) {
-    camera.position.set(options.cameraPosition[0], options.cameraPosition[1], options.cameraPosition[2])
-  }
-  if (options.target && controls) {
-    controls.target.set(options.target[0], options.target[1], options.target[2])
-    controls.update()
-  } else {
-    controls?.update()
-  }
-
-  const onResize = () => {
-    if (camera instanceof THREE.PerspectiveCamera) {
-      camera.aspect = innerWidth / innerHeight
-      camera.updateProjectionMatrix()
+  const cleanupPartial = () => {
+    if (ownedRenderer && resizeHandler) {
+      removeEventListener('resize', resizeHandler)
+      resizeHandler = null
     }
-    activeRenderer.setSize(innerWidth, innerHeight)
+    if (ownedRenderer && renderer) {
+      renderer.setAnimationLoop(null)
+    }
+    pipeline?.dispose()
+    bloomPass?.dispose()
+    if (vehicles) {
+      vehicles.dispose()
+      vehicles.object.removeFromParent()
+    }
+    props?.dispose()
+    grass?.dispose()
+    scatter?.dispose()
+    if (scatterLayers.length) disposeLayers(scatterLayers)
+    rivers?.dispose()
+    ocean?.dispose()
+    waterPrepass?.dispose()
+    terrain?.dispose()
+    if (sky) {
+      ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = null
+      scene.fog = null
+      scene.environment = null
+      sky.dispose()
+    }
+    if (ownedControls) controls?.dispose()
+    if (ownedRenderer && renderer) renderer.domElement.remove()
   }
-  if (ownedRenderer) addEventListener('resize', onResize)
 
-  // ---- 1. Biomes World ----
-  const world =
-    options.world ??
-    (enabled.biomes
-      ? createGlobeWorld({
-          seed: options.seed ?? 11,
-          flatPad: options.flatPad,
-          planetScale: options.planetScale,
-          ...options.worldOptions
-        })
-      : null)
-  const sphere = world ? world.options.surface === 'sphere' : true
-  const origin = world ? world.frame.origin : ([0, DEMO_GLOBE_RADIUS, 0] as [number, number, number])
-  const planetCenter: [number, number, number] = sphere ? [-origin[0], -origin[1], -origin[2]] : [0, -6.371e6, 0]
-  const radius = world && sphere ? world.options.radius || DEMO_GLOBE_RADIUS : DEMO_GLOBE_RADIUS
+  let activeRenderer!: THREE.WebGPURenderer
+  let camera!: THREE.Camera
+  let world: World | null = null
+  let sphere = true
+  let origin: [number, number, number] = [0, DEMO_GLOBE_RADIUS, 0]
+  let planetCenter: [number, number, number] = [0, -DEMO_GLOBE_RADIUS, 0]
+  let radius = DEMO_GLOBE_RADIUS
   const height = (x: number, z: number) => (world ? world.height(x, z) : 0)
-
-  // ---- 2. Weathering ----
   let weather: Weather | null = null
   let weatherUniforms: MaterialStateUniforms | null = null
   let weatherLook: StateLook | null = null
@@ -584,80 +593,220 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     damage: options.weather?.damage ?? 0,
     heat: 0
   }
-  if (enabled.weathering) {
-    if (world) {
-      weather = new Weather({ seed: options.weather?.seed ?? options.seed ?? 11 }, world)
-    }
-    weatherUniforms = createMaterialStateUniforms(weatherState)
-    weatherLook = new StateLook()
-    setTreeEnvironment(weatherState)
-  }
-
-  // ---- 3. Sky, Atmosphere, Clouds & Shadows ----
   const skyOpts = options.sky ?? {}
   let baseElevation = skyOpts.elevation ?? 28
   let baseAzimuth = skyOpts.azimuth ?? 50
   let currentNight = Math.max(0, Math.min(1, options.night ?? 0))
   const shadowDistance = skyOpts.shadowDistance ?? 250
   let shadowHalf = skyOpts.shadowRange ?? 110
-
-  let sky: Sky | null = null
   let sun: THREE.DirectionalLight | null = null
   let sceneFog: THREE.FogExp2 | null = null
   const uSunDir = uniform(new THREE.Vector3(0.4, 0.5, 0.3).normalize())
   const sunDir = new THREE.Vector3(0.4, 0.5, 0.3).normalize()
   let skySunLon = 0
-  const lastTarget = new THREE.Vector3(
-    options.target?.[0] ?? controls?.target.x ?? 0,
-    options.target?.[1] ?? controls?.target.y ?? 0,
-    options.target?.[2] ?? controls?.target.z ?? 0
-  )
+  let lastTarget = new THREE.Vector3()
   const camX = new THREE.Vector3()
   const camYVec = new THREE.Vector3()
   const worldUp = new THREE.Vector3(0, 1, 0)
   const altUp = new THREE.Vector3(0, 0, 1)
+  const baseMinNear =
+    options.near ??
+    (options.camera instanceof THREE.PerspectiveCamera && options.camera.near > 0 && options.camera.near < 0.2
+      ? options.camera.near
+      : 0.2)
+  const clearCenter: [number, number] = [options.clearCenter?.[0] ?? 0, options.clearCenter?.[1] ?? 0]
+  const clearRadius = options.clearRadius ?? (options.flatPad ? options.flatPad.radius + 8 : 0)
+  const applyWaterClearMask = (mat: THREE.Material | null | undefined) => {
+    if (!mat || clearRadius <= 0) return
+    const nm = mat as THREE.NodeMaterial
+    if (nm.userData.__clearMasked) return
+    nm.userData.__clearMasked = true
+    const distClear = length(positionWorld.xz.sub(vec2(clearCenter[0], clearCenter[1])))
+    const outsideClear = smoothstep(Math.max(0, clearRadius - 4), clearRadius + 8, distClear)
+    const prevColor = nm.colorNode as unknown as THREE.Node<'vec4'> | null
+    if (prevColor) {
+      nm.colorNode = Fn(() => {
+        const col = prevColor.toVar()
+        If(distClear.lessThan(Math.max(0, clearRadius - 4)), () => {
+          Discard()
+        })
+        return vec4(col.xyz, col.w.mul(outsideClear))
+      })()
+    }
+    nm.needsUpdate = true
+  }
+  let lastRiverClearCount = -1
+  const syncWaterClearMasks = (force = false) => {
+    if (clearRadius <= 0) return
+    const curCount = (ocean ? 1 : 0) + (rivers?.object.children.length ?? 0)
+    if (!force && curCount === lastRiverClearCount) return
+    lastRiverClearCount = curCount
+    if (ocean) applyWaterClearMask(ocean.object.material)
+    if (rivers) {
+      rivers.object.traverse((child) => {
+        if (child instanceof THREE.Mesh) applyWaterClearMask(child.material as THREE.Material)
+      })
+    }
+  }
 
-  if (enabled.sky) {
-    const useSkyFog = skyOpts.skyFog === true
-    const skyShadows = skyOpts.lighting?.shadows ?? true
-    sky = await Sky.create({
-      renderer,
-      scene,
-      camera,
-      world: world ?? undefined,
-      clock: skyOpts.clock ?? { date: EQUINOX_DATE, paused: true },
-      observer: skyOpts.observer ?? (sphere ? { frame: 'planet', planetCenter } : { latitude: 0, longitude: 0 }),
-      atmosphere: skyOpts.atmosphere ?? (sphere ? DEMO_GLOBE_ATMOSPHERE : undefined),
-      clouds: { ...DEMO_GLOBE_CLOUDS, ...skyOpts.clouds },
-      shootingStars: skyOpts.shootingStars,
-      shells: skyOpts.shells,
-      nightLights: skyOpts.nightLights,
-      sun: skyOpts.sun,
-      moon: skyOpts.moon,
-      stars: skyOpts.stars,
-      lighting: {
-        shadows: skyShadows,
-        lightDistance: shadowDistance,
-        sunIntensity: 3.2,
-        environmentIntensity: 0.54,
-        environmentFacesPerFrame: 6,
-        fog: useSkyFog,
-        fogDensity: useSkyFog ? (skyOpts.fogDensity ?? 0.00028) : 0,
-        autoExposure: false,
-        nightAmbient: 0.16,
-        ...skyOpts.lighting
+  try {
+    checkAborted()
+    if (!renderer) {
+      ownedRenderer = true
+      const params = new URLSearchParams(search)
+      const hasGpu = await detectWebGPU(params)
+      const depth = resolveDepthBufferMode({
+        depthBuffer: options.depthBuffer,
+        webgpu: hasGpu,
+        hasWater: enabled.water && (options.water?.ocean !== false || options.water?.rivers !== false),
+        hasBloom
+      })
+      renderer = new THREE.WebGPURenderer({
+        antialias: true,
+        alpha: false,
+        ...depth,
+        forceWebGL: params.has('webgl') || !hasGpu
+      })
+      const pixelBudgetDpr = Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
+      const targetDpr = search.includes('shot=') ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, pixelBudgetDpr)
+      renderer.setPixelRatio(embed ? 1 : targetDpr)
+      renderer.setSize(innerWidth, innerHeight)
+      renderer.toneMapping = options.toneMapping ?? THREE.ACESFilmicToneMapping
+      renderer.toneMappingExposure = options.exposure ?? 0.86
+      renderer.shadowMap.enabled = true
+      renderer.shadowMap.type = THREE.PCFShadowMap
+      document.body.appendChild(renderer.domElement)
+      await renderer.init()
+    } else {
+      if (renderer.hasInitialized?.() === false) await renderer.init()
+      if (options.toneMapping !== undefined) renderer.toneMapping = options.toneMapping
+      if (options.exposure !== undefined) renderer.toneMappingExposure = options.exposure
+      renderer.shadowMap.enabled = true
+      renderer.shadowMap.type = THREE.PCFShadowMap
+    }
+    checkAborted()
+    activeRenderer = renderer
+    isWebGPU = (activeRenderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
+    report(0.12, 'Building procedural world…')
+    await yieldToMain()
+    checkAborted()
+
+    camera =
+      options.camera ??
+      new THREE.PerspectiveCamera(options.fov ?? 50, innerWidth / innerHeight, baseMinNear, options.far ?? 350_000)
+
+    ownedControls = options.controls === undefined
+    controls =
+      options.controls === null
+        ? null
+        : (options.controls ??
+          (() => {
+            const c = new OrbitControls(camera, activeRenderer.domElement)
+            c.enableDamping = true
+            c.maxDistance = options.maxDistance ?? 350_000
+            if (options.minDistance !== undefined) c.minDistance = options.minDistance
+            if (options.maxPolarAngle !== undefined) c.maxPolarAngle = options.maxPolarAngle
+            return c
+          })())
+
+    if (options.cameraPosition) {
+      camera.position.set(options.cameraPosition[0], options.cameraPosition[1], options.cameraPosition[2])
+    }
+    if (options.target && controls) {
+      controls.target.set(options.target[0], options.target[1], options.target[2])
+      controls.update()
+    } else {
+      controls?.update()
+    }
+
+    resizeHandler = () => {
+      if (camera instanceof THREE.PerspectiveCamera) {
+        camera.aspect = innerWidth / innerHeight
+        camera.updateProjectionMatrix()
       }
-    })
-    skySunLon = sphere ? 0 : equinoxSunLongitude(sky)
-    sun = sky.sun
-    const mapSize = skyOpts.shadowMapSize ?? (isWebGPU ? 4096 : 2048)
-    sun.shadow.mapSize.set(mapSize, mapSize)
-    sun.shadow.radius = 2
-    sun.shadow.bias = -0.00035
-    sun.shadow.normalBias = 0.04
-    Object.assign(sun.shadow.camera, {
-      left: -shadowHalf,
-      right: shadowHalf,
+      activeRenderer.setSize(innerWidth, innerHeight)
+    }
+    if (ownedRenderer) addEventListener('resize', resizeHandler)
+
+    // ---- 1. Biomes World ----
+    world =
+      options.world ??
+      (enabled.biomes
+        ? createGlobeWorld({
+            seed: options.seed ?? 11,
+            flatPad: options.flatPad,
+            planetScale: options.planetScale,
+            ...options.worldOptions
+          })
+        : null)
+    sphere = world ? world.options.surface === 'sphere' : true
+    origin = world ? world.frame.origin : ([0, DEMO_GLOBE_RADIUS, 0] as [number, number, number])
+    planetCenter = sphere ? [-origin[0], -origin[1], -origin[2]] : [0, -6.371e6, 0]
+    radius = world && sphere ? world.options.radius || DEMO_GLOBE_RADIUS : DEMO_GLOBE_RADIUS
+
+    // ---- 2. Weathering ----
+    if (enabled.weathering) {
+      if (world) {
+        weather = new Weather({ seed: options.weather?.seed ?? options.seed ?? 11 }, world)
+      }
+      weatherUniforms = createMaterialStateUniforms(weatherState)
+      weatherLook = new StateLook()
+      setTreeEnvironment(weatherState)
+    }
+    report(0.18, 'Baking sky & cloud volume…')
+    await yieldToMain()
+    checkAborted()
+
+    // ---- 3. Sky, Atmosphere, Clouds & Shadows ----
+    lastTarget.set(
+      options.target?.[0] ?? controls?.target.x ?? 0,
+      options.target?.[1] ?? controls?.target.y ?? 0,
+      options.target?.[2] ?? controls?.target.z ?? 0
+    )
+
+    if (enabled.sky) {
+      const useSkyFog = skyOpts.skyFog === true
+      const skyShadows = skyOpts.lighting?.shadows ?? true
+      sky = await Sky.create({
+        renderer,
+        scene,
+        camera,
+        world: world ?? undefined,
+        clock: skyOpts.clock ?? { date: EQUINOX_DATE, paused: true },
+        observer: skyOpts.observer ?? (sphere ? { frame: 'planet', planetCenter } : { latitude: 0, longitude: 0 }),
+        atmosphere: skyOpts.atmosphere ?? (sphere ? DEMO_GLOBE_ATMOSPHERE : undefined),
+        clouds: { ...DEMO_GLOBE_CLOUDS, ...skyOpts.clouds },
+        shootingStars: skyOpts.shootingStars,
+        shells: skyOpts.shells,
+        nightLights: skyOpts.nightLights,
+        sun: skyOpts.sun,
+        moon: skyOpts.moon,
+        stars: skyOpts.stars,
+        lighting: {
+          shadows: skyShadows,
+          lightDistance: shadowDistance,
+          sunIntensity: 3.2,
+          environmentIntensity: 0.54,
+          environmentFacesPerFrame: 6,
+          fog: useSkyFog,
+          fogDensity: useSkyFog ? (skyOpts.fogDensity ?? 0.00028) : 0,
+          autoExposure: false,
+          nightAmbient: 0.16,
+          ...skyOpts.lighting
+        },
+        onProgress: (f, d) => report(0.18 + f * 0.27, d)
+      })
+      checkAborted()
+      skySunLon = sphere ? 0 : equinoxSunLongitude(sky)
+      sun = sky.sun
+      const mapSize = skyOpts.shadowMapSize ?? 2048
+      sun.shadow.mapSize.set(mapSize, mapSize)
+      sun.shadow.radius = 2
+      sun.shadow.bias = -0.00035
+      sun.shadow.normalBias = 0.04
+      Object.assign(sun.shadow.camera, {
+        left: -shadowHalf,
+        right: shadowHalf,
       top: shadowHalf,
       bottom: -shadowHalf,
       near: 1,
@@ -729,91 +878,76 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
-  // ---- 4. Streaming Spherical Terrain ----
-  const terrain = enabled.terrain && world ? await createGlobeTerrain(world, camera, scene, options.terrain) : null
-  if (terrain) {
-    terrain.update(24)
-    options.onTerrainMaterial?.(terrain.material)
-    if (weatherUniforms) {
-      applyMaterialStatesTo(terrain.material, weatherUniforms, {
-        look: weatherLook ?? undefined,
-        cutout: false
-      })
-    }
-  }
+    report(0.45, 'Preparing terrain stream…')
+    await yieldToMain()
+    checkAborted()
 
-  // ---- 5. Water (Ocean + Rivers + Optional Prepass) ----
-  const waterOpts = options.water ?? {}
-  let waterPrepass: WaterPrepass | null = null
-  let ocean: Ocean | null = null
-  let rivers: Rivers | null = null
-  if (enabled.water && world) {
-    if (waterOpts.prepass && isWebGPU) {
-      waterPrepass = new WaterPrepass({ camera, resolutionScale: 0.5 })
-    }
-    if (waterOpts.ocean !== false) {
-      ocean = await Ocean.create({
-        camera,
-        scene,
-        renderer,
-        world,
-        origin,
-        sun,
-        prepass: waterPrepass,
-        environment: scene.environment ?? null,
-        skyColor: '#8ab7de',
-        horizonColor: '#d8e6f2',
-        scatterColor: '#0b3247'
-      })
-    }
-    if (waterOpts.rivers !== false) {
-      rivers = await Rivers.create({
-        camera,
-        scene,
-        renderer,
-        world,
-        origin,
-        sun,
-        prepass: waterPrepass,
-        environment: scene.environment ?? null,
-        resolution: 48,
-        maxDistance: waterOpts.riverMaxDistance ?? 1800,
-        buildBudget: 3
-      })
-    }
-  }
-
-  // ---- Exclusion Predicate Shared Across Trees / Grass / Props / Water ----
-  const clearCenter: [number, number] = [options.clearCenter?.[0] ?? 0, options.clearCenter?.[1] ?? 0]
-  const clearRadius = options.clearRadius ?? (options.flatPad ? options.flatPad.radius + 8 : 0)
-  const applyWaterClearMask = (mat: THREE.Material | null | undefined) => {
-    if (!mat || clearRadius <= 0) return
-    const nm = mat as THREE.NodeMaterial
-    if (nm.userData.__clearMasked) return
-    nm.userData.__clearMasked = true
-    const distClear = length(positionWorld.xz.sub(vec2(clearCenter[0], clearCenter[1])))
-    const outsideClear = smoothstep(Math.max(0, clearRadius - 4), clearRadius + 8, distClear)
-    const prevColor = nm.colorNode as unknown as THREE.Node<'vec4'> | null
-    if (prevColor) {
-      nm.colorNode = Fn(() => {
-        const col = prevColor.toVar()
-        If(distClear.lessThan(Math.max(0, clearRadius - 4)), () => {
-          Discard()
+    // ---- 4. Streaming Spherical Terrain ----
+    terrain = enabled.terrain && world ? await createGlobeTerrain(world, camera, scene, options.terrain) : null
+    if (terrain) {
+      const warmupMs = options.terrainWarmupMs ?? 24
+      if (warmupMs > 0) {
+        await warmTerrainAsync(terrain, warmupMs, (f, d) => report(0.48 + f * 0.08, d))
+        checkAborted()
+      } else {
+        terrain.update(12)
+      }
+      options.onTerrainMaterial?.(terrain.material)
+      if (weatherUniforms) {
+        applyMaterialStatesTo(terrain.material, weatherUniforms, {
+          look: weatherLook ?? undefined,
+          cutout: false
         })
-        return vec4(col.xyz, col.w.mul(outsideClear))
-      })()
+      }
     }
-    nm.needsUpdate = true
-  }
-  const syncWaterClearMasks = () => {
-    if (clearRadius <= 0) return
-    if (ocean) applyWaterClearMask(ocean.object.material)
-    if (rivers) {
-      rivers.object.traverse((child) => {
-        if (child instanceof THREE.Mesh) applyWaterClearMask(child.material as THREE.Material)
-      })
+    report(0.56, 'Creating ocean & rivers…')
+    await yieldToMain()
+    checkAborted()
+
+    // ---- 5. Water (Ocean + Rivers + Optional Prepass) ----
+    const waterOpts = options.water ?? {}
+    if (enabled.water && world) {
+      if (waterOpts.prepass && isWebGPU) {
+        waterPrepass = new WaterPrepass({ camera, resolutionScale: 0.5 })
+      }
+      if (waterOpts.ocean !== false) {
+        ocean = await Ocean.create({
+          camera,
+          scene,
+          renderer,
+          world,
+          origin,
+          sun,
+          prepass: waterPrepass,
+          environment: scene.environment ?? null,
+          skyColor: '#8ab7de',
+          horizonColor: '#d8e6f2',
+          scatterColor: '#0b3247'
+        })
+        checkAborted()
+      }
+      if (waterOpts.rivers !== false) {
+        report(0.62, 'Generating river network…')
+        await yieldToMain()
+        checkAborted()
+        rivers = await Rivers.create({
+          camera,
+          scene,
+          renderer,
+          world,
+          origin,
+          sun,
+          prepass: waterPrepass,
+          environment: scene.environment ?? null,
+          resolution: 48,
+          maxDistance: waterOpts.riverMaxDistance ?? 1800,
+          buildBudget: 3,
+          onProgress: (f, d) => report(0.62 + f * 0.1, d)
+        })
+        checkAborted()
+      }
     }
-  }
+
   syncWaterClearMasks()
   const isExcluded = createExclusionPredicate({
     clearCenter,
@@ -823,193 +957,223 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     cameraClearance: 12
   })
 
-  // ---- 6. Trees & Scatter ----
-  let scatter: Scatter | null = null
-  let scatterLayers: ScatterLayer[] = []
-  if (enabled.trees && enabled.scatter && world) {
-    const treesOpts = options.trees ?? {}
+    report(0.72, 'Growing vegetation & trees…')
+    await yieldToMain()
+    checkAborted()
+
+    // ---- 6. Trees & Scatter ----
+    if (enabled.trees && enabled.scatter && world) {
+      const activeWorld = world
+      const treesOpts = options.trees ?? {}
     const speciesList = treesOpts.species ?? DEFAULT_BG_SPECIES
     const bestSpecies: Record<string, number> = {}
-    for (const b of world.options.biomes) {
+    for (const b of activeWorld.options.biomes) {
       for (const entry of b.scatter) {
         bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
       }
     }
     const vegSample = createSample(8)
+    let lastVegX = NaN
+    let lastVegZ = NaN
+    const sampleVegAt = (x: number, z: number) => {
+      if (x !== lastVegX || z !== lastVegZ) {
+        lastVegX = x
+        lastVegZ = z
+        activeWorld.sample(x, z, vegSample)
+      }
+      return vegSample
+    }
     const density = (name: string, x: number, z: number): number => {
       const isTall = !TALL_TREE_REGEX.test(name)
       if (isExcluded(x, z, isTall)) return 0
-      world.sample(x, z, vegSample)
+      sampleVegAt(x, z)
       const isAquatic = name === 'reed' || name === 'mangrove' || name === 'lilyPad'
       if (!isAquatic) {
         if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.35) return 0
-        const localSea = sphere ? world.options.seaLevel - globeDrop(x, z, radius) : world.options.seaLevel
+        const localSea = sphere ? activeWorld.options.seaLevel - globeDrop(x, z, radius) : activeWorld.options.seaLevel
         if (vegSample.elevation < localSea + 0.6) return 0
       }
       let d = 0
       for (let k = 0; k < vegSample.count; k++) {
-        const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
+        const entry = activeWorld.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
         if (entry) d += vegSample.weights[k] * entry.probability
       }
       if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
       // Fallback only for caller-supplied species absent from the world's biome scatter tables.
       if (!(name in bestSpecies)) {
-        const topBiome = world.options.biomes[vegSample.biomes[0]]
+        const topBiome = activeWorld.options.biomes[vegSample.biomes[0]]
         if (topBiome && topBiome.scatter.length > 0) return isTall ? 0.14 : 0.22
       }
       return 0
     }
     const numSeed = typeof options.seed === 'number' ? Math.max(1, Math.round(options.seed)) : 11
-    scatterLayers = await createVegetationLayers({
-      species: speciesList,
-      variants: treesOpts.variants ?? 1,
-      seed: numSeed,
-      simplifiedDetail: 0.35,
-      castShadow: treesOpts.castShadow ?? true,
-      renderer: treesOpts.impostors ? renderer : null,
-      density,
-      weather: weatherUniforms ?? undefined
-    })
-    scatter = Scatter.create({
-      camera,
-      scene,
-      terrain: world.height,
-      layers: scatterLayers,
-      seed: numSeed,
-      maxDistance: treesOpts.maxDistance ?? 550,
-      buildBudget: treesOpts.buildBudget ?? 3
-    })
-  }
-
-  // ---- 7. Background Grass ----
-  let grass: Grass | null = null
-  if (enabled.grass && world) {
-    const grassOpts = options.grass ?? {}
-    const cleanedGrassOpts = Object.fromEntries(
-      Object.entries(grassOpts).filter(([, v]) => v !== undefined)
-    ) as DemoGrassOptions
-    const basePreset: PresetName = grassOpts.preset ?? 'groundCover'
-    const grassSample = createSample(8)
-    const grassDensitySample = createSample(8)
-    const grassColorSample = createSample(8)
-    const biomeTints = buildBiomeGrassTints(world, basePreset)
-    const grassRgb: [number, number, number] = [1, 1, 1]
-
-    world.sample(clearCenter[0], clearCenter[1], grassSample)
-    const lapse = Math.max(1, world.options.climate.lapseRate)
-    const stageSeaTemp =
-      grassSample.temperature + (Math.max(0, grassSample.elevation - world.options.seaLevel) * lapse) / 1000
-    const snowlineAlt =
-      world.options.seaLevel +
-      Math.max(
-        120,
-        ((stageSeaTemp + world.options.climate.temperatureRange * 0.5 - world.options.ground.snowTemperature) / lapse) *
-          1000
-      )
-    const treelineAlt = world.options.seaLevel + Math.max(220, world.options.rules.alpineMinHeight + 120)
-    const defaultMaxAltitude = Math.min(snowlineAlt, treelineAlt)
-
-    const grassTerrain = (x: number, z: number): number => {
-      if (isExcluded(x, z, false)) return NaN
-      world.sample(x, z, grassSample)
-      if (!Number.isNaN(grassSample.waterLevel) && grassSample.elevation <= grassSample.waterLevel + 0.38) return NaN
-      const localSea = sphere ? world.options.seaLevel - globeDrop(x, z, radius) : world.options.seaLevel
-      if (grassSample.elevation < localSea + 0.4) return NaN
-      if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
-      let cov = 0
-      for (let k = 0; k < grassSample.count; k++) {
-        const b = world.options.biomes[grassSample.biomes[k]]
-        if (b?.grass.preset) cov += grassSample.weights[k] * b.grass.coverage
-      }
-      if (cov <= 0.02) return NaN
-      return grassSample.elevation
+      scatterLayers = await createVegetationLayers({
+        species: speciesList,
+        variants: treesOpts.variants ?? 1,
+        seed: numSeed,
+        simplifiedDetail: 0.35,
+        castShadow: treesOpts.castShadow ?? true,
+        renderer: treesOpts.impostors ? renderer : null,
+        density,
+        weather: weatherUniforms ?? undefined,
+        onProgress: (done, total, d) => report(0.72 + (total > 0 ? done / total : 1) * 0.09, d)
+      })
+      checkAborted()
+      scatter = await Scatter.createAsync({
+        camera,
+        scene,
+        terrain: world.height,
+        layers: scatterLayers,
+        seed: numSeed,
+        maxDistance: treesOpts.maxDistance ?? 360,
+        buildBudget: treesOpts.buildBudget ?? 3,
+        warmupMs: 900,
+        onProgress: (f, d) => report(0.81 + f * 0.05, d)
+      })
+      checkAborted()
     }
+    report(0.86, 'Growing ground grass…')
+    await yieldToMain()
+    checkAborted()
 
-    const grassDensity = (x: number, z: number): number => {
-      if (isExcluded(x, z, false)) return 0
-      world.sample(x, z, grassDensitySample)
-      const localSea = sphere ? world.options.seaLevel - globeDrop(x, z, radius) : world.options.seaLevel
-      if (grassDensitySample.elevation <= localSea + 0.4) return 0
-      if (
-        !Number.isNaN(grassDensitySample.waterLevel) &&
-        grassDensitySample.elevation <= grassDensitySample.waterLevel + 0.38
-      )
-        return 0
-      let cov = 0
-      for (let k = 0; k < grassDensitySample.count; k++) {
-        const b = world.options.biomes[grassDensitySample.biomes[k]]
-        if (b?.grass.preset) cov += grassDensitySample.weights[k] * b.grass.coverage
+    // ---- 7. Background Grass ----
+    if (enabled.grass && world) {
+      const activeWorld = world
+      const grassOpts = options.grass ?? {}
+      const cleanedGrassOpts = Object.fromEntries(
+        Object.entries(grassOpts).filter(([, v]) => v !== undefined)
+      ) as DemoGrassOptions
+      const basePreset: PresetName = grassOpts.preset ?? 'groundCover'
+      const grassSample = createSample(8)
+      let lastGrassX = NaN
+      let lastGrassZ = NaN
+      const sampleGrassAt = (x: number, z: number) => {
+        if (x !== lastGrassX || z !== lastGrassZ) {
+          lastGrassX = x
+          lastGrassZ = z
+          activeWorld.sample(x, z, grassSample)
+        }
+        return grassSample
       }
-      if (cov <= 0.02) return 0
-      const seaFade = smoothRange(localSea + 0.4, localSea + 1.15, grassDensitySample.elevation)
-      const waterFade = Number.isNaN(grassDensitySample.waterLevel)
-        ? 1
-        : smoothRange(
-            grassDensitySample.waterLevel + 0.38,
-            grassDensitySample.waterLevel + 1.0,
-            grassDensitySample.elevation
-          )
-      const snowTemp = world.options.ground.snowTemperature
-      const snowFade = smoothRange(snowTemp, snowTemp + 3.0, grassDensitySample.temperature)
-      const clearFade =
-        clearRadius > 0
-          ? smoothRange(clearRadius, clearRadius + 5, Math.hypot(x - clearCenter[0], z - clearCenter[1]))
-          : 1
-      return Math.min(1, cov * seaFade * waterFade * snowFade * clearFade)
+      const biomeTints = buildBiomeGrassTints(activeWorld, basePreset)
+      const grassRgb: [number, number, number] = [1, 1, 1]
+
+      activeWorld.sample(clearCenter[0], clearCenter[1], grassSample)
+      const lapse = Math.max(1, activeWorld.options.climate.lapseRate)
+      const stageSeaTemp =
+        grassSample.temperature + (Math.max(0, grassSample.elevation - activeWorld.options.seaLevel) * lapse) / 1000
+      const snowlineAlt =
+        activeWorld.options.seaLevel +
+        Math.max(
+          120,
+          ((stageSeaTemp +
+            activeWorld.options.climate.temperatureRange * 0.5 -
+            activeWorld.options.ground.snowTemperature) /
+            lapse) *
+            1000
+        )
+      const treelineAlt = activeWorld.options.seaLevel + Math.max(220, activeWorld.options.rules.alpineMinHeight + 120)
+      const defaultMaxAltitude = Math.min(snowlineAlt, treelineAlt)
+
+      const grassTerrain = (x: number, z: number): number => {
+        if (isExcluded(x, z, false)) return NaN
+        const s = sampleGrassAt(x, z)
+        if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.38) return NaN
+        const localSea = sphere ? activeWorld.options.seaLevel - globeDrop(x, z, radius) : activeWorld.options.seaLevel
+        if (s.elevation < localSea + 0.4) return NaN
+        if (s.temperature < activeWorld.options.ground.snowTemperature) return NaN
+        let cov = 0
+        for (let k = 0; k < s.count; k++) {
+          const b = activeWorld.options.biomes[s.biomes[k]]
+          if (b?.grass.preset) cov += s.weights[k] * b.grass.coverage
+        }
+        if (cov <= 0.02) return NaN
+        return s.elevation
+      }
+
+      const grassDensity = (x: number, z: number): number => {
+        if (isExcluded(x, z, false)) return 0
+        const s = sampleGrassAt(x, z)
+        const localSea = sphere
+          ? activeWorld.options.seaLevel - globeDrop(x, z, radius)
+          : activeWorld.options.seaLevel
+        if (s.elevation <= localSea + 0.4) return 0
+        if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.38) return 0
+        let cov = 0
+        for (let k = 0; k < s.count; k++) {
+          const b = activeWorld.options.biomes[s.biomes[k]]
+          if (b?.grass.preset) cov += s.weights[k] * b.grass.coverage
+        }
+        if (cov <= 0.02) return 0
+        const seaFade = smoothRange(localSea + 0.4, localSea + 1.15, s.elevation)
+        const waterFade = Number.isNaN(s.waterLevel)
+          ? 1
+          : smoothRange(s.waterLevel + 0.38, s.waterLevel + 1.0, s.elevation)
+        const snowTemp = activeWorld.options.ground.snowTemperature
+        const snowFade = smoothRange(snowTemp, snowTemp + 3.0, s.temperature)
+        const clearFade =
+          clearRadius > 0
+            ? smoothRange(clearRadius, clearRadius + 5, Math.hypot(x - clearCenter[0], z - clearCenter[1]))
+            : 1
+        return Math.min(1, cov * seaFade * waterFade * snowFade * clearFade)
+      }
+
+      const grassColor = (x: number, z: number): [number, number, number] => {
+        const s = sampleGrassAt(x, z)
+        let r = 0,
+          g = 0,
+          b = 0,
+          wSum = 0
+        for (let k = 0; k < s.count; k++) {
+          const idx = s.biomes[k]
+          const w = s.weights[k]
+          if (!activeWorld.options.biomes[idx]?.grass.preset) continue
+          r += biomeTints[idx * 3] * w
+          g += biomeTints[idx * 3 + 1] * w
+          b += biomeTints[idx * 3 + 2] * w
+          wSum += w
+        }
+        if (wSum <= 1e-4) {
+          grassRgb[0] = 1
+          grassRgb[1] = 1
+          grassRgb[2] = 1
+        } else {
+          grassRgb[0] = r / wSum
+          grassRgb[1] = g / wSum
+          grassRgb[2] = b / wSum
+        }
+        return grassRgb
+      }
+
+      grass = await Grass.create({
+        camera,
+        scene,
+        renderer,
+        terrain: grassTerrain,
+        sun,
+        preset: basePreset,
+        detail: grassOpts.detail ?? 'ambient',
+        tileSize: grassOpts.tileSize ?? 25,
+        maxDistance: grassOpts.maxDistance ?? 110,
+        maxBladeHeight: grassOpts.maxBladeHeight ?? 0.24,
+        cameraClearance: grassOpts.cameraClearance ?? 2.0,
+        minAltitude: grassOpts.minAltitude ?? world.options.seaLevel + 0.4,
+        maxAltitude: grassOpts.maxAltitude ?? defaultMaxAltitude,
+        maxSlope: grassOpts.maxSlope ?? 0.85,
+        density: grassOpts.density ?? grassDensity,
+        sampleColor: grassOpts.sampleColor ?? grassColor,
+        buildBudget: grassOpts.buildBudget ?? 3,
+        ...cleanedGrassOpts,
+        onProgress: (f, d) => report(0.86 + f * 0.09, d)
+      })
+      checkAborted()
     }
+    report(0.95, 'Placing horizon details…')
+    await yieldToMain()
+    checkAborted()
 
-    const grassColor = (x: number, z: number): [number, number, number] => {
-      world.sample(x, z, grassColorSample)
-      let r = 0,
-        g = 0,
-        b = 0,
-        wSum = 0
-      for (let k = 0; k < grassColorSample.count; k++) {
-        const idx = grassColorSample.biomes[k]
-        const w = grassColorSample.weights[k]
-        if (!world.options.biomes[idx]?.grass.preset) continue
-        r += biomeTints[idx * 3] * w
-        g += biomeTints[idx * 3 + 1] * w
-        b += biomeTints[idx * 3 + 2] * w
-        wSum += w
-      }
-      if (wSum <= 1e-4) {
-        grassRgb[0] = 1
-        grassRgb[1] = 1
-        grassRgb[2] = 1
-      } else {
-        grassRgb[0] = r / wSum
-        grassRgb[1] = g / wSum
-        grassRgb[2] = b / wSum
-      }
-      return grassRgb
-    }
-
-    grass = await Grass.create({
-      camera,
-      scene,
-      renderer,
-      terrain: grassTerrain,
-      sun,
-      preset: basePreset,
-      detail: grassOpts.detail ?? 'ambient',
-      tileSize: grassOpts.tileSize ?? 25,
-      maxDistance: grassOpts.maxDistance ?? 110,
-      maxBladeHeight: grassOpts.maxBladeHeight ?? 0.24,
-      cameraClearance: grassOpts.cameraClearance ?? 2.0,
-      minAltitude: grassOpts.minAltitude ?? world.options.seaLevel + 0.4,
-      maxAltitude: grassOpts.maxAltitude ?? defaultMaxAltitude,
-      maxSlope: grassOpts.maxSlope ?? 0.85,
-      density: grassOpts.density ?? grassDensity,
-      sampleColor: grassOpts.sampleColor ?? grassColor,
-      buildBudget: grassOpts.buildBudget ?? 3,
-      ...cleanedGrassOpts
-    })
-  }
-
-  // ---- 8. Contextual Horizon Props ----
-  let props: Props | null = null
-  if (enabled.props && world) {
+    // ---- 8. Contextual Horizon Props ----
+    if (enabled.props && world) {
     const propsOpts = options.props ?? {}
     const [pcx, pcz] = propsOpts.center ?? clearCenter
     const off = propsOpts.offset ?? Math.max(240, clearRadius + 160)
@@ -1036,10 +1200,11 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       })
     }
   }
+    await yieldToMain()
+    checkAborted()
 
-  // ---- 9. Contextual Overhead Vehicles ----
-  let vehicles: Fleet | null = null
-  if (enabled.vehicles) {
+    // ---- 9. Contextual Overhead Vehicles ----
+    if (enabled.vehicles) {
     const vehOpts = options.vehicles ?? {}
     const [vcx, vcz] = vehOpts.center ?? clearCenter
     const vRad = vehOpts.radius ?? Math.max(480, clearRadius + 300)
@@ -1070,16 +1235,25 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     scene.add(vehicles.object)
   }
 
-  // ---- Optional Bloom Pipeline ----
-  let pipeline: THREE.RenderPipeline | null = null
-  let bloomPass: ReturnType<typeof bloom> | null = null
-  if (hasBloom) {
-    const bloomCfg = typeof options.bloom === 'object' ? options.bloom : {}
-    pipeline = new THREE.RenderPipeline(renderer)
-    const color = pass(scene, camera).getTextureNode('output')
-    bloomPass = bloom(color, bloomCfg.strength ?? 0.08, bloomCfg.radius ?? 0.25, bloomCfg.threshold ?? 3.2)
-    pipeline.outputNode = color.add(bloomPass)
+    // ---- Optional Bloom Pipeline ----
+    if (hasBloom) {
+      const bloomCfg = typeof options.bloom === 'object' ? options.bloom : {}
+      pipeline = new THREE.RenderPipeline(renderer)
+      const color = pass(scene, camera).getTextureNode('output')
+      bloomPass = bloom(color, bloomCfg.strength ?? 0.08, bloomCfg.radius ?? 0.25, bloomCfg.threshold ?? 3.2)
+      pipeline.outputNode = color.add(bloomPass)
+    }
+  } catch (err) {
+    cleanupPartial()
+    if (!(err instanceof DOMException && err.name === 'AbortError')) {
+      loader?.fail(err)
+    }
+    throw err
   }
+
+  worldTask?.done('World ready')
+  options.onProgress?.(1, 'World ready')
+  await yieldToPaint()
 
   // ---- Synchronization Helpers ----
   let lastEnv: THREE.Texture | null = scene.environment ?? null
@@ -1161,6 +1335,11 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     vehicles?.set({ states: weatherState })
   }
 
+  let lastSyncedSunObj: THREE.DirectionalLight | null = null
+  const lastSyncedSunDir = new THREE.Vector3(NaN, NaN, NaN)
+  let lastFollowNight = -1
+  let lastEmissionSunY = NaN
+
   function syncLighting(
     sunLight: THREE.DirectionalLight | null = sky?.sun ?? sun,
     sunDirection: THREE.Vector3 | readonly [number, number, number] = sky?.state.sunDirection ?? sunDir
@@ -1169,8 +1348,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       ? sunDir.set(sunDirection[0], sunDirection[1], sunDirection[2]).normalize()
       : sunDir.copy(sunDirection as THREE.Vector3).normalize()
     uSunDir.value.copy(dirVec)
-    if (terrain && world && sphere) syncGlobeTerrain(terrain, world, dirVec)
-    if (sunLight) {
+    const dirChanged =
+      !Number.isFinite(lastSyncedSunDir.x) || dirVec.distanceToSquared(lastSyncedSunDir) > 1e-8
+    if (dirChanged) {
+      lastSyncedSunDir.copy(dirVec)
+      if (terrain && world && sphere) syncGlobeTerrain(terrain, world, dirVec)
+    }
+    if (sunLight && sunLight !== lastSyncedSunObj) {
+      lastSyncedSunObj = sunLight
       ocean?.set({ sun: sunLight })
       rivers?.set({ sun: sunLight })
       grass?.set({ sun: sunLight })
@@ -1187,6 +1372,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   setNight(currentNight)
 
   function syncWindowEmissionGain(sunY: number) {
+    if (Math.abs(sunY - lastEmissionSunY) < 0.002) return
+    lastEmissionSunY = sunY
     const t = Math.max(0, Math.min(1, (-sunY + 0.22) / 0.3))
     const smooth = t * t * (3 - 2 * t)
     const gain = 0.06 + 0.94 * smooth
@@ -1216,8 +1403,15 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       sunDir.set(...sky.state.sunDirection).normalize()
       uSunDir.value.copy(sunDir)
     }
-    if (terrain && world && sphere) syncGlobeTerrain(terrain, world, sunDir)
-    terrain?.update()
+    if (
+      terrain &&
+      world &&
+      sphere &&
+      (!Number.isFinite(lastSyncedSunDir.x) || sunDir.distanceToSquared(lastSyncedSunDir) > 1e-8)
+    ) {
+      lastSyncedSunDir.copy(sunDir)
+      syncGlobeTerrain(terrain, world, sunDir)
+    }
     placeSun(lastTarget)
 
     if (sky?.lighting) {
@@ -1235,9 +1429,16 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
     syncWaterClearMasks()
     const activeNight = Math.max(currentNight, sky?.night ?? 0)
-    props?.set({ night: activeNight })
-    vehicles?.set({ lights: activeNight })
-    setTreeEnvironment({ sun: sky?.sun ?? sun })
+    if (Math.abs(activeNight - lastFollowNight) > 0.002) {
+      lastFollowNight = activeNight
+      props?.set({ night: activeNight })
+      vehicles?.set({ lights: activeNight })
+    }
+    const activeSun = sky?.sun ?? sun
+    if (activeSun && activeSun !== lastSyncedSunObj) {
+      lastSyncedSunObj = activeSun
+      setTreeEnvironment({ sun: activeSun })
+    }
     syncWindowEmissionGain(sunDir.y)
   }
 
@@ -1253,42 +1454,51 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
+  const autoDismiss = autoDone && loader ? createShaderWarmupDismiss(loader, activeRenderer, 4) : null
+  const allowAdaptiveDpr = ownedRenderer && !search.includes('shot=')
+  let dprFrames = 0
+  let dprLastTs = 0
+  let dprEmaMs = 16
+  let dprSlowStreak = 0
+  let dprLastStepTs = 0
   function render() {
+    if (allowAdaptiveDpr && !(loader && loader.visible)) {
+      const now = performance.now()
+      if (dprLastTs > 0) {
+        const dtMs = Math.min(200, now - dprLastTs)
+        dprEmaMs = dprEmaMs * 0.85 + dtMs * 0.15
+        dprFrames++
+        if (dprFrames > 20 && now - dprLastStepTs > 1200) {
+          if (dprEmaMs > 31) dprSlowStreak++
+          else dprSlowStreak = 0
+          if (dprSlowStreak >= 15) {
+            const curDpr = activeRenderer.getPixelRatio()
+            if (curDpr > 0.71) {
+              const nextDpr = Math.max(0.7, Math.round(curDpr * 0.85 * 100) / 100)
+              activeRenderer.setPixelRatio(nextDpr)
+              activeRenderer.setSize(innerWidth, innerHeight, false)
+            }
+            dprSlowStreak = 0
+            dprLastStepTs = now
+          }
+        }
+      }
+      dprLastTs = now
+    } else if (allowAdaptiveDpr) {
+      dprLastTs = 0
+    }
+    autoDismiss?.beforeRender()
     if (waterPrepass) waterPrepass.update(activeRenderer, scene)
     if (pipeline) pipeline.render()
     else activeRenderer.render(scene, camera)
+    autoDismiss?.afterRender()
   }
 
   let disposed = false
   function dispose() {
     if (disposed) return
     disposed = true
-    if (ownedRenderer) {
-      removeEventListener('resize', onResize)
-      activeRenderer.setAnimationLoop(null)
-    }
-    pipeline?.dispose()
-    bloomPass?.dispose()
-    if (vehicles) {
-      vehicles.dispose()
-      vehicles.object.removeFromParent()
-    }
-    props?.dispose()
-    grass?.dispose()
-    scatter?.dispose()
-    if (scatterLayers.length) disposeLayers(scatterLayers)
-    rivers?.dispose()
-    ocean?.dispose()
-    waterPrepass?.dispose()
-    terrain?.dispose()
-    if (sky) {
-      ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = null
-      scene.fog = null
-      scene.environment = null
-      sky.dispose()
-    }
-    if (ownedControls) controls?.dispose()
-    if (ownedRenderer) activeRenderer.domElement.remove()
+    cleanupPartial()
   }
 
   installDemoShot({

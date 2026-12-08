@@ -9,8 +9,8 @@
 **Status:** ready-for-agent
 
 - [ ] `mpm-water.html` (`vanilla` & `r3f`) enables `shadowMap` (`sun.castShadow = true`) so waterfall lips and bank rocks cast soft shadows into plunge pools, and `skyScene` renders overcast cloud strata + distant treeline silhouette into the PMREM reflection map
-- [ ] Scattered wet mossy rocks, pebbles, and twigs break up the bare mathematical sinusoidal channel banks in `mpm-water-scene.ts`
-- [ ] `FluidSurface` (`packages/particles/src/fluid-surface.ts`) validates refracted UV against `sceneZ` (eliminating foreground-lip refraction bleed halos), renders depth/turbidity-attenuated caustics on pool beds, narrows bilateral depth filter range (less thin-sheet beading), and tightens `mistParticles` depth fade
+- [x] Scattered wet mossy rocks, pebbles, and twigs break up the bare mathematical sinusoidal channel banks in `mpm-water-scene.ts`
+- [x] `FluidSurface` (`packages/particles/src/fluid-surface.ts`) validates refracted UV against `sceneZ` (eliminating foreground-lip refraction bleed halos), renders depth/turbidity-attenuated caustics on pool beds, narrows bilateral depth filter range (less thin-sheet beading), and tightens `mistParticles` depth fade
 - [ ] `packages/particles` tests (`mpm-water.test.ts`) and `?check` parity check pass
 
 ## Owned Files (Disjoint Scope)
@@ -31,3 +31,6 @@
 
 ## Related
 - particles #01, particles #02, particles #03, particles #05
+
+## Comments
+- **2026-12-08** — Reconciled against working tree: mossy rocks, wet pebbles and twigs via `bankProps` (example/particles/shared/mpm-water-scene.ts:789-1022, used by `waterGround` :310); `FluidSurface` has depth-validated refraction (packages/particles/src/fluid-surface.ts:1002-1008), depth/turbidity-attenuated pool caustics (:1010-1045), narrowed bilateral range `FLUID_BILATERAL_RANGE_RADII = 1.75` (:210,762) and tight mist fade (:213,271-281), tested in mpm-water.test.ts:388. Remaining: PCF sun shadows and overcast cloud strata now come from threejs-sky (vanilla/mpm-water.ts:52-90), but the treeline silhouette in the PMREM map was lost in the threejs-sky migration (env scene is only sky + cloud domes, packages/sky/src/day-night.ts:270-277). `mpm-water.test.ts` passes; the browser `?check` parity run was not verified.

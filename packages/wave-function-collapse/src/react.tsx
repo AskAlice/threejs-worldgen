@@ -13,7 +13,7 @@
  *
  * @module threejs-wave-function-collapse/react
  */
-import { useEffect, useImperativeHandle, useState, type Ref } from 'react'
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react'
 import { useFrame } from '@react-three/fiber'
 import type { SynthesisPlacement } from './core/base.ts'
 import type { TilesetManifest } from './core/contract.ts'
@@ -39,6 +39,8 @@ export interface WFCBuildingLegacyProps extends Partial<WFCModelOptions> {
   manifestUrl?: string
   /** Optional loader configuration used when loading from {@link manifestUrl}. */
   loaderOptions?: LoadAssetLibraryOptions
+  /** Called once the underlying {@link WFCModelImpl} instance has mounted (or `null` on unmount). */
+  onReady?: (model: WFCModelImpl | null) => void
 }
 
 /** Props for dual-grid volume `<WFCBuilding>`: inherits enclosing `<Volume>` and `<ConfigSet>`. */
@@ -57,21 +59,31 @@ function LegacyWFCBuilding({
   library,
   manifestUrl,
   loaderOptions,
+  onReady,
   footprint,
   customConstraints,
   ...jsonOptions
 }: WFCBuildingLegacyProps): React.JSX.Element | null {
   const [model, setModel] = useState<WFCModelImpl | null>(null)
+  const latestOptionsRef = useRef({ ...jsonOptions, footprint, customConstraints })
+  latestOptionsRef.current = { ...jsonOptions, footprint, customConstraints }
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
+  const lastAppliedInstRef = useRef<WFCModelImpl | null>(null)
+  const lastAppliedKeyRef = useRef<string | null>(null)
+  const lastAppliedFootprintRef = useRef(footprint)
+  const lastAppliedCustomRef = useRef(customConstraints)
 
   useEffect(() => {
     let cancelled = false
     let active: WFCModelImpl | null = null
 
     if (manifest && library) {
-      active = new WFCModelImpl(manifest, library, { ...jsonOptions, footprint, customConstraints }, false)
+      active = new WFCModelImpl(manifest, library, latestOptionsRef.current, false)
       setModel(active)
+      onReadyRef.current?.(active)
     } else if (manifestUrl) {
-      void WFCModelImpl.create(manifestUrl, { ...jsonOptions, footprint, customConstraints }, loaderOptions).then(
+      void WFCModelImpl.create(manifestUrl, latestOptionsRef.current, loaderOptions).then(
         (created) => {
           if (cancelled) {
             created.dispose()
@@ -79,12 +91,14 @@ function LegacyWFCBuilding({
           }
           active = created
           setModel(created)
+          onReadyRef.current?.(created)
         }
       )
     }
 
     return () => {
       cancelled = true
+      onReadyRef.current?.(null)
       active?.dispose()
       setModel(null)
     }
@@ -92,7 +106,26 @@ function LegacyWFCBuilding({
 
   const optionsKey = JSON.stringify(jsonOptions)
   useEffect(() => {
-    model?.reset({ ...jsonOptions, footprint, customConstraints })
+    if (!model) return
+    const nextKey = `${optionsKey}::fp=${Boolean(footprint)}::cc=${customConstraints?.length ?? 0}`
+    if (lastAppliedInstRef.current !== model) {
+      lastAppliedInstRef.current = model
+      lastAppliedKeyRef.current = nextKey
+      lastAppliedFootprintRef.current = footprint
+      lastAppliedCustomRef.current = customConstraints
+      return
+    }
+    if (
+      lastAppliedKeyRef.current === nextKey &&
+      footprint === lastAppliedFootprintRef.current &&
+      customConstraints === lastAppliedCustomRef.current
+    ) {
+      return
+    }
+    lastAppliedKeyRef.current = nextKey
+    lastAppliedFootprintRef.current = footprint
+    lastAppliedCustomRef.current = customConstraints
+    model.reset({ ...jsonOptions, footprint, customConstraints })
   }, [model, optionsKey, footprint, customConstraints])
 
   useImperativeHandle(ref, () => model!, [model])

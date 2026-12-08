@@ -33,6 +33,7 @@ import {
 } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
+import { warmGrassAsync, yieldToMain } from '../../shared/loading'
 import {
   applyMaterialStatesTo,
   createMaterialStateUniforms,
@@ -183,22 +184,36 @@ interface ArmSeg {
 interface ArmChain {
   hw: number
   roadHw: number
+  minX: number
+  maxX: number
+  minZ: number
+  maxZ: number
   segs: ArmSeg[]
 }
 
 const buildArmChain = (pts: [number, number][], hw: number, roadHw: number, startDist: number): ArmChain => {
   const segs: ArmSeg[] = []
   let sAcc = startDist
-  for (let i = 1; i < pts.length; i++) {
-    const [ax, az] = pts[i - 1],
-      [bx, bz] = pts[i]
-    const dx = bx - ax,
-      dz = bz - az,
-      len = Math.hypot(dx, dz) || 1
-    segs.push({ ax, az, dx, dz, len, invL2: 1 / (len * len), s0: sAcc })
-    sAcc += len
+  let minX = Infinity,
+    maxX = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity
+  for (let i = 0; i < pts.length; i++) {
+    const [x, z] = pts[i]
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (z < minZ) minZ = z
+    if (z > maxZ) maxZ = z
+    if (i > 0) {
+      const [ax, az] = pts[i - 1]
+      const dx = x - ax,
+        dz = z - az,
+        len = Math.hypot(dx, dz) || 1
+      segs.push({ ax, az, dx, dz, len, invL2: 1 / (len * len), s0: sAcc })
+      sAcc += len
+    }
   }
-  return { hw, roadHw, segs }
+  return { hw, roadHw, minX, maxX, minZ, maxZ, segs }
 }
 
 const urbanArms: ArmChain[] = [
@@ -217,6 +232,9 @@ const nearestArm = (chains: ArmChain[], x: number, z: number) => {
     bestCz = z,
     bestS = 0
   for (const arm of chains) {
+    const boxDx = Math.max(arm.minX - x, 0, x - arm.maxX)
+    const boxDz = Math.max(arm.minZ - z, 0, z - arm.maxZ)
+    if (Math.hypot(boxDx, boxDz) - arm.hw >= bestD) continue
     for (const seg of arm.segs) {
       const t = Math.max(0, Math.min(1, ((x - seg.ax) * seg.dx + (z - seg.az) * seg.dz) * seg.invL2))
       const cx = seg.ax + seg.dx * t,
@@ -884,7 +902,8 @@ export async function createPropsFoliage({
   camera,
   sun,
   initialPlacements,
-  impostors = true
+  impostors = true,
+  onProgress
 }: {
   world: World
   landscape: PropsLandscape
@@ -895,16 +914,18 @@ export async function createPropsFoliage({
   sun: THREE.DirectionalLight | null
   initialPlacements: readonly PropPlacement[]
   impostors?: boolean
+  onProgress?: (fraction: number, detail: string) => void
 }): Promise<PropsFoliageHandle> {
   const { H } = landscape
 
   const mapCenter: [number, number] = [C[0] + 30, C[1] + 60]
   const mapSize = 1400
-  const grassMap = new GrassMap({ center: mapCenter, size: mapSize, resolution: 1024, coverage: 0, height: 1 })
+  const grassMap = new GrassMap({ center: mapCenter, size: mapSize, resolution: 512, coverage: 0, height: 1 })
   {
     const gridN = 128
     const dryGrid = new Uint8Array(gridN * gridN)
     const sTmp = createSample(8)
+    let sliceStart = performance.now()
     for (let j = 0; j < gridN; j++) {
       const z = grassMap.minZ + ((j + 0.5) / gridN) * mapSize
       for (let i = 0; i < gridN; i++) {
@@ -912,8 +933,14 @@ export async function createPropsFoliage({
         world.sample(x, z, sTmp)
         dryGrid[j * gridN + i] = sTmp.waterLevel > sTmp.elevation - 0.15 ? 0 : 1
       }
+      if (performance.now() - sliceStart >= 12) {
+        onProgress?.(0.15 * (j / gridN), 'Sampling props valley moisture…')
+        await yieldToMain()
+        sliceStart = performance.now()
+      }
     }
     const res = grassMap.resolution
+    sliceStart = performance.now()
     for (let j = 0; j < res; j++) {
       const z = grassMap.minZ + ((j + 0.5) / res) * mapSize
       const gj = Math.min(gridN - 1, Math.floor((j / res) * gridN))
@@ -958,6 +985,11 @@ export async function createPropsFoliage({
         grassMap.data[k + 2] = 0
         grassMap.data[k + 3] = 255
       }
+      if (performance.now() - sliceStart >= 12) {
+        onProgress?.(0.15 + 0.25 * (j / res), 'Baking roadside grass mask…')
+        await yieldToMain()
+        sliceStart = performance.now()
+      }
     }
     grassMap.texture.needsUpdate = true
   }
@@ -993,7 +1025,8 @@ export async function createPropsFoliage({
     patchiness: 0.15,
     castShadow: false,
     receiveShadow: true,
-    sun: sun ?? undefined
+    sun: sun ?? undefined,
+    onProgress: (f, d) => onProgress?.(0.4 + f * 0.2, d)
   })
 
   const baseGrassColor = new THREE.Color(grass.settings.baseColor)
@@ -1029,19 +1062,28 @@ export async function createPropsFoliage({
   }
 
   const treeSample = createSample(8)
+  let lastTreeX = NaN
+  let lastTreeZ = NaN
+  const sampleTreeCached = (x: number, z: number) => {
+    if (x === lastTreeX && z === lastTreeZ) return treeSample
+    lastTreeX = x
+    lastTreeZ = z
+    world.sample(x, z, treeSample)
+    return treeSample
+  }
   const vegSpecies: VegetationSpecies[] = [
-    { name: 'oak', density: 0.28, group: 'canopy', cluster: { scale: 90, threshold: 0.42, strength: 0.85 } },
-    { name: 'birch', density: 0.22, group: 'canopy', cluster: { scale: 80, threshold: 0.45, strength: 0.8 } },
+    { name: 'oak', density: 0.18, group: 'canopy', cluster: { scale: 90, threshold: 0.42, strength: 0.85 } },
+    { name: 'birch', density: 0.14, group: 'canopy', cluster: { scale: 80, threshold: 0.45, strength: 0.8 } },
     {
       name: 'juniper',
-      density: 0.2,
+      density: 0.16,
       group: 'aridWoodland',
       spacing: 7.5,
       cluster: { scale: 76, threshold: 0.44, strength: 0.76 }
     },
     {
       name: 'scrubOak',
-      density: 0.22,
+      density: 0.16,
       group: 'aridWoodland',
       spacing: 6.5,
       cluster: { scale: 70, threshold: 0.42, strength: 0.74 }
@@ -1076,8 +1118,8 @@ export async function createPropsFoliage({
     if (inGallery(x, z)) return 0
     if (urbanSidewalkDist(x, z) <= 1.2) return 0
     for (const [ax, az, bx, bz, r] of heroCorridors) if (distToSeg(x, z, ax, az, bx, bz) < r) return 0
-    world.sample(x, z, treeSample)
-    if (treeSample.waterLevel > treeSample.elevation - 0.3) return 0
+    const s = sampleTreeCached(x, z)
+    if (s.waterLevel > s.elevation - 0.3) return 0
     const { distFromEdge, isUrban } = roadClearance(x, z)
     const isTree = name === 'oak' || name === 'birch' || name === 'juniper' || name === 'scrubOak'
     if (distFromEdge < (isTree ? 4.5 : isUrban ? 1.4 : 2.0)) return 0
@@ -1090,13 +1132,26 @@ export async function createPropsFoliage({
     species: vegSpecies,
     variants: 1,
     seed: 7,
-    simplifiedDetail: 0.35,
+    simplifiedDetail: 0.22,
     castShadow: true,
     renderer: null,
-    lodDistances: [90, 200, 420],
-    density: vegDensity
+    lodDistances: [60, 145, 280],
+    density: vegDensity,
+    onProgress: (done, total, d) => onProgress?.(0.6 + (total > 0 ? done / total : 1) * 0.2, d)
   })
-  const scatter = Scatter.create({ camera, scene, terrain: H, layers: vegLayers, seed: 7, maxDistance: 320 })
+  const scatter = await Scatter.createAsync({
+    camera,
+    scene,
+    terrain: H,
+    layers: vegLayers,
+    seed: 7,
+    maxDistance: 240,
+    buildBudget: 6,
+    warmupMs: 500,
+    onProgress: (f, d) => onProgress?.(0.8 + f * 0.12, d)
+  })
+  await warmGrassAsync(grass, 180, (f, d) => onProgress?.(0.92 + f * 0.08, d))
+  onProgress?.(1, 'Roadside foliage ready')
 
   const tmpBase = new THREE.Color(),
     tmpTip = new THREE.Color(),
@@ -1133,8 +1188,9 @@ export async function createPropsFoliage({
     rebuildPropCells,
     syncWeather,
     update: (force = false) => {
-      grass.update(force ? 80 : undefined)
-      scatter.update(force ? 80 : undefined)
+      if (!force) return
+      grass.update(12)
+      scatter.update(12)
     },
     dispose: () => {
       grass.dispose()

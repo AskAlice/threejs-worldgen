@@ -49,7 +49,9 @@ import {
   loadCitySocketWfcManifest,
   loadCityWfcBundle,
   planCitySocketWfcBuildings,
+  planCitySocketWfcBuildingsAsync,
   planCityWfcBuildings,
+  planCityWfcBuildingsAsync,
   type CitySocketWfcPlan,
   type CityWfcPlan,
   type LoadedCitySocketWfcBundle,
@@ -60,6 +62,8 @@ import {
 export interface CityStats {
   /** True once generation has finished and meshes exist. */
   ready: boolean
+  /** True once asynchronous WFC/Blender modular views have finished mounting (or are disabled). */
+  modularReady: boolean
   /** Road length, km. */
   roadKm: number
   /** Road edges. */
@@ -102,6 +106,8 @@ export interface CityCreateOptions extends CityInput {
   camera?: Camera
   /** If given, the city is added to it and updates itself via `scene.onBeforeRender`. */
   scene?: Object3D
+  /** Optional progress callback invoked during initial asynchronous city generation. */
+  onProgress?: (fraction: number, detail: string) => void
 }
 
 const _cam = new Vector3()
@@ -140,6 +146,7 @@ export class City {
   /** Live counters. */
   readonly stats: CityStats = {
     ready: false,
+    modularReady: false,
     roadKm: 0,
     roads: 0,
     junctions: 0,
@@ -174,6 +181,7 @@ export class City {
   private propsKey = ''
   private worldKey = ''
   private wfcLoadSeq = 0
+  private modularPromise: Promise<void> = Promise.resolve()
   private job: Generator<void, CityPlan> | null = null
   private jobTime = 0
   private modifiers: FlattenPath[] = []
@@ -197,13 +205,26 @@ export class City {
   private unhook = () => {}
   private unlisten: () => void
 
-  /** Creates a city and (unless `progressive`) generates it completely. */
+  /** Creates a city and (unless `progressive`) generates it asynchronously in short main-thread slices. */
   static async create(options: CityCreateOptions): Promise<City> {
-    return new City(options)
+    if (options.progressive) return new City(options)
+    const city = new City({ ...options, progressive: true })
+    const budget = Math.max(4, Math.min(20, options.buildBudget ?? 14))
+    let steps = 0
+    while (!city.stats.ready) {
+      city.update(budget)
+      steps++
+      options.onProgress?.(city.stats.ready ? 1 : Math.min(0.92, steps * 0.08), 'Generating city blocks & lots…')
+      if (city.stats.ready) break
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
+    city.input.progressive = options.progressive
+    city.options.progressive = false
+    return city
   }
 
   /** Prefer {@link City.create}. */
-  constructor({ world, frame, origin, camera, scene, ...input }: CityCreateOptions) {
+  constructor({ world, frame, origin, camera, scene, onProgress: _onProgress, ...input }: CityCreateOptions) {
     this.world = world
     this.frame = frame ?? world.frame
     this.origin = origin ? [origin[0], origin[1], origin[2]] : [0, 0, 0]
@@ -231,6 +252,11 @@ export class City {
         scene.onBeforeRender = previous
       }
     }
+  }
+
+  /** Resolves once asynchronous modular WFC/Blender building views for the current city finish mounting. */
+  whenModularReady(): Promise<void> {
+    return this.modularPromise
   }
 
   /** Sets the floating origin subtracted from world-space placement (`world` frame positions stay relative to `frame`). */
@@ -559,11 +585,84 @@ export class City {
         })
       )
       mesh.computeBoundingSphere()
-      mesh.castShadow = mesh.receiveShadow = true
+      mesh.castShadow = false
+      mesh.receiveShadow = true
       mesh.name = 'Details'
       this.details = mesh
       this.object.add(mesh)
     }
+  }
+
+  private async applyModularViewsAsync(
+    seq: number,
+    plan: CityPlan,
+    volPlan: CityWfcPlan | null,
+    volBundle: LoadedCityWfcBundle | null,
+    socketPlan: CitySocketWfcPlan | null,
+    socketBundle: LoadedCitySocketWfcBundle | null,
+    blenderPlan: CityBlenderPlan | null,
+    blenderTemplates: ReadonlyMap<string, Object3D> | null
+  ): Promise<void> {
+    const yieldTick = () =>
+      typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+    if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+
+    this.wfcView?.dispose()
+    this.wfcView = null
+    this.blenderView?.dispose()
+    this.blenderView = null
+
+    const wfcIds = new Set<number>([...(volPlan?.buildingIds ?? []), ...(socketPlan?.buildingIds ?? [])])
+    const blenderIds = new Set<number>(blenderPlan?.buildingIds ?? [])
+    const allExcluded = new Set<number>([...wfcIds, ...blenderIds])
+
+    this.wfcBuildingIds = wfcIds
+    this.blenderBuildingIds = blenderIds
+    this.stats.wfcBuildings = wfcIds.size
+    this.stats.blenderBuildings = blenderIds.size
+    this.stats.blenderProps = blenderPlan?.propPlacements.length ?? 0
+
+    this.buildBuildingBatches(plan, allExcluded)
+    await yieldTick()
+    if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+
+    const hasVol = Boolean(volPlan && volBundle && volPlan.placements.length > 0)
+    const hasSocket = Boolean(socketPlan && socketBundle && socketPlan.placements.length > 0)
+    if (hasVol || hasSocket) {
+      const nextWfcView = new CityWfcView(
+        hasVol ? volPlan : null,
+        hasVol ? volBundle : null,
+        this.options.facade,
+        hasSocket ? socketPlan : null,
+        hasSocket ? socketBundle : null
+      )
+      if (seq !== this.wfcLoadSeq || this.plan !== plan) {
+        nextWfcView.dispose()
+        return
+      }
+      this.wfcView = nextWfcView
+      this.object.add(this.wfcView.object)
+      await yieldTick()
+      if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+    }
+
+    if (
+      blenderPlan &&
+      blenderTemplates &&
+      blenderTemplates.size > 0 &&
+      (blenderPlan.buildingPlacements.length > 0 || blenderPlan.propPlacements.length > 0)
+    ) {
+      const nextBlenderView = new CityBlenderView(blenderPlan, blenderTemplates)
+      if (seq !== this.wfcLoadSeq || this.plan !== plan) {
+        nextBlenderView.dispose()
+        return
+      }
+      this.blenderView = nextBlenderView
+      this.object.add(this.blenderView.object)
+    }
+
+    this.lodState = new Uint8Array(plan.buildings.length)
+    this.lastCam.set(Infinity, 0, 0)
   }
 
   private applyModularViews(
@@ -673,116 +772,142 @@ export class City {
     // and upgrade asynchronously in the browser once Blender `configset.json`, `tileset.json`, and `catalog.json` GLBs load.
     if (o.wfc.mode === 'off') {
       this.applyModularViews(plan, null, null, null, null, null, null)
+      this.stats.modularReady = true
+      this.modularPromise = Promise.resolve()
     } else if (o.wfc.mode === 'synthetic' || (o.wfc.mode === 'auto' && typeof window === 'undefined')) {
       const { volPlan, volBundle, socketPlan, socketBundle } = this.planSyntheticWfc(plan)
       this.applyModularViews(plan, volPlan, volBundle, socketPlan, socketBundle, null, null)
+      this.stats.modularReady = true
+      this.modularPromise = Promise.resolve()
     } else {
-      const hasSynthPreview = o.wfc.mode === 'auto'
-      if (hasSynthPreview) {
-        const { volPlan, volBundle, socketPlan, socketBundle } = this.planSyntheticWfc(plan)
-        this.applyModularViews(plan, volPlan, volBundle, socketPlan, socketBundle, null, null)
-      } else {
-        this.applyModularViews(plan, null, null, null, null, null, null)
-      }
+      // Mount procedural building batches immediately in the browser while real or synthetic-fallback
+      // WFC/Blender assets solve asynchronously in short time-sliced chunks below.
+      this.stats.modularReady = false
+      this.applyModularViews(plan, null, null, null, null, null, null)
 
-      void (async () => {
-        const [volBundle, socketRecord, catalog] = await Promise.all([
-          loadCityWfcBundle(o.wfc),
-          o.wfc.socketWfc ? loadCitySocketWfcManifest(o.wfc) : Promise.resolve(null),
-          o.wfc.blenderCatalog ? loadBlenderCatalog(o.wfc.catalogUrl) : Promise.resolve(null)
-        ])
-        if (seq !== this.wfcLoadSeq || this.plan !== plan) return
-        const opts = this.options
+      this.modularPromise = (async () => {
+        try {
+          const yieldTick = () =>
+            typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+          const [volBundle, socketRecord, catalog] = await Promise.all([
+            loadCityWfcBundle(o.wfc),
+            o.wfc.socketWfc ? loadCitySocketWfcManifest(o.wfc) : Promise.resolve(null),
+            o.wfc.blenderCatalog ? loadBlenderCatalog(o.wfc.catalogUrl) : Promise.resolve(null)
+          ])
+          if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+          const opts = this.options
 
-        let blenderPlan: CityBlenderPlan | null = null
-        let blenderTemplates: Map<string, Object3D> | null = null
-        if (catalog && opts.wfc.blenderCatalog) {
-          blenderPlan = planCityBlenderAssets(plan, opts.wfc, catalog.manifest.assets, new Set(), (fx, fz) =>
-            this.frame.height(fx, fz)
-          )
-          const neededIds = [
-            ...new Set([
-              ...blenderPlan.buildingPlacements.map((p) => p.id),
-              ...blenderPlan.propPlacements.map((p) => p.id)
-            ])
-          ]
-          if (neededIds.length > 0) {
-            blenderTemplates = await loadBlenderAssets(neededIds, {
-              catalogUrl: opts.wfc.catalogUrl,
-              baseUrl: catalog.baseUrl,
-              fallback: false
-            })
+          let blenderPlan: CityBlenderPlan | null = null
+          let blenderTemplates: Map<string, Object3D> | null = null
+          if (catalog && opts.wfc.blenderCatalog) {
+            blenderPlan = planCityBlenderAssets(plan, opts.wfc, catalog.manifest.assets, new Set(), (fx, fz) =>
+              this.frame.height(fx, fz)
+            )
+            await yieldTick()
             if (seq !== this.wfcLoadSeq || this.plan !== plan) return
-            if (neededIds.some((id) => !blenderTemplates!.has(id))) {
-              const availableAssets = catalog.manifest.assets.filter((a) => blenderTemplates!.has(a.id))
-              blenderPlan = planCityBlenderAssets(plan, opts.wfc, availableAssets, new Set(), (fx, fz) =>
-                this.frame.height(fx, fz)
-              )
+            const neededIds = [
+              ...new Set([
+                ...blenderPlan.buildingPlacements.map((p) => p.id),
+                ...blenderPlan.propPlacements.map((p) => p.id)
+              ])
+            ]
+            if (neededIds.length > 0) {
+              blenderTemplates = await loadBlenderAssets(neededIds, {
+                catalogUrl: opts.wfc.catalogUrl,
+                baseUrl: catalog.baseUrl,
+                fallback: false
+              })
+              await yieldTick()
+              if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+              if (neededIds.some((id) => !blenderTemplates!.has(id))) {
+                const availableAssets = catalog.manifest.assets.filter((a) => blenderTemplates!.has(a.id))
+                blenderPlan = planCityBlenderAssets(plan, opts.wfc, availableAssets, new Set(), (fx, fz) =>
+                  this.frame.height(fx, fz)
+                )
+                await yieldTick()
+                if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+              }
             }
           }
-        }
 
-        const blenderBIds = blenderPlan?.buildingIds ?? new Set<number>()
-        const volCap = opts.wfc.socketWfc ? Math.ceil(opts.wfc.maxBuildings * 0.55) : opts.wfc.maxBuildings
-        const volPlan = volBundle
-          ? planCityWfcBuildings(
-              plan,
-              { ...opts.wfc, maxBuildings: volCap },
-              volBundle.manifest,
-              opts.facade,
-              opts.weather,
-              volBundle.compiled,
-              blenderBIds
-            )
-          : null
-
-        const socketCap = Math.max(0, opts.wfc.maxBuildings - (volPlan?.buildingIds.size ?? 0))
-        const socketExclude = new Set<number>([...blenderBIds, ...(volPlan?.buildingIds ?? [])])
-        let socketPlan =
-          socketRecord && socketCap > 0
-            ? planCitySocketWfcBuildings(
+          const blenderBIds = blenderPlan?.buildingIds ?? new Set<number>()
+          const volCap = opts.wfc.socketWfc ? Math.ceil(opts.wfc.maxBuildings * 0.55) : opts.wfc.maxBuildings
+          const volPlan = volBundle
+            ? await planCityWfcBuildingsAsync(
                 plan,
-                { ...opts.wfc, maxBuildings: socketCap },
-                socketRecord.manifest,
+                { ...opts.wfc, maxBuildings: volCap },
+                volBundle.manifest,
                 opts.facade,
                 opts.weather,
-                socketExclude
+                volBundle.compiled,
+                blenderBIds,
+                { budgetMs: 12 }
               )
             : null
-
-        let socketBundle: LoadedCitySocketWfcBundle | null = null
-        if (socketPlan && socketPlan.placements.length > 0) {
-          const usedTileIds = new Set(socketPlan.placements.map((p) => p.assetId))
-          socketBundle = await loadCitySocketWfcBundle(opts.wfc, usedTileIds).catch(() => null)
+          await yieldTick()
           if (seq !== this.wfcLoadSeq || this.plan !== plan) return
-          if (!socketBundle || [...usedTileIds].some((id) => !socketBundle!.library.has(id))) {
-            socketPlan = null
-            socketBundle = null
-          }
-        }
 
-        if (blenderPlan && blenderPlan.propPlacements.length > 0 && (volPlan || socketPlan)) {
-          const wfcReplaced = new Set<number>([...(volPlan?.buildingIds ?? []), ...(socketPlan?.buildingIds ?? [])])
-          const filteredProps = blenderPlan.propPlacements.filter(
-            (p) => p.buildingId === undefined || !wfcReplaced.has(p.buildingId)
+          const socketCap = Math.max(0, opts.wfc.maxBuildings - (volPlan?.buildingIds.size ?? 0))
+          const socketExclude = new Set<number>([...blenderBIds, ...(volPlan?.buildingIds ?? [])])
+          let socketPlan =
+            socketRecord && socketCap > 0
+              ? await planCitySocketWfcBuildingsAsync(
+                  plan,
+                  { ...opts.wfc, maxBuildings: socketCap },
+                  socketRecord.manifest,
+                  opts.facade,
+                  opts.weather,
+                  socketExclude,
+                  { budgetMs: 12 }
+                )
+              : null
+          await yieldTick()
+          if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+
+          let socketBundle: LoadedCitySocketWfcBundle | null = null
+          if (socketPlan && socketPlan.placements.length > 0) {
+            const usedTileIds = new Set(socketPlan.placements.map((p) => p.assetId))
+            socketBundle = await loadCitySocketWfcBundle(opts.wfc, usedTileIds).catch(() => null)
+            if (seq !== this.wfcLoadSeq || this.plan !== plan) return
+            if (!socketBundle || [...usedTileIds].some((id) => !socketBundle!.library.has(id))) {
+              socketPlan = null
+              socketBundle = null
+            }
+          }
+
+          if (blenderPlan && blenderPlan.propPlacements.length > 0 && (volPlan || socketPlan)) {
+            const wfcReplaced = new Set<number>([...(volPlan?.buildingIds ?? []), ...(socketPlan?.buildingIds ?? [])])
+            const filteredProps = blenderPlan.propPlacements.filter(
+              (p) => p.buildingId === undefined || !wfcReplaced.has(p.buildingId)
+            )
+            if (filteredProps.length !== blenderPlan.propPlacements.length) {
+              blenderPlan = { ...blenderPlan, propPlacements: filteredProps }
+            }
+          }
+
+          const hasBlenderContent = Boolean(
+            blenderPlan &&
+              blenderTemplates &&
+              blenderTemplates.size > 0 &&
+              (blenderPlan.buildingPlacements.length > 0 || blenderPlan.propPlacements.length > 0)
           )
-          if (filteredProps.length !== blenderPlan.propPlacements.length) {
-            blenderPlan = { ...blenderPlan, propPlacements: filteredProps }
-          }
+          const hasVolContent = Boolean(volPlan && volBundle && volPlan.placements.length > 0)
+          const hasSocketContent = Boolean(socketPlan && socketBundle && socketPlan.placements.length > 0)
+          if (!hasVolContent && !hasSocketContent && !hasBlenderContent) return
+
+          await this.applyModularViewsAsync(
+            seq,
+            plan,
+            volPlan,
+            volBundle,
+            socketPlan,
+            socketBundle,
+            blenderPlan,
+            blenderTemplates
+          )
+        } finally {
+          if (seq === this.wfcLoadSeq && this.plan === plan) this.stats.modularReady = true
         }
-
-        const hasBlenderContent = Boolean(
-          blenderPlan &&
-            blenderTemplates &&
-            blenderTemplates.size > 0 &&
-            (blenderPlan.buildingPlacements.length > 0 || blenderPlan.propPlacements.length > 0)
-        )
-        const hasRealWfc =
-          Boolean(volBundle && volBundle.source !== 'synthetic') ||
-          Boolean(socketBundle && socketBundle.source !== 'synthetic')
-        if (hasSynthPreview && !hasRealWfc && !hasBlenderContent) return
-
-        this.applyModularViews(plan, volPlan, volBundle, socketPlan, socketBundle, blenderPlan, blenderTemplates)
       })()
     }
 
@@ -843,7 +968,7 @@ export class City {
       { ...decorate, seed: seed ?? o.seed },
       { frame: this.frame, lots: data.lots }
     )
-    this.props = new Props({ placements, states: o.weather.roads, nightNode: this.uniforms.night })
+    this.props = new Props({ placements, states: o.weather.roads, nightNode: this.uniforms.night, castShadow: false })
     this.local.add(this.props.object)
   }
 

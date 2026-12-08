@@ -81,6 +81,8 @@ export interface TerrainCreateOptions extends TerrainInput {
   createWorker?: () => Worker
   /** How many workers to start when `createWorker` is given. Default: cores − 1, at most 4. */
   workers?: number
+  /** Optional progress callback invoked during initial main-thread terrain warmup. */
+  onProgress?: (fraction: number, detail: string) => void
 }
 
 /** Live counters, refreshed by {@link WorldTerrain.update}. */
@@ -143,6 +145,7 @@ export class WorldTerrain {
 
   private entries = new Map<string, Entry>()
   private frame = 0
+  private lastUpdateMs = -Infinity
   private lodHistory: LodHistory = { split: new Set() }
   private workers: Worker[] = []
   private jobs = new Map<number, Entry>()
@@ -158,12 +161,28 @@ export class WorldTerrain {
   /** Creates the terrain, starts workers and builds the first view so the first frame has ground. */
   static async create(options: TerrainCreateOptions): Promise<WorldTerrain> {
     const t = new WorldTerrain(options)
-    t.update(options.createWorker ? 0 : 250)
+    if (options.createWorker) {
+      t.update(0)
+      options.onProgress?.(1, 'Terrain workers ready…')
+      return t
+    }
+    let spent = 0
+    let step = 0
+    while (spent < 250 && step < 30) {
+      const t0 = performance.now()
+      t.update(Math.min(12, Math.max(4, 250 - spent)))
+      const dt = performance.now() - t0
+      spent += Math.max(1, dt)
+      step++
+      options.onProgress?.(Math.min(1, spent / 250), 'Streaming terrain meshes…')
+      if (t.stats.queued === 0 && dt < 10) break
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
     return t
   }
 
   /** Prefer {@link WorldTerrain.create}. */
-  constructor({ world, camera, scene, createWorker, workers, ...input }: TerrainCreateOptions) {
+  constructor({ world, camera, scene, createWorker, workers, onProgress: _onProgress, ...input }: TerrainCreateOptions) {
     this.world = world
     this.camera = camera
     this.input = input
@@ -194,6 +213,7 @@ export class WorldTerrain {
       const previous = scene.onBeforeRender
       scene.onBeforeRender = (...args) => {
         previous.apply(scene, args)
+        if (performance.now() - this.lastUpdateMs < 4) return
         this.update()
       }
       this.unhook = () => {
@@ -215,6 +235,7 @@ export class WorldTerrain {
   }
 
   private apply(): this {
+    this.lastUpdateMs = -Infinity
     const before = this.options
     this.options = resolve(this.input)
     const o = this.options
@@ -244,6 +265,8 @@ export class WorldTerrain {
 
   /** Moves the floating origin (planet-centred position that maps to render-space zero). */
   setOrigin(origin: Vec3): this {
+    const cur = this.options.origin
+    if (cur[0] === origin[0] && cur[1] === origin[1] && cur[2] === origin[2]) return this
     return this.set({ origin: [origin[0], origin[1], origin[2]] })
   }
 
@@ -313,6 +336,7 @@ export class WorldTerrain {
    * when a `scene` was passed). `budgetMs` overrides `buildBudget` for main-thread builds.
    */
   update(budgetMs = this.options.buildBudget): void {
+    this.lastUpdateMs = performance.now()
     this.frame++
     const o = this.options
     this.camera.getWorldPosition(this.camPos)

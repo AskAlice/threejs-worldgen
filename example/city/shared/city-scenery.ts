@@ -12,6 +12,7 @@ import {
 } from 'threejs-trees'
 import { Traffic } from 'threejs-vehicles'
 import type { MaterialStates } from 'threejs-weathering'
+import { yieldToMain } from '../../shared/loading'
 
 export const CITY_SCENERY_SPECIES: readonly SpeciesName[] = [
   'maple',
@@ -200,24 +201,59 @@ export interface CityTreeSystem {
  * Pre-generated instanced street, park, and Plains/Utah outskirts tree & scrub layers shared by
  * `city.ts` and `city-r3f.tsx`. Renders cleanly at both street-level and 1.2 km aerial views.
  */
+function buildTreeProto(name: SpeciesName): TreeProto {
+  const p = species[name]
+  const detail =
+    name === 'sagebrush' || name === 'rabbitbrush' || name === 'bunchgrass'
+      ? 0.14
+      : name === 'juniper' || name === 'scrubOak'
+        ? 0.16
+        : 0.18
+  const geo = generateTree(p, 11 + name.length * 17, { detail })
+  return {
+    trunkGeo: geo.trunk,
+    leavesGeo: geo.leaves,
+    barkMat: createBarkMaterial(p),
+    leafMat: createLeafMaterial(p)
+  }
+}
+
 export function createCityTreeSystem(world: World, parent?: THREE.Object3D): CityTreeSystem {
   const treeProtos = new Map<SpeciesName, TreeProto>()
   for (const name of CITY_SCENERY_SPECIES) {
-    const p = species[name]
-    const detail =
-      name === 'sagebrush' || name === 'rabbitbrush' || name === 'bunchgrass'
-        ? 0.52
-        : name === 'juniper' || name === 'scrubOak'
-          ? 0.6
-          : 0.72
-    const geo = generateTree(p, 11 + name.length * 17, { detail })
-    treeProtos.set(name, {
-      trunkGeo: geo.trunk,
-      leavesGeo: geo.leaves,
-      barkMat: createBarkMaterial(p),
-      leafMat: createLeafMaterial(p)
-    })
+    treeProtos.set(name, buildTreeProto(name))
   }
+  return assembleCityTreeSystem(world, treeProtos, parent)
+}
+
+/** Time-sliced async variant of {@link createCityTreeSystem} yielding every 12 ms across species builds. */
+export async function createCityTreeSystemAsync(
+  world: World,
+  parent?: THREE.Object3D,
+  onProgress?: (fraction: number, detail: string) => void
+): Promise<CityTreeSystem> {
+  const treeProtos = new Map<SpeciesName, TreeProto>()
+  const total = Math.max(1, CITY_SCENERY_SPECIES.length)
+  let sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
+  for (let i = 0; i < CITY_SCENERY_SPECIES.length; i++) {
+    const name = CITY_SCENERY_SPECIES[i]
+    onProgress?.(i / total, `Generating urban flora (${name})…`)
+    treeProtos.set(name, buildTreeProto(name))
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    if (now - sliceStart >= 12 && i + 1 < CITY_SCENERY_SPECIES.length) {
+      await yieldToMain()
+      sliceStart = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    }
+  }
+  onProgress?.(1, 'Urban flora ready…')
+  return assembleCityTreeSystem(world, treeProtos, parent)
+}
+
+function assembleCityTreeSystem(
+  world: World,
+  treeProtos: Map<SpeciesName, TreeProto>,
+  parent?: THREE.Object3D
+): CityTreeSystem {
 
   const group = new THREE.Group()
   group.name = 'CityTrees'
@@ -255,7 +291,7 @@ export function createCityTreeSystem(world: World, parent?: THREE.Object3D): Cit
     const buckets = new Map<SpeciesName, THREE.Matrix4[]>()
     for (const name of CITY_SCENERY_SPECIES) buckets.set(name, [])
 
-    const maxTotal = 2000
+    const maxTotal = 300
     let total = 0
 
     const pushInst = (name: SpeciesName, x: number, y: number, z: number, scale: number, yaw: number) => {
@@ -352,7 +388,7 @@ export function createCityTreeSystem(world: World, parent?: THREE.Object3D): Cit
     //    strictly outside roads, sidewalks, buildings, farm yards/fields, and water.
     const farm = plan.farm
     const rOut = plan.radius
-    const outskirtsQuota = Math.min(950, Math.max(180, maxTotal - total))
+    const outskirtsQuota = Math.min(130, Math.max(60, maxTotal - total))
     for (let i = 0; i < outskirtsQuota * 3 && total < maxTotal; i++) {
       const ang = hash01(i, 19, 3, seedOf(city.options.seed)) * Math.PI * 2
       const u = hash01(i, 31, 7, seedOf(city.options.seed))
@@ -388,14 +424,16 @@ export function createCityTreeSystem(world: World, parent?: THREE.Object3D): Cit
       const proto = treeProtos.get(sp)
       if (!proto) continue
       const trunk = new THREE.InstancedMesh(proto.trunkGeo, proto.barkMat, matrices.length)
-      trunk.castShadow = trunk.receiveShadow = true
+      trunk.castShadow = false
+      trunk.receiveShadow = true
       for (let i = 0; i < matrices.length; i++) trunk.setMatrixAt(i, matrices[i])
       trunk.instanceMatrix.needsUpdate = true
       trunk.computeBoundingSphere()
       group.add(trunk)
       if (proto.leavesGeo) {
         const leaves = new THREE.InstancedMesh(proto.leavesGeo, proto.leafMat, matrices.length)
-        leaves.castShadow = leaves.receiveShadow = true
+        leaves.castShadow = false
+        leaves.receiveShadow = true
         for (let i = 0; i < matrices.length; i++) leaves.setMatrixAt(i, matrices[i])
         leaves.instanceMatrix.needsUpdate = true
         leaves.computeBoundingSphere()
@@ -471,7 +509,7 @@ export interface CityTrafficController {
 
 /** Ambient traffic synced to a `City` road graph with warm-start population on Frame 1. */
 export function createCityTrafficController(parent?: THREE.Object3D): CityTrafficController {
-  const traffic = new Traffic({ max: 140, spawnRate: 45, population: 0.6, parked: 0.25 })
+  const traffic = new Traffic({ max: 48, spawnRate: 30, population: 0.5, parked: 0.2 })
   parent?.add(traffic.object)
   const warmCam = new THREE.PerspectiveCamera(50, 1, 1, 100)
   let lastPlan: CityPlan | null = null
@@ -480,7 +518,7 @@ export function createCityTrafficController(parent?: THREE.Object3D): CityTraffi
   function applyTrafficShadows() {
     traffic.object.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
-        obj.castShadow = true
+        obj.castShadow = false
         obj.receiveShadow = true
       }
     })
@@ -514,10 +552,11 @@ export function createCityTrafficController(parent?: THREE.Object3D): CityTraffi
       population: sizePop[sz] ?? 0.5,
       parked: sizeParked[sz] ?? 0.2,
       innerRadius: 12,
-      outerRadius: Math.max(420, plan.radius * 1.15),
+      outerRadius: Math.min(680, Math.max(360, plan.radius * 1.25)),
       spawnRate: 120
     })
     traffic.setRoads(city.graph)
+    traffic.fleet.set({ castShadow: false })
     applyTrafficShadows()
 
     const y = world.height(sx, szz)
@@ -528,8 +567,8 @@ export function createCityTrafficController(parent?: THREE.Object3D): CityTraffi
 
     traffic.set({
       innerRadius: Math.min(70, Math.max(24, plan.radius * 0.2)),
-      outerRadius: Math.max(1100, plan.radius * 2.5),
-      spawnRate: 45
+      outerRadius: Math.min(680, Math.max(360, plan.radius * 1.25)),
+      spawnRate: 30
     })
     lastOuterRadius = -1
     return true
@@ -537,7 +576,7 @@ export function createCityTrafficController(parent?: THREE.Object3D): CityTraffi
 
   function update(dt: number, camera: THREE.Camera, city: City, camDist: number) {
     const r = city.plan?.radius ?? 500
-    const nextOuter = Math.round(Math.max(1100, camDist * 1.8 + r))
+    const nextOuter = Math.round(Math.min(680, Math.max(360, camDist * 1.4 + r)))
     if (Math.abs(nextOuter - lastOuterRadius) > 25) {
       lastOuterRadius = nextOuter
       traffic.set({ outerRadius: nextOuter })

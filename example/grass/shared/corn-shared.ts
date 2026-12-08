@@ -263,7 +263,7 @@ export async function createFarmVergeScatter(camera: THREE.Camera, scene: THREE.
     }
   })
   const scatter = Scatter.create({ camera, scene, terrain: farm, layers, seed: 19, maxDistance: 560, buildBudget: 3 })
-  scatter.update(Infinity)
+  scatter.update(14)
   return {
     scatter,
     dispose: () => {

@@ -84,6 +84,8 @@ export interface RiversOptions extends RiversInput {
    * normals and colour in the same frame. `null` (default) = the renderer's own depth/colour readback.
    */
   prepass?: WaterPrepass | null
+  /** Optional progress callback invoked during initial time-sliced river tile warmup. */
+  onProgress?: (fraction: number, detail: string) => void
 }
 
 /** Live counters of {@link Rivers}. */
@@ -190,12 +192,28 @@ export class Rivers {
   static async create(options: RiversOptions): Promise<Rivers> {
     await prepareRenderer(options.renderer, 'Rivers')
     const rivers = new Rivers(options)
-    rivers.update(0, 250)
+    let spent = 0
+    let initialPending = -1
+    let step = 0
+    while (spent < 250 && step < 30) {
+      const t0 = performance.now()
+      rivers.update(0, Math.min(12, Math.max(4, 250 - spent)))
+      const dt = performance.now() - t0
+      spent += Math.max(1, dt)
+      step++
+      const pending = rivers.stats.pending
+      if (initialPending < 0) initialPending = pending
+      const frac =
+        pending === 0 ? 1 : initialPending > 0 ? Math.max(spent / 250, 1 - pending / initialPending) : spent / 250
+      options.onProgress?.(Math.min(1, frac), 'Streaming river channels…')
+      if (pending === 0) break
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    }
     return rivers
   }
 
   /** Prefer {@link Rivers.create}. */
-  constructor({ camera, world, scene, renderer: _renderer, prepass = null, ...input }: RiversOptions) {
+  constructor({ camera, world, scene, renderer: _renderer, prepass = null, onProgress: _onProgress, ...input }: RiversOptions) {
     this.camera = camera
     this.world = world
     this.frame = world.frame
@@ -228,11 +246,22 @@ export class Rivers {
       s.maxFlowSpeed
     ])
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
-      this.environment = s.environment
-      this.materialPrepass = this.prepass
-      this.material?.dispose()
-      this.material = createWaterMaterial(this.uniforms, 'flow', s.environment, this.prepass)
-      for (const t of this.tiles.values()) if (t.mesh) t.mesh.material = this.material
+      const envNode = this.material?.userData?.environmentNode as { value?: unknown } | null | undefined
+      if (
+        this.prepass === this.materialPrepass &&
+        this.environment &&
+        s.environment &&
+        envNode
+      ) {
+        this.environment = s.environment
+        envNode.value = s.environment
+      } else {
+        this.environment = s.environment
+        this.materialPrepass = this.prepass
+        this.material?.dispose()
+        this.material = createWaterMaterial(this.uniforms, 'flow', s.environment, this.prepass)
+        for (const t of this.tiles.values()) if (t.mesh) t.mesh.material = this.material
+      }
     }
     return this
   }

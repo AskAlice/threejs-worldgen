@@ -28,3 +28,7 @@ Per CHARACTERS.md: parametric spawning, navigation over terrain and city road gr
 ---
 <sub>Migrated from Linear ASK-29 · created 2026-10-09 by Alice Knag · </sub>
 <!-- linear-id: ASK-29 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: nothing has been implemented. There is no `threejs-crowd` workspace under `packages/`. The only mentions of crowds are doc comments saying the city road graph and snapshot are meant for crowds to consume (`packages/city/src/graph.ts:72`, `packages/city/src/city.ts:295`), and there is no ORCA, agent spawning or crowd demo. Everything still remains. It also depends on 16 and 17, which have not started.

@@ -28,3 +28,7 @@ Per CHARACTERS.md: Mixamo/glTF bone map + retargeting, poses as data, state mach
 ---
 <sub>Migrated from Linear ASK-28 · created 2026-10-09 by Alice Knag · </sub>
 <!-- linear-id: ASK-28 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: nothing has been implemented. There is no `threejs-character` workspace under `packages/`, and `packages/*/src` and `example/` have no state machine, blend tree, trigger or Mixamo/retargeting code. Everything still remains: the bone map and retargeting, state machine and crossfades, JSON triggers and actions, foot IK and effector layers.

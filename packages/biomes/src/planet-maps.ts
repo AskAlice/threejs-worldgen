@@ -65,7 +65,36 @@ const SNOW_HEX = hexToRgb('#edf3f8')
  * Matches the spherical convention of `LocalFrame` and `night-lights` (`x = cos(lat)*sin(lon)`,
  * `y = sin(lat)`, `z = cos(lat)*cos(lon)` with `flipY = false`).
  */
-export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): PlanetMapData {
+interface PlanetBakeContext {
+  readonly world: World
+  readonly width: number
+  readonly height: number
+  readonly albedo: Uint8ClampedArray<ArrayBuffer>
+  readonly surfaceMask: Uint8ClampedArray<ArrayBuffer>
+  readonly R: number
+  readonly sea: number
+  readonly seed: number
+  readonly shelfDepth: number
+  readonly slopeDepth: number
+  readonly abyssDepth: number
+  readonly elevationRange: number
+  readonly elev: Float32Array
+  readonly temp: Float32Array
+  readonly moist: Float32Array
+  readonly river: Float32Array
+  readonly baseR: Float32Array
+  readonly baseG: Float32Array
+  readonly baseB: Float32Array
+  readonly sample: ReturnType<typeof createSample>
+  readonly weights: Float32Array
+  readonly groundRgb: Float32Array
+  readonly rockRgb: readonly number[]
+  readonly snowRgb: readonly number[]
+  readonly lonStepRad: number
+  readonly dyMeters: number
+}
+
+function createPlanetBakeContext(world: World, options: PlanetMapOptions): PlanetBakeContext {
   const width = Math.max(16, Math.round(options.width ?? 1024))
   const height = Math.max(8, Math.round(options.height ?? 512))
   const count = width * height
@@ -82,14 +111,6 @@ export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): Pl
   const abyssDepth = Math.max(220, 1500 * s)
   const elevationRange = Math.max(400, o.mountains.height + 800 * s)
 
-  const elev = new Float32Array(count)
-  const temp = new Float32Array(count)
-  const moist = new Float32Array(count)
-  const river = new Float32Array(count)
-  const baseR = new Float32Array(count)
-  const baseG = new Float32Array(count)
-  const baseB = new Float32Array(count)
-
   const sample = createSample()
   const weights = new Float32Array(GROUND_MATERIALS.length)
   const groundRgb = new Float32Array(3)
@@ -100,7 +121,39 @@ export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): Pl
   const latStepRad = Math.PI / height
   const dyMeters = latStepRad * R
 
-  for (let j = 0; j < height; j++) {
+  return {
+    world,
+    width,
+    height,
+    albedo,
+    surfaceMask,
+    R,
+    sea,
+    seed,
+    shelfDepth,
+    slopeDepth,
+    abyssDepth,
+    elevationRange,
+    elev: new Float32Array(count),
+    temp: new Float32Array(count),
+    moist: new Float32Array(count),
+    river: new Float32Array(count),
+    baseR: new Float32Array(count),
+    baseG: new Float32Array(count),
+    baseB: new Float32Array(count),
+    sample,
+    weights,
+    groundRgb,
+    rockRgb,
+    snowRgb,
+    lonStepRad,
+    dyMeters
+  }
+}
+
+function bakePlanetSampleRows(ctx: PlanetBakeContext, jStart: number, jEnd: number): void {
+  const { world, width, height, R, sample, weights, groundRgb, lonStepRad, elev, temp, moist, river, baseR, baseG, baseB } = ctx
+  for (let j = jStart; j < jEnd; j++) {
     const lat = ((j + 0.5) / height - 0.5) * Math.PI
     const sinLat = Math.sin(lat)
     const cosLat = Math.cos(lat)
@@ -126,8 +179,37 @@ export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): Pl
       baseB[idx] = groundRgb[2]
     }
   }
+}
 
-  for (let j = 0; j < height; j++) {
+function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: number): void {
+  const {
+    world,
+    width,
+    height,
+    albedo,
+    surfaceMask,
+    R,
+    sea,
+    seed,
+    shelfDepth,
+    slopeDepth,
+    abyssDepth,
+    elevationRange,
+    elev,
+    temp,
+    moist,
+    river,
+    baseR,
+    baseG,
+    baseB,
+    rockRgb,
+    snowRgb,
+    lonStepRad,
+    dyMeters
+  } = ctx
+  const o = world.options
+
+  for (let j = jStart; j < jEnd; j++) {
     const lat = ((j + 0.5) / height - 0.5) * Math.PI
     const sinLat = Math.sin(lat)
     const cosLat = Math.cos(lat)
@@ -281,8 +363,57 @@ export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): Pl
       surfaceMask[p + 3] = clamp(Math.round(snowIceMask * 255), 0, 255)
     }
   }
+}
 
-  return { width, height, albedo, surfaceMask }
+/**
+ * Bakes high-detail equirectangular day-albedo and PBR specular/roughness/snow maps from a {@link World}.
+ * Matches the spherical convention of `LocalFrame` and `night-lights` (`x = cos(lat)*sin(lon)`,
+ * `y = sin(lat)`, `z = cos(lat)*cos(lon)` with `flipY = false`).
+ */
+export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): PlanetMapData {
+  const ctx = createPlanetBakeContext(world, options)
+  bakePlanetSampleRows(ctx, 0, ctx.height)
+  bakePlanetShadeRows(ctx, 0, ctx.height)
+  return { width: ctx.width, height: ctx.height, albedo: ctx.albedo, surfaceMask: ctx.surfaceMask }
+}
+
+/**
+ * Asynchronous time-sliced variant of {@link bakePlanetMaps} that yields every `budgetMs` (`12 ms`) so
+ * the browser main thread remains responsive while baking high-resolution planetary textures.
+ */
+export async function bakePlanetMapsAsync(
+  world: World,
+  options: PlanetMapOptions & { budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+): Promise<PlanetMapData> {
+  const ctx = createPlanetBakeContext(world, options)
+  const budgetMs = Math.max(4, options.budgetMs ?? 12)
+  const H = ctx.height
+  const yieldNow = () =>
+    typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+
+  let sliceStart = performance.now()
+  for (let j = 0; j < H; j += 8) {
+    const jEnd = Math.min(H, j + 8)
+    bakePlanetSampleRows(ctx, j, jEnd)
+    if (performance.now() - sliceStart >= budgetMs && jEnd < H) {
+      options.onProgress?.((jEnd / H) * 0.65, `Sampling planetary terrain (${Math.round((jEnd / H) * 100)}%)…`)
+      await yieldNow()
+      sliceStart = performance.now()
+    }
+  }
+
+  for (let j = 0; j < H; j += 8) {
+    const jEnd = Math.min(H, j + 8)
+    bakePlanetShadeRows(ctx, j, jEnd)
+    if (performance.now() - sliceStart >= budgetMs && jEnd < H) {
+      options.onProgress?.(0.65 + (jEnd / H) * 0.35, `Shading planetary bathymetry (${Math.round((jEnd / H) * 100)}%)…`)
+      await yieldNow()
+      sliceStart = performance.now()
+    }
+  }
+
+  options.onProgress?.(1, 'Planetary maps ready…')
+  return { width: ctx.width, height: ctx.height, albedo: ctx.albedo, surfaceMask: ctx.surfaceMask }
 }
 
 /**

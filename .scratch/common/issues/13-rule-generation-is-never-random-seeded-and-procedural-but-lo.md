@@ -48,3 +48,7 @@ Evidence:
 ---
 <sub>Migrated from Linear ASK-38 · created 2026-10-09 by Alice Knag · priority: High</sub>
 <!-- linear-id: ASK-38 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: still no `Math.random` in `packages/*/src`, `example/` or `landing/` sources (grep is empty), and the seeded helpers in `packages/biomes/src/noise.ts` remain. Not done: there is still no CI guard. `.github/workflows/ci.yml:25-30` runs only biome, typecheck, test, build and check-manifests; `biome.json` has no restricted-global rule; and no test greps for `Math.random`. The box stays open until that check is added.

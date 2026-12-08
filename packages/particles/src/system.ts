@@ -3,6 +3,8 @@ import {
   BufferAttribute,
   Color,
   CustomBlending,
+  DepthFormat,
+  DepthStencilFormat,
   DepthTexture,
   FloatType,
   OneFactor,
@@ -13,6 +15,8 @@ import {
   MeshBasicNodeMaterial,
   NormalBlending,
   Sphere,
+  UnsignedInt248Type,
+  UnsignedIntType,
   Vector3,
   type Camera,
   type ComputeNode,
@@ -912,6 +916,44 @@ const floatDepthTexture = (renderer: object) => {
   return tex
 }
 
+function attachAdaptiveDepthFormat(node: any, renderer: any): any {
+  if (!node || typeof node.getTextureForReference !== 'function') return node
+  const origGet = node.getTextureForReference.bind(node)
+  node.getTextureForReference = function (reference: any = null) {
+    const tex = origGet(reference)
+    if (reference && tex?.isDepthTexture) {
+      let fmt: number = DepthFormat
+      let typ: number = UnsignedIntType
+      if (reference.isRenderTarget) {
+        if (reference.depthTexture) {
+          fmt = reference.depthTexture.format
+          typ = reference.depthTexture.type
+        } else if (reference.stencilBuffer) {
+          fmt = DepthStencilFormat
+          typ = UnsignedInt248Type
+        }
+      } else {
+        const hasStencil = renderer.stencil === true
+        fmt = hasStencil ? DepthStencilFormat : DepthFormat
+        typ = renderer.reversedDepthBuffer === true ? FloatType : hasStencil ? UnsignedInt248Type : UnsignedIntType
+      }
+      if (tex.format !== fmt || tex.type !== typ) {
+        tex.format = fmt
+        tex.type = typ
+        tex.needsUpdate = true
+      }
+    }
+    return tex
+  }
+  if (typeof node.clone === 'function') {
+    const origClone = node.clone.bind(node)
+    node.clone = function () {
+      return attachAdaptiveDepthFormat(origClone(), renderer)
+    }
+  }
+  return node
+}
+
 const sampleViewportDepth = viewportDepthTexture as (
   uvNode?: Parameters<typeof viewportDepthTexture>[0],
   levelNode?: Parameters<typeof viewportDepthTexture>[1] | null,
@@ -923,7 +965,9 @@ const sceneViewZ = () =>
   Fn((builder: any) => {
     const r = builder.renderer
     const useFloatDepth = r.reversedDepthBuffer === true && r.backend?.isWebGPUBackend === true
-    const d = (useFloatDepth ? sampleViewportDepth(screenUV, null, floatDepthTexture(r)) : viewportDepthTexture()).x
+    const depthNode = useFloatDepth ? sampleViewportDepth(screenUV, null, floatDepthTexture(r)) : viewportDepthTexture()
+    if (r.backend?.isWebGPUBackend === true) attachAdaptiveDepthFormat(depthNode, r)
+    const d = depthNode.x
     const viewZ = r.logarithmicDepthBuffer
       ? logarithmicDepthToViewZ(d, cameraNear, cameraFar)
       : perspectiveDepthToViewZ(d, cameraNear, cameraFar)

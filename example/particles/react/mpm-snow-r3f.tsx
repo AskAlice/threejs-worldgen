@@ -80,6 +80,7 @@ function Stage() {
       sunElevation={spec.sun[0]}
       sunAzimuth={spec.sun[1]}
       clouds={{ coverage: 0.24 }}
+      terrainWarmupMs={250}
       terrain={PARTICLES_TERRAIN_SYNC}
       sky={{
         shadowDistance: 80,
@@ -89,7 +90,6 @@ function Stage() {
         skyFog: true
       }}
       onReady={(d) => {
-        d?.terrain?.update(250)
         if (!d?.sun) return
         d.sun.shadow.bias = -0.0015
         d.sun.shadow.normalBias = 0.06

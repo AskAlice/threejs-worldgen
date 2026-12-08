@@ -452,8 +452,19 @@ export async function loadBlenderAssets(
 ): Promise<Map<string, Object3D>> {
   const unique = [...new Set(ids)]
   const out = new Map<string, Object3D>()
-  await Promise.all(
-    unique.map(async (id) => {
+  if (unique.length === 0) return out
+  const yieldTick = () =>
+    typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+  let nextIdx = 0
+  let lastYield = performance.now()
+  const concurrency = Math.min(6, unique.length)
+  const worker = async () => {
+    while (nextIdx < unique.length) {
+      const id = unique[nextIdx++]
+      if (performance.now() - lastYield >= 12) {
+        await yieldTick()
+        lastYield = performance.now()
+      }
       const tpl = await loadBlenderAssetTemplate(id, options)
       if (tpl) {
         out.set(id, tpl)
@@ -461,8 +472,13 @@ export async function loadBlenderAssets(
         const entry = CATALOG_BY_ID.get(id)
         if (entry) out.set(id, createFallbackMesh(entry))
       }
-    })
-  )
+      if (performance.now() - lastYield >= 12) {
+        await yieldTick()
+        lastYield = performance.now()
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, worker))
   return out
 }
 

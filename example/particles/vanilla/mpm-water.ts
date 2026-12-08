@@ -55,9 +55,10 @@ async function sandbox() {
     flatPad: { radius: 18, falloff: 55, elevation: -0.35 },
     clearRadius: 15.5,
     exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 14.5,
-    trees: { species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 },
-    grass: { ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 },
+    trees: { species: PARTICLES_STEPPE_SPECIES, variants: 1, impostors: false, maxDistance: 90, buildBudget: 4 },
+    grass: { ...PARTICLES_AMBIENT_GRASS, maxDistance: 36 },
     weather: { wetness: 0.65 },
+    terrainWarmupMs: 250,
     terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: 58,
@@ -85,7 +86,6 @@ async function sandbox() {
   const camera = stage.camera as THREE.PerspectiveCamera
   const controls = stage.controls!
   const sun = stage.sun!
-  stage.terrain?.update(250)
   sun.shadow.radius = 3
   sun.shadow.bias = -0.0005
   sun.shadow.normalBias = 0.015

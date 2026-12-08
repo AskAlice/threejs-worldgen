@@ -618,6 +618,7 @@ export function createWaterMaterial(
   // the material for shading that wants it. The shading below keeps the renderer's own full-resolution
   // depth and colour readback (so the shoreline never coarsens and attaching a pass never changes the look).
   material.userData.prepass = prepass
+  let envNode: ReturnType<typeof pmremTexture> | null = null
 
   const vP = varyingProperty('vec2', 'vWaterP')
   const vWaveH = kind === 'waves' ? varyingProperty('float', 'vWaveH') : null
@@ -923,7 +924,8 @@ export function createWaterMaterial(
       .mul(day)
       .add(u.horizonColor.mul(horizonBand.mul(0.12).mul(day)))
       .add(sunLin.div(sunLin.add(vec3(1.5))).mul(mieGlow))
-    const sky = environment ? pmremTexture(environment, Rsky, rough).rgb.mul(u.environmentIntensity) : skyGradient
+    envNode = environment ? pmremTexture(environment, Rsky, rough) : null
+    const sky = envNode ? envNode.rgb.mul(u.environmentIntensity) : skyGradient
     const F = u.reflectivity.add(
       float(1)
         .sub(u.reflectivity)
@@ -1273,6 +1275,8 @@ export function createWaterMaterial(
     })
     return vec4(mix(litWithSpray, u.foamColor.mul(foamLight), foam), coverage.mul(u.opacity))
   })()
+
+  material.userData.environmentNode = envNode
 
   return material
 }

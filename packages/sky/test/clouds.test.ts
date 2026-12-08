@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { ensureCloudVolumeAsync } from '../src/cloud-noise.ts'
+import { hash3, mulberry32 } from '../src/util.ts'
 import {
   CLOUD_NOISE_SIZE,
   Clouds,
@@ -171,4 +173,136 @@ test('Clouds wraps J2000 wind UVs modulo 50 and toggles orbital renderOrder abov
   assert.equal(clouds.object.renderOrder, 2)
   assert.equal((clouds.object.material as { depthTest: boolean }).depthTest, false)
   clouds.dispose()
+})
+
+test('ensureCloudVolumeAsync matches reference and synchronous bakeCloudNoiseVolume byte-for-byte', async () => {
+  const n = 32
+  const seed = 7
+  const refOut = new Uint8Array(n * n * n * 4)
+  const grads: readonly [number, number, number][] = [
+    [1, 1, 0],
+    [-1, 1, 0],
+    [1, -1, 0],
+    [-1, -1, 0],
+    [1, 0, 1],
+    [-1, 0, 1],
+    [1, 0, -1],
+    [-1, 0, -1],
+    [0, 1, 1],
+    [0, -1, 1],
+    [0, 1, -1],
+    [0, -1, -1]
+  ]
+  const fade = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
+  const lerp = (a: number, b: number, t: number) => a + (b - a) * t
+  const perlinOctave = (period: number, x: number, y: number, z: number): number => {
+    const sx = (x * period) / n
+    const sy = (y * period) / n
+    const sz = (z * period) / n
+    const x0 = Math.floor(sx),
+      y0 = Math.floor(sy),
+      z0 = Math.floor(sz)
+    const fx = sx - x0,
+      fy = sy - y0,
+      fz = sz - z0
+    const u = fade(fx),
+      v = fade(fy),
+      w = fade(fz)
+    const gradDot = (dx: number, dy: number, dz: number) => {
+      const ix = (x0 + dx) % period
+      const iy = (y0 + dy) % period
+      const iz = (z0 + dz) % period
+      const g = grads[hash3(ix ^ seed, iy ^ (period * 131), iz ^ 0x9e37) % 12]
+      return g[0] * (fx - dx) + g[1] * (fy - dy) + g[2] * (fz - dz)
+    }
+    const val = lerp(
+      lerp(lerp(gradDot(0, 0, 0), gradDot(1, 0, 0), u), lerp(gradDot(0, 1, 0), gradDot(1, 1, 0), u), v),
+      lerp(lerp(gradDot(0, 0, 1), gradDot(1, 0, 1), u), lerp(gradDot(0, 1, 1), gradDot(1, 1, 1), u), v),
+      w
+    )
+    return 0.5 + 0.5 * val
+  }
+  const makeWorleyPoints = (period: number, salt: number): Float32Array => {
+    const pts = new Float32Array(period * period * period * 3)
+    const rand = mulberry32(hash3(seed, period, salt))
+    for (let i = 0; i < pts.length; i++) pts[i] = 0.08 + 0.84 * rand()
+    return pts
+  }
+  const worleyAt = (period: number, pts: Float32Array, x: number, y: number, z: number): number => {
+    const sx = ((x + 0.5) * period) / n
+    const sy = ((y + 0.5) * period) / n
+    const sz = ((z + 0.5) * period) / n
+    const cx = Math.floor(sx),
+      cy = Math.floor(sy),
+      cz = Math.floor(sz)
+    const fx = sx - cx,
+      fy = sy - cy,
+      fz = sz - cz
+    let minD2 = 10
+    for (let dz = -1; dz <= 1; dz++) {
+      const wz = (cz + dz + period) % period
+      for (let dy = -1; dy <= 1; dy++) {
+        const wy = (cy + dy + period) % period
+        for (let dx = -1; dx <= 1; dx++) {
+          const wx = (cx + dx + period) % period
+          const idx = ((wz * period + wy) * period + wx) * 3
+          const px = dx + pts[idx] - fx
+          const py = dy + pts[idx + 1] - fy
+          const pz = dz + pts[idx + 2] - fz
+          const d2 = px * px + py * py + pz * pz
+          if (d2 < minD2) minD2 = d2
+        }
+      }
+    }
+    return 1 - Math.min(1, Math.sqrt(minD2) / 0.95)
+  }
+  const perlinPeriods = [4, 8, 16, 32].filter((p) => p <= n)
+  const wPts0 = makeWorleyPoints(4, 11)
+  const wPts1 = makeWorleyPoints(8, 23)
+  const wPts2 = makeWorleyPoints(16, 37)
+  const wPts3 = makeWorleyPoints(24, 53)
+  for (let z = 0; z < n; z++) {
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        let pSum = 0,
+          pAmp = 0.5,
+          pNorm = 0
+        for (const p of perlinPeriods) {
+          pSum += pAmp * perlinOctave(p, x, y, z)
+          pNorm += pAmp
+          pAmp *= 0.5
+        }
+        const perlinFbm = pSum / pNorm
+        const w0 = worleyAt(4, wPts0, x, y, z)
+        const w1 = worleyAt(8, wPts1, x, y, z)
+        const w2 = worleyAt(16, wPts2, x, y, z)
+        const w3 = worleyAt(24, wPts3, x, y, z)
+        const worleyFbm = 0.625 * w0 + 0.25 * w1 + 0.125 * w2
+        const pw = Math.max(0, Math.min(1, (perlinFbm - (1 - worleyFbm) * 0.25) / 0.75 + 0.025))
+        const g = Math.max(0, Math.min(1, 0.625 * w1 + 0.25 * w2 + 0.125 * w3))
+        const b = Math.max(0, Math.min(1, 0.65 * w2 + 0.35 * w3))
+        const a = Math.max(0, Math.min(1, w3))
+        const k = ((z * n + y) * n + x) * 4
+        refOut[k] = Math.round(pw * 255)
+        refOut[k + 1] = Math.round(g * 255)
+        refOut[k + 2] = Math.round(b * 255)
+        refOut[k + 3] = Math.round(a * 255)
+      }
+    }
+  }
+
+  const syncOut = bakeCloudNoiseVolume(n, seed)
+  assert.deepEqual(syncOut, refOut)
+
+  const progress: number[] = []
+  const asyncOut = await ensureCloudVolumeAsync(n, seed, {
+    budgetMs: 4,
+    onProgress: (f) => progress.push(f)
+  })
+  assert.deepEqual(asyncOut, syncOut)
+  assert.ok(progress.length >= 1)
+  assert.equal(progress[progress.length - 1], 1)
+  for (let i = 1; i < progress.length; i++) {
+    assert.ok(progress[i] >= progress[i - 1])
+  }
 })

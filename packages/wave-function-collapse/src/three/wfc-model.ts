@@ -161,6 +161,7 @@ export class WFCModel {
       ...loaderOptions,
       baseUrl: loaderOptions?.baseUrl ?? defaultBase
     })
+    if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
     return new WFCModel(manifest, library, options, true)
   }
 
@@ -193,6 +194,7 @@ export class WFCModel {
       }
     }
     const library = createSyntheticBuildingAssetLibrary(fallbackManifest)
+    if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
     return {
       model: new WFCModel(fallbackManifest, library, options, true),
       usedFallback: true,

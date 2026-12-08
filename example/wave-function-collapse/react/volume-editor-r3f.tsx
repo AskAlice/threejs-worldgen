@@ -17,7 +17,7 @@ import {
   type VolumePickMode
 } from 'threejs-wave-function-collapse/react'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createPlazaGroundMaterial } from '../../shared/shared'
+import { createPlazaGroundMaterial, getDemoLoader } from '../../shared/shared'
 import { DemoWorld, View, mount, useHud } from '../../shared/r3f-shared'
 import {
   WFC_AMBIENT_GRASS,
@@ -50,7 +50,8 @@ function VolumeEditorBuilding({
   tool,
   animateCollapse,
   showColliders,
-  buildingRef
+  buildingRef,
+  onStatusChange
 }: {
   readonly seed: number
   readonly variant: string
@@ -58,6 +59,7 @@ function VolumeEditorBuilding({
   readonly animateCollapse: boolean
   readonly showColliders: boolean
   readonly buildingRef: React.RefObject<VolumeBuildingHandle | null>
+  readonly onStatusChange?: (status: string, progress: number) => void
 }) {
   const volume = useVolume()
   return (
@@ -69,6 +71,7 @@ function VolumeEditorBuilding({
         pickMode={tool}
         animateCollapse={animateCollapse}
         onPointPick={(p) => volume.toggle(p)}
+        onStatusChange={(status, progress) => onStatusChange?.(status, progress)}
       />
       <BuildingColliders debug={showColliders} />
     </>
@@ -93,10 +96,23 @@ function Scene() {
   )
   const showGrid = params.has('grid')
 
-  const configSetLoaderOptions = useMemo(() => ({ renderer: gl }), [gl])
+  const configSetLoaderOptions = useMemo(
+    () => ({
+      renderer: gl,
+      onProgress: (loaded: number, total: number, detail?: string) => {
+        getDemoLoader()
+          .task('configset', 35)
+          .update(total > 0 ? loaded / total : 1, detail ?? `Loading configset (${loaded}/${total})…`)
+      }
+    }),
+    [gl]
+  )
   const handleConfigSetReady = useCallback(
     (resource: ConfigSetResource) => {
       applyTextureFilteringToLibrary(resource.library, gl)
+      const loader = getDemoLoader()
+      loader.task('configset', 35).done('ConfigSet ready')
+      loader.task('volume-solve', 15).update(0.25, 'Solving volumetric building…')
     },
     [gl]
   )
@@ -146,7 +162,7 @@ function Scene() {
         extent={55}
         sunElevation={34}
         sunAzimuth={220}
-        onReady={(d) => d?.terrain?.update(250)}
+        terrainWarmupMs={250}
       />
       <View position={[38, 28 + STAGE_Y, 42]} target={[6, 7.5 + STAGE_Y, 0]} />
 
@@ -201,6 +217,14 @@ function Scene() {
               animateCollapse={animateCollapse}
               showColliders={showColliders}
               buildingRef={buildingRef}
+              onStatusChange={(status, progress) => {
+                const task = getDemoLoader().task('volume-solve', 15)
+                if (status === 'solved' || status === 'contradiction' || status === 'exhausted' || status === 'error') {
+                  task.done('Building ready')
+                } else if (status === 'solving') {
+                  task.update(Math.max(0.25, progress), `Solving volumetric building (${Math.round(progress * 100)}%)…`)
+                }
+              }}
             />
           </Volume>
 
@@ -213,5 +237,9 @@ function Scene() {
 
 const hudEl = document.getElementById('hud')
 if (hudEl) hudEl.textContent = 'threejs-wave-function-collapse · R3F volume editor · initializing…'
+
+const startupLoader = getDemoLoader()
+startupLoader.task('configset', 35, 'Loading volumetric configset…')
+startupLoader.task('volume-solve', 15, 'Waiting for volumetric solver…')
 
 mount(<Scene />, { fov: 44, near: 0.2, far: 350_000, position: [38, 28 + STAGE_Y, 42] })

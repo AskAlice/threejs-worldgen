@@ -18,6 +18,7 @@ import {
 } from './observer.ts'
 import { DEFAULT_ATMOSPHERE, type AtmosphereOptions } from './scattering.ts'
 import { Clouds, DEFAULT_CLOUDS, type CloudOptions } from './clouds.ts'
+import { CLOUD_NOISE_SIZE, ensureCloudVolumeAsync } from './cloud-noise.ts'
 import {
   altitudeScale,
   clipPlanes,
@@ -38,7 +39,7 @@ import { DEFAULT_SHOOTING_STARS, ShootingStars, type ShootingStarsOptions } from
 import { AltitudeShells, DEFAULT_SHELLS, resolveShells, type ResolvedShell, type ShellsOptions } from './shells.ts'
 import { DEFAULT_STARS, Stars, type StarsOptions } from './stars.ts'
 import { DEFAULT_CLOCK, SkyClock, toDate, type ClockOptions } from './time.ts'
-import { kelvinToRgb, merge, type DeepPartial, type Vec3 } from './util.ts'
+import { kelvinToRgb, merge, seedOf, type DeepPartial, type Vec3 } from './util.ts'
 
 /** Sun disc settings. Plain JSON. */
 export interface SunDiscOptions {
@@ -141,6 +142,8 @@ export interface SkyOptions extends SkyInput {
   camera?: Camera
   /** A `threejs-biomes` World (or anything shaped like {@link WorldLike}). */
   world?: WorldLike
+  /** Optional progress callback invoked during asynchronous cloud noise pre-baking. */
+  onProgress?: (fraction: number, detail: string) => void
 }
 
 /**
@@ -182,7 +185,7 @@ export class Sky {
   /** Lights, environment, fog and exposure. */
   readonly dayNight: DayNight
   /** Sparse Gaussian clouds. */
-  readonly clouds = new Clouds()
+  readonly clouds: Clouds
   /** Labelled altitude shells around the home planet. */
   readonly shells = new AltitudeShells()
   /** The atmosphere as used for the home planet (altitudes scaled to its radius when `scaleWithRadius`). */
@@ -210,22 +213,32 @@ export class Sky {
    * @throws If `renderer` is not a WebGPURenderer.
    */
   static async create(options: SkyOptions = {}): Promise<Sky> {
-    const { renderer } = options
+    const { renderer, onProgress, ...rest } = options
     if (renderer && !(renderer as any).isWebGPURenderer)
       throw new Error('Sky requires WebGPURenderer from "three/webgpu".')
     if (renderer && (renderer as any).hasInitialized?.() === false) await renderer.init()
-    const sky = new Sky(options)
+    if (rest.clouds?.enabled !== false) {
+      const resolvedCloudSeed = seedOf(rest.clouds?.seed ?? rest.seed ?? DEFAULT_SKY.seed)
+      await ensureCloudVolumeAsync(CLOUD_NOISE_SIZE, resolvedCloudSeed, {
+        budgetMs: 12,
+        onProgress: (f) => onProgress?.(f, `Baking volumetric cloud noise (${Math.round(f * 100)}%)…`)
+      })
+    }
+    const sky = new Sky({ ...rest, renderer })
     sky.update(0)
     return sky
   }
 
   /** Prefer {@link Sky.create}, which also initialises the renderer. Call {@link Sky.update} every frame. */
-  constructor({ renderer, scene, camera, world, ...input }: SkyOptions = {}) {
+  constructor({ renderer, scene, camera, world, onProgress: _onProgress, ...input }: SkyOptions = {}) {
     this.camera = camera
     this.world = world
     this.object.name = 'Sky'
+    const cloudSeedInput = input.clouds?.seed ?? input.seed ?? DEFAULT_CLOUDS.seed
+    const initialCloudSeed = seedOf(cloudSeedInput)
     this.stars = new Stars({}, this.uniforms)
-    this.dayNight = new DayNight(this.uniforms, renderer, scene)
+    this.clouds = new Clouds({ seed: cloudSeedInput })
+    this.dayNight = new DayNight(this.uniforms, renderer, scene, initialCloudSeed)
     this.object.add(this.dome, this.stars.object, this.shootingStars.object, this.clouds.object, this.shells.object)
     this.dayNight.addTo(this.object)
     if (world?.onChange) this.unsubscribe = world.onChange(() => this.apply())

@@ -47,8 +47,9 @@ const env = await createDemoWorld({
   clearRadius: 21,
   exclude: (x, z) =>
     Math.hypot(x, z) < 20 || pointToSegmentDistXZ(x, z, 0, 0, BONFIRE_VIEW.position[0], BONFIRE_VIEW.position[2]) < 4.5,
-  trees: { species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 },
-  grass: { ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 },
+  trees: { species: PARTICLES_STEPPE_SPECIES, variants: 1, impostors: false, maxDistance: 90, buildBudget: 4 },
+  grass: { ...PARTICLES_AMBIENT_GRASS, maxDistance: 36 },
+  terrainWarmupMs: 250,
   terrain: PARTICLES_TERRAIN_SYNC,
   bloom: { strength: 0.22, radius: 0.35, threshold: 1.35 },
   sky: {
@@ -63,7 +64,6 @@ const env = await createDemoWorld({
 const { renderer, scene, camera, isWebGPU } = env
 const controls = env.controls!
 const sky = env.sky!
-env.terrain?.update(250)
 configureBonfireSky(sky, controls.target)
 addEventListener('resize', () => {
   if (camera instanceof THREE.PerspectiveCamera) {

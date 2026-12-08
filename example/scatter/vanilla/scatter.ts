@@ -20,22 +20,40 @@ import {
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
 import { globeDrop } from '../../shared/globe'
-import { createDemoWorld, createGroundMaterial, keepAboveGround } from '../../shared/shared'
+import {
+  createDemoWorld,
+  createGroundMaterial,
+  getDemoLoader,
+  keepAboveGround,
+  warmGrassAsync,
+  yieldToMain,
+  yieldToPaint
+} from '../../shared/shared'
 
 const params = new URLSearchParams(location.search)
 const lineup = params.has('lineup')
 const hud = document.getElementById('hud')!
+const demoLoader = getDemoLoader()
+const floraTask = demoLoader.task(
+  lineup ? 'lineup' : 'flora',
+  50,
+  lineup ? 'Waiting to build species lineup…' : 'Waiting to build biome flora…'
+)
 const env = await createDemoWorld({
   omit: lineup
     ? ['scatter', 'trees', 'grass', 'props', 'vehicles', 'water']
     : ['scatter', 'trees', 'grass', 'props', 'vehicles'],
-  bloom: true,
+  bloom: false,
+  water: { riverMaxDistance: 1200 },
+  loading: { taskId: 'world', weight: 50 },
+  terrainWarmupMs: 250,
   flatPad: lineup ? { radius: 220, falloff: 220, elevation: -0.06 } : undefined,
   terrain: lineup
     ? undefined
     : {
         buildBudget: 10,
         jobsPerWorker: 4,
+        castShadow: false,
         material: { detail: 1.3, detailScale: 1.5, bump: 1.35, detailDistance: 260 }
       },
   groundClearance: 1
@@ -89,8 +107,13 @@ function distToSegmentXZ(px: number, pz: number, ax: number, az: number, bx: num
 if (lineup) {
   // Every species in a row (plus rocks), for inspecting the presets.
   const names = Object.keys(species) as SpeciesName[]
+  const rockList = Object.values(rocks)
+  const totalItems = Math.max(1, names.length + rockList.length)
   let x = 0
-  for (const name of names) {
+  let sliceStart = performance.now()
+  for (let idx = 0; idx < names.length; idx++) {
+    const name = names[idx]
+    floraTask.update(idx / totalItems, `Generating ${name} preset (${idx + 1}/${names.length})…`)
     const p = species[name]
     const tree = generateTree(p, 1)
     const width = tree.bounds.max.x - tree.bounds.min.x
@@ -107,15 +130,26 @@ if (lineup) {
     plant.position.set(x, 0, 0)
     scene.add(plant)
     x += width / 2 + 2
+    if (performance.now() - sliceStart >= 12) {
+      await yieldToMain()
+      sliceStart = performance.now()
+    }
   }
   let rx = 0
-  for (const p of Object.values(rocks)) {
+  for (let idx = 0; idx < rockList.length; idx++) {
+    const p = rockList[idx]
+    floraTask.update((names.length + idx) / totalItems, `Generating rock presets (${idx + 1}/${rockList.length})…`)
     rx += p.size + 2
     const rock = new THREE.Mesh(generateRock(p, 3), createRockMaterial())
     rock.position.set(rx, 0, 18)
     rock.castShadow = rock.receiveShadow = true
     scene.add(rock)
+    if (performance.now() - sliceStart >= 12) {
+      await yieldToMain()
+      sliceStart = performance.now()
+    }
   }
+  floraTask.done('Species lineup ready')
   camera.position.set(x / 2, 30, 90)
   controls.target.set(x / 2, 10, 0)
   if (hasCamOverride) {
@@ -130,21 +164,21 @@ if (lineup) {
     {
       name: 'oak',
       density: 0.34,
-      variants: 2,
+      variants: 1,
       group: 'broadleaf',
       cluster: { scale: 120, threshold: 0.44, strength: 0.85 }
     },
     {
       name: 'beech',
       density: 0.24,
-      variants: 2,
+      variants: 1,
       group: 'broadleaf',
       cluster: { scale: 120, threshold: 0.46, strength: 0.85 }
     },
     {
       name: 'birch',
       density: 0.2,
-      variants: 2,
+      variants: 1,
       group: 'broadleaf',
       cluster: { scale: 95, threshold: 0.48, strength: 0.8 }
     },
@@ -159,7 +193,7 @@ if (lineup) {
     {
       name: 'spruce',
       density: 0.52,
-      variants: 2,
+      variants: 1,
       group: 'conifer',
       cluster: { scale: 150, threshold: 0.5, strength: 0.9 }
     },
@@ -297,13 +331,26 @@ if (lineup) {
 
   const vegSample = createSample(8)
   const checkSample = createSample(8)
+  let lastVegX = NaN
+  let lastVegZ = NaN
+  const sampleVegPoint = (x: number, z: number) => {
+    if (x !== lastVegX || z !== lastVegZ) {
+      lastVegX = x
+      lastVegZ = z
+      world.sample(x, z, vegSample)
+    }
+    return vegSample
+  }
   const isWaterSafe = (x: number, z: number, bufferM: number, minAboveSea: number, minAboveWater: number): boolean => {
-    world.sample(x, z, vegSample)
+    sampleVegPoint(x, z)
     const localSea = world.options.seaLevel - globeDrop(x, z)
     if (vegSample.elevation < localSea + minAboveSea) return false
     if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + minAboveWater) return false
     if (vegSample.river > 0.22) return false
     if (vegSample.temperature < world.options.ground.snowTemperature) return false
+    if (vegSample.elevation > localSea + 4.5 && Number.isNaN(vegSample.waterLevel) && vegSample.river < 0.02) {
+      return true
+    }
     if (bufferM > 0) {
       for (const [ox, oz] of [
         [bufferM, 0],
@@ -380,14 +427,14 @@ if (lineup) {
   // Every createVegetationLayers option in the panel; a change regenerates (and re-bakes) all layers.
   const veg = {
     seed: 3,
-    variants: 2,
-    simplifiedDetail: 0.35,
+    variants: 1,
+    simplifiedDetail: 0.25,
     castShadow: true,
     impostors: !params.has('noimpostors'),
-    impostor: { mode: 'octahedral', frames: 8, size: 1024, hemisphere: true, alphaTest: 0.5 },
+    impostor: { mode: 'octahedral', frames: 4, size: 256, hemisphere: true, alphaTest: 0.5 },
     density: Object.fromEntries(set.map((s) => [s.name, s.density])) as Record<string, number>
   }
-  const build = async () => {
+  const build = async (reportInitial = false) => {
     const t = performance.now()
     const layers = await createVegetationLayers({
       species: set.map((s) => ({ ...s, variants: s.variants ?? veg.variants, density: veg.density[s.name] })),
@@ -396,14 +443,28 @@ if (lineup) {
       simplifiedDetail: veg.simplifiedDetail,
       castShadow: veg.castShadow,
       renderer: veg.impostors ? renderer : null,
+      lodDistances: [45, 115, 340],
       impostor: veg.impostor as VegetationImpostor,
-      density: vegDensity
+      density: vegDensity,
+      onProgress: reportInitial
+        ? (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.7, detail)
+        : undefined
     })
     console.log(`vegetation layers: ${(performance.now() - t).toFixed(0)} ms`)
     return layers
   }
-  let layers: ScatterLayer[] = await build()
-  scatter = Scatter.create({ camera, scene, terrain: height, layers, seed: 3, maxDistance: 900 })
+  let layers: ScatterLayer[] = await build(true)
+  scatter = await Scatter.createAsync({
+    camera,
+    scene,
+    terrain: height,
+    layers,
+    seed: 3,
+    maxDistance: 300,
+    buildBudget: 2,
+    warmupMs: 900,
+    onProgress: (f, d) => floraTask.update(0.7 + f * 0.15, d)
+  })
   if (hasCamOverride) {
     const resolved = resolveCamOverride(camParam!)
     camera.position.set(...resolved.pos)
@@ -419,7 +480,10 @@ if (lineup) {
     sightClearance.corridorEndX = camX + dirX * 34
     sightClearance.corridorEndZ = camZ + dirZ * 34
     scatter.regenerate()
-    scatter.update(Infinity)
+    for (let i = 0; i < 4; i++) {
+      scatter.update(16)
+      await yieldToMain()
+    }
     camera.position.set(camX, height(camX, camZ) + 14, camZ)
     controls.target.set(targetX, height(targetX, targetZ) + 3.5, targetZ)
   }
@@ -427,56 +491,55 @@ if (lineup) {
   // View-safe ambient ground grass on bare slopes strictly above sea/water levels so boulders/rocks stay nestled
   // in organic tufts without blocking the overlook vista.
   const grassSample = createSample(8)
-  const grassDensitySample = createSample(8)
-  const grassColorSample = createSample(8)
+  let lastGrassX = NaN
+  let lastGrassZ = NaN
+  const sampleGrassCached = (x: number, z: number) => {
+    if (x === lastGrassX && z === lastGrassZ) return grassSample
+    lastGrassX = x
+    lastGrassZ = z
+    world.sample(x, z, grassSample)
+    return grassSample
+  }
   const grassTints = buildBiomeGrassTints(world, 'utahSteppe')
   const grassRgb: [number, number, number] = [1, 1, 1]
   const grassTerrain = (x: number, z: number): number => {
-    world.sample(x, z, grassSample)
+    const s = sampleGrassCached(x, z)
     const localSea = world.options.seaLevel - globeDrop(x, z)
-    if (grassSample.elevation < localSea + 0.65) return NaN
-    if (!Number.isNaN(grassSample.waterLevel) && grassSample.elevation <= grassSample.waterLevel + 0.55) return NaN
-    if (grassSample.river > 0.2) return NaN
-    if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
-    return grassSample.elevation
+    if (s.elevation < localSea + 0.65) return NaN
+    if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.55) return NaN
+    if (s.river > 0.2) return NaN
+    if (s.temperature < world.options.ground.snowTemperature) return NaN
+    return s.elevation
   }
   const grassDensity = (x: number, z: number): number => {
-    world.sample(x, z, grassDensitySample)
+    const s = sampleGrassCached(x, z)
     const localSea = world.options.seaLevel - globeDrop(x, z)
-    if (grassDensitySample.elevation < localSea + 0.65) return 0
-    if (
-      !Number.isNaN(grassDensitySample.waterLevel) &&
-      grassDensitySample.elevation <= grassDensitySample.waterLevel + 0.55
-    )
-      return 0
-    if (grassDensitySample.river > 0.2) return 0
-    const seaFade = THREE.MathUtils.smoothstep(grassDensitySample.elevation, localSea + 0.65, localSea + 1.9)
-    const waterFade = Number.isNaN(grassDensitySample.waterLevel)
+    if (s.elevation < localSea + 0.65) return 0
+    if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.55) return 0
+    if (s.river > 0.2) return 0
+    const seaFade = THREE.MathUtils.smoothstep(s.elevation, localSea + 0.65, localSea + 1.9)
+    const waterFade = Number.isNaN(s.waterLevel)
       ? 1
-      : THREE.MathUtils.smoothstep(
-          grassDensitySample.elevation,
-          grassDensitySample.waterLevel + 0.55,
-          grassDensitySample.waterLevel + 1.4
-        )
+      : THREE.MathUtils.smoothstep(s.elevation, s.waterLevel + 0.55, s.waterLevel + 1.4)
     const snowTemp = world.options.ground.snowTemperature
-    const snowFade = THREE.MathUtils.smoothstep(grassDensitySample.temperature, snowTemp, snowTemp + 3.0)
+    const snowFade = THREE.MathUtils.smoothstep(s.temperature, snowTemp, snowTemp + 3.0)
     // Richer cover on sunlit grassland/steppe/shrubland slopes, lighter understory wisps in deep forest.
     let cov = 0.45
-    for (let k = 0; k < grassDensitySample.count; k++) {
-      const b = world.options.biomes[grassDensitySample.biomes[k]]
-      if (b?.grass.preset) cov += grassDensitySample.weights[k] * b.grass.coverage * 0.45
+    for (let k = 0; k < s.count; k++) {
+      const b = world.options.biomes[s.biomes[k]]
+      if (b?.grass.preset) cov += s.weights[k] * b.grass.coverage * 0.45
     }
     return Math.min(1, cov * seaFade * waterFade * snowFade)
   }
   const grassColor = (x: number, z: number): [number, number, number] => {
-    world.sample(x, z, grassColorSample)
+    const s = sampleGrassCached(x, z)
     let r = 0
     let g = 0
     let b = 0
     let wSum = 0
-    for (let k = 0; k < grassColorSample.count; k++) {
-      const idx = grassColorSample.biomes[k]
-      const w = grassColorSample.weights[k]
+    for (let k = 0; k < s.count; k++) {
+      const idx = s.biomes[k]
+      const w = s.weights[k]
       if (!world.options.biomes[idx]?.grass.preset) continue
       r += grassTints[idx * 3] * w
       g += grassTints[idx * 3 + 1] * w
@@ -500,16 +563,19 @@ if (lineup) {
     preset: 'utahSteppe',
     detail: 'ambient',
     tileSize: 25,
-    maxDistance: 120,
+    maxDistance: 95,
     maxBladeHeight: 0.3,
     cameraClearance: 2.6,
     minAltitude: world.options.seaLevel + 0.65,
     maxSlope: 0.85,
     density: grassDensity,
     sampleColor: grassColor,
-    buildBudget: 3
+    buildBudget: 2,
+    onProgress: (f, d) => floraTask.update(0.85 + f * 0.15, d)
   })
   grass.setOrigin(world.frame.origin, world.frame)
+  await warmGrassAsync(grass, 200)
+  floraTask.done('Vegetation & scatter ready')
 
   let queue = Promise.resolve()
   let pending: ReturnType<typeof setTimeout> | undefined
@@ -574,8 +640,8 @@ function buildBiomeGrassTints(world: NonNullable<typeof env.world>, basePreset: 
   return tints
 }
 
-scatter?.update(Infinity)
-grass?.update(Infinity)
+scatter?.update(14)
+grass?.update(14)
 
 /** Searches around an elevated ridge anchor until no tall tree disk clips the camera or immediate forward sightline. */
 function findClearOverlook(
@@ -662,6 +728,10 @@ sandbox.add(sunParams, 'azimuth', 0, 360).onChange(() => env.setSun(sunParams.el
 Object.assign(window, { demo: { scene, camera, controls, scatter, grass, renderer, setTreeEnvironment, env } })
 let last = performance.now()
 let fps = 60
+if (demoLoader.visible && !demoLoader.failed) {
+  demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 renderer.setAnimationLoop(() => {
   const now = performance.now()
   const dt = Math.min(0.1, (now - last) / 1000)

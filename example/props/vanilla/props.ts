@@ -6,7 +6,7 @@ import { applyDamage } from 'threejs-weathering'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { panels } from '../shared/props.panel'
 import { createGlobeWorld } from '../../shared/globe'
-import { createDemoWorld } from '../../shared/shared'
+import { createDemoWorld, getDemoLoader } from '../../shared/shared'
 import {
   BLENDER_PROP_IDS,
   C,
@@ -45,6 +45,10 @@ const { H, urbanH, juncGround } = landscape
 const plan = buildPropsScenePlan(world, landscape)
 const { ruralWell, net, placementsFor } = plan
 
+const demoLoader = getDemoLoader()
+demoLoader.task('world', 55, 'Initializing terrain, sky & roads…')
+const foliageTask = demoLoader.task('foliage', 45, 'Waiting to build roadside grass & trees…')
+
 const env = await createDemoWorld({
   omit: ['terrain', 'props', 'water', 'grass', 'trees', 'scatter', 'vehicles'],
   world,
@@ -52,6 +56,7 @@ const env = await createDemoWorld({
   toneMapping: THREE.AgXToneMapping,
   exposure: 1,
   near: 0.3,
+  loading: { taskId: 'world', weight: 55 },
   cameraPosition: [C[0] + 18, H(C[0], C[1]) + 9.5, C[1] + 22],
   target: [C[0] + 2, H(C[0], C[1]) + 2.2, C[1] - 2],
   sky: {
@@ -184,8 +189,10 @@ const foliage = await createPropsFoliage({
   camera,
   sun: sky.sun,
   initialPlacements: props.options.placements,
-  impostors: false
+  impostors: false,
+  onProgress: (f, d) => foliageTask.update(f, d)
 })
+foliageTask.done('Roadside foliage ready')
 const { grass, scatter } = foliage
 addEventListener('beforeunload', () => foliage.dispose())
 

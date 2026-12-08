@@ -182,8 +182,8 @@ function OutskirtsSync() {
   const demoWorld = useDemoWorld()
   useEffect(() => {
     if (!demoWorld) return
-    demoWorld.scatter?.update(Infinity)
-    demoWorld.grass?.update(Infinity)
+    demoWorld.scatter?.update(14)
+    demoWorld.grass?.update(14)
   }, [demoWorld])
   return null
 }

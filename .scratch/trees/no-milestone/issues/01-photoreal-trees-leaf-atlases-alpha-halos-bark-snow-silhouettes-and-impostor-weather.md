@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-trees` & `weathering-plane` (`scatter.ts`: 5.2/10; `weathering-plane.png`: 6.0/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately; Wave 2 `scatter #81` handles `packages/scatter/src/impostor.ts` & `example/scatter/vanilla/scatter.ts`).
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Tree silhouettes against bright water/sky (`weathering-plane.png`, `scatter.png`) have zero white/light-grey border halo fringes (`dilate` border RGB into transparent texels + `alphaToCoverage` / crisp mip-preserving cutoff)
-- [ ] `leaf-texture.ts` generates `512×512` species-differentiated leaf sprays (lobed oak/maple, dense birch/beech, layered conifer boughs) with companion normal + roughness/thickness maps; `createLeafMaterial` blends per-leaf normals, spherical crown normals & warm yellow-green SSS; `createBarkMaterial` adds sharper fissured relief + basal moss
-- [ ] `weathered()` localizes clumped, sparkling snow onto upper card ridges instead of turning whole leaf cards flat white; `applyImpostorWeather()` modulates coverage smoothly instead of binary `s.mask` Swiss-cheese holes; default `layers.ts` impostor size defaults to `1024`
-- [ ] Broadleaf crowns (`birch`, `oak`, `beech`) gain fuller canopy density, while `jungleEmergent`, `baobab`, `pine`, and `redwood` show organic multi-tiered silhouettes with flared trunk-to-limb branch collars; `packages/trees` tests & `check:options` pass
+- [x] Tree silhouettes against bright water/sky (`weathering-plane.png`, `scatter.png`) have zero white/light-grey border halo fringes (`dilate` border RGB into transparent texels + `alphaToCoverage` / crisp mip-preserving cutoff)
+- [x] `leaf-texture.ts` generates `512×512` species-differentiated leaf sprays (lobed oak/maple, dense birch/beech, layered conifer boughs) with companion normal + roughness/thickness maps; `createLeafMaterial` blends per-leaf normals, spherical crown normals & warm yellow-green SSS; `createBarkMaterial` adds sharper fissured relief + basal moss
+- [x] `weathered()` localizes clumped, sparkling snow onto upper card ridges instead of turning whole leaf cards flat white; `applyImpostorWeather()` modulates coverage smoothly instead of binary `s.mask` Swiss-cheese holes; default `layers.ts` impostor size defaults to `1024`
+- [x] Broadleaf crowns (`birch`, `oak`, `beech`) gain fuller canopy density, while `jungleEmergent`, `baobab`, `pine`, and `redwood` show organic multi-tiered silhouettes with flared trunk-to-limb branch collars; `packages/trees` tests & `check:options` pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `trees #01` + `trees #02` + `packages/trees/src/{layers,materials}.ts` portions of old `scatter #82`. Do not edit `packages/scatter/**` or `example/scatter/**` (handled in Wave 2 `scatter #81`).*
@@ -35,3 +35,7 @@
 
 ## Related
 - scatter #80, scatter #81 (Wave 2 impostor bake/sampler upgrade)
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: leaf atlases default to 512 px species sprays with normal/surface maps and RGB edge dilation (`leaf-texture.ts:918,1060,1120`), leaf material uses alphaToCoverage + crown-normal blend + backlit SSS (`materials.ts:488-529`), bark has fissures + basal moss (`:333-396`), snow is ridge-localized (`weathered`, `:179-196`), `applyImpostorWeather` modulates alpha smoothly (`:628-665`), impostors bake at 1024 (`layers.ts:166`), and tree.ts adds flared branch collars (`:216-224`). Tests `trees.test.ts:334,394,414` pass (26/26) with `check:options`, and the scatter capture shows clean conifer silhouettes against the sky.

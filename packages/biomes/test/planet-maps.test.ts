@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { World, bakePlanetMaps, createPlanetTextures, createSample, earthLike } from '../src/index.ts'
+import { World, bakePlanetMaps, bakePlanetMapsAsync, createPlanetTextures, createSample, earthLike } from '../src/index.ts'
 
 test('earthLike creates balanced ocean/land ratios, Hadley climate belts, and symmetric polar cold', () => {
   const world = new World(earthLike({ seed: 7, radius: 60_000 }))
@@ -104,4 +104,20 @@ test('bakePlanetMaps is deterministic and encodes ocean specular, land roughness
   assert.equal(tex.albedoMap.generateMipmaps, true)
   assert.equal(tex.albedoMap.flipY, false)
   assert.equal(tex.surfaceMaskMap.flipY, false)
+})
+
+test('bakePlanetMapsAsync matches bakePlanetMaps byte-for-byte with progress updates', async () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const sync = bakePlanetMaps(world, { width: 32, height: 16 })
+  const seen: number[] = []
+  const asyncRes = await bakePlanetMapsAsync(world, {
+    width: 32,
+    height: 16,
+    budgetMs: 4,
+    onProgress: (f) => seen.push(f)
+  })
+  assert.deepEqual(asyncRes.albedo, sync.albedo)
+  assert.deepEqual(asyncRes.surfaceMask, sync.surfaceMask)
+  assert.ok(seen.length >= 1)
+  assert.equal(seen[seen.length - 1], 1)
 })

@@ -24,3 +24,7 @@
 
 ## Related
 - #29, scatter #28, biomes #30
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: partial recapture only. 42 of the 134 tracked `landing/media` JPEGs changed after 2026-12-01: `og/*.jpg` were regenerated in 5ae6107, the new `heightfield/thumb.jpg`, `particles/*` and `worldgen/*` were added, and the water, fauna and city thumbs were updated in c706bcd and adc2204. The stale captures this ticket names are unchanged since 330fcc9 (2026-10-11): `weathering/rain.jpg`, `population/*.jpg`, `fauna/fish-close.jpg`, `sky/moon.jpg` and `biomes/hero.jpg`. Remaining: the full recapture, HUD-free and ≥7.5/10 verification, and a clean `landing/build.mjs` + `landing/check.mjs` run.

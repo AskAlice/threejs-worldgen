@@ -6,6 +6,7 @@ import { button, folder, useControls } from 'leva'
 import { Grass, GrassMap, presets, type GrassImpl, type GrassLOD, type PresetName } from 'threejs-grass/react'
 import { createGlobePatchGeometry, createGlobeWorld } from '../../shared/globe'
 import { DemoWorld, mount } from '../../shared/r3f-shared'
+import { getDemoLoader } from '../../shared/loading'
 import { createGroundMaterial, createMinimap, keepAboveGround, paintPath } from '../../shared/shared'
 
 const globeWorld = createGlobeWorld()
@@ -40,6 +41,7 @@ function Scene() {
     []
   )
   const [grass, setGrass] = useState<GrassImpl | null>(null)
+  const [envReady, setEnvReady] = useState(false)
   const light = useControls('Lighting', {
     elevation: { value: 28, min: 2, max: 89 },
     azimuth: { value: 50, min: 0, max: 360 },
@@ -114,6 +116,7 @@ function Scene() {
   // Terrain shading reads the grass map (dirt where grass is erased), so it needs the Grass instance.
   useEffect(() => {
     if (grass && terrain.current) terrain.current.material = createGroundMaterial(grass)
+    if (grass) getDemoLoader().task('grass', 15).done('Grass ready')
     Object.assign(window, { grass }) // handy in the console
   }, [grass])
 
@@ -147,32 +150,36 @@ function Scene() {
         sunAzimuth={light.azimuth}
         exposure={light.exposure}
         bloom={{ strength: light.bloom, radius: 0.25, threshold: 3.2 }}
+        onReady={(dw) => setEnvReady(Boolean(dw))}
       />
       <mesh ref={terrain} geometry={geometry} receiveShadow>
         <meshStandardNodeMaterial color="#1c2a10" />
       </mesh>
       <Balls refs={balls} />
-      <Grass
-        ref={setGrass}
-        terrain={globeHeight}
-        preset={look.preset as PresetName}
-        {...style}
-        type={look.type as 'blades' | 'billboards'}
-        tileSize={25}
-        maxDistance={look.maxDistance}
-        lods={lods}
-        debugLods={lod.debugLods}
-        wind={{
-          direction: [Math.cos(rad), Math.sin(rad)],
-          strength: wind.strength,
-          speed: wind.speed,
-          scale: wind.scale
-        }}
-        grassMap={grassMap}
-        paint={brush.paint && { mode: brush.mode as any, radius: brush.radius, strength: brush.strength }}
-        interactors={balls.map((object) => ({ object, radius: 1.1 }))}
-        interactionStrength={look.interaction}
-      />
+      {envReady && (
+        <Grass
+          ref={setGrass}
+          terrain={globeHeight}
+          preset={look.preset as PresetName}
+          {...style}
+          type={look.type as 'blades' | 'billboards'}
+          tileSize={25}
+          maxDistance={look.maxDistance}
+          castShadow={false}
+          lods={lods}
+          debugLods={lod.debugLods}
+          wind={{
+            direction: [Math.cos(rad), Math.sin(rad)],
+            strength: wind.strength,
+            speed: wind.speed,
+            scale: wind.scale
+          }}
+          grassMap={grassMap}
+          paint={brush.paint && { mode: brush.mode as any, radius: brush.radius, strength: brush.strength }}
+          interactors={balls.map((object) => ({ object, radius: 1.1 }))}
+          interactionStrength={look.interaction}
+        />
+      )}
       <OrbitControls
         makeDefault
         enabled={!brush.paint}
@@ -210,6 +217,8 @@ function loadMap(map: GrassMap) {
   }
   input.click()
 }
+
+getDemoLoader().task('grass', 15, 'Waiting for world setup…')
 
 mount(
   <Scene />,

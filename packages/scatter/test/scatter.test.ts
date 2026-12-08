@@ -546,3 +546,27 @@ test('octahedral 3-frame barycentric weights stay bounded and continuous across 
   assert.ok(Math.abs(dLow.weights[1] - dHigh.weights[1]) < 1e-4)
   assert.ok(Math.abs(dLow.weights[2] - dHigh.weights[2]) < 1e-5)
 })
+
+test('Scatter.createAsync builds tiles cleanly and invokes onProgress', async () => {
+  const camera = new PerspectiveCamera(60, 1, 0.1, 1000)
+  camera.position.set(0, 10, 0)
+  camera.updateMatrixWorld()
+  const mat = new MeshStandardNodeMaterial()
+  const geo = new BoxGeometry(1, 2, 1)
+  const progressCalls: Array<{ f: number; detail: string }> = []
+  const scatter = await Scatter.createAsync({
+    camera,
+    terrain: flat,
+    tileSize: 32,
+    maxDistance: 120,
+    warmupMs: 120,
+    layers: [{ name: 'boulder', spacing: 10, lods: [{ distance: 120, geometry: geo, material: mat }] }],
+    onProgress: (f, detail) => progressCalls.push({ f, detail })
+  })
+  assert.ok(scatter.stats.tiles > 0, 'builds visible scatter tiles')
+  assert.ok(progressCalls.length >= 1, 'invokes onProgress callback')
+  assert.equal(progressCalls[progressCalls.length - 1].f, 1)
+  scatter.dispose()
+  geo.dispose()
+  mat.dispose()
+})

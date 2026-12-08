@@ -2,17 +2,14 @@ import * as THREE from 'three/webgpu'
 import type { TerrainInput } from 'threejs-biomes'
 import type { GrassInput } from 'threejs-grass'
 import type { VegetationSpecies } from 'threejs-trees'
-import { resolveDepthBufferMode } from '../../shared/demo-world-config'
+import { detectWebGPU, resolveDepthBufferMode } from '../../shared/demo-world-config'
 
 /**
  * Checks whether a WebGPU adapter is available on startup (never blocking when headless Chrome disables
  * Vulkan surface composition, where forced WebGPU canvases read back transparent).
  */
 export async function resolveWebGPU(params: URLSearchParams): Promise<boolean> {
-  if (params.has('webgl')) return false
-  const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-  if (gpu === undefined) return false
-  return (await gpu.requestAdapter().catch(() => null)) !== null
+  return detectWebGPU(params)
 }
 
 export interface CreateParticlesRendererOptions {
@@ -31,7 +28,7 @@ export async function createParticlesRenderer(
   const hasWebGPU = await resolveWebGPU(params)
   const depthCfg =
     options.depthBuffer === 'logarithmic'
-      ? { logarithmicDepthBuffer: true }
+      ? { logarithmicDepthBuffer: hasWebGPU }
       : options.depthBuffer === 'reversed' || options.depthBuffer === undefined
         ? { reversedDepthBuffer: hasWebGPU }
         : resolveDepthBufferMode({ webgpu: hasWebGPU, ...options.depthBuffer })
@@ -41,7 +38,8 @@ export async function createParticlesRenderer(
     ...depthCfg,
     forceWebGL: params.has('webgl') || !hasWebGPU
   })
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+  const pixelBudgetDpr = Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
+  renderer.setPixelRatio(Math.min(devicePixelRatio, pixelBudgetDpr))
   renderer.setSize(innerWidth, innerHeight)
   renderer.toneMapping = options.toneMapping ?? THREE.AgXToneMapping
   if (options.exposure !== undefined) renderer.toneMappingExposure = options.exposure
@@ -114,10 +112,9 @@ export const PARTICLES_AMBIENT_GRASS: Partial<GrassInput> = {
   cameraClearance: 2.0
 }
 
-/** Synchronous terrain build config so nearby/distant hills match scattered vegetation immediately on first render. */
+/** Worker-backed terrain config warmed asynchronously so particle stages match terrain on first render without frame spikes. */
 export const PARTICLES_TERRAIN_SYNC = {
-  createWorker: undefined,
-  buildBudget: 50,
+  buildBudget: 4,
   castShadow: false
 } as TerrainInput
 

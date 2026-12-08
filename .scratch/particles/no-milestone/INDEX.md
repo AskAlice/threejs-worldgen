@@ -3,7 +3,7 @@
 Tickets touching this package and milestone. Each links to its single canonical file.
 
 - [01: Upgrade MPM Jelly to shaded refractive gelatin FluidSurface, SkyMesh IBL & PBR stage](issues/01-mpm-jelly-refractive-gelatin-surface-and-pbr-stage.md) — P0 · Wave 1 · open
-- [02: Ground bonfire demo with logs/embers, premultiplied flames, heat haze & noise-gradient smoke normals](issues/02-bonfire-grounded-logs-embers-premultiplied-flames-haze-and-smoke-normals.md) — P1 · Wave 1 · open
+- [02: Ground bonfire demo with logs/embers, premultiplied flames, heat haze & noise-gradient smoke normals](issues/02-bonfire-grounded-logs-embers-premultiplied-flames-haze-and-smoke-normals.md) — P1 · Wave 1 · resolved
 - [03: Advect 3D lava crust/rope coordinates, smooth glow lights & add rocky fissure + volcanic fume](issues/03-mpm-lava-advected-crust-coords-smooth-lights-fissure-and-fume.md) — P1 · Wave 1 · open
 - [04: Add forest treeline PMREM, soft shadows, bank rocks, safe refraction, caustics & bilateral blur to MPM Water](issues/04-mpm-water-forest-pmrem-shadows-safe-refraction-caustics-and-filter.md) — P1 · Wave 1 · open
 - [05: Add alpine PBR rock/soil textures, boot/tire walker meshes, snow-cavity AO, bloom & spindrift to MPM Snow](issues/05-mpm-snow-alpine-rock-textures-boots-tires-cavity-ao-and-spindrift.md) — P1 · Wave 1 · open

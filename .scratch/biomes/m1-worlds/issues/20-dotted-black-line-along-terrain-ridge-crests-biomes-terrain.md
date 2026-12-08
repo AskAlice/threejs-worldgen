@@ -39,3 +39,7 @@ Open the MPM lava demo in daylight with the default camera. Look at the ridge li
 
 - [ ] Root cause identified and fixed in the shared terrain or shadow setup, not in the demo.
 - [ ] No dotted or aliased line along ridge crests at any sun angle in the terrain and lava demos (before and after screenshots).
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: no fix found — no commit or diff targets ridge-crest lines, and the lava scene still relies on per-demo sun shadow setup (example/particles/shared/mpm-lava-scene.ts has no shared bias calibration; `configureDirectionalShadow` in packages/sky/src/shadows.ts:75 is unused there). The latest capture /tmp/perf-qa/particles__vanilla__mpm-lava.html.jpg still shows a dashed dark band along the far ridge line. Root cause, shared fix and before/after screenshots all remain.

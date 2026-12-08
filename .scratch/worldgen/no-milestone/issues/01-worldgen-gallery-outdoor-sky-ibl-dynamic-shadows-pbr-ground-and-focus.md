@@ -8,10 +8,10 @@
 **Blocked by:** None (can start immediately).
 **Status:** ready-for-agent
 
-- [ ] `example/worldgen/vanilla/gallery.ts` replaces indoor `RoomEnvironment` and `#9cc4e4` void with `threejs-sky` (`Sky` + outdoor PMREM IBL + aerial haze) so vehicles/glass reflect sky and horizon
-- [ ] `sun.target` / `sun.position` track `controls.target` (texel-snapped) with tuned `bias`, `normalBias`, and `radius` so shadows remain crisp anywhere the user orbits
+- [x] `example/worldgen/vanilla/gallery.ts` replaces indoor `RoomEnvironment` and `#9cc4e4` void with `threejs-sky` (`Sky` + outdoor PMREM IBL + aerial haze) so vehicles/glass reflect sky and horizon
+- [x] `sun.target` / `sun.position` track `controls.target` (texel-snapped) with tuned `bias`, `normalBias`, and `radius` so shadows remain crisp anywhere the user orbits
 - [ ] Coarse clay ground (`worldGround`) and `metalness: 0.1` water plane are replaced by `WorldTerrain` (or PBR textured terrain) and dielectric `threejs-water` (or ripple/Fresnel water), and random `spawn()` omits floating isolated road slabs
-- [ ] Selecting or spawning an asset offers an unobstructed eye-level "Focus asset" camera frame (and initial overview doesn't clip the rocket top)
+- [x] Selecting or spawning an asset offers an unobstructed eye-level "Focus asset" camera frame (and initial overview doesn't clip the rocket top)
 
 ## Owned Files (Disjoint Scope)
 *Do not edit `example/world.html`, `example/worldgen/vanilla/world.ts`, or `example/demos.html` (parallel `worldgen #02` and Wave 2 `common #29` handle those).*
@@ -25,3 +25,7 @@
 
 ## Related
 - #29, worldgen #02
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: done: `RoomEnvironment` and the void are gone, replaced by DemoWorld threejs-sky + env IBL + skyFog (gallery.ts:75-117). The sun tracks `controls.target` through `env.follow` and the texel-snapped `placeSun` (example/shared/demo-world.ts:1261-1274), with zoom-banded bias/normalBias/radius (gallery.ts:212-214). Focus asset / F uses an eye-level, sightline-checked frame (gallery.ts:587), and the initial `frameOverview` fits tall-asset tops (gallery.ts:539). Still open: the WorldTerrain + Ocean/Rivers swap (gallery.ts:117, :123) and the road-slab filter in `spawn()` (gallery.ts:332-336) are in place, but the terrain criterion stays unticked because of the known WebGPU-only diagonal terrain seam (visible in /tmp/perf-qa/gallery-std capture).

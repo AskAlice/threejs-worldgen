@@ -30,8 +30,20 @@ import {
 import { SkyMesh } from 'three/addons/objects/SkyMesh.js'
 import { ao } from 'three/addons/tsl/display/GTAONode.js'
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js'
-import { createGdAssetCache, GD_FOOTPRINTS, GD_ROOF_STYLES, type GdFootprint, type GdRoofStyle } from 'threejs-city'
+import {
+  createGdAssetCache,
+  GD_FOOTPRINTS,
+  GD_ROOF_STYLES,
+  loadGdAssetManifest,
+  loadGdBuildingAssets,
+  type GdAnisotropyRendererLike,
+  type GdAssetManifest,
+  type GdBuildingAssets,
+  type GdFootprint,
+  type GdRoofStyle
+} from 'threejs-city'
 import { GdBuilding, type GdBuildingImpl } from '../../../packages/city/src/gd-building-react.tsx'
+import { getDemoLoader } from '../../shared/loading'
 import { mount, useHud, View } from '../../shared/r3f-shared'
 
 const BUILDING_TYPES = [
@@ -312,7 +324,10 @@ function PhotorealEnvironment() {
 }
 
 function Scene() {
+  const gl = useThree((s) => s.gl) as unknown as GdAnisotropyRendererLike
   const cache = useMemo(() => createGdAssetCache(), [])
+  const [manifest, setManifest] = useState<GdAssetManifest | null>(null)
+  const [loadedAssets, setLoadedAssets] = useState<GdBuildingAssets | null>(null)
   const [impl, setImpl] = useState<GdBuildingImpl | null>(null)
   const [camPos, setCamPos] = useState<[number, number, number]>([-16, 13, 18])
   const [camTarget, setCamTarget] = useState<[number, number, number]>([0, 5, -4])
@@ -320,6 +335,7 @@ function Scene() {
   const [sunTarget] = useState(() => new THREE.Object3D())
   const uGroundMode = useMemo(() => uniform(0), [])
   const groundMaterial = useMemo(() => createTexturedGroundMaterial(uGroundMode), [uGroundMode])
+  const initialLoadRef = useRef(true)
 
   useEffect(() => () => groundMaterial.dispose(), [groundMaterial])
 
@@ -333,6 +349,62 @@ function Scene() {
     heightNoise: { value: 0, min: 0, max: 1, step: 0.05 },
     clutterDensity: { value: 0.3, min: 0, max: 1, step: 0.05 }
   })
+
+  useEffect(() => {
+    let cancelled = false
+    const loader = getDemoLoader()
+    const assetsTask = loader.task('assets', 75, 'Fetching GD asset manifest…')
+    void loadGdAssetManifest('/assets/glb/manifest.json')
+      .then((m) => {
+        if (!cancelled) {
+          assetsTask.update(0.15, 'Catalog loaded')
+          setManifest(m)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) loader.fail(err)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!manifest) return
+    let cancelled = false
+    const loader = getDemoLoader()
+    const typeName = manifest.buildingTypes[controls.type]?.name ?? controls.type
+    if (!initialLoadRef.current && !loader.visible) {
+      loader.show(`Loading ${typeName}…`)
+    }
+    const assetsTask = loader.task('assets', 75, `Loading ${typeName} assets…`)
+    const buildTask = loader.task('build', 10, `Waiting for ${typeName} meshes…`)
+    void loadGdBuildingAssets(manifest, controls.type, {
+      baseUrl: '/assets/glb/',
+      cache,
+      anisotropy: gl,
+      onProgress: (done, total, detail) => {
+        if (!cancelled) {
+          assetsTask.update(
+            0.15 + 0.85 * (total > 0 ? done / total : 1),
+            detail ?? `Loading ${typeName} (${done}/${total})…`
+          )
+        }
+      }
+    })
+      .then((loaded) => {
+        if (cancelled) return
+        assetsTask.done('Building assets ready')
+        buildTask.update(0.5, `Assembling ${typeName}…`)
+        setLoadedAssets(loaded)
+      })
+      .catch((err) => {
+        if (!cancelled) loader.fail(err)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [manifest, controls.type, cache, gl])
 
   const handleBuild = useCallback(
     (b: GdBuildingImpl) => {
@@ -355,18 +427,19 @@ function Scene() {
           c.y * 0.92 + Math.sin(el) * dist,
           c.z + Math.cos(az) * Math.cos(el) * dist
         ])
-        if (sunRef.current) {
-          fitSunShadow(sunRef.current, box)
-        }
+      if (sunRef.current) {
+        fitSunShadow(sunRef.current, box)
       }
-    },
-    [controls.type, uGroundMode]
-  )
+    }
+    initialLoadRef.current = false
+  }, [controls.type, uGroundMode])
 
   useEffect(() => {
-    if (impl && sunRef.current) {
+    if (!impl) return
+    if (sunRef.current) {
       fitSunShadow(sunRef.current, impl.stats.bounds)
     }
+    getDemoLoader().task('build', 10).done('Building ready')
   }, [impl])
 
   useHud(() => {
@@ -412,11 +485,17 @@ function Scene() {
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.004, 0]} receiveShadow material={groundMaterial}>
         <circleGeometry args={[420, 64]} />
       </mesh>
-      <GdBuilding type={controls.type} seed={controls.seed} cache={cache} onBuild={handleBuild} {...extraProps} />
+      {loadedAssets && (
+        <GdBuilding assets={loadedAssets} seed={controls.seed} cache={cache} onBuild={handleBuild} {...extraProps} />
+      )}
       <View position={camPos} target={camTarget} />
     </>
   )
 }
+
+const startupLoader = getDemoLoader()
+startupLoader.task('assets', 75, 'Fetching GD asset manifest…')
+startupLoader.task('build', 10, 'Preparing building solver…')
 
 mount(
   <Scene />,

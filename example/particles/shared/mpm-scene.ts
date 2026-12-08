@@ -67,7 +67,7 @@ import {
 /** Glossy refractive crimson gelatin look for {@link FluidSurface}. */
 export const JELLY_SURFACE: FluidSurfaceInput = {
   radius: 1.35,
-  resolution: 1,
+  resolution: 0.65,
   smoothing: 2.6,
   iterations: 3,
   absorption: [0.22, 1.85, 1.65],
@@ -130,13 +130,30 @@ export function jellyScene() {
  * what the solver guarantees and the terrain mesh draws) and above the exact world height, the centroid and the top
  * speed. `measure()` reads them back (every 2 s in the sandboxes); `hud(fps)` is the sandboxes' status text.
  */
-export function jellyStats(mpm: MPMSolver, world: World) {
+export function jellyStats(mpm: MPMSolver, world: World, renderer?: THREE.WebGPURenderer) {
   const [nx, , nz] = mpm.resolution,
     DX = mpm.options.cellSize
   const stats = { collider: NaN, terrain: NaN, speed: NaN, mean: NaN, fastGap: NaN, centroid: [0, 0, 0] }
   const heights = new Float32Array(nx * nz)
   const measure = async () => {
-    const d = await mpm.read()
+    const n = mpm.count
+    let pos: ArrayLike<number>
+    let vel: ArrayLike<number>
+    let stride = 3
+    if (renderer && n > 0) {
+      const b = mpm.buffers
+      const [pBuf, vBuf] = await Promise.all([
+        renderer.getArrayBufferAsync(b.position.value),
+        renderer.getArrayBufferAsync(b.velocity.value)
+      ])
+      pos = new Float32Array(pBuf)
+      vel = new Float32Array(vBuf)
+      stride = 4
+    } else {
+      const d = await mpm.read()
+      pos = d.position
+      vel = d.velocity
+    }
     const o = mpm.options.origin
     bakeMPMHeights(world.height, mpm.options, heights)
     let collider = Infinity,
@@ -145,22 +162,22 @@ export function jellyStats(mpm: MPMSolver, world: World) {
       mean = 0,
       fastGap = 0
     const c = [0, 0, 0]
-    for (let p = 0; p < d.count; p++) {
-      const x = d.position[p * 3],
-        y = d.position[p * 3 + 1],
-        z = d.position[p * 3 + 2]
+    for (let p = 0; p < n; p++) {
+      const x = pos[p * stride],
+        y = pos[p * stride + 1],
+        z = pos[p * stride + 2]
       const gap = y - groundAt(heights, nx, nz, DX, x, z)[0]
       collider = Math.min(collider, gap)
       terrain = Math.min(terrain, y + o[1] - world.height(x + o[0], z + o[2]))
-      const v = Math.hypot(d.velocity[p * 3], d.velocity[p * 3 + 1], d.velocity[p * 3 + 2])
+      const v = Math.hypot(vel[p * stride], vel[p * stride + 1], vel[p * stride + 2])
       if (v > speed) {
         speed = v
         fastGap = gap
       }
-      mean += v / d.count
-      c[0] += (x + o[0]) / d.count
-      c[1] += (y + o[1]) / d.count
-      c[2] += (z + o[2]) / d.count
+      mean += v / n
+      c[0] += (x + o[0]) / n
+      c[1] += (y + o[1]) / n
+      c[2] += (z + o[2]) / n
     }
     Object.assign(stats, { collider, terrain, speed, mean, fastGap, centroid: c })
   }

@@ -179,7 +179,7 @@ function Sandbox({ assets }: { assets: SandboxAssets }) {
     const flush = () => {
       if (cancelled) return false
       const t = demo.terrain
-      t?.update(64)
+      t?.update(14)
       if (t && t.stats.queued + t.stats.building > 0) {
         settled = 0
         if (performance.now() < deadline) return false
@@ -187,11 +187,11 @@ function Sandbox({ assets }: { assets: SandboxAssets }) {
         settled++
         if (settled < 3 && performance.now() < deadline) return false
       }
-      t?.update(64)
-      flora.scatter.update(80)
-      flora.grass.update(80)
-      demo.grass?.update(80)
-      demo.scatter?.update(80)
+      t?.update(14)
+      flora.scatter.update(14)
+      flora.grass.update(14)
+      demo.grass?.update(14)
+      demo.scatter?.update(14)
       setTerrainReady(true)
       return true
     }
@@ -252,10 +252,10 @@ function Sandbox({ assets }: { assets: SandboxAssets }) {
       <primitive object={assets.skirt.outerSkirt} visible={view.showSource} />
       <primitive object={assets.skirt.meshApron} visible={showMesh} />
       {/* Function source: drawn as a 200 m terrain mesh, sampled straight from `hills`. */}
-      <mesh geometry={assets.fnGeo} material={assets.terrainMat} visible={showFn} castShadow receiveShadow />
+      <mesh geometry={assets.fnGeo} material={assets.terrainMat} visible={showFn} receiveShadow />
       {/* Mesh source: a 140 m patch (NaN outside it), a stratified rock outcrop and a stone masonry arch bridge. */}
       <group ref={setMeshSource} visible={showMesh}>
-        <mesh geometry={assets.patchGeo} material={assets.terrainMat} castShadow receiveShadow />
+        <mesh geometry={assets.patchGeo} material={assets.terrainMat} receiveShadow />
         <primitive object={assets.outcrop.mesh} />
         <primitive object={assets.bridge.group} />
       </group>
@@ -290,7 +290,7 @@ function Scene() {
   return (
     <>
       <DemoWorld
-        omit={[]}
+        omit={['grass']}
         flatPad={{ radius: 185, falloff: 140, elevation: -7.0 }}
         clearRadius={145}
         target={CAMERA_TARGET}
@@ -300,30 +300,15 @@ function Scene() {
         exposure={0.72}
         clouds={{ coverage: 0.42 }}
         terrain={{ castShadow: false, buildBudget: 48, jobsPerWorker: 8 }}
-        grass={{
-          preset: 'plainsPrairie',
-          type: 'blades',
-          detail: 'ambient',
-          bladeWidth: 0.048,
-          maxBladeHeight: 0.34,
-          cameraClearance: 2.6,
-          maxDistance: 250,
-          lods: [
-            { distance: 24, density: 1, segments: 3 },
-            { distance: 65, density: 0.5, segments: 2 },
-            { distance: 135, density: 0.22, segments: 1 },
-            { distance: 225, density: 0.08, segments: 1 }
-          ],
-          minAltitude: -Infinity
-        }}
         sky={{
           shadowDistance: 260,
           shadowMapSize: 2048,
           lighting: { sunIntensity: 3.8, environmentIntensity: 0.56, fogDensity: 0.00032 },
           skyFog: true
         }}
-      />
-      {assets && <Sandbox assets={assets} />}
+      >
+        {assets && <Sandbox assets={assets} />}
+      </DemoWorld>
       <View position={CAMERA_POSITION} target={CAMERA_TARGET} />
     </>
   )

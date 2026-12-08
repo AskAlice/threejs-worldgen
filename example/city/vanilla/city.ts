@@ -4,21 +4,31 @@ import { City, mergeOptions, SETTLEMENT_SIZES, type CityInput } from 'threejs-ci
 import { Props } from 'threejs-props'
 import { classOf, createPanel, specOptions, type PanelClass } from '../../shared/panel'
 import { createGlobeWorld, setGlobeSkySun } from '../../shared/globe'
-import { createDemoWorld } from '../../shared/shared'
+import {
+  createDemoWorld,
+  createShaderWarmupDismiss,
+  getDemoLoader,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint
+} from '../../shared/shared'
 import {
   DEFAULT_PLANNER_MAP,
+  demoSitesAsync,
   drawPlannerMap,
-  demoSites,
+  drawPlannerMapAsync,
   panels,
   PLANNER_MODES,
-  plannerPopulation,
+  plannerPopulationAsync,
   siteInput,
   type PlannerMapOptions
 } from '../shared/city.panel'
 import {
   cityGlobeSunAngles,
   createCityTrafficController,
-  createCityTreeSystem,
+  createCityTreeSystemAsync,
   isExcludedByCity,
   setTreeEnvironment,
   syncCityGrassWeather
@@ -30,12 +40,30 @@ import {
 // Keys (they drive the panel): 1–6 class · R new seed · N night · W wet · S snow · B burn · D damage · G layout
 
 const hud = document.getElementById('hud')
+const loader = getDemoLoader()
+const plannerTask = loader.task('planner', 20, 'Sampling regional population…')
+loader.task('world', 40, 'Waiting for settlement planner…')
+loader.task('trees', 15, 'Preparing urban trees…')
+loader.task('city', 15, 'Waiting for world & trees…')
+loader.task('scenery', 10, 'Preparing rivers & terrain…')
+
 const world = createGlobeWorld({ seed: 11 })
 const origin = world.frame.origin
-const best = demoSites(world)
-const planner = plannerPopulation(world)
+let best!: Awaited<ReturnType<typeof demoSitesAsync>>
+let planner!: Awaited<ReturnType<typeof plannerPopulationAsync>>
+try {
+  best = await demoSitesAsync(world, (f, d) => plannerTask.update(f, d))
+  planner = await plannerPopulationAsync(world)
+  plannerTask.done('Regional sites planned')
+  await yieldToMain()
+} catch (err) {
+  loader.fail(err)
+  throw err
+}
 let site = best('town')
 let city: City | undefined
+const siteY = world.height(site.x, site.z)
+const siteR = site.radius || 500
 
 const env = await createDemoWorld({
   omit: ['trees', 'scatter', 'props', 'vehicles'],
@@ -44,6 +72,10 @@ const env = await createDemoWorld({
   near: 0.5,
   maxPolarAngle: Math.PI * 0.495,
   minDistance: 4,
+  cameraPosition: [site.x + siteR * 0.9, siteY + siteR * 0.7, site.z + siteR * 1.1],
+  target: [site.x, siteY, site.z],
+  loading: { taskId: 'world', weight: 40, autoDone: false },
+  terrainWarmupMs: 250,
   exclude: (x, z) => isExcludedByCity(city, world, x, z, false),
   grass: {
     detail: 'ambient',
@@ -53,7 +85,7 @@ const env = await createDemoWorld({
     tileSize: 25,
     maxBladeHeight: 0.24
   },
-  water: { prepass: true, riverMaxDistance: 2500 },
+  water: { prepass: false, riverMaxDistance: 1200 },
   onTerrainMaterial: (mat) => {
     const microGrain = mx_noise_float(positionWorld.mul(3.8))
       .mul(0.08)
@@ -114,29 +146,56 @@ let lastShadowHalf = 180
 const dayFill = new THREE.HemisphereLight('#c4dcff', '#5e5545', 0.25)
 scene.add(dayFill)
 
-const treeSystem = createCityTreeSystem(world, scene)
+const treesTask = loader.task('trees', 15, 'Generating urban trees & scrub…')
+const treeSystem = await createCityTreeSystemAsync(world, scene, (f, d) => treesTask.update(f, d)).catch((err) => {
+  loader.fail(err)
+  throw err
+})
+treesTask.done('Urban vegetation ready')
 const trafficCtrl = createCityTrafficController(scene)
 const { traffic } = trafficCtrl
 
 let input: CityInput = {} // everything changed in the panel, kept when a new size moves the city to another site
+const loaderDismiss = createShaderWarmupDismiss(loader, renderer, 4)
 
 // Only ever called from `queue` (or before it exists), so regenerations never overlap.
-async function place() {
-  city?.dispose()
-  city = await City.create({ world, origin, camera, scene, size: 'town', ...mergeOptions(siteInput(site), input) })
-  const r = city.plan?.radius ?? 500
-  const y = world.height(site.x, site.z)
-  controls.target.set(site.x, y, site.z)
-  camera.position.set(site.x + r * 0.9, y + r * 0.7, site.z + r * 1.1)
-  camera.updateMatrixWorld()
-  rivers.set({ maxDistance: Math.min(4500, Math.max(2000, r * 2.4)) })
-  rivers.update(0, 600)
-  terrain.update(120)
-  env.grass?.update(Infinity)
-  drawMap()
-  Object.assign(globalThis, { city, camera, controls, world, sky, terrain, ocean, rivers, traffic, disposeScene })
+async function place(showOverlay = false) {
+  const cTask = loader.task('city', showOverlay ? 60 : 15, `Generating ${input.size ?? 'settlement'}…`)
+  const sTask = loader.task('scenery', showOverlay ? 40 : 10, 'Preparing rivers & terrain…')
+  try {
+    city?.dispose()
+    city = await City.create({
+      world,
+      origin,
+      camera,
+      scene,
+      size: 'town',
+      buildBudget: 14,
+      onProgress: (f, d) => cTask.update(f * 0.85, d),
+      ...mergeOptions(siteInput(site), { lod: { simple: 240 }, wfc: { maxBuildings: 14 } }, input)
+    })
+    cTask.update(0.88, 'Loading modular & Blender buildings…')
+    await city.whenModularReady()
+    cTask.done('City geometry ready')
+    const r = city.plan?.radius ?? 500
+    const y = world.height(site.x, site.z)
+    controls.target.set(site.x, y, site.z)
+    camera.position.set(site.x + r * 0.9, y + r * 0.7, site.z + r * 1.1)
+    camera.updateMatrixWorld()
+    rivers.set({ maxDistance: Math.min(1800, Math.max(1000, r * 1.8)) })
+    await warmRiversAsync(rivers, 400, (f, d) => sTask.update(f * 0.45, d))
+    await warmTerrainAsync(terrain, 250, (f, d) => sTask.update(0.45 + f * 0.25, d))
+    await warmGrassAsync(env.grass, 200, (f, d) => sTask.update(0.7 + f * 0.2, d))
+    sTask.update(0.95, 'Drawing regional settlement map…')
+    await drawPlannerMapAsync(mapCanvas, world, planner, mapOptions, [site.x, site.z])
+    sTask.done('City scenery ready')
+    Object.assign(globalThis, { city, scene, renderer, camera, controls, world, sky, terrain, ocean, rivers, traffic, disposeScene })
+  } catch (err) {
+    loader.fail(err)
+    throw err
+  }
 }
-await place()
+await place(false)
 
 // A farm's hay bales and pasture fences, through threejs-props (rebuilt whenever the plan changes).
 let props: Props | null = null
@@ -164,7 +223,9 @@ function flush() {
       if (!Object.keys(p).length) return
       if (p.size) {
         site = best(p.size)
-        await place()
+        loaderDismiss.reset()
+        loader.show(`Relocating to ${p.size}…`)
+        await place(true)
       } else city?.set(p)
     })
     .catch((e) => console.error(e))
@@ -250,6 +311,16 @@ let lastTick = performance.now()
 let lastSkySync = -1
 let lastWeatherKey = ''
 
+syncFarmProps()
+if (treeSystem.sync(city!)) env.grass?.update(14)
+await yieldToMain()
+trafficCtrl.sync(city!, world)
+await yieldToMain()
+if (loader.visible && !loader.failed) {
+  loader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
+
 renderer.setAnimationLoop(() => {
   const now = performance.now()
   const dt = Math.min(0.05, Math.max(0, (now - lastTick) / 1000))
@@ -258,7 +329,7 @@ renderer.setAnimationLoop(() => {
 
   controls.update()
   syncFarmProps()
-  if (treeSystem.sync(activeCity)) env.grass?.update(Infinity)
+  if (treeSystem.sync(activeCity)) env.grass?.update(14)
   if (trafficCtrl.sync(activeCity, world)) lastWeatherKey = ''
 
   if (fade !== null) {
@@ -300,7 +371,7 @@ renderer.setAnimationLoop(() => {
     env.setWeather(roadW)
     syncCityGrassWeather(env.grass, roadW)
     props?.set({ states: roadW })
-    traffic.fleet.set({ lights: nightLevel, states: roadW })
+    traffic.fleet.set({ lights: nightLevel, states: roadW, castShadow: false })
   }
   setTreeEnvironment({
     sun: sky.sun,
@@ -333,6 +404,7 @@ ${
 1–6 class · R seed · G layout · N night · W wet · S snow · B burn · D damage`
   }
 
-  if (prepass && ui.water) prepass.update(renderer, scene)
-  renderer.render(scene, camera)
+  loaderDismiss.beforeRender()
+  env.render()
+  loaderDismiss.afterRender()
 })

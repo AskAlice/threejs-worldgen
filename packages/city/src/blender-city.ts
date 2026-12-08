@@ -1,17 +1,22 @@
 import {
+  Box3,
   BufferGeometry,
   Float32BufferAttribute,
   Group,
+  InstancedMesh,
+  type Material,
+  Matrix4,
   Mesh,
   MeshStandardNodeMaterial,
   type Object3D,
+  Quaternion,
   Uint16BufferAttribute,
-  Uint32BufferAttribute
+  Uint32BufferAttribute,
+  Vector3
 } from 'three/webgpu'
 import { hash01 } from 'threejs-biomes'
 import {
   BLENDER_ASSET_CATALOG,
-  cloneBlenderTemplate,
   type BlenderAssetPlacement,
   type BlenderCatalogEntry
 } from './blender-assets.ts'
@@ -631,15 +636,108 @@ export class CityBlenderView {
   constructor(plan: CityBlenderPlan, templates: ReadonlyMap<string, Object3D>) {
     this.object.name = 'CityBlenderAssets'
 
-    const all = [...plan.buildingPlacements, ...plan.propPlacements]
-    for (let i = 0; i < all.length; i++) {
-      const p = all[i]
-      const tpl = templates.get(p.id)
-      if (!tpl) continue
-      const inst = cloneBlenderTemplate(tpl)
-      inst.position.set(p.position[0], p.position[1], p.position[2])
-      inst.rotation.y = p.rotationY
-      inst.scale.set(p.scale[0], p.scale[1], p.scale[2])
+    interface TemplatePart {
+      readonly geometry: BufferGeometry
+      readonly material: Material | Material[]
+      readonly localMatrix: Matrix4
+      readonly localMaxDim: number
+      readonly localVolume: number
+      readonly transparent: boolean
+      shadowEligible: boolean
+    }
+
+    const tmpBox = new Box3()
+    const tmpSize = new Vector3()
+    const partsById = new Map<string, TemplatePart[]>()
+    const extractParts = (id: string, tpl: Object3D): TemplatePart[] => {
+      let parts = partsById.get(id)
+      if (parts) return parts
+      parts = []
+      tpl.updateMatrixWorld(true)
+      const invRoot = new Matrix4().copy(tpl.matrixWorld).invert()
+      tpl.traverse((node) => {
+        const mesh = node as Mesh
+        if (!mesh.isMesh || !mesh.geometry || !mesh.material) return
+        const localMatrix = new Matrix4().multiplyMatrices(invRoot, mesh.matrixWorld)
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox()
+        let localMaxDim = 0
+        let localVolume = 0
+        if (mesh.geometry.boundingBox) {
+          tmpBox.copy(mesh.geometry.boundingBox).applyMatrix4(localMatrix)
+          tmpBox.getSize(tmpSize)
+          localMaxDim = Math.max(tmpSize.x, tmpSize.y, tmpSize.z)
+          localVolume = tmpSize.x * tmpSize.y * tmpSize.z
+        }
+        const transparent = Array.isArray(mesh.material)
+          ? mesh.material.some((m) => Boolean(m?.transparent))
+          : Boolean(mesh.material?.transparent)
+        parts!.push({
+          geometry: mesh.geometry,
+          material: mesh.material,
+          localMatrix,
+          localMaxDim,
+          localVolume,
+          transparent,
+          shadowEligible: false
+        })
+      })
+      const shadowCandidates = parts
+        .filter((part) => !part.transparent && part.localMaxDim >= 3.5 && part.localVolume >= 12)
+        .sort((a, b) => b.localVolume - a.localVolume)
+      for (let i = 0; i < Math.min(2, shadowCandidates.length); i++) {
+        shadowCandidates[i].shadowEligible = true
+      }
+      partsById.set(id, parts)
+      return parts
+    }
+
+    const buckets = new Map<string, { part: TemplatePart; castShadow: boolean; matrices: Matrix4[] }>()
+    const pos = new Vector3()
+    const quat = new Quaternion()
+    const scl = new Vector3()
+    const yAxis = new Vector3(0, 1, 0)
+    const placeMat = new Matrix4()
+
+    const pushPlacements = (items: readonly BlenderAssetPlacement[], defaultShadow: boolean) => {
+      for (let i = 0; i < items.length; i++) {
+        const p = items[i]
+        const tpl = templates.get(p.id)
+        if (!tpl) continue
+        const parts = extractParts(p.id, tpl)
+        if (!parts.length) continue
+        const castShadow = defaultShadow || p.id.startsWith('rv-') || p.id.startsWith('farm-')
+        pos.set(p.position[0], p.position[1], p.position[2])
+        quat.setFromAxisAngle(yAxis, p.rotationY)
+        scl.set(p.scale[0], p.scale[1], p.scale[2])
+        placeMat.compose(pos, quat, scl)
+        for (let pi = 0; pi < parts.length; pi++) {
+          const part = parts[pi]
+          const partShadow = castShadow && part.shadowEligible
+          const key = `${p.id}|${pi}|${partShadow ? 1 : 0}`
+          let bucket = buckets.get(key)
+          if (!bucket) {
+            bucket = { part, castShadow: partShadow, matrices: [] }
+            buckets.set(key, bucket)
+          }
+          bucket.matrices.push(new Matrix4().multiplyMatrices(placeMat, part.localMatrix))
+        }
+      }
+    }
+
+    pushPlacements(plan.buildingPlacements, true)
+    pushPlacements(plan.propPlacements, false)
+
+    for (const [key, bucket] of buckets) {
+      const { part, castShadow, matrices } = bucket
+      const inst = new InstancedMesh(part.geometry, part.material, matrices.length)
+      inst.name = `CityBlender_${key}`
+      inst.castShadow = castShadow
+      inst.receiveShadow = true
+      for (let i = 0; i < matrices.length; i++) inst.setMatrixAt(i, matrices[i])
+      inst.instanceMatrix.needsUpdate = true
+      inst.computeBoundingSphere()
+      inst.matrixAutoUpdate = false
+      inst.updateMatrix()
       this.object.add(inst)
     }
 
@@ -656,6 +754,9 @@ export class CityBlenderView {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    for (const child of this.object.children) {
+      if (child instanceof InstancedMesh) child.dispose()
+    }
     this.object.clear()
     if (this.plinthMesh) {
       this.plinthMesh.geometry.dispose()

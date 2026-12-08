@@ -27,8 +27,8 @@ Files: `scripts/blender/world.py` (entry), `suburbs.py`, `suburban_types.py`, `r
 - [x] `world.py --check` passes (city, suburbs and rural checks)
 - [x] Gemini review written (ticket 28, R1–R67)
 - [ ] Gemini implements the GLB-retainable recommendations, split into common 30–38 and vehicles 01, props 01–02, trees 01
-- [ ] Gemini exports every asset individually for the TS library (common 39)
-- [ ] The building generator is ported to three.js and generates the same buildings, with tests (city 01)
+- [x] Gemini exports every asset individually for the TS library (common 39)
+- [x] The building generator is ported to three.js and generates the same buildings, with tests (city 01)
 - [ ] Human review of the renders (photorealism gate) before any commit
 
 ## Comments
@@ -81,3 +81,4 @@ Files: `scripts/blender/world.py` (entry), `suburbs.py`, `suburban_types.py`, `r
   `silo`/`trough`/`hay_bale` in `rural.py`). 36 waits on 35. Render review of 31, 32, 37, 38, 40, 41, 42 is still
   owed by the coordinator; their Mac /tmp renders are not here, so they get re-rendered after this wave lands.
 - 2026-12-06 (coordinator rule): Run at most ONE Blender-rendering agent at a time. Concurrent EEVEE renders from parallel agents deadlocked the host NVIDIA driver (`os_acquire_rwlock_write`, D-state Blender, hung `nvidia-smi`); the host was restarted and `/tmp` (agent renders, coordinator scratchpad) was wiped. TS/headless-Chrome agents may run beside one Blender agent. Fallback renderer if the GPU hangs: Mesa llvmpipe (`EGL_PLATFORM=surfaceless LIBGL_ALWAYS_SOFTWARE=1`).
+- **2026-12-08** — Reconciled against working tree. Ticked two boxes. The per-asset export is done: common 39 is resolved, with `scripts/blender/export_glb.py`, `scripts/blender/assets/glb/manifest.json` and 271 GLBs under `example/dist/assets/glb`. The three.js port is done: city 01 is done, with `packages/city/src/gd-building-{solver,roof,three}.ts`, and `packages/city/test/gd-building.test.ts:182,256` pins occupancy, placements and roofs against Blender. Remaining: the GLB-retainable pass is not finished, because common 36 (livestock R53–R56) is needs-info while 30–35, 37, 38, vehicles 01, props 01–02 and trees 01 are done. The human photorealism review gate also has no recorded sign-off.

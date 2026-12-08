@@ -34,6 +34,9 @@ export interface Tile {
   dist: number
   /** Frames spent stale (0 while live); releases a stale tile whose area is legitimately empty. */
   staleFor: number
+  /** Camera position (tile local XZ) at which `built` & `segments` were verified up to date. */
+  lastCamX: number
+  lastCamZ: number
 }
 
 export interface TileStreamContext {
@@ -66,6 +69,222 @@ function needsRebuild(tile: Tile, needs: Int32Array, segments: number) {
   return false
 }
 
+/** Per-tile bilinear cache for smooth interior cells; boundary/cliff cells fall back to exact queries. */
+interface TileFieldGrid {
+  readonly ox: number
+  readonly oz: number
+  readonly size: number
+  readonly g: number
+  readonly invStep: number
+  readonly hCols: number
+  readonly cCols: number
+  readonly heights: Float64Array
+  readonly slopes: Float32Array
+  readonly densities: Float32Array | null
+  readonly colors: Float32Array | null
+  /** Bitmask per g×g cell: 1=height/slope smooth, 2=density smooth+pos, 4=color smooth, 8=all-empty skip. */
+  readonly flags: Uint8Array
+}
+
+function bilerpCorner(arr: ArrayLike<number>, stride: number, cols: number, i0: number, j0: number, tx: number, tz: number, ch = 0): number {
+  const idx00 = (j0 * cols + i0) * stride + ch
+  const idx10 = idx00 + stride
+  const idx01 = idx00 + cols * stride
+  const idx11 = idx01 + stride
+  const a = arr[idx00] + (arr[idx10] - arr[idx00]) * tx
+  const b = arr[idx01] + (arr[idx11] - arr[idx01]) * tx
+  return a + (b - a) * tz
+}
+
+function buildTileFieldGrid(
+  ox: number,
+  oz: number,
+  s: GrassSettings,
+  height: HeightFn,
+  newCandidates: number
+): TileFieldGrid {
+  const size = s.tileSize
+  const g = Math.max(5, Math.min(10, Math.ceil(Math.sqrt(newCandidates) / 4)))
+  const step = size / g
+  const invStep = g / size
+  const hCols = g + 3
+  const cCols = g + 1
+  const heights = new Float64Array(hCols * hCols)
+
+  // Sample outer 1-cell border halo first so interior corners can fuse height/density/color together.
+  for (let hz = 0; hz < hCols; hz++) {
+    const wz = oz + (hz - 1) * step
+    const row = hz * hCols
+    if (hz === 0 || hz === hCols - 1) {
+      for (let hx = 0; hx < hCols; hx++) heights[row + hx] = height(ox + (hx - 1) * step, wz)
+    } else {
+      heights[row] = height(ox - step, wz)
+      heights[row + hCols - 1] = height(ox + (hCols - 2) * step, wz)
+    }
+  }
+
+  const densityFn = s.densityFn
+  const densities = densityFn ? new Float32Array(cCols * cCols) : null
+  const sampleColor = s.sampleColor
+  const colors = sampleColor ? new Float32Array(cCols * cCols * 3) : null
+  const hasColor = sampleColor ? new Uint8Array(cCols * cCols) : null
+
+  for (let cz = 0; cz < cCols; cz++) {
+    const wz = oz + cz * step
+    const hRow = (cz + 1) * hCols
+    const cRow = cz * cCols
+    for (let cx = 0; cx < cCols; cx++) {
+      const wx = ox + cx * step
+      const h = height(wx, wz)
+      heights[hRow + cx + 1] = h
+      const cIdx = cRow + cx
+      if (h === h) {
+        let d = 1
+        if (densityFn && densities) {
+          d = densityFn(wx, wz)
+          densities[cIdx] = d
+        }
+        if (sampleColor && colors && hasColor && d > 0) {
+          const idx = cIdx * 3
+          const col = sampleColor(wx, wz)
+          colors[idx] = Number.isFinite(col[0]) ? col[0] : 1
+          colors[idx + 1] = Number.isFinite(col[1]) ? col[1] : 1
+          colors[idx + 2] = Number.isFinite(col[2]) ? col[2] : 1
+          hasColor[cIdx] = 1
+        }
+      } else if (densities) {
+        densities[cIdx] = -1
+      }
+    }
+  }
+
+  const slopes = new Float32Array(cCols * cCols)
+  const devArr = new Float32Array(cCols * cCols)
+  const inv2Step = 0.5 / step
+  for (let cz = 0; cz < cCols; cz++) {
+    const hz = cz + 1
+    for (let cx = 0; cx < cCols; cx++) {
+      const hx = cx + 1
+      const cIdx = cz * cCols + cx
+      const hc = heights[hz * hCols + hx]
+      const hl = heights[hz * hCols + (hx - 1)]
+      const hr = heights[hz * hCols + (hx + 1)]
+      const hd = heights[(hz - 1) * hCols + hx]
+      const hu = heights[(hz + 1) * hCols + hx]
+      if (hc === hc && hl === hl && hr === hr && hd === hd && hu === hu) {
+        const dx = (hr - hl) * inv2Step
+        const dz = (hu - hd) * inv2Step
+        slopes[cIdx] = Math.hypot(dx, dz)
+        const ddx = Math.abs(hl - 2 * hc + hr)
+        const ddz = Math.abs(hd - 2 * hc + hu)
+        devArr[cIdx] = Math.max(ddx, ddz) * 0.25
+      } else {
+        slopes[cIdx] = NaN
+        devArr[cIdx] = Infinity
+      }
+    }
+  }
+
+  const checkSlope = Number.isFinite(s.maxSlope)
+  const checkMinAlt = Number.isFinite(s.minAltitude)
+  const checkMaxAlt = Number.isFinite(s.maxAltitude)
+  const flags = new Uint8Array(g * g)
+
+  for (let j = 0; j < g; j++) {
+    for (let i = 0; i < g; i++) {
+      const c00 = j * cCols + i
+      const c10 = c00 + 1
+      const c01 = c00 + cCols
+      const c11 = c01 + 1
+
+      const h00 = heights[(j + 1) * hCols + (i + 1)]
+      const h10 = heights[(j + 1) * hCols + (i + 2)]
+      const h01 = heights[(j + 2) * hCols + (i + 1)]
+      const h11 = heights[(j + 2) * hCols + (i + 2)]
+
+      let flag = 0
+      const allHNaN = !(h00 === h00 || h10 === h10 || h01 === h01 || h11 === h11)
+      if (allHNaN) {
+        // Confirm adjacent 1-ring vertices are also NaN before fast-skipping to avoid skipping narrow bridges/strips.
+        let anyNeighborFinite = false
+        for (let nz = j; nz <= j + 3 && !anyNeighborFinite; nz++) {
+          for (let nx = i; nx <= i + 3; nx++) {
+            const v = heights[nz * hCols + nx]
+            if (v === v) {
+              anyNeighborFinite = true
+              break
+            }
+          }
+        }
+        if (!anyNeighborFinite) flag |= 8
+      } else if (h00 === h00 && h10 === h10 && h01 === h01 && h11 === h11) {
+        const sl00 = slopes[c00],
+          sl10 = slopes[c10],
+          sl01 = slopes[c01],
+          sl11 = slopes[c11]
+        if (sl00 === sl00 && sl10 === sl10 && sl01 === sl01 && sl11 === sl11) {
+          const minH = Math.min(h00, h10, h01, h11)
+          const maxH = Math.max(h00, h10, h01, h11)
+          const maxDev = Math.max(devArr[c00], devArr[c10], devArr[c01], devArr[c11])
+          const minSl = Math.min(sl00, sl10, sl01, sl11)
+          const maxSl = Math.max(sl00, sl10, sl01, sl11)
+          const slopeSmooth =
+            !checkSlope || (maxSl - minSl <= 0.18 && (minSl > s.maxSlope + 0.12 || maxSl < s.maxSlope - 0.12))
+          const minAltSmooth = !checkMinAlt || minH > s.minAltitude + 0.5 || maxH < s.minAltitude - 0.5
+          const maxAltSmooth = !checkMaxAlt || minH > s.maxAltitude + 0.5 || maxH < s.maxAltitude - 0.5
+          if (maxDev <= 0.05 && slopeSmooth && minAltSmooth && maxAltSmooth) {
+            flag |= 1
+          }
+        }
+      }
+
+      if (densities) {
+        const d00 = densities[c00],
+          d10 = densities[c10],
+          d01 = densities[c01],
+          d11 = densities[c11]
+        if (d00 === 0 && d10 === 0 && d01 === 0 && d11 === 0) {
+          let allKnownZero = true
+          const j0 = Math.max(0, j - 1),
+            j1 = Math.min(g, j + 2)
+          const i0 = Math.max(0, i - 1),
+            i1 = Math.min(g, i + 2)
+          for (let dz = j0; dz <= j1 && allKnownZero; dz++) {
+            for (let dx = i0; dx <= i1; dx++) {
+              if (densities[dz * cCols + dx] !== 0) {
+                allKnownZero = false
+                break
+              }
+            }
+          }
+          if (allKnownZero) flag |= 8
+        } else if (d00 > 0 && d10 > 0 && d01 > 0 && d11 > 0) {
+          const minD = Math.min(d00, d10, d01, d11)
+          const maxD = Math.max(d00, d10, d01, d11)
+          if (maxD - minD <= 0.25) flag |= 2
+        }
+      }
+
+      if (colors && hasColor && !(flag & 8) && hasColor[c00] && hasColor[c10] && hasColor[c01] && hasColor[c11]) {
+        let maxCDiff = 0
+        for (let ch = 0; ch < 3; ch++) {
+          const v00 = colors[c00 * 3 + ch],
+            v10 = colors[c10 * 3 + ch],
+            v01 = colors[c01 * 3 + ch],
+            v11 = colors[c11 * 3 + ch]
+          const diff = Math.max(v00, v10, v01, v11) - Math.min(v00, v10, v01, v11)
+          if (diff > maxCDiff) maxCDiff = diff
+        }
+        if (maxCDiff <= 0.03) flag |= 4
+      }
+
+      flags[j * g + i] = flag
+    }
+  }
+
+  return { ox, oz, size, g, invStep, hCols, cCols, heights, slopes, densities, colors, flags }
+}
+
 /**
  * Streams the tile grid around the camera: creates/retires tiles, generates their cells' blades and
  * hands each rebuilt tile to the geometry store for upload.
@@ -87,13 +306,14 @@ export class TileStream {
    * Re-centres the grid on `cam`, retires tiles that left the view and rebuilds what needs it,
    * nearest first, until `budget` ms are spent.
    */
-  update(cam: Vector3, budget: number): { tiles: number; instances: number } {
+  update(cam: Vector3, budget: number): { tiles: number; instances: number; pending: number } {
     const s = this.ctx.settings()
     const frame = ++this.frame
     const ts = s.tileSize
     const r = Math.ceil(s.maxDistance / ts)
     const ci = Math.floor(cam.x / ts)
     const cj = Math.floor(cam.z / ts)
+    const nCells = this.cellsPerSide * this.cellsPerSide
     const pending: { tile: Tile; dist: number; needs: Int32Array; segments: number }[] = []
 
     for (let i = ci - r; i <= ci + r; i++) {
@@ -110,9 +330,23 @@ export class TileStream {
         }
         tile.seen = frame
         tile.dist = dist
-        const needs = this.cellNeeds(tile, cam)
         const segments = this.segmentsAt(dist)
-        if (needsRebuild(tile, needs, segments)) pending.push({ tile, dist, needs: needs.slice(), segments })
+        if (
+          tile.built.length === nCells &&
+          tile.segments === segments &&
+          Number.isFinite(tile.lastCamX) &&
+          Math.hypot(cam.x - tile.lastCamX, cam.z - tile.lastCamZ) < 0.25
+        ) {
+          continue
+        }
+        const needs = this.cellNeeds(tile, cam)
+        if (needsRebuild(tile, needs, segments)) {
+          tile.lastCamX = NaN
+          pending.push({ tile, dist, needs: needs.slice(), segments })
+        } else {
+          tile.lastCamX = cam.x
+          tile.lastCamZ = cam.z
+        }
       }
     }
 
@@ -127,8 +361,15 @@ export class TileStream {
 
     pending.sort((a, b) => a.dist - b.dist)
     const start = performance.now()
+    const deadline = Number.isFinite(budget) ? start + Math.max(0, budget) : Infinity
+    let builtCount = 0
     for (const p of pending) {
-      this.buildTile(p.tile, p.needs, p.segments)
+      const done = this.buildTile(p.tile, p.needs, p.segments, deadline)
+      if (done) {
+        builtCount++
+        p.tile.lastCamX = cam.x
+        p.tile.lastCamZ = cam.z
+      }
       if (performance.now() - start > budget) break
     }
 
@@ -137,7 +378,7 @@ export class TileStream {
       instances += this.ctx.geometry.count(tile.geometry)
       this.ctx.geometry.applyShadow(tile.geometry, tile.dist)
     }
-    return { tiles: this.tiles.size, instances }
+    return { tiles: this.tiles.size, instances, pending: Math.max(0, pending.length - builtCount) }
   }
 
   /** Keeps the old blades visible until each tile is rebuilt (layout changed, grid unchanged). */
@@ -145,6 +386,8 @@ export class TileStream {
     for (const tile of this.tiles.values()) {
       tile.cells = []
       tile.built = new Int32Array(0)
+      tile.lastCamX = NaN
+      tile.lastCamZ = NaN
     }
   }
 
@@ -156,7 +399,11 @@ export class TileStream {
 
   /** Pushes the current material and per-tile settings to every live (and stale) tile. */
   applySettings(): void {
-    for (const tile of this.tiles.values()) this.ctx.geometry.applyTileSettings(tile.geometry, tile.dist)
+    for (const tile of this.tiles.values()) {
+      tile.lastCamX = NaN
+      tile.lastCamZ = NaN
+      this.ctx.geometry.applyTileSettings(tile.geometry, tile.dist)
+    }
     for (const tile of this.staleTiles) this.ctx.geometry.applyTileSettings(tile.geometry, tile.dist)
   }
 
@@ -211,31 +458,83 @@ export class TileStream {
 
   private createTile(ix: number, iz: number): Tile {
     const geometry = this.ctx.geometry.create(ix, iz, this.ctx.settings().tileSize)
-    return { ix, iz, built: new Int32Array(0), segments: 0, cells: [], geometry, seen: 0, dist: 0, staleFor: 0 }
+    return {
+      ix,
+      iz,
+      built: new Int32Array(0),
+      segments: 0,
+      cells: [],
+      geometry,
+      seen: 0,
+      dist: 0,
+      staleFor: 0,
+      lastCamX: NaN,
+      lastCamZ: NaN
+    }
   }
 
-  private buildTile(tile: Tile, needs: Int32Array, segments: number) {
+  private buildTile(tile: Tile, needs: Int32Array, segments: number, deadline = Infinity): boolean {
     const s = this.ctx.settings()
     const cs = s.tileSize / this.cellsPerSide
     const full = this.cellFull
     // Build with headroom so a camera creeping closer doesn't trigger a rebuild every frame.
     const counts = needs.map((need) => (need ? Math.min(full, Math.ceil(need * HEADROOM)) : 0))
+    const prevBuilt = tile.built.length === counts.length ? tile.built : new Int32Array(counts.length)
+    const nextBuilt = prevBuilt.slice()
 
-    // Ensure each cell has generated enough candidates, then count how many accepted blades fall in
-    // the first `counts[c]` candidates (rank encodes the candidate index).
-    const take = counts.map((count, c) => {
-      if (!count) return 0
+    let newCandidates = 0
+    for (let c = 0; c < counts.length; c++) {
+      const count = counts[c]
+      if (!count) continue
+      const existing = tile.cells[c]?.candidates ?? 0
+      if (count > existing) newCandidates += count - existing
+    }
+    const fieldGrid =
+      newCandidates >= 250
+        ? buildTileFieldGrid(tile.ix * s.tileSize, tile.iz * s.tileSize, s, this.ctx.height(), newCandidates)
+        : null
+
+    let didWork = false
+    let interrupted = false
+    let builtUpTo = counts.length - 1
+
+    // Ensure each cell has generated enough candidates, respecting the frame deadline across cells.
+    for (let c = 0; c < counts.length; c++) {
+      const count = counts[c]
+      if (!count) {
+        nextBuilt[c] = 0
+        continue
+      }
       const cell = (tile.cells[c] ??= this.createCell(tile, c, cs))
-      if (cell.candidates < count) this.generate(tile, cell, c, cs, full, count)
+      if (cell.candidates < count) {
+        this.generate(tile, cell, c, cs, full, count, fieldGrid)
+        didWork = true
+      }
+      nextBuilt[c] = count
+      if (didWork && c + 1 < counts.length && performance.now() >= deadline) {
+        interrupted = true
+        builtUpTo = c
+        break
+      }
+    }
+
+    const take = new Int32Array(counts.length)
+    for (let c = 0; c < counts.length; c++) {
+      const count = counts[c]
+      if (!count) continue
+      const cell = tile.cells[c]
+      if (!cell) continue
+      const limit = !interrupted || c <= builtUpTo ? count : Math.min(count, cell.candidates)
       let k = cell.count
-      while (k > 0 && cell.params[(k - 1) * 4 + 2] * full > count) k--
-      return k
-    })
+      while (k > 0 && cell.params[(k - 1) * 4 + 2] * full > limit) k--
+      take[c] = k
+    }
 
     this.ctx.geometry.write(tile.geometry, tile.cells, take, segments, this.ctx.billboard())
-    tile.built = counts
+    tile.built = nextBuilt
     tile.segments = segments
     this.ctx.geometry.applyTileSettings(tile.geometry, tile.dist)
+    return !interrupted
   }
 
   createCell(tile: Pick<Tile, 'ix' | 'iz'>, c: number, cs: number): CellCache {
@@ -270,7 +569,15 @@ export class TileStream {
   }
 
   /** Continues a cell's blade stream until `upTo` candidates have been drawn. */
-  generate(tile: Pick<Tile, 'ix' | 'iz'>, cell: CellCache, c: number, cs: number, full: number, upTo: number) {
+  generate(
+    tile: Pick<Tile, 'ix' | 'iz'>,
+    cell: CellCache,
+    c: number,
+    cs: number,
+    full: number,
+    upTo: number,
+    fieldGrid: TileFieldGrid | null = null
+  ) {
     const s = this.ctx.settings()
     const height = this.ctx.height()
     const n = this.cellsPerSide
@@ -324,16 +631,48 @@ export class TileStream {
       }
       const wx = ox + lx
       const wz = oz + lz
+
+      let flag = 0
+      let gi = 0
+      let gj = 0
+      let tx = 0
+      let tz = 0
+      if (fieldGrid && lx >= 0 && lx < fieldGrid.size && lz >= 0 && lz < fieldGrid.size) {
+        const fx = lx * fieldGrid.invStep
+        const fz = lz * fieldGrid.invStep
+        gi = Math.min(fieldGrid.g - 1, Math.floor(fx))
+        gj = Math.min(fieldGrid.g - 1, Math.floor(fz))
+        tx = fx - gi
+        tz = fz - gj
+        flag = fieldGrid.flags[gj * fieldGrid.g + gi]
+        if (flag & 8) continue
+      }
+
       if (densityFn) {
-        const d = densityFn(wx, wz)
+        const d =
+          flag & 2
+            ? bilerpCorner(fieldGrid!.densities!, 1, fieldGrid!.cCols, gi, gj, tx, tz)
+            : densityFn(wx, wz)
         if (!(d > 0)) continue
         if (d < 1 && hash2((seed * 4294967296) | 0, i) / 4294967296 >= d) continue
       }
-      const y = height(wx, wz)
+
+      let y: number
+      if (flag & 1) {
+        y = bilerpCorner(fieldGrid!.heights, 1, fieldGrid!.hCols, gi + 1, gj + 1, tx, tz)
+      } else {
+        y = height(wx, wz)
+      }
       if (y !== y) continue
       if (checkMinAlt && y < s.minAltitude) continue
       if (checkMaxAlt && y > s.maxAltitude) continue
-      if (checkSlope && slopeAt(height, wx, wz) > s.maxSlope) continue
+      if (checkSlope) {
+        const slope =
+          flag & 1
+            ? bilerpCorner(fieldGrid!.slopes, 1, fieldGrid!.cCols, gi, gj, tx, tz)
+            : slopeAt(height, wx, wz)
+        if (slope > s.maxSlope) continue
+      }
       const o = cell.count * 4
       offsets[o] = lx
       offsets[o + 1] = y
@@ -351,10 +690,16 @@ export class TileStream {
       // rather than combed in one direction.
       patches[p + 2] = valueNoise(wx * 0.07 - 5.1, wz * 0.07 + 9.4) + valueNoise(wx * 0.19 + 2.3, wz * 0.19 - 7.7) * 0.4
       if (sampleColor) {
-        const col = sampleColor(wx, wz)
-        colors[p] = Number.isFinite(col[0]) ? col[0] : 1
-        colors[p + 1] = Number.isFinite(col[1]) ? col[1] : 1
-        colors[p + 2] = Number.isFinite(col[2]) ? col[2] : 1
+        if (flag & 4) {
+          colors[p] = bilerpCorner(fieldGrid!.colors!, 3, fieldGrid!.cCols, gi, gj, tx, tz, 0)
+          colors[p + 1] = bilerpCorner(fieldGrid!.colors!, 3, fieldGrid!.cCols, gi, gj, tx, tz, 1)
+          colors[p + 2] = bilerpCorner(fieldGrid!.colors!, 3, fieldGrid!.cCols, gi, gj, tx, tz, 2)
+        } else {
+          const col = sampleColor(wx, wz)
+          colors[p] = Number.isFinite(col[0]) ? col[0] : 1
+          colors[p + 1] = Number.isFinite(col[1]) ? col[1] : 1
+          colors[p + 2] = Number.isFinite(col[2]) ? col[2] : 1
+        }
       } else {
         colors[p] = 1
         colors[p + 1] = 1

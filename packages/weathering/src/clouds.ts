@@ -109,6 +109,8 @@ export interface WeatherCloudsConfig extends WeatherCloudInput {
   camera: Camera
   /** Simulation time used for initial map bake, seconds (default `0`). */
   time?: number
+  /** Pre-baked equirectangular cloud bytes (used by {@link WeatherClouds.create}). */
+  cloudData?: Uint8ClampedArray<ArrayBuffer>
 }
 
 const _cam = new Vector3()
@@ -121,11 +123,26 @@ const _cam = new Vector3()
  * - `B`: convective storm cell mask (`0…1`)
  * - `A`: coverage alpha (`0…1`)
  */
-export function bakeCloudMap(
+interface CloudBakeContext {
+  readonly weather: Weather
+  readonly time: number
+  readonly width: number
+  readonly height: number
+  readonly coverageBias: number
+  readonly out: Uint8ClampedArray<ArrayBuffer>
+  readonly R: number
+  readonly seed: number
+  readonly cw: number
+  readonly ch: number
+  readonly cMoist: Float32Array
+  readonly cTemp: Float32Array
+}
+
+function createCloudBakeContext(
   weather: Weather,
   time = 0,
   options: { width?: number; height?: number; coverage?: number } = {}
-): Uint8ClampedArray<ArrayBuffer> {
+): CloudBakeContext {
   const width = Math.max(32, Math.round(options.width ?? 1024))
   const height = Math.max(16, Math.round(options.height ?? 512))
   const coverageBias = options.coverage ?? 0
@@ -152,6 +169,11 @@ export function bakeCloudMap(
     }
   }
 
+  return { weather, time, width, height, coverageBias, out, R, seed, cw, ch, cMoist, cTemp }
+}
+
+function bakeCloudMapRows(ctx: CloudBakeContext, jStart: number, jEnd: number): void {
+  const { weather, time, width, height, coverageBias, out, R, seed, cw, ch, cMoist, cTemp } = ctx
   const sampleBilinear = (arr: Float32Array, u: number, v: number) => {
     const x = (((u % 1) + 1) % 1) * cw - 0.5
     const y = Math.max(0, Math.min(ch - 1.001, v * ch - 0.5))
@@ -175,7 +197,7 @@ export function bakeCloudMap(
   const curlOpts = { frequency: 3.1, octaves: 2, lacunarity: 2.0, gain: 0.5 }
   const wispOpts = { frequency: 9.5, octaves: 4, lacunarity: 2.2, gain: 0.54 }
 
-  for (let j = 0; j < height; j++) {
+  for (let j = jStart; j < jEnd; j++) {
     const v = (j + 0.5) / height
     const lat = (v - 0.5) * Math.PI
     const cl = Math.cos(lat)
@@ -243,8 +265,39 @@ export function bakeCloudMap(
       out[p + 3] = Math.round(cover * 255)
     }
   }
+}
 
-  return out
+export function bakeCloudMap(
+  weather: Weather,
+  time = 0,
+  options: { width?: number; height?: number; coverage?: number } = {}
+): Uint8ClampedArray<ArrayBuffer> {
+  const ctx = createCloudBakeContext(weather, time, options)
+  bakeCloudMapRows(ctx, 0, ctx.height)
+  return ctx.out
+}
+
+/** Asynchronous time-sliced variant of {@link bakeCloudMap} yielding every `budgetMs` (`12 ms`). */
+export async function bakeCloudMapAsync(
+  weather: Weather,
+  time = 0,
+  options: { width?: number; height?: number; coverage?: number; budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+): Promise<Uint8ClampedArray<ArrayBuffer>> {
+  const ctx = createCloudBakeContext(weather, time, options)
+  const budgetMs = Math.max(4, options.budgetMs ?? 12)
+  const H = ctx.height
+  let sliceStart = performance.now()
+  for (let j = 0; j < H; j += 8) {
+    const jEnd = Math.min(H, j + 8)
+    bakeCloudMapRows(ctx, j, jEnd)
+    if (performance.now() - sliceStart >= budgetMs && jEnd < H) {
+      options.onProgress?.(jEnd / H, `Baking global cloud map (${Math.round((jEnd / H) * 100)}%)…`)
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
+  }
+  options.onProgress?.(1, 'Cloud map ready…')
+  return ctx.out
 }
 
 /** Wraps cloud bytes from {@link bakeCloudMap} into a mipmapped `DataTexture`. */
@@ -309,7 +362,21 @@ export class WeatherClouds {
   private planeMesh: Mesh<PlaneGeometry, MeshBasicNodeMaterial>
   private surfaceKind: SurfaceKind = 'sphere'
 
-  constructor({ weather, camera, time = 0, ...input }: WeatherCloudsConfig) {
+  /** Asynchronous constructor that bakes cloud textures in short main-thread slices with progress updates. */
+  static async create(
+    config: WeatherCloudsConfig & { budgetMs?: number; onProgress?: (fraction: number, detail: string) => void }
+  ): Promise<WeatherClouds> {
+    const { weather, time = 0, budgetMs, onProgress, ...input } = config
+    const resolved = resolve(DEFAULT_WEATHER_CLOUDS, input)
+    const w = Math.max(32, Math.round(resolved.mapWidth))
+    const h = Math.max(16, Math.round(resolved.mapHeight))
+    const cloudData =
+      input.cloudData ??
+      (await bakeCloudMapAsync(weather, time, { width: w, height: h, coverage: resolved.coverage, budgetMs, onProgress }))
+    return new WeatherClouds({ ...input, weather, camera: config.camera, time, cloudData })
+  }
+
+  constructor({ weather, camera, time = 0, cloudData, ...input }: WeatherCloudsConfig) {
     this.weather = weather
     this.camera = camera
     this.options = resolve(DEFAULT_WEATHER_CLOUDS, input)
@@ -317,7 +384,7 @@ export class WeatherClouds {
 
     const w = Math.max(32, Math.round(this.options.mapWidth))
     const h = Math.max(16, Math.round(this.options.mapHeight))
-    this.cloudData = bakeCloudMap(weather, time, { width: w, height: h, coverage: this.options.coverage })
+    this.cloudData = cloudData ?? bakeCloudMap(weather, time, { width: w, height: h, coverage: this.options.coverage })
     this.cloudMap = createCloudTexture(this.cloudData, w, h)
     this.uniforms.cloudMap.value = this.cloudMap
     this.uniforms.mapWidth.value = w

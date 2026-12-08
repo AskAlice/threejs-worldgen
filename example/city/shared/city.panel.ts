@@ -3,7 +3,9 @@ import {
   compositePopulationMap,
   DEFAULT_CITY,
   generateNetworks,
+  generateNetworksAsync,
   generatePopulation,
+  generatePopulationAsync,
   nearestOnPolyline,
   planCities,
   renderPopulationMap,
@@ -15,8 +17,11 @@ import {
   type PopulationMode,
   type SettlementSize
 } from 'threejs-city'
-import { renderWorldMap, type World } from 'threejs-biomes'
+import { renderWorldMap, renderWorldMapAsync, type World } from 'threejs-biomes'
 import type { PanelSpec } from '../../shared/panel'
+
+const yieldTick = (): Promise<void> =>
+  typeof setTimeout === 'function' ? new Promise((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
 
 // Panel manifest of the city sandboxes (city.ts and city-r3f.tsx); checked by scripts/options-coverage.mjs.
 const surfaces = ['asphalt', 'cobblestone', 'gravel', 'dirt']
@@ -28,8 +33,8 @@ const unit: [number, number, number] = [0, 1, 0.01]
  * coasts so the fields have room), else the smallest settlement of all. Farmsteads come with the nearest road of the
  * population's network, for their driveway.
  */
-export function demoSites(world: World): (size: SettlementSize) => CitySite {
-  const { data, network } = plannerPopulation(world)
+function demoSitesFromPopulation(p: { data: PopulationData; network: Network }): (size: SettlementSize) => CitySite {
+  const { data, network } = p
   const sites = planCities(data, undefined, network) // largest first, farmsteads last
   const cell = (s: CitySite) => data.cells[data.index.get(s.settlement.cell)!]
   const road = (s: CitySite) => (s.road ? nearestOnPolyline(s.road.points, s.x, s.z).distance : 0)
@@ -42,7 +47,12 @@ export function demoSites(world: World): (size: SettlementSize) => CitySite {
       .sort((a, b) => score(a) - score(b))[0] ?? sites.at(-1)!
 }
 
+export function demoSites(world: World): (size: SettlementSize) => CitySite {
+  return demoSitesFromPopulation(plannerPopulation(world))
+}
+
 const populations = new WeakMap<World, { data: PopulationData; network: Network }>()
+const pendingPopulations = new WeakMap<World, Promise<{ data: PopulationData; network: Network }>>()
 
 /** The population that places the sandboxes' cities, one per world: the map and the sites read the same data. */
 export function plannerPopulation(world: World): { data: PopulationData; network: Network } {
@@ -52,6 +62,52 @@ export function plannerPopulation(world: World): { data: PopulationData; network
     populations.set(world, (p = { data, network: generateNetworks(data) }))
   }
   return p
+}
+
+/** Non-blocking time-sliced variant of {@link plannerPopulation} sharing the same per-world cache. */
+export async function plannerPopulationAsync(
+  world: World,
+  onProgress?: (fraction: number, detail: string) => void
+): Promise<{ data: PopulationData; network: Network }> {
+  const existing = populations.get(world)
+  if (existing) {
+    onProgress?.(1, 'Regional population ready…')
+    return existing
+  }
+  let pending = pendingPopulations.get(world)
+  if (!pending) {
+    pending = (async () => {
+      const data = await generatePopulationAsync(
+        world,
+        { radius: 24_000, totalPopulation: 3_000_000, zipf: 1.5 },
+        undefined,
+        { budgetMs: 12, onProgress: (f, d) => onProgress?.(f * 0.85, d) }
+      )
+      const network = await generateNetworksAsync(data, {}, {
+        budgetMs: 12,
+        onProgress: (f, d) => onProgress?.(0.85 + f * 0.15, d)
+      })
+      const entry = { data, network }
+      populations.set(world, entry)
+      onProgress?.(1, 'Regional population ready…')
+      return entry
+    })().finally(() => {
+      pendingPopulations.delete(world)
+    })
+    pendingPopulations.set(world, pending)
+  }
+  return pending
+}
+
+/** Non-blocking time-sliced variant of {@link demoSites} sharing the per-world population cache. */
+export async function demoSitesAsync(
+  world: World,
+  onProgress?: (fraction: number, detail: string) => void
+): Promise<(size: SettlementSize) => CitySite> {
+  const pop = await plannerPopulationAsync(world, (f, d) => onProgress?.(f * 0.92, d))
+  onProgress?.(0.96, 'Scoring settlement candidate sites…')
+  await yieldTick()
+  return demoSitesFromPopulation(pop)
 }
 
 /** The planner map's controls (`visible` is not a `renderPopulationMap` option). */
@@ -74,24 +130,18 @@ export const DEFAULT_PLANNER_MAP: PlannerMapOptions = {
 
 export const PLANNER_MODES: PopulationMode[] = ['density', 'landUse', 'lights', 'habitability']
 
-/**
- * Draws the planner's hex map of the whole population region into `canvas` (over the world's own map), marking `site`
- * when given: the 2D minimap beside the city, from the same population that chose the site.
- */
-export function drawPlannerMap(
+function finishPlannerMapCanvas(
   canvas: HTMLCanvasElement,
-  world: World,
-  { data, network }: { data: PopulationData; network: Network },
-  { visible, ...map }: PlannerMapOptions,
+  data: PopulationData,
+  network: Network,
+  map: Omit<PlannerMapOptions, 'visible'>,
+  base: Uint8ClampedArray<ArrayBuffer>,
   site?: [number, number]
 ) {
-  canvas.style.display = visible ? '' : 'none'
-  if (!visible) return
   const n = canvas.width
   const size = data.options.radius * 2
   const [cx, cz] = data.options.center
   const { hexResolution, ...rest } = map
-  const base = renderWorldMap(world, { center: [cx, cz], size, resolution: n })
   const top = renderPopulationMap(
     data,
     { ...rest, hexResolution: hexResolution < 0 ? null : hexResolution, resolution: n },
@@ -108,6 +158,46 @@ export function drawPlannerMap(
     ctx.lineWidth = 2
     ctx.stroke()
   }
+}
+
+/**
+ * Draws the planner's hex map of the whole population region into `canvas` (over the world's own map), marking `site`
+ * when given: the 2D minimap beside the city, from the same population that chose the site.
+ */
+export function drawPlannerMap(
+  canvas: HTMLCanvasElement,
+  world: World,
+  { data, network }: { data: PopulationData; network: Network },
+  { visible, ...map }: PlannerMapOptions,
+  site?: [number, number]
+) {
+  canvas.style.display = visible ? '' : 'none'
+  if (!visible) return
+  const n = canvas.width
+  const size = data.options.radius * 2
+  const [cx, cz] = data.options.center
+  const base = renderWorldMap(world, { center: [cx, cz], size, resolution: n })
+  finishPlannerMapCanvas(canvas, data, network, map, base, site)
+}
+
+/** Non-blocking time-sliced variant of {@link drawPlannerMap} for smooth demo startup. */
+export async function drawPlannerMapAsync(
+  canvas: HTMLCanvasElement,
+  world: World,
+  { data, network }: { data: PopulationData; network: Network },
+  { visible, ...map }: PlannerMapOptions,
+  site?: [number, number]
+) {
+  canvas.style.display = visible ? '' : 'none'
+  if (!visible) return
+  const n = canvas.width
+  const size = data.options.radius * 2
+  const [cx, cz] = data.options.center
+  const base = await renderWorldMapAsync(world, { center: [cx, cz], size, resolution: n }, world.frame, {
+    budgetMs: 12
+  })
+  await yieldTick()
+  finishPlannerMapCanvas(canvas, data, network, map, base, site)
 }
 
 /** The site's own settings for a `City` there: centre, radius and (farms) the road the driveway joins. */

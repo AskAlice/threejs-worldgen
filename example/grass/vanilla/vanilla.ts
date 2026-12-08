@@ -46,7 +46,14 @@ const grass = await Grass.create({
   renderer,
   terrain: height,
   tileSize: 25,
-  maxDistance: 200,
+  maxDistance: 180,
+  lods: [
+    { distance: 8, density: 1, segments: 4 },
+    { distance: 25, density: 0.25, segments: 3 },
+    { distance: 60, density: 0.06, segments: 2 },
+    { distance: 120, density: 0.03, segments: 1 }
+  ],
+  castShadow: false,
   grassMap,
   interactors: balls.map((object) => ({ object, radius: 1.1 }))
 })
@@ -58,7 +65,7 @@ const gui = new GUI({ title: 'threejs-grass' })
 const params = {
   preset: 'kentuckyBluegrass',
   type: 'blades',
-  maxDistance: 200,
+  maxDistance: 180,
   interaction: 1,
   windStrength: 0.45,
   windSpeed: 0.8,

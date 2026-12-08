@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createDemoWorld, createPlazaGroundMaterial } from '../../shared/shared'
+import { createDemoWorld, createPlazaGroundMaterial, getDemoLoader, yieldToPaint } from '../../shared/shared'
 import {
   WFC_AMBIENT_GRASS,
   WFC_PAD_OFFSET,
@@ -35,6 +35,9 @@ const VOLUME_DIMS: Vec3 = [16, 10, 16]
 const CELL_SIZE: Vec3 = DEFAULT_SPOT_SIZE
 
 const params = new URLSearchParams(location.search)
+const loader = getDemoLoader()
+const configSetTask = loader.task('configset', 40, 'Waiting for world setup…')
+const solveTask = loader.task('volume-solve', 10, 'Preparing volumetric solver…')
 const env = await createDemoWorld({
   omit: [],
   fov: 44,
@@ -42,6 +45,8 @@ const env = await createDemoWorld({
   target: [0, 7.5 + STAGE_Y, 0],
   exposure: 1.04,
   bloom: true,
+  loading: { taskId: 'world', weight: 50, autoDone: false },
+  terrainWarmupMs: 250,
   flatPad: { radius: 52, falloff: 120, elevation: STAGE_Y + WFC_PAD_OFFSET },
   clearRadius: 35,
   exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 34,
@@ -163,13 +168,37 @@ const buildRegionRules = (): DetailRegionRule[] =>
       ]
     : []
 
-const { model, usedFallback } = await VolumeBuildingModel.createWithFallback(grid, configSetUrls, fallbackConfigSet, {
-  seed: editorState.seed,
-  materialVariant: editorState.materialVariant,
-  enableMultiBlocks: editorState.enableMultiBlocks,
-  facadeCoherence: editorState.facadeCoherence,
-  regionRules: buildRegionRules()
-})
+let volumeResult: Awaited<ReturnType<typeof VolumeBuildingModel.createWithFallback>>
+try {
+  volumeResult = await VolumeBuildingModel.createWithFallback(
+    grid,
+    configSetUrls,
+    fallbackConfigSet,
+    {
+      seed: editorState.seed,
+      materialVariant: editorState.materialVariant,
+      enableMultiBlocks: editorState.enableMultiBlocks,
+      facadeCoherence: editorState.facadeCoherence,
+      regionRules: buildRegionRules()
+    },
+    {
+      onProgress: (loaded, total, detail) => {
+        if (total > 0 && loaded >= total) {
+          configSetTask.done('ConfigSet loaded')
+          solveTask.update(0.35, 'Solving volumetric building…')
+        } else {
+          configSetTask.update(total > 0 ? loaded / total : 1, detail ?? `Loading configset (${loaded}/${total})…`)
+        }
+      }
+    }
+  )
+} catch (err) {
+  loader.fail(err)
+  throw err
+}
+configSetTask.done()
+solveTask.done('Building ready')
+const { model, usedFallback } = volumeResult
 model.object.position.y = STAGE_Y
 applyTextureFilteringToLibrary(model.library, renderer)
 scene.add(model.object)
@@ -479,7 +508,17 @@ addEventListener('beforeunload', () => {
 })
 
 let lastTime = performance.now()
+let dismissFrame = 0
+if (loader.visible && !loader.failed) {
+  loader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 renderer.setAnimationLoop(() => {
+  if (loader.visible && !loader.failed) {
+    if (dismissFrame === 0) loader.set(0.98, 'Compiling WebGPU shaders…')
+    dismissFrame++
+    if (dismissFrame >= 2 && !loader.hasPendingTasks()) loader.done()
+  }
   const now = performance.now()
   const dt = Math.min(0.1, (now - lastTime) / 1000)
   lastTime = now

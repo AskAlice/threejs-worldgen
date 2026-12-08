@@ -53,10 +53,12 @@ import {
 } from './globe'
 
 export { applyCleanChromeFromSearch, installDemoShot, setDemoChrome, type DemoShotTarget } from './demo-shot'
+export { installDemoFpsCounter, type DemoFpsHandle, type DemoFpsStats } from './fps-counter'
 export {
   DEMO_PACKAGES,
   createDemoWorld,
   createExclusionPredicate,
+  detectWebGPU,
   resolveDepthBufferMode,
   resolveDemoPackages,
   type DemoBloomOptions,
@@ -68,9 +70,23 @@ export {
   type DemoVehiclesOptions,
   type DemoWaterOptions,
   type DemoWorld,
+  type DemoWorldLoadingOptions,
   type DemoWorldOptions,
   type DepthBufferMode
 } from './demo-world'
+export {
+  DemoLoader,
+  createShaderWarmupDismiss,
+  getDemoLoader,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint,
+  type DemoLoaderOptions,
+  type LoaderTask,
+  type ShaderWarmupDismiss
+} from './loading'
 
 /** Rolling hills shared by both demos. */
 export const hills = (x: number, z: number) =>

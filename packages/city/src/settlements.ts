@@ -133,6 +133,7 @@ export class Settlements {
   get stats(): CityStats {
     const t: CityStats = {
       ready: true,
+      modularReady: true,
       roadKm: 0,
       roads: 0,
       junctions: 0,
@@ -151,6 +152,7 @@ export class Settlements {
     for (const c of this.cities) {
       const s = c.stats
       t.ready &&= s.ready
+      t.modularReady &&= s.modularReady
       for (const k of [
         'roadKm',
         'roads',

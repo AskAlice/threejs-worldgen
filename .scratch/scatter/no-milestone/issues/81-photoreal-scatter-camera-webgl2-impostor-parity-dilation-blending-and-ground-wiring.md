@@ -8,10 +8,10 @@
 **Blocked by:** common #28 (`createGroundMaterial(grass?, weather?)` optional weather param in `example/shared/shared.ts`).
 **Status:** ready-for-agent
 
-- [ ] Opening `example/scatter/vanilla/scatter.html` starts at an elevated, clear ridge overlook (verified via `scatter.query()` or open elevation) showing foreground trees, mid-ground canopy, and upright distant impostors unobstructed, with weather-reactive forest soil/needles/moss (`createGroundMaterial(undefined, treeUniforms)`) replacing flat olive `vec3(0.05, 0.09, 0.02)`
-- [ ] `packages/scatter/src/impostor.ts` aligns bake projection vs shader sampling so both WebGPU and `?webgl` render all impostor instances right-side up with matching sun-angle octahedral cells and linear-vs-sRGB albedo parity
+- [x] Opening `example/scatter/vanilla/scatter.html` starts at an elevated, clear ridge overlook (verified via `scatter.query()` or open elevation) showing foreground trees, mid-ground canopy, and upright distant impostors unobstructed, with weather-reactive forest soil/needles/moss (`createGroundMaterial(undefined, treeUniforms)`) replacing flat olive `vec3(0.05, 0.09, 0.02)`
+- [x] `packages/scatter/src/impostor.ts` aligns bake projection vs shader sampling so both WebGPU and `?webgl` render all impostor instances right-side up with matching sun-angle octahedral cells and linear-vs-sRGB albedo parity
 - [ ] Atlas resolution defaults to `1024` (`128×128` px/cell in `scatter.ts`), enables mipmaps (`LinearMipmapLinearFilter`), dilates edge RGB into transparent `alpha === 0` texels (eliminating black `clearColor` fringes), and blends the 3 nearest octahedral grid views (`barycentric` weights) instead of hard `round()` orbit popping
-- [ ] `packages/scatter` unit tests pass with a regression check for octahedral bake/sample orientation parity
+- [x] `packages/scatter` unit tests pass with a regression check for octahedral bake/sample orientation parity
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `scatter #81`, scatter-package parts of old `scatter #82`, and `example/scatter/vanilla/scatter.ts` consumer wiring from old `common #28` (`packages/trees/src/{layers,materials}.ts` are handled in Wave 1 `trees #01`; `example/shared/shared.ts` is handled in Wave 1 `common #28`).*
@@ -29,3 +29,7 @@
 
 ## Related
 - #71, #75, #80, common #28, trees #01
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree (95f4365 plus later edits): the overlook comes from `findClearOverlook` using `scatter.query()` at +14 m (example/scatter/vanilla/scatter.ts:475-488, 647). The lineup uses `createGroundMaterial(undefined, treeUniforms)` (scatter.ts:69), and the forest view now sits on weather-driven DemoWorld terrain (`env.setWeather`, scatter.ts:689). The /tmp/perf-qa scatter capture shows a clear valley view with upright distant trees. impostor.ts has RenderTarget-aware V flip (:472-476), sRGB albedo targets (:181), mipmaps (:178), dilation passes and 3-frame barycentric blending (:498). The parity test (scatter.test.ts:363) and all 16 scatter tests pass. Still open: the package default is `size: 1024` (impostor.ts:127), but the demo now uses `frames: 4, size: 256` (scatter.ts:434), which is 64 px/cell, not the required 128.

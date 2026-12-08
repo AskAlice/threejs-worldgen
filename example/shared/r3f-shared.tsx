@@ -25,6 +25,8 @@ import { levaSchema, nest, specSchema, type SchemaOptions } from './leva-options
 import type { PanelClassSpec } from './panel'
 import { worldGround } from './world-ground'
 import { applyCleanChromeFromSearch, installDemoShot, type DemoShotControlsLike } from './demo-shot'
+import { getDemoLoader, warmTerrainAsync, type LoaderTask } from './loading'
+import { detectWebGPU } from './demo-world-config'
 
 declare module '@react-three/fiber' {
   interface ThreeElements extends ThreeToJSXElements<typeof THREE> {}
@@ -61,18 +63,116 @@ function ShotBridge() {
   return null
 }
 
+function AdaptiveDprGuard() {
+  const gl = useThree((s) => s.gl)
+  const setDpr = useThree((s) => s.setDpr)
+  const stateRef = useRef({ frames: 0, emaMs: 16, slowStreak: 0, lastStepTs: 0, disabled: false })
+
+  useEffect(() => {
+    stateRef.current.disabled = typeof location !== 'undefined' && location.search.includes('shot=')
+  }, [])
+
+  useFrame((_, delta) => {
+    const st = stateRef.current
+    if (st.disabled || getDemoLoader().visible) return
+    const dtMs = Math.min(200, Math.max(1, delta * 1000))
+    st.emaMs = st.emaMs * 0.85 + dtMs * 0.15
+    st.frames++
+    const now = performance.now()
+    if (st.frames > 20 && now - st.lastStepTs > 1200) {
+      if (st.emaMs > 31) st.slowStreak++
+      else st.slowStreak = 0
+      if (st.slowStreak >= 15) {
+        const cur = gl.getPixelRatio()
+        if (cur > 0.71) {
+          setDpr(Math.max(0.7, Math.round(cur * 0.85 * 100) / 100))
+        }
+        st.slowStreak = 0
+        st.lastStepTs = now
+      }
+    }
+  })
+
+  return null
+}
+
+function LoaderAutoDismiss({ autoDone }: { autoDone: boolean }) {
+  const loader = getDemoLoader()
+  const gl = useThree((s) => s.gl)
+  const graceFramesRef = useRef(0)
+  const compileFramesRef = useRef(0)
+  const gpuWaitStartedRef = useRef(false)
+  const gpuSettledRef = useRef(false)
+
+  useFrame(() => {
+    if (!autoDone || !loader.visible || loader.failed) {
+      compileFramesRef.current = 0
+      gpuWaitStartedRef.current = false
+      gpuSettledRef.current = false
+      return
+    }
+    graceFramesRef.current++
+    if (graceFramesRef.current === 2) {
+      loader.task('renderer', 15).done()
+    }
+    if (graceFramesRef.current < 4) return
+    if (loader.hasPendingTasks()) {
+      compileFramesRef.current = 0
+      gpuWaitStartedRef.current = false
+      gpuSettledRef.current = false
+      return
+    }
+    if (compileFramesRef.current === 0) {
+      loader.set(0.98, 'Compiling WebGPU shaders…')
+    }
+    compileFramesRef.current++
+    if (compileFramesRef.current === 4 && !gpuWaitStartedRef.current) {
+      gpuWaitStartedRef.current = true
+      const queue = (
+        gl as unknown as { backend?: { device?: { queue?: { onSubmittedWorkDone?: () => Promise<void> } } } }
+      )?.backend?.device?.queue
+      if (typeof queue?.onSubmittedWorkDone === 'function') {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeoutPromise = new Promise<void>((r) => {
+          timer = setTimeout(r, 15_000)
+        })
+        void Promise.race([queue.onSubmittedWorkDone().catch(() => {}), timeoutPromise]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer)
+          gpuSettledRef.current = true
+        })
+      } else {
+        gpuSettledRef.current = true
+      }
+    }
+    if (compileFramesRef.current >= 6 && gpuSettledRef.current) {
+      loader.done()
+    }
+  })
+
+  return null
+}
+
 export function mount(
   scene: ReactNode,
   camera: CameraProps,
   renderer: Partial<Pick<THREE.WebGPURenderer, 'toneMapping' | 'toneMappingExposure'>> & {
     depthBuffer?: 'reversed' | 'logarithmic'
-  } = {}
+  } = {},
+  options: { loading?: boolean; autoDone?: boolean; title?: string } = {}
 ) {
   applyCleanChromeFromSearch()
   Object.assign(window, { levaStore }) // for the console: levaStore.setValueAtPath('City.facade.facade/night', 1, true)
+  const loadingEnabled = options.loading !== false
+  const loader = loadingEnabled ? getDemoLoader(options.title ? { title: options.title } : undefined) : null
+  const rendererTask: LoaderTask | null = loader ? loader.task('renderer', 15, 'Initializing WebGPU renderer…') : null
+  const pixelBudgetDpr =
+    typeof innerWidth === 'number' && typeof innerHeight === 'number'
+      ? Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
+      : 1.5
+  const initialMaxDpr = typeof location !== 'undefined' && location.search.includes('shot=') ? 1.5 : pixelBudgetDpr
   const canvas = (
     <Canvas
-      dpr={[1, 1.5]}
+      dpr={[1, initialMaxDpr]}
       shadows="percentage"
       camera={camera}
       onCreated={({ gl }) => {
@@ -80,23 +180,30 @@ export function mount(
         gl.toneMappingExposure = renderer.toneMappingExposure ?? 0.86
       }}
       gl={async (props) => {
-        const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-        const webgpu = !location.search.includes('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
-        const useLog = renderer.depthBuffer === 'logarithmic'
-        const instance = new THREE.WebGPURenderer({
-          ...(props as any),
-          antialias: true,
-          alpha: false,
-          reversedDepthBuffer: webgpu && !useLog,
-          logarithmicDepthBuffer: webgpu && useLog,
-          forceWebGL: !webgpu
-        })
-        await instance.init()
-        return instance
+        try {
+          const webgpu = await detectWebGPU(location.search)
+          const useLog = renderer.depthBuffer === 'logarithmic'
+          const instance = new THREE.WebGPURenderer({
+            ...(props as any),
+            antialias: true,
+            alpha: false,
+            reversedDepthBuffer: webgpu && !useLog,
+            logarithmicDepthBuffer: webgpu && useLog,
+            forceWebGL: !webgpu
+          })
+          await instance.init()
+          rendererTask?.update(0.15, 'Preparing scene…')
+          return instance
+        } catch (err) {
+          loader?.fail(err)
+          throw err
+        }
       }}
     >
       {scene}
       <ShotBridge />
+      <AdaptiveDprGuard />
+      {loadingEnabled && <LoaderAutoDismiss autoDone={options.autoDone ?? true} />}
     </Canvas>
   )
   createRoot(document.getElementById('root')!).render(
@@ -210,7 +317,8 @@ export function GlobeSky({
 
   useEffect(() => {
     let disposed = false
-    const instance = new SkyImpl({
+    let owned: SkyImpl | null = null
+    void SkyImpl.create({
       renderer: gl as unknown as THREE.WebGPURenderer,
       scene: scene as unknown as THREE.Scene,
       camera,
@@ -230,15 +338,21 @@ export function GlobeSky({
         autoExposure: false,
         nightAmbient: 0.16
       }
+    }).then((instance) => {
+      if (disposed) {
+        instance.dispose()
+        return
+      }
+      owned = instance
+      instance.sun.shadow.mapSize.set(2048, 2048)
+      instance.sun.shadow.bias = -0.0004
+      instance.sun.shadow.normalBias = 0.04
+      instance.update(0)
+      setSky(instance)
     })
-    instance.sun.shadow.mapSize.set(2048, 2048)
-    instance.sun.shadow.bias = -0.0004
-    instance.sun.shadow.normalBias = 0.04
-    instance.update(0)
-    if (!disposed) setSky(instance)
     return () => {
       disposed = true
-      instance.dispose()
+      owned?.dispose()
       setSky(null)
     }
   }, [gl, scene, activeWorld, sphere, planetCenter[0], planetCenter[1], planetCenter[2], cloudsKey])
@@ -312,7 +426,7 @@ export function GlobeTerrain({
       material: { detail: 1, detailScale: 1.2, detailDistance: 240, bump: 1.0, ...terrainOptions.material },
       ...terrainOptions
     })
-    t.update(24)
+    void warmTerrainAsync(t, 24)
     setTerrain(t)
     return () => {
       t.dispose()

@@ -271,35 +271,62 @@ function appendPlinth(
   }
 }
 
-/**
- * Deterministically selects eligible hero/mixed buildings from `plan` and synthesizes their modular geometry
- * via `VolumeDetailSession` and `manifest`. Returns city-local `SynthesisPlacement` items plus plinth geometry
- * and the set of building IDs replaced so procedural batches can skip them cleanly.
- */
-export function planCityWfcBuildings(
+interface WfcBuildingCandidate {
+  building: Building
+  box: ReturnType<typeof orientedBox>
+}
+
+interface CityWfcPrep {
+  empty?: CityWfcPlan
+  resolvedCompiled?: CompiledConfigSet
+  chosen?: WfcBuildingCandidate[]
+  plinthBuilder: MeshBuilder
+  buildingIds: Set<number>
+  archetypes: Record<number, WfcMassingArchetype>
+  placements: SynthesisPlacement[]
+  cellX: number
+  cellY: number
+  cellZ: number
+  ox: number
+  oz: number
+  nightScale: number
+  litRatio: number
+}
+
+function prepareCityWfcPlan(
   plan: CityPlan,
   wfc: WfcBuildingsOptions,
   manifest: ConfigSetManifest,
   facade: FacadeOptions,
-  weather: WeatherOptions,
   compiled?: CompiledConfigSet,
   excludeIds?: ReadonlySet<number>
-): CityWfcPlan {
+): CityWfcPrep {
   const plinthBuilder = new MeshBuilder({ position: 3, normal: 3, uv: 2 })
   const buildingIds = new Set<number>()
   const archetypes: Record<number, WfcMassingArchetype> = {}
   const placements: SynthesisPlacement[] = []
 
   if (wfc.mode === 'off' || wfc.share <= 0 || wfc.maxBuildings <= 0) {
-    return { buildingIds, archetypes, placements, plinths: plinthBuilder.build() }
+    return {
+      empty: { buildingIds, archetypes, placements, plinths: plinthBuilder.build() },
+      plinthBuilder,
+      buildingIds,
+      archetypes,
+      placements,
+      cellX: 0,
+      cellY: 0,
+      cellZ: 0,
+      ox: 0,
+      oz: 0,
+      nightScale: 0,
+      litRatio: 0
+    }
   }
 
   const resolvedCompiled = compiled ?? compileConfigSet(manifest, { facadeCoherence: wfc.facadeCoherence })
   const [cellX, cellY, cellZ] = resolvedCompiled.manifest.cellSize
   const [ox, oz] = plan.center
 
-  // Rank eligible urban/commercial/industrial buildings so larger landmarks get upgraded first,
-  // while keeping selection deterministic via per-building hashes.
   const candidates: { building: Building; box: ReturnType<typeof orientedBox>; score: number }[] = []
   for (const b of plan.buildings) {
     if (b.use !== null || b.stilts > 0 || excludeIds?.has(b.id)) continue
@@ -320,112 +347,190 @@ export function planCityWfcBuildings(
   const chosen = candidates.slice(0, wfc.maxBuildings)
   const nightScale = clamp(facade.night, 0, 1) * clamp(facade.lightIntensity / 2.2, 0.25, 2.5)
   const litRatio = facade.windows.block.lit
+  return {
+    resolvedCompiled,
+    chosen,
+    plinthBuilder,
+    buildingIds,
+    archetypes,
+    placements,
+    cellX,
+    cellY,
+    cellZ,
+    ox,
+    oz,
+    nightScale,
+    litRatio
+  }
+}
 
-  for (const { building: b, box } of chosen) {
-    const lotL = box.halfLength * 2
-    const lotW = box.halfWidth * 2
-    const wPts = clamp(Math.round((lotL * 0.9) / cellX), 2, 7)
-    const dPts = clamp(Math.round((lotW * 0.9) / cellZ), 2, 7)
-    const levels = clamp(Math.round(b.height / cellY), 2, 8)
-    const nx = wPts + 2
-    const ny = levels + 2
-    const nz = dPts + 2
+function appendCityWfcBuilding(
+  prep: CityWfcPrep,
+  wfc: WfcBuildingsOptions,
+  facade: FacadeOptions,
+  weather: WeatherOptions,
+  cand: WfcBuildingCandidate
+): void {
+  const { building: b, box } = cand
+  const { resolvedCompiled, plinthBuilder, buildingIds, archetypes, placements, cellX, cellY, cellZ, ox, oz, nightScale, litRatio } =
+    prep
+  if (!resolvedCompiled) return
+  const lotL = box.halfLength * 2
+  const lotW = box.halfWidth * 2
+  const wPts = clamp(Math.round((lotL * 0.9) / cellX), 2, 7)
+  const dPts = clamp(Math.round((lotW * 0.9) / cellZ), 2, 7)
+  const levels = clamp(Math.round(b.height / cellY), 2, 8)
+  const nx = wPts + 2
+  const ny = levels + 2
+  const nz = dPts + 2
 
-    const archetype = chooseWfcArchetype(b, wPts, dPts, levels)
-    const grid = new VolumeGrid([nx, ny, nz])
-    const seedInt = Math.max(1, Math.floor(hash01(b.id, Math.round(b.seed * 1e6), 27, 5) * 0x7fffffff))
-    stampArchetypeMassing(grid, archetype, wPts, dPts, levels, seedInt)
+  const archetype = chooseWfcArchetype(b, wPts, dPts, levels)
+  const grid = new VolumeGrid([nx, ny, nz])
+  const seedInt = Math.max(1, Math.floor(hash01(b.id, Math.round(b.seed * 1e6), 27, 5) * 0x7fffffff))
+  stampArchetypeMassing(grid, archetype, wPts, dPts, levels, seedInt)
 
-    const session = new VolumeDetailSession(grid, resolvedCompiled, {
-      seed: seedInt,
-      enableMultiBlocks: wfc.enableMultiBlocks,
-      facadeCoherence: wfc.facadeCoherence,
-      regionRules: buildingRegionRules(b, levels),
-      litWindowRatio: litRatio
+  const session = new VolumeDetailSession(grid, resolvedCompiled, {
+    seed: seedInt,
+    enableMultiBlocks: wfc.enableMultiBlocks,
+    facadeCoherence: wfc.facadeCoherence,
+    regionRules: buildingRegionRules(b, levels),
+    litWindowRatio: litRatio
+  })
+  const solution = session.solveFull()
+  const rawPlacements = detailSolutionToPlacements(solution, resolvedCompiled, {
+    seed: seedInt,
+    centerFootprint: true,
+    includeInstanceAttributes: true,
+    litWindowRatio: litRatio
+  })
+  if (rawPlacements.length === 0) return
+
+  buildingIds.add(b.id)
+  archetypes[b.id] = archetype
+
+  const approxSpanX = wPts * cellX
+  const approxSpanZ = dPts * cellZ
+  const fitXZ = clamp(Math.min((lotL * 0.94) / approxSpanX, (lotW * 0.94) / approxSpanZ), 0.72, 1.15)
+  const fitY = clamp(b.height / Math.max(cellY, levels * cellY), 0.85, 1.2)
+
+  const [ux, uz] = box.axis
+  const rotLot = Math.atan2(-uz, ux)
+  const vx = -uz
+  const vz = ux
+  const bcx = box.center[0] - ox
+  const bcz = box.center[1] - oz
+
+  const wallPalette = facade.walls[b.material]
+  const hex = b.tint ?? (wallPalette[Math.floor(b.seed * wallPalette.length) % wallPalette.length] || '#d6cfc2')
+  const k = 1 + (hash01(b.id, 7, 3, 1) - 0.5) * 2 * facade.variation
+  _color.set(hex)
+  const tintR = clamp(_color.r * k, 0.08, 1.0)
+  const tintG = clamp(_color.g * k, 0.08, 1.0)
+  const tintB = clamp(_color.b * k, 0.08, 1.0)
+  const wearBase = clamp(
+    Math.max(weather.walls.damage, weather.walls.burn * 0.65) + hash01(b.id, 3, 9, 4) * 0.14,
+    0,
+    1
+  )
+
+  for (let i = 0; i < rawPlacements.length; i++) {
+    const p = rawPlacements[i]
+    const lx = p.position[0] * fitXZ
+    const ly = p.position[1] * fitY
+    const lz = p.position[2] * fitXZ
+    const wx = bcx + lx * ux + lz * vx
+    const wz = bcz + lx * uz + lz * vz
+    const sx = (p.scale?.[0] ?? 1) * fitXZ
+    const sy = (p.scale?.[1] ?? 1) * fitY
+    const sz = (p.scale?.[2] ?? 1) * fitXZ
+    const baseEmission = typeof p.meta?.emission === 'number' ? p.meta.emission : 0
+
+    placements.push({
+      assetId: p.assetId,
+      position: [wx, b.base + ly, wz],
+      rotation: [p.rotation[0], rotLot + p.rotation[1], p.rotation[2]],
+      scale: [sx, sy, sz],
+      tags: p.tags,
+      meta: {
+        ...p.meta,
+        buildingId: b.id,
+        baseEmission,
+        tintR: typeof p.meta?.tintR === 'number' ? clamp(tintR * (0.65 + 0.35 * p.meta.tintR), 0.06, 1) : tintR,
+        tintG: typeof p.meta?.tintG === 'number' ? clamp(tintG * (0.65 + 0.35 * p.meta.tintG), 0.06, 1) : tintG,
+        tintB: typeof p.meta?.tintB === 'number' ? clamp(tintB * (0.65 + 0.35 * p.meta.tintB), 0.06, 1) : tintB,
+        wear: wearBase,
+        emission: baseEmission * nightScale
+      }
     })
-    const solution = session.solveFull()
-    const rawPlacements = detailSolutionToPlacements(solution, resolvedCompiled, {
-      seed: seedInt,
-      centerFootprint: true,
-      includeInstanceAttributes: true,
-      litWindowRatio: litRatio
-    })
-    if (rawPlacements.length === 0) continue
-
-    buildingIds.add(b.id)
-    archetypes[b.id] = archetype
-
-    // Horizontal uniform scaling ensures rotated/mirrored WFC tiles preserve crisp orthogonal corners.
-    const approxSpanX = wPts * cellX
-    const approxSpanZ = dPts * cellZ
-    const fitXZ = clamp(Math.min((lotL * 0.94) / approxSpanX, (lotW * 0.94) / approxSpanZ), 0.72, 1.15)
-    const fitY = clamp(b.height / Math.max(cellY, levels * cellY), 0.85, 1.2)
-
-    const [ux, uz] = box.axis
-    const rotLot = Math.atan2(-uz, ux)
-    const vx = -uz
-    const vz = ux
-    const bcx = box.center[0] - ox
-    const bcz = box.center[1] - oz
-
-    const wallPalette = facade.walls[b.material]
-    const hex = b.tint ?? (wallPalette[Math.floor(b.seed * wallPalette.length) % wallPalette.length] || '#d6cfc2')
-    const k = 1 + (hash01(b.id, 7, 3, 1) - 0.5) * 2 * facade.variation
-    _color.set(hex)
-    const tintR = clamp(_color.r * k, 0.08, 1.0)
-    const tintG = clamp(_color.g * k, 0.08, 1.0)
-    const tintB = clamp(_color.b * k, 0.08, 1.0)
-    const wearBase = clamp(
-      Math.max(weather.walls.damage, weather.walls.burn * 0.65) + hash01(b.id, 3, 9, 4) * 0.14,
-      0,
-      1
-    )
-
-    for (let i = 0; i < rawPlacements.length; i++) {
-      const p = rawPlacements[i]
-      const lx = p.position[0] * fitXZ
-      const ly = p.position[1] * fitY
-      const lz = p.position[2] * fitXZ
-      const wx = bcx + lx * ux + lz * vx
-      const wz = bcz + lx * uz + lz * vz
-      const sx = (p.scale?.[0] ?? 1) * fitXZ
-      const sy = (p.scale?.[1] ?? 1) * fitY
-      const sz = (p.scale?.[2] ?? 1) * fitXZ
-      const baseEmission = typeof p.meta?.emission === 'number' ? p.meta.emission : 0
-
-      placements.push({
-        assetId: p.assetId,
-        position: [wx, b.base + ly, wz],
-        rotation: [p.rotation[0], rotLot + p.rotation[1], p.rotation[2]],
-        scale: [sx, sy, sz],
-        tags: p.tags,
-        meta: {
-          ...p.meta,
-          buildingId: b.id,
-          baseEmission,
-          tintR: typeof p.meta?.tintR === 'number' ? clamp(tintR * (0.65 + 0.35 * p.meta.tintR), 0.06, 1) : tintR,
-          tintG: typeof p.meta?.tintG === 'number' ? clamp(tintG * (0.65 + 0.35 * p.meta.tintG), 0.06, 1) : tintG,
-          tintB: typeof p.meta?.tintB === 'number' ? clamp(tintB * (0.65 + 0.35 * p.meta.tintB), 0.06, 1) : tintB,
-          wear: wearBase,
-          emission: baseEmission * nightScale
-        }
-      })
-    }
-
-    appendPlinth(
-      plinthBuilder,
-      bcx,
-      bcz,
-      ux,
-      uz,
-      approxSpanX * fitXZ * 0.48,
-      approxSpanZ * fitXZ * 0.48,
-      b.bottom,
-      b.base + 0.14
-    )
   }
 
-  return { buildingIds, archetypes, placements, plinths: plinthBuilder.build() }
+  appendPlinth(
+    plinthBuilder,
+    bcx,
+    bcz,
+    ux,
+    uz,
+    approxSpanX * fitXZ * 0.48,
+    approxSpanZ * fitXZ * 0.48,
+    b.bottom,
+    b.base + 0.14
+  )
+}
+
+/**
+ * Deterministically selects eligible hero/mixed buildings from `plan` and synthesizes their modular geometry
+ * via `VolumeDetailSession` and `manifest`. Returns city-local `SynthesisPlacement` items plus plinth geometry
+ * and the set of building IDs replaced so procedural batches can skip them cleanly.
+ */
+export function planCityWfcBuildings(
+  plan: CityPlan,
+  wfc: WfcBuildingsOptions,
+  manifest: ConfigSetManifest,
+  facade: FacadeOptions,
+  weather: WeatherOptions,
+  compiled?: CompiledConfigSet,
+  excludeIds?: ReadonlySet<number>
+): CityWfcPlan {
+  const prep = prepareCityWfcPlan(plan, wfc, manifest, facade, compiled, excludeIds)
+  if (prep.empty) return prep.empty
+  for (const cand of prep.chosen!) appendCityWfcBuilding(prep, wfc, facade, weather, cand)
+  return {
+    buildingIds: prep.buildingIds,
+    archetypes: prep.archetypes,
+    placements: prep.placements,
+    plinths: prep.plinthBuilder.build()
+  }
+}
+
+/** Time-sliced async variant of {@link planCityWfcBuildings} yielding every `budgetMs` (`12 ms`). */
+export async function planCityWfcBuildingsAsync(
+  plan: CityPlan,
+  wfc: WfcBuildingsOptions,
+  manifest: ConfigSetManifest,
+  facade: FacadeOptions,
+  weather: WeatherOptions,
+  compiled?: CompiledConfigSet,
+  excludeIds?: ReadonlySet<number>,
+  asyncOpts: { budgetMs?: number } = {}
+): Promise<CityWfcPlan> {
+  const prep = prepareCityWfcPlan(plan, wfc, manifest, facade, compiled, excludeIds)
+  if (prep.empty) return prep.empty
+  const budgetMs = Math.max(4, asyncOpts.budgetMs ?? 12)
+  const chosen = prep.chosen!
+  let sliceStart = performance.now()
+  for (let i = 0; i < chosen.length; i++) {
+    appendCityWfcBuilding(prep, wfc, facade, weather, chosen[i])
+    if (performance.now() - sliceStart >= budgetMs && i + 1 < chosen.length && typeof setTimeout === 'function') {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
+  }
+  return {
+    buildingIds: prep.buildingIds,
+    archetypes: prep.archetypes,
+    placements: prep.placements,
+    plinths: prep.plinthBuilder.build()
+  }
 }
 
 /** Builds a centered `[1..wPts] x [1..dPts]` footprint grid inside a `[wPts+2, dPts+2]` socket-WFC grid. */
@@ -450,29 +555,45 @@ function buildSocketFootprint(wPts: number, dPts: number, levels: number, seedVa
   return { width: nx, depth: nz, cells }
 }
 
-/**
- * Synthesizes pitched/mansard/historic brick, stone and clapboard-siding buildings from
- * classic socket-based WFC (`assets/wfc/tileset.json`, 64 Blender GLB tiles) without overlapping `excludeIds`.
- */
-export function planCitySocketWfcBuildings(
+interface CitySocketPrep {
+  empty?: CitySocketWfcPlan
+  chosen?: WfcBuildingCandidate[]
+  plinthBuilder: MeshBuilder
+  buildingIds: Set<number>
+  placements: SynthesisPlacement[]
+  cellX: number
+  cellY: number
+  cellZ: number
+  ox: number
+  oz: number
+}
+
+function prepareCitySocketWfcPlan(
   plan: CityPlan,
   wfc: WfcBuildingsOptions,
   manifest: TilesetManifest,
-  _facade: FacadeOptions,
-  _weather: WeatherOptions,
   excludeIds?: ReadonlySet<number>
-): CitySocketWfcPlan {
+): CitySocketPrep {
   const plinthBuilder = new MeshBuilder({ position: 3, normal: 3, uv: 2 })
   const buildingIds = new Set<number>()
   const placements: SynthesisPlacement[] = []
 
   if (wfc.mode === 'off' || !wfc.socketWfc || wfc.share <= 0 || wfc.maxBuildings <= 0) {
-    return { buildingIds, placements, plinths: plinthBuilder.build() }
+    return {
+      empty: { buildingIds, placements, plinths: plinthBuilder.build() },
+      plinthBuilder,
+      buildingIds,
+      placements,
+      cellX: 0,
+      cellY: 0,
+      cellZ: 0,
+      ox: 0,
+      oz: 0
+    }
   }
 
   const [cellX, cellY, cellZ] = manifest.cellSize
   const [ox, oz] = plan.center
-
   const candidates: { building: Building; box: ReturnType<typeof orientedBox>; score: number }[] = []
   for (const b of plan.buildings) {
     if (b.use !== null || b.stilts > 0 || excludeIds?.has(b.id)) continue
@@ -491,81 +612,139 @@ export function planCitySocketWfcBuildings(
   }
 
   candidates.sort((a, b) => b.score - a.score || a.building.id - b.building.id)
-  const chosen = candidates.slice(0, wfc.maxBuildings)
+  return {
+    chosen: candidates.slice(0, wfc.maxBuildings),
+    plinthBuilder,
+    buildingIds,
+    placements,
+    cellX,
+    cellY,
+    cellZ,
+    ox,
+    oz
+  }
+}
 
-  for (const { building: b, box } of chosen) {
-    const lotL = box.halfLength * 2
-    const lotW = box.halfWidth * 2
-    const wPts = clamp(Math.round((lotL * 0.88) / cellX), 2, 6)
-    const dPts = clamp(Math.round((lotW * 0.88) / cellZ), 2, 6)
-    const levels = clamp(Math.round(b.height / cellY) + 1, 3, 5)
-    const nx = wPts + 2
-    const nz = dPts + 2
+function appendCitySocketWfcBuilding(
+  prep: CitySocketPrep,
+  wfc: WfcBuildingsOptions,
+  manifest: TilesetManifest,
+  cand: WfcBuildingCandidate
+): void {
+  const { building: b, box } = cand
+  const { plinthBuilder, buildingIds, placements, cellX, cellY, cellZ, ox, oz } = prep
+  const lotL = box.halfLength * 2
+  const lotW = box.halfWidth * 2
+  const wPts = clamp(Math.round((lotL * 0.88) / cellX), 2, 6)
+  const dPts = clamp(Math.round((lotW * 0.88) / cellZ), 2, 6)
+  const levels = clamp(Math.round(b.height / cellY) + 1, 3, 5)
+  const nx = wPts + 2
+  const nz = dPts + 2
 
-    const seedInt = Math.max(1, Math.floor(hash01(b.id, Math.round(b.seed * 1e6), 67, 23) * 0x7fffffff))
-    const footprint = buildSocketFootprint(wPts, dPts, levels, seedInt)
-    const solver = new WaveFunctionCollapseSolver(manifest, {
-      seed: seedInt,
-      size: [nx, levels, nz],
-      maxRestarts: 4,
-      maxBacktracks: 200,
-      centerFootprint: true,
-      facadeCoherence: wfc.facadeCoherence,
-      footprint
+  const seedInt = Math.max(1, Math.floor(hash01(b.id, Math.round(b.seed * 1e6), 67, 23) * 0x7fffffff))
+  const footprint = buildSocketFootprint(wPts, dPts, levels, seedInt)
+  const solver = new WaveFunctionCollapseSolver(manifest, {
+    seed: seedInt,
+    size: [nx, levels, nz],
+    maxRestarts: 4,
+    maxBacktracks: 200,
+    centerFootprint: true,
+    facadeCoherence: wfc.facadeCoherence,
+    footprint
+  })
+  const result = solver.solve()
+  if (result.status !== 'solved' || result.placements.length === 0) return
+
+  buildingIds.add(b.id)
+  const buildingVariant =
+    b.district === 'industrial'
+      ? 'industrial'
+      : b.material === 'stone'
+        ? 'limestone'
+        : pickMaterialVariantForSeed(seedInt)
+  const approxSpanX = wPts * cellX
+  const approxSpanZ = dPts * cellZ
+  const fitXZ = clamp(Math.min((lotL * 0.94) / approxSpanX, (lotW * 0.94) / approxSpanZ), 0.7, 1.2)
+  const fitY = clamp(b.height / Math.max(cellY, (levels - 1) * cellY), 0.8, 1.25)
+
+  const [ux, uz] = box.axis
+  const rotLot = Math.atan2(-uz, ux)
+  const vx = -uz
+  const vz = ux
+  const bcx = box.center[0] - ox
+  const bcz = box.center[1] - oz
+
+  for (let i = 0; i < result.placements.length; i++) {
+    const p = result.placements[i]
+    const lx = p.position[0] * fitXZ
+    const ly = p.position[1] * fitY
+    const lz = p.position[2] * fitXZ
+    const wx = bcx + lx * ux + lz * vx
+    const wz = bcz + lx * uz + lz * vz
+    placements.push({
+      assetId: p.assetId,
+      position: [wx, b.base + ly, wz],
+      rotation: [p.rotation[0], rotLot + p.rotation[1], p.rotation[2]],
+      scale: [fitXZ, fitY, fitXZ],
+      tags: p.tags,
+      meta: { ...p.meta, buildingId: b.id, variant: buildingVariant }
     })
-    const result = solver.solve()
-    if (result.status !== 'solved' || result.placements.length === 0) continue
-
-    buildingIds.add(b.id)
-    const buildingVariant =
-      b.district === 'industrial'
-        ? 'industrial'
-        : b.material === 'stone'
-          ? 'limestone'
-          : pickMaterialVariantForSeed(seedInt)
-    const approxSpanX = wPts * cellX
-    const approxSpanZ = dPts * cellZ
-    const fitXZ = clamp(Math.min((lotL * 0.94) / approxSpanX, (lotW * 0.94) / approxSpanZ), 0.7, 1.2)
-    const fitY = clamp(b.height / Math.max(cellY, (levels - 1) * cellY), 0.8, 1.25)
-
-    const [ux, uz] = box.axis
-    const rotLot = Math.atan2(-uz, ux)
-    const vx = -uz
-    const vz = ux
-    const bcx = box.center[0] - ox
-    const bcz = box.center[1] - oz
-
-    for (let i = 0; i < result.placements.length; i++) {
-      const p = result.placements[i]
-      const lx = p.position[0] * fitXZ
-      const ly = p.position[1] * fitY
-      const lz = p.position[2] * fitXZ
-      const wx = bcx + lx * ux + lz * vx
-      const wz = bcz + lx * uz + lz * vz
-      placements.push({
-        assetId: p.assetId,
-        position: [wx, b.base + ly, wz],
-        rotation: [p.rotation[0], rotLot + p.rotation[1], p.rotation[2]],
-        scale: [fitXZ, fitY, fitXZ],
-        tags: p.tags,
-        meta: { ...p.meta, buildingId: b.id, variant: buildingVariant }
-      })
-    }
-
-    appendPlinth(
-      plinthBuilder,
-      bcx,
-      bcz,
-      ux,
-      uz,
-      approxSpanX * fitXZ * 0.48,
-      approxSpanZ * fitXZ * 0.48,
-      b.bottom,
-      b.base + 0.14
-    )
   }
 
-  return { buildingIds, placements, plinths: plinthBuilder.build() }
+  appendPlinth(
+    plinthBuilder,
+    bcx,
+    bcz,
+    ux,
+    uz,
+    approxSpanX * fitXZ * 0.48,
+    approxSpanZ * fitXZ * 0.48,
+    b.bottom,
+    b.base + 0.14
+  )
+}
+
+/**
+ * Synthesizes pitched/mansard/historic brick, stone and clapboard-siding buildings from
+ * classic socket-based WFC (`assets/wfc/tileset.json`, 64 Blender GLB tiles) without overlapping `excludeIds`.
+ */
+export function planCitySocketWfcBuildings(
+  plan: CityPlan,
+  wfc: WfcBuildingsOptions,
+  manifest: TilesetManifest,
+  _facade: FacadeOptions,
+  _weather: WeatherOptions,
+  excludeIds?: ReadonlySet<number>
+): CitySocketWfcPlan {
+  const prep = prepareCitySocketWfcPlan(plan, wfc, manifest, excludeIds)
+  if (prep.empty) return prep.empty
+  for (const cand of prep.chosen!) appendCitySocketWfcBuilding(prep, wfc, manifest, cand)
+  return { buildingIds: prep.buildingIds, placements: prep.placements, plinths: prep.plinthBuilder.build() }
+}
+
+/** Time-sliced async variant of {@link planCitySocketWfcBuildings} yielding every `budgetMs` (`12 ms`). */
+export async function planCitySocketWfcBuildingsAsync(
+  plan: CityPlan,
+  wfc: WfcBuildingsOptions,
+  manifest: TilesetManifest,
+  _facade: FacadeOptions,
+  _weather: WeatherOptions,
+  excludeIds?: ReadonlySet<number>,
+  asyncOpts: { budgetMs?: number } = {}
+): Promise<CitySocketWfcPlan> {
+  const prep = prepareCitySocketWfcPlan(plan, wfc, manifest, excludeIds)
+  if (prep.empty) return prep.empty
+  const budgetMs = Math.max(4, asyncOpts.budgetMs ?? 12)
+  const chosen = prep.chosen!
+  let sliceStart = performance.now()
+  for (let i = 0; i < chosen.length; i++) {
+    appendCitySocketWfcBuilding(prep, wfc, manifest, chosen[i])
+    if (performance.now() - sliceStart >= budgetMs && i + 1 < chosen.length && typeof setTimeout === 'function') {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
+  }
+  return { buildingIds: prep.buildingIds, placements: prep.placements, plinths: prep.plinthBuilder.build() }
 }
 
 function directoryOf(url: string): string {
@@ -792,7 +971,12 @@ function buildBufferGeometry(d: MeshData): BufferGeometry {
 export class CityWfcView {
   readonly object = new Group()
   readonly view = new VolumeInstancedView({ batchMode: 'merged', castShadow: true, receiveShadow: true })
-  readonly socketView = new InstancedSynthesisView({ batchMode: 'merged', castShadow: true, receiveShadow: true })
+  readonly socketView = new InstancedSynthesisView({
+    batchMode: 'merged',
+    worldChunkSize: null,
+    castShadow: true,
+    receiveShadow: true
+  })
   private plinthMeshes: Mesh[] = []
   private plinthMaterial: Material | null = null
   private lastNight = -1
@@ -813,6 +997,24 @@ export class CityWfcView {
     if (socketPlan && socketBundle && socketPlan.placements.length > 0) {
       this.socketView.setPlacements(socketPlan.placements, socketBundle.library)
       this.object.add(this.socketView.object)
+    }
+    const fineDetailRe =
+      /glass|window|trim|frame|mullion|sign|lamp|door|gutter|rail|plant|flower|awning|balcony|ac|vent|pipe|wire|shutter|sill/i
+    for (const root of [this.view.object, this.socketView.object]) {
+      root.traverse((obj) => {
+        const mesh = obj as Mesh
+        if (!mesh.isMesh) return
+        const mat = mesh.material
+        const isTransparent = Array.isArray(mat)
+          ? mat.some((m) => Boolean(m?.transparent))
+          : Boolean(mat?.transparent)
+        const matName = Array.isArray(mat) ? mat.map((m) => m?.name ?? '').join(' ') : (mat?.name ?? '')
+        const g = mesh.geometry
+        const tris = g?.index ? g.index.count / 3 : (g?.attributes?.position?.count ?? 0) / 3
+        if (isTransparent || fineDetailRe.test(`${matName} ${mesh.name ?? ''}`) || tris < 1500) {
+          mesh.castShadow = false
+        }
+      })
     }
 
     const plinthGeos: MeshData[] = []

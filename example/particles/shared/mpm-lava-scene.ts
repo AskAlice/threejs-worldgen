@@ -121,7 +121,7 @@ export function lavaConfig(
  */
 export function lavaInput(preset: keyof typeof LAVA_PRESETS): LavaInput {
   const lava = LAVA_PRESETS[preset].lava
-  return { ...lava, render: { ...lava.render, intensity: DEFAULT_LIGHTING.sunIntensity / 3 } }
+  return { ...lava, render: { ...lava.render, resolution: 0.6, intensity: DEFAULT_LIGHTING.sunIntensity / 3 } }
 }
 
 // Heat haze and sparks over the hottest lava (sources refreshed from the read-back; rates are per unit of source weight,
@@ -475,9 +475,46 @@ export function lavaStats(
   let flickerClock = 0
 
   const measure = async () => {
-    const d = await mpm.read()
-    const S = new Float32Array(await renderer.getArrayBufferAsync(mpm.buffers.state.value))
-    const ages = Float32Array.from({ length: d.count }, (_, q) => S[q * 4 + 3]) // surface age, for the skin temperature
+    const n = mpm.count
+    const b = mpm.buffers
+    const [pBuf, vBuf, qBuf, sBuf] = await Promise.all([
+      renderer.getArrayBufferAsync(b.position.value),
+      renderer.getArrayBufferAsync(b.velocity.value),
+      renderer.getArrayBufferAsync(b.props.value),
+      renderer.getArrayBufferAsync(b.state.value)
+    ])
+    const P = new Float32Array(pBuf)
+    const V = new Float32Array(vBuf)
+    const Q = new Float32Array(qBuf)
+    const S = new Float32Array(sBuf)
+    const position = new Float32Array(n * 3)
+    const velocity = new Float32Array(n * 3)
+    const temperature = new Float32Array(n)
+    const material = new Int32Array(n)
+    const Jp = new Float32Array(n)
+    const ages = new Float32Array(n)
+    for (let q = 0; q < n; q++) {
+      position[q * 3] = P[q * 4]
+      position[q * 3 + 1] = P[q * 4 + 1]
+      position[q * 3 + 2] = P[q * 4 + 2]
+      velocity[q * 3] = V[q * 4]
+      velocity[q * 3 + 1] = V[q * 4 + 1]
+      velocity[q * 3 + 2] = V[q * 4 + 2]
+      temperature[q] = Q[q * 4]
+      material[q] = S[q * 4]
+      Jp[q] = S[q * 4 + 1]
+      ages[q] = S[q * 4 + 3]
+    }
+    const d = {
+      count: n,
+      position,
+      velocity,
+      affine: new Float32Array(0),
+      deformation: new Float32Array(0),
+      Jp,
+      temperature,
+      material
+    }
     const o = mpm.options.origin,
       p = mpm.options.materials.lava as LavaParams
     const src = lavaHeatSources(d, o, { minTemperature: 900, max: 1024, ages, airTemperature: p.airTemperature })

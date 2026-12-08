@@ -3,7 +3,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { pass } from 'three/tsl'
 import { MPMSnowSurface, MPMSolver, ParticleSystem, SNOW_PRESETS } from 'threejs-particles'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
-import { createDemoWorld } from '../../shared/shared'
+import { createDemoWorld, createShaderWarmupDismiss, getDemoLoader } from '../../shared/shared'
 import { panels } from '../shared/mpm-snow.panel'
 import { PARTICLES_TERRAIN_SYNC, createParticlesRenderer } from '../shared/webgpu-ready'
 import {
@@ -27,11 +27,16 @@ import {
 // simulated domain. `?check` instead runs a tiny snow scene on the GPU and the CPU reference and compares them.
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
+const topLoader = getDemoLoader()
+const rendererTask = topLoader.task('renderer', 15, 'Initializing WebGPU / WebGL2 renderer…')
+topLoader.task('world', 50, 'Building terrain & sky…')
+const simTask = topLoader.task('sim', 35, 'Setting up MPM snow solver…')
 const { renderer } = await createParticlesRenderer(params, {
   depthBuffer: 'logarithmic',
   toneMapping: THREE.AgXToneMapping,
   shadowType: THREE.PCFShadowMap
 })
+rendererTask.done('Renderer ready')
 
 async function sandbox(name: SceneName) {
   const preset = params.get('preset')
@@ -50,11 +55,13 @@ async function sandbox(name: SceneName) {
     exposure: spec.exposure,
     cameraPosition: spec.camera,
     target: spec.target,
+    loading: { taskId: 'world', weight: 50, autoDone: false },
     flatPad: { radius: Math.max(85, spec.ring + 55), falloff: 160, elevation: cy - 6 },
     worldOptions: { climate: { poleTemperature: -10, equatorTemperature: 8, hadleyBelts: 0 } },
     clearCenter: [cx, cz],
     clearRadius: 165,
     weather: { snow: 0.95 },
+    terrainWarmupMs: 250,
     terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: spec.sun[0],
@@ -76,7 +83,6 @@ async function sandbox(name: SceneName) {
     env.sun.shadow.normalBias = 0.06
     env.sun.shadow.radius = 3
   }
-  env.terrain?.update(250)
   env.follow(domainTarget)
   snowStage(renderer, scene, spec, camera, { skipEnvironment: true })
 
@@ -276,6 +282,9 @@ async function sandbox(name: SceneName) {
     groundAt: spec.ground
   })
 
+  const demoLoader = getDemoLoader()
+  simTask.done('Simulation ready')
+  const loaderDismiss = createShaderWarmupDismiss(demoLoader, renderer, 4)
   let last = performance.now(),
     lastRead = performance.now(),
     reading = false,
@@ -293,7 +302,9 @@ async function sandbox(name: SceneName) {
       reading = true
       void refreshSpindrift(mpm, spindrift).finally(() => (reading = false))
     }
+    loaderDismiss.beforeRender()
     pipeline.render()
+    loaderDismiss.afterRender()
     hud.textContent =
       `${fps.toFixed(0)} fps · ${mpm.count.toLocaleString()} snow particles · ${mpm.substeps} substeps · t ${simTime().toFixed(1)} s\n` +
       (name === 'footprints'
@@ -302,5 +313,7 @@ async function sandbox(name: SceneName) {
   })
 }
 
-if (params.has('check')) hud.textContent = await check(renderer)
-else await sandbox(params.get('scene') === 'avalanche' ? 'avalanche' : 'footprints')
+if (params.has('check')) {
+  hud.textContent = await check(renderer)
+  topLoader.done()
+} else await sandbox(params.get('scene') === 'avalanche' ? 'avalanche' : 'footprints')

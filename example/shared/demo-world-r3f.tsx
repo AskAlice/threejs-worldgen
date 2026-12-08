@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { getDemoLoader, type LoaderTask } from './loading'
 import { useFrame, useThree } from '@react-three/fiber'
 import type { TerrainInput, World, WorldInput } from 'threejs-biomes'
 import type { CloudOptions } from 'threejs-sky'
@@ -80,6 +81,10 @@ export interface DemoWorldProps {
   exposure?: number
   /** Minimum height clearance above `world.height(cam.x, cam.z)`. */
   groundClearance?: number
+  /** Integrate with `#demo-loader` progress bar (default `true`). */
+  loading?: boolean
+  /** Time-sliced pre-first-frame terrain warmup budget in ms (default `24`). */
+  terrainWarmupMs?: number
   /** Called once `DemoWorld` finishes initializing (or changes). */
   onReady?: (handle: DemoWorldHandle | null) => void
   /** Optional child scene elements rendered inside `DemoWorldContext.Provider`. */
@@ -125,6 +130,8 @@ export function DemoWorld({
   bloom = false,
   exposure,
   groundClearance,
+  loading = true,
+  terrainWarmupMs,
   onReady,
   children
 }: DemoWorldProps) {
@@ -139,6 +146,18 @@ export function DemoWorld({
   excludeRef.current = exclude
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  const mountedRef = useRef(false)
+  const worldTaskRef = useRef<LoaderTask | null>(null)
+
+  useLayoutEffect(() => {
+    mountedRef.current = true
+    if (loading) {
+      worldTaskRef.current = getDemoLoader().task('world', 60, 'Building procedural world…')
+    }
+    return () => {
+      mountedRef.current = false
+    }
+  }, [loading])
 
   // Capture initial values for infrequent mount-time configs while syncing live props in effects below.
   const latestRef = useRef({
@@ -157,7 +176,8 @@ export function DemoWorld({
     night,
     extent,
     exposure,
-    groundClearance
+    groundClearance,
+    terrainWarmupMs
   })
   latestRef.current = {
     sky,
@@ -175,7 +195,8 @@ export function DemoWorld({
     night,
     extent,
     exposure,
-    groundClearance
+    groundClearance,
+    terrainWarmupMs
   }
 
   const omitKey = JSON.stringify(omit ?? [])
@@ -188,6 +209,7 @@ export function DemoWorld({
   useEffect(() => {
     let cancelled = false
     let owned: DemoWorldHandle | null = null
+    const ac = new AbortController()
     const snap = latestRef.current
     const parsedClouds = cloudsKey !== 'null' ? (JSON.parse(cloudsKey) as Partial<CloudOptions>) : undefined
     const skyConfig: DemoSkyOptions = {
@@ -197,6 +219,7 @@ export function DemoWorld({
       shadowRange: snap.extent,
       clouds: parsedClouds ? { ...snap.sky?.clouds, ...parsedClouds } : snap.sky?.clouds
     }
+    const task = loading ? (worldTaskRef.current ?? getDemoLoader().task('world', 60, 'Building procedural world…')) : null
 
     void createDemoWorld({
       renderer: gl,
@@ -215,6 +238,12 @@ export function DemoWorld({
       target: snap.target,
       sky: skyConfig,
       terrain: snap.terrain,
+      terrainWarmupMs: snap.terrainWarmupMs,
+      loading: false,
+      signal: ac.signal,
+      onProgress: (f, d) => {
+        if (!cancelled) task?.update(f, d)
+      },
       weather: snap.weather,
       water: snap.water,
       trees: snap.trees,
@@ -225,23 +254,35 @@ export function DemoWorld({
       bloom,
       exposure: snap.exposure,
       groundClearance: snap.groundClearance
-    }).then((dw) => {
-      if (cancelled) {
-        dw.dispose()
-        return
-      }
-      owned = dw
-      setHandle(dw)
-      onReadyRef.current?.(dw)
     })
+      .then((dw) => {
+        if (cancelled) {
+          dw.dispose()
+          return
+        }
+        owned = dw
+        setHandle(dw)
+        onReadyRef.current?.(dw)
+        task?.done('World ready')
+      })
+      .catch((err) => {
+        if (cancelled && err instanceof DOMException && err.name === 'AbortError') return
+        if (loading) getDemoLoader().fail(err)
+      })
 
     return () => {
       cancelled = true
+      ac.abort()
       setHandle(null)
       onReadyRef.current?.(null)
       owned?.dispose()
+      if (task) {
+        Promise.resolve().then(() => {
+          if (!mountedRef.current) task.done()
+        })
+      }
     }
-  }, [gl, scene, camera, world, seed, planetScale, clearRadius, omitKey, padKey, clearCenterKey, cloudsKey, bloomKey])
+  }, [gl, scene, camera, world, seed, planetScale, clearRadius, omitKey, padKey, clearCenterKey, cloudsKey, bloomKey, loading])
 
   useEffect(() => {
     if (!handle) return

@@ -279,6 +279,8 @@ export interface LoadAssetLibraryOptions {
   readonly renderer?: AnisotropyRendererLike
   /** Optional explicit anisotropy level for loaded GLB textures (overrides `renderer`; defaults to `16`). */
   readonly anisotropy?: number
+  /** Optional progress callback invoked as GLB meshes load and PBR materials finish upgrading. */
+  readonly onProgress?: (loaded: number, total: number, detail?: string) => void
 }
 
 /**
@@ -1391,6 +1393,17 @@ export async function loadAssetLibrary(
     : createBoundedGltfLoader(maxConcurrent)
   const mergeByMaterial = options.mergeByMaterial ?? true
   const dedupeMaterials = options.dedupeMaterials ?? true
+  const onProgress = options.onProgress
+  const yieldNow = () =>
+    typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+
+  const nonNullAssets = catalog.assets.filter((a) => a.mesh !== null)
+  const uniqueUrls = new Set(nonNullAssets.map((a) => resolveAssetUrl(a.mesh!, options.baseUrl)))
+  const urlCount = uniqueUrls.size
+  const postSteps = dedupeMaterials ? 4 : 3
+  const totalSteps = Math.max(1, urlCount + postSteps)
+  let extractedCount = 0
+  let lastYield = performance.now()
 
   // Cache loaded scenes by resolved URL so tiles sharing a GLB do not fetch twice.
   const urlCache = new Map<string, Promise<Awaited<ReturnType<typeof extractGltfMeshPartsWithVariants>>>>()
@@ -1400,19 +1413,32 @@ export async function loadAssetLibrary(
   const loadUrl = (url: string) => {
     let promise = urlCache.get(url)
     if (!promise) {
-      promise = loader.loadAsync(url).then((gltf) => extractGltfMeshPartsWithVariants(gltf, mergeByMaterial))
+      promise = loader.loadAsync(url).then(async (gltf) => {
+        if (performance.now() - lastYield >= 12) {
+          await yieldNow()
+          lastYield = performance.now()
+        }
+        const extracted = await extractGltfMeshPartsWithVariants(gltf, mergeByMaterial)
+        extractedCount++
+        onProgress?.(
+          Math.min(urlCount, extractedCount),
+          totalSteps,
+          `Loading tileset GLBs (${extractedCount}/${Math.max(1, urlCount)})…`
+        )
+        return extracted
+      })
       urlCache.set(url, promise)
     }
     return promise
   }
 
+  onProgress?.(0, totalSteps, `Fetching ${urlCount} tileset GLBs…`)
   const prevCacheEnabled = Cache.enabled
   Cache.enabled = true
   try {
     await Promise.all(
-      catalog.assets.map(async (asset) => {
-        if (asset.mesh === null) return
-        const url = resolveAssetUrl(asset.mesh, options.baseUrl)
+      nonNullAssets.map(async (asset) => {
+        const url = resolveAssetUrl(asset.mesh!, options.baseUrl)
         const extracted = await loadUrl(url)
         for (let i = 0; i < extracted.variantNames.length; i++) {
           discoveredVariants.add(extracted.variantNames[i])
@@ -1429,15 +1455,28 @@ export async function loadAssetLibrary(
     Cache.enabled = prevCacheEnabled
   }
 
+  let step = urlCount
   const library = new AssetLibrary(loadedAssets, undefined, [...discoveredVariants])
+  onProgress?.(step, totalSteps, 'Upgrading PBR node materials…')
+  await yieldNow()
   upgradeLibraryMaterialsToNodeMaterials(library)
+  step++
   if (dedupeMaterials) {
+    onProgress?.(step, totalSteps, 'Deduplicating shared materials…')
+    await yieldNow()
     deduplicateLibraryMaterials(library)
+    step++
   }
+  onProgress?.(step, totalSteps, 'Applying sky contact AO & relief…')
+  await yieldNow()
   enhanceLibraryMaterialsWithSkyShading(library)
+  step++
+  onProgress?.(step, totalSteps, 'Configuring anisotropic filtering…')
+  await yieldNow()
   const maxAnisotropy =
     options.anisotropy !== undefined ? resolveMaxAnisotropy(options.anisotropy) : resolveMaxAnisotropy(options.renderer)
   applyTextureFilteringToLibrary(library, maxAnisotropy)
+  onProgress?.(totalSteps, totalSteps, 'Tileset library ready…')
   return library
 }
 

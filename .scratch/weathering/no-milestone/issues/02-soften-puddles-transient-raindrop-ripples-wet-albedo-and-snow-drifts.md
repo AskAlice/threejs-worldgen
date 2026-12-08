@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-weathering` (`weathering.ts`: 5.8/10 overall; ~5.0/10 ground)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Puddle masks transition with a soft capillary dark-damp rim around glossy pooled cores instead of a hard 1 px `aaStep` sticker cutout
-- [ ] Combined wet darkening on soil/bark preserves readable texture contrast (`>= 0.55x` albedo under overcast skies) and non-puddle wet surfaces use realistic `~0.26` roughness
-- [ ] Puddle raindrop ripples spawn transient staggered expanding rings per Worley cell (`fract(t * rate + cellHash)`) instead of endless stationary concentric bullseyes
-- [ ] `StateField` boundaries feather smoothly into terrain/shorelines and snow surfaces display wind-drift normals + directional cool-blue shadow SSS; `packages/weathering` tests pass
+- [x] Puddle masks transition with a soft capillary dark-damp rim around glossy pooled cores instead of a hard 1 px `aaStep` sticker cutout
+- [x] Combined wet darkening on soil/bark preserves readable texture contrast (`>= 0.55x` albedo under overcast skies) and non-puddle wet surfaces use realistic `~0.26` roughness
+- [x] Puddle raindrop ripples spawn transient staggered expanding rings per Worley cell (`fract(t * rate + cellHash)`) instead of endless stationary concentric bullseyes
+- [x] `StateField` boundaries feather smoothly into terrain/shorelines and snow surfaces display wind-drift normals + directional cool-blue shadow SSS; `packages/weathering` tests pass
 
 ## Owned Files (Disjoint Scope)
 *Do not edit `precipitation.ts`, `fire-render.ts`, `atmosphere.ts`, `clouds.ts`, `example/weathering/vanilla/weathering.ts`, `weather.test.ts`, or `packages/weathering/src/index.ts` (parallel `weathering #01` runs concurrently).*
@@ -29,3 +29,6 @@
 
 ## Related
 - weathering #01
+
+## Comments
+- **2026-12-08** — Reconciled against working tree: a 2-stage feathered capillary halo + glossy pool core replaces the hard `aaStep` (packages/weathering/src/states.ts:511-526); `DEFAULT_STATE_LOOK` has `wetDarkening: 0.28`, `wetRoughness: 0.26` (:133-135), with ≥0.55× wet albedo asserted in states.test.ts:49-74; transient per-cell `fract(t·rate + cellHash)` ripple packets (`worleyRippleLayer`, :322-350); `StateField.node()` feathers edges with `smoothstep(0, 0.04, …)` and `shoreWaterProximity` softens waterline snow (state-field.ts:286-288,314-315,376), and snow gets dual-scale wind-drift normals + cool-blue shadow SSS (states.ts:556-584). All 36 `packages/weathering` tests pass.

@@ -306,7 +306,48 @@ export function resolvePopulationOptions(
  *
  * @param frame Local frame (default: `world.frameAt(...options.location)` or `world.frame`).
  */
-export function generatePopulation(world: World, input: PopulationInput = {}, frame?: LocalFrame): PopulationData {
+interface PopulationBuildContext {
+  readonly o: ReturnType<typeof resolvePopulationOptions>
+  readonly f: LocalFrame
+  readonly grid: HexGrid
+  readonly levels: number
+  readonly res: number
+  readonly edge: number
+  readonly seed: number
+  readonly h: ReturnType<typeof resolvePopulationOptions>['habitability']
+  readonly ids: string[]
+  readonly pos: [number, number][]
+  readonly index: Map<string, number>
+  readonly n: number
+  readonly biomes: World['options']['biomes']
+  readonly avoid: Set<string>
+  readonly s: ReturnType<typeof sample>
+  readonly d: number
+  readonly elevation: Float64Array
+  readonly slope: Float64Array
+  readonly base: Float64Array
+  readonly wetland: Uint8Array
+  readonly fresh: Float64Array
+}
+
+const yieldPopulationTick = (): Promise<void> =>
+  typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+
+interface PopulationDiskSetup {
+  readonly o: ReturnType<typeof resolvePopulationOptions>
+  readonly f: LocalFrame
+  readonly grid: HexGrid
+  readonly levels: number
+  readonly res: number
+  readonly edge: number
+  readonly seed: number
+  readonly h: ReturnType<typeof resolvePopulationOptions>['habitability']
+  readonly cx: number
+  readonly cz: number
+  readonly disk: string[]
+}
+
+function createPopulationDiskSetup(world: World, input: PopulationInput = {}, frame?: LocalFrame): PopulationDiskSetup {
   const o = resolvePopulationOptions(input)
   const f = frame ?? (o.location ? world.frameAt(o.location[0], o.location[1]) : world.frame)
   const grid = new HexGrid(world, f)
@@ -316,41 +357,73 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
   const seed = seedOf(o.seed)
   const h = o.habitability
   const [cx, cz] = o.center
-
-  // --- fine cells in the region -------------------------------------------------------------------
-  // ponytail: one disk in one local frame; whole-planet coverage would need a disk per frame (or a coarse
-  // global pass over getRes0Cells) and stitching, add when an orbit view needs real global data.
-  const ids: string[] = []
-  const pos: [number, number][] = []
   const k = Math.ceil(o.radius / (1.5 * edge)) + 1
-  for (const c of grid.disk(grid.cellAtLocal(cx, cz, res), k)) {
+  const disk = grid.disk(grid.cellAtLocal(cx, cz, res), k)
+  return { o, f, grid, levels, res, edge, seed, h, cx, cz, disk }
+}
+
+function collectDiskCellsRange(
+  setup: PopulationDiskSetup,
+  start: number,
+  end: number,
+  ids: string[],
+  pos: [number, number][]
+): void {
+  const { grid, cx, cz, o, disk } = setup
+  for (let i = start; i < end; i++) {
+    const c = disk[i]
     const p = grid.centerLocal(c)
     if (Math.hypot(p[0] - cx, p[1] - cz) <= o.radius) {
       ids.push(c)
       pos.push(p)
     }
   }
+}
+
+function buildPopulationContext(
+  setup: PopulationDiskSetup,
+  ids: string[],
+  pos: [number, number][],
+  biomes: World['options']['biomes']
+): PopulationBuildContext {
+  const { o, f, grid, levels, res, edge, seed, h } = setup
   const index = new Map<string, number>()
   ids.forEach((c, i) => index.set(c, i))
   const n = ids.length
+  return {
+    o,
+    f,
+    grid,
+    levels,
+    res,
+    edge,
+    seed,
+    h,
+    ids,
+    pos,
+    index,
+    n,
+    biomes,
+    avoid: new Set(h.avoid),
+    s: sample(),
+    d: edge * 0.6,
+    elevation: new Float64Array(n),
+    slope: new Float64Array(n),
+    base: new Float64Array(n),
+    wetland: new Uint8Array(n),
+    fresh: new Float64Array(n)
+  }
+}
 
-  // --- habitability ------------------------------------------------------------------------------
-  const biomes = world.options.biomes
-  const avoid = new Set(h.avoid)
-  const s = sample()
-  const d = edge * 0.6
-  const elevation = new Float64Array(n),
-    slope = new Float64Array(n),
-    base = new Float64Array(n),
-    wetland = new Uint8Array(n),
-    fresh = new Float64Array(n)
-  for (let i = 0; i < n; i++) {
+function samplePopulationRange(ctx: PopulationBuildContext, start: number, end: number): void {
+  const { f, h, pos, biomes, avoid, s, d, elevation, slope, base, wetland, fresh } = ctx
+  for (let i = start; i < end; i++) {
     const [x, z] = pos[i]
     let wet = 0,
       valley = 0
     const hs = [0, 0, 0]
     for (let j = 0; j < 3; j++) {
-      f.sample(x + (j === 1 ? d : 0), z + (j === 2 ? d : 0), s, edge * 0.5)
+      f.sample(x + (j === 1 ? d : 0), z + (j === 2 ? d : 0), s, ctx.edge * 0.5)
       hs[j] = s.elevation
       if (s.waterLevel > s.elevation) wet++
       valley = Math.max(valley, s.valley, s.river)
@@ -374,16 +447,36 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
     fresh[i] = valley
     base[i] *= wetland[i] ? 0 : smoothstep(h.maxSlope, h.maxSlope * 0.25, slope[i])
   }
-  // Neighbours inside the region, then coasts: dry cells next to (or two steps from) water.
-  const near: number[][] = ids.map((c) =>
-    grid
+}
+
+interface SiteCandidate {
+  cell: number
+  level: number
+  score: number
+  position: [number, number]
+}
+
+function buildNeighboursRange(ctx: PopulationBuildContext, near: number[][], start: number, end: number): void {
+  const { grid, ids, index } = ctx
+  for (let i = start; i < end; i++) {
+    const c = ids[i]
+    near[i] = grid
       .disk(c, 1)
       .map((q) => index.get(q) ?? -1)
       .filter((j) => j >= 0 && ids[j] !== c)
-  )
-  const water = new Float64Array(n),
-    hab = new Float64Array(n)
-  for (let i = 0; i < n; i++) {
+  }
+}
+
+function computeWaterAndHabRange(
+  ctx: PopulationBuildContext,
+  near: number[][],
+  water: Float64Array,
+  hab: Float64Array,
+  start: number,
+  end: number
+): void {
+  const { h, base, wetland, fresh } = ctx
+  for (let i = start; i < end; i++) {
     let coast = 0
     for (const j of near[i]) {
       if (wetland[j]) coast = 1
@@ -392,69 +485,69 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
     water[i] = wetland[i] ? 1 : Math.max(fresh[i], coast)
     hab[i] = base[i] * (1 - h.water + h.water * water[i])
   }
+}
 
-  // --- central places ----------------------------------------------------------------------------
-  interface Site {
-    cell: number
-    level: number
-    score: number
-    position: [number, number]
+function computeCentralPlacesLevel(
+  ctx: PopulationBuildContext,
+  hab: Float64Array,
+  L: number,
+  sites: SiteCandidate[],
+  taken: Set<number>
+): void {
+  const { o, f, grid, levels, res, edge, seed, ids, pos, n, biomes, avoid, s } = ctx
+  const r = res - (levels - 1 - L)
+  const expected = 7 ** (res - r)
+  const sum = new Map<string, number>(),
+    count = new Map<string, number>(),
+    best = new Map<string, number>()
+  const parentOf = r === res ? ids : ids.map((c) => grid.parent(c, r))
+  for (let i = 0; i < n; i++) {
+    const p = parentOf[i]
+    sum.set(p, (sum.get(p) ?? 0) + hab[i])
+    count.set(p, (count.get(p) ?? 0) + 1)
+    const bi = best.get(p)
+    if (
+      !taken.has(i) &&
+      hab[i] > 0 &&
+      (bi === undefined || pick(seed, ids[i], hab[i]) > pick(seed, ids[bi], hab[bi]))
+    )
+      best.set(p, i)
   }
-  const sites: Site[] = []
-  const taken = new Set<number>()
-  for (let L = 0; L < levels; L++) {
-    const r = res - (levels - 1 - L)
-    const expected = 7 ** (res - r)
-    const sum = new Map<string, number>(),
-      count = new Map<string, number>(),
-      best = new Map<string, number>()
-    const parentOf = r === res ? ids : ids.map((c) => grid.parent(c, r))
-    for (let i = 0; i < n; i++) {
-      const p = parentOf[i]
-      sum.set(p, (sum.get(p) ?? 0) + hab[i])
-      count.set(p, (count.get(p) ?? 0) + 1)
-      const bi = best.get(p)
-      if (
-        !taken.has(i) &&
-        hab[i] > 0 &&
-        (bi === undefined || pick(seed, ids[i], hab[i]) > pick(seed, ids[bi], hab[bi]))
-      )
-        best.set(p, i)
-    }
-    // Market areas of every higher-tier place are closed to this tier.
-    const blocked = new Set<string>()
-    for (const site of sites)
-      for (const q of grid.disk(r === res ? ids[site.cell] : grid.parent(ids[site.cell], r), 1)) blocked.add(q)
-    const score = new Map<string, number>()
-    for (const [p, total] of sum) {
-      if (blocked.has(p) || (count.get(p) ?? 0) < expected * 0.5) continue
-      score.set(p, (total / (count.get(p) ?? 1)) * (1 + o.jitter * (hash01(seed, p, 11 + L) * 2 - 1)))
-    }
-    const found: Site[] = []
-    for (const [p, v] of score) {
-      if (v < o.minHabitability || !best.has(p)) continue
-      if (L === levels - 1 && levels > 1 && hash01(seed, p, 21) >= o.hamletChance) continue
-      let max = true
-      for (const q of grid.disk(p, 1)) {
-        const w = score.get(q)
-        if (q !== p && w !== undefined && (w > v || (w === v && q < p))) {
-          max = false
-          break
-        }
+  // Market areas of every higher-tier place are closed to this tier.
+  const blocked = new Set<string>()
+  for (const site of sites)
+    for (const q of grid.disk(r === res ? ids[site.cell] : grid.parent(ids[site.cell], r), 1)) blocked.add(q)
+  const score = new Map<string, number>()
+  for (const [p, total] of sum) {
+    if (blocked.has(p) || (count.get(p) ?? 0) < expected * 0.5) continue
+    score.set(p, (total / (count.get(p) ?? 1)) * (1 + o.jitter * (hash01(seed, p, 11 + L) * 2 - 1)))
+  }
+  const found: SiteCandidate[] = []
+  for (const [p, v] of score) {
+    if (v < o.minHabitability || !best.has(p)) continue
+    if (L === levels - 1 && levels > 1 && hash01(seed, p, 21) >= o.hamletChance) continue
+    let max = true
+    for (const q of grid.disk(p, 1)) {
+      const w = score.get(q)
+      if (q !== p && w !== undefined && (w > v || (w === v && q < p))) {
+        max = false
+        break
       }
-      if (!max) continue
-      const i = best.get(p)!
-      const position = dryPosition(f, ids[i], pos[i], edge, seed, avoid, biomes, s)
-      if (position) found.push({ cell: i, level: L, score: v, position })
     }
-    for (const site of found) {
-      sites.push(site)
-      taken.add(site.cell)
-    }
+    if (!max) continue
+    const i = best.get(p)!
+    const position = dryPosition(f, ids[i], pos[i], edge, seed, avoid, biomes, s)
+    if (position) found.push({ cell: i, level: L, score: v, position })
   }
-  sites.sort((a, b) => a.level - b.level || b.score - a.score || (ids[a.cell] < ids[b.cell] ? -1 : 1))
+  for (const site of found) {
+    sites.push(site)
+    taken.add(site.cell)
+  }
+}
 
-  // --- rank-size populations ---------------------------------------------------------------------
+function spreadUrbanPeople(ctx: PopulationBuildContext, hab: Float64Array, sites: SiteCandidate[]) {
+  const { o, grid, edge, ids, pos, index, n } = ctx
+  sites.sort((a, b) => a.level - b.level || b.score - a.score || (ids[a.cell] < ids[b.cell] ? -1 : 1))
   const total = Math.max(0, Math.round(o.totalPopulation))
   const urbanBudget = sites.length ? total * (1 - clamp01(o.ruralShare)) : 0
   let harmonic = 0
@@ -475,7 +568,6 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
     }
   })
 
-  // --- spread people over cells ------------------------------------------------------------------
   const people = new Float64Array(n)
   sites.forEach((site, r) => {
     const P = p1 * (r + 1) ** -o.zipf
@@ -504,10 +596,22 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
     }
     for (let m = 0; m < js.length; m++) people[js[m]] += (P * ws[m]) / wsum
   })
-  const ruralBudget = total - urbanBudget
-  const rural = new Float64Array(n)
+  return { total, urbanBudget, perKm2, settlements, people, ruralBudget: total - urbanBudget, rural: new Float64Array(n) }
+}
+
+function computeRuralRange(
+  ctx: PopulationBuildContext,
+  water: Float64Array,
+  hab: Float64Array,
+  sitesCount: number,
+  settlements: Settlement[],
+  rural: Float64Array,
+  start: number,
+  end: number
+): number {
+  const { o, pos } = ctx
   let rsum = 0
-  for (let i = 0; i < n; i++) {
+  for (let i = start; i < end; i++) {
     if (hab[i] <= 0) continue
     let dn = Infinity
     for (const st of settlements)
@@ -515,15 +619,25 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
     const w =
       hab[i] *
       (1 + o.corridor * water[i]) *
-      (0.35 + 0.65 * Math.exp(-(sites.length ? dn : 0) / Math.max(1, o.ruralDecay)))
+      (0.35 + 0.65 * Math.exp(-(sitesCount ? dn : 0) / Math.max(1, o.ruralDecay)))
     rural[i] = w
     rsum += w
   }
-  if (rsum > 0) for (let i = 0; i < n; i++) people[i] += (ruralBudget * rural[i]) / rsum
-  const counts = largestRemainder(people, ids, rsum > 0 || sites.length ? total : 0)
+  return rsum
+}
 
-  // --- cells -------------------------------------------------------------------------------------
-  const cells: PopulationCell[] = ids.map((c, i) => {
+function buildPopulationCellsRange(
+  ctx: PopulationBuildContext,
+  hab: Float64Array,
+  water: Float64Array,
+  counts: number[],
+  cells: PopulationCell[],
+  start: number,
+  end: number
+): void {
+  const { o, grid, ids, pos, elevation, slope, wetland } = ctx
+  for (let i = start; i < end; i++) {
+    const c = ids[i]
     const area = grid.area(c)
     const density = counts[i] / Math.max(1e-9, area / 1e6)
     const landUse: LandUse = wetland[i]
@@ -535,7 +649,7 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
           : hab[i] >= o.landUse.farmland
             ? 'farmland'
             : 'wilderness'
-    return {
+    cells[i] = {
       cell: c,
       position: pos[i],
       elevation: elevation[i],
@@ -548,10 +662,20 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
       landUse,
       light: wetland[i] ? 0 : lightOf(density, o.lightDensity)
     }
-  })
+  }
+}
 
-  // --- farmsteads: one per farmland cell, by chance ---------------------------------------------
-  for (let i = 0; i < n; i++) {
+function placeFarmsteadsRange(
+  ctx: PopulationBuildContext,
+  taken: Set<number>,
+  perKm2: number,
+  cells: PopulationCell[],
+  settlements: Settlement[],
+  start: number,
+  end: number
+): void {
+  const { o, f, levels, edge, seed, biomes, avoid, s } = ctx
+  for (let i = start; i < end; i++) {
     const c = cells[i]
     if (c.landUse !== 'farmland' || taken.has(i) || c.population < 1 || hash01(seed, c.cell, 31) >= o.farmsteadChance)
       continue
@@ -569,20 +693,184 @@ export function generatePopulation(world: World, input: PopulationInput = {}, fr
       rank: 0
     })
   }
+}
 
+function finalizePopulationResult(
+  ctx: PopulationBuildContext,
+  near: number[][],
+  cells: PopulationCell[],
+  settlements: Settlement[]
+): PopulationData {
   let sumPeople = 0
   for (const c of cells) sumPeople += c.population
   return {
-    options: o,
-    grid,
-    resolution: res,
-    cellEdge: edge,
+    options: ctx.o,
+    grid: ctx.grid,
+    resolution: ctx.res,
+    cellEdge: ctx.edge,
     cells,
-    index,
+    index: ctx.index,
     neighbours: near,
     settlements,
     total: sumPeople
   }
+}
+
+export function generatePopulation(world: World, input: PopulationInput = {}, frame?: LocalFrame): PopulationData {
+  const setup = createPopulationDiskSetup(world, input, frame)
+  const ids: string[] = []
+  const pos: [number, number][] = []
+  collectDiskCellsRange(setup, 0, setup.disk.length, ids, pos)
+  const ctx = buildPopulationContext(setup, ids, pos, world.options.biomes)
+  samplePopulationRange(ctx, 0, ctx.n)
+
+  const near: number[][] = new Array(ctx.n)
+  buildNeighboursRange(ctx, near, 0, ctx.n)
+  const water = new Float64Array(ctx.n),
+    hab = new Float64Array(ctx.n)
+  computeWaterAndHabRange(ctx, near, water, hab, 0, ctx.n)
+
+  const sites: SiteCandidate[] = []
+  const taken = new Set<number>()
+  for (let L = 0; L < ctx.levels; L++) computeCentralPlacesLevel(ctx, hab, L, sites, taken)
+
+  const spread = spreadUrbanPeople(ctx, hab, sites)
+  const rsum = computeRuralRange(ctx, water, hab, sites.length, spread.settlements, spread.rural, 0, ctx.n)
+  if (rsum > 0) for (let i = 0; i < ctx.n; i++) spread.people[i] += (spread.ruralBudget * spread.rural[i]) / rsum
+  const counts = largestRemainder(spread.people, ctx.ids, rsum > 0 || sites.length ? spread.total : 0)
+
+  const cells: PopulationCell[] = new Array(ctx.n)
+  buildPopulationCellsRange(ctx, hab, water, counts, cells, 0, ctx.n)
+  placeFarmsteadsRange(ctx, taken, spread.perKm2, cells, spread.settlements, 0, ctx.n)
+  return finalizePopulationResult(ctx, near, cells, spread.settlements)
+}
+
+/**
+ * Asynchronous time-sliced variant of {@link generatePopulation} yielding every `budgetMs` (`12 ms`)
+ * across disk collection, habitability sampling, central-place selection, rural distribution, and farmsteads
+ * so the browser main thread stays responsive during regional population generation.
+ */
+export async function generatePopulationAsync(
+  world: World,
+  input: PopulationInput = {},
+  frame?: LocalFrame,
+  asyncOpts: { budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+): Promise<PopulationData> {
+  const budgetMs = Math.max(4, asyncOpts.budgetMs ?? 12)
+  asyncOpts.onProgress?.(0.02, 'Building regional hex grid…')
+  await yieldPopulationTick()
+
+  const setup = createPopulationDiskSetup(world, input, frame)
+  const ids: string[] = []
+  const pos: [number, number][] = []
+  let sliceStart = performance.now()
+  const diskLen = setup.disk.length
+  for (let i = 0; i < diskLen; i += 128) {
+    const end = Math.min(diskLen, i + 128)
+    collectDiskCellsRange(setup, i, end, ids, pos)
+    if (performance.now() - sliceStart >= budgetMs && end < diskLen) {
+      asyncOpts.onProgress?.(0.04 + (end / Math.max(1, diskLen)) * 0.14, 'Indexing regional hex cells…')
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+
+  const ctx = buildPopulationContext(setup, ids, pos, world.options.biomes)
+  const total = Math.max(1, ctx.n)
+  sliceStart = performance.now()
+  for (let i = 0; i < ctx.n; i += 64) {
+    const end = Math.min(ctx.n, i + 64)
+    samplePopulationRange(ctx, i, end)
+    if (performance.now() - sliceStart >= budgetMs && end < ctx.n) {
+      asyncOpts.onProgress?.(
+        0.18 + (end / total) * 0.42,
+        `Sampling regional habitability (${Math.round((end / total) * 100)}%)…`
+      )
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+
+  asyncOpts.onProgress?.(0.62, 'Analyzing coastal & river access…')
+  await yieldPopulationTick()
+  const near: number[][] = new Array(ctx.n)
+  sliceStart = performance.now()
+  for (let i = 0; i < ctx.n; i += 128) {
+    const end = Math.min(ctx.n, i + 128)
+    buildNeighboursRange(ctx, near, i, end)
+    if (performance.now() - sliceStart >= budgetMs && end < ctx.n) {
+      asyncOpts.onProgress?.(0.62 + (end / total) * 0.12, 'Building regional cell neighbours…')
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+
+  const water = new Float64Array(ctx.n),
+    hab = new Float64Array(ctx.n)
+  sliceStart = performance.now()
+  for (let i = 0; i < ctx.n; i += 256) {
+    const end = Math.min(ctx.n, i + 256)
+    computeWaterAndHabRange(ctx, near, water, hab, i, end)
+    if (performance.now() - sliceStart >= budgetMs && end < ctx.n) {
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+
+  const sites: SiteCandidate[] = []
+  const taken = new Set<number>()
+  sliceStart = performance.now()
+  for (let L = 0; L < ctx.levels; L++) {
+    asyncOpts.onProgress?.(0.76 + (L / Math.max(1, ctx.levels)) * 0.08, 'Placing regional central settlements…')
+    if (performance.now() - sliceStart >= budgetMs && L > 0) {
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+    computeCentralPlacesLevel(ctx, hab, L, sites, taken)
+  }
+
+  asyncOpts.onProgress?.(0.86, 'Distributing urban & rural populations…')
+  await yieldPopulationTick()
+  const spread = spreadUrbanPeople(ctx, hab, sites)
+  let rsum = 0
+  sliceStart = performance.now()
+  for (let i = 0; i < ctx.n; i += 64) {
+    const end = Math.min(ctx.n, i + 64)
+    rsum += computeRuralRange(ctx, water, hab, sites.length, spread.settlements, spread.rural, i, end)
+    if (performance.now() - sliceStart >= budgetMs && end < ctx.n) {
+      asyncOpts.onProgress?.(0.86 + (end / total) * 0.06, 'Distributing rural population…')
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+  if (rsum > 0) for (let i = 0; i < ctx.n; i++) spread.people[i] += (spread.ruralBudget * spread.rural[i]) / rsum
+  const counts = largestRemainder(spread.people, ctx.ids, rsum > 0 || sites.length ? spread.total : 0)
+
+  const cells: PopulationCell[] = new Array(ctx.n)
+  sliceStart = performance.now()
+  for (let i = 0; i < ctx.n; i += 128) {
+    const end = Math.min(ctx.n, i + 128)
+    buildPopulationCellsRange(ctx, hab, water, counts, cells, i, end)
+    if (performance.now() - sliceStart >= budgetMs && end < ctx.n) {
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+
+  sliceStart = performance.now()
+  for (let i = 0; i < ctx.n; i += 128) {
+    const end = Math.min(ctx.n, i + 128)
+    placeFarmsteadsRange(ctx, taken, spread.perKm2, cells, spread.settlements, i, end)
+    if (performance.now() - sliceStart >= budgetMs && end < ctx.n) {
+      asyncOpts.onProgress?.(0.94 + (end / total) * 0.05, 'Placing regional farmsteads…')
+      await yieldPopulationTick()
+      sliceStart = performance.now()
+    }
+  }
+
+  const data = finalizePopulationResult(ctx, near, cells, spread.settlements)
+  asyncOpts.onProgress?.(1, 'Regional population ready…')
+  return data
 }
 
 /**

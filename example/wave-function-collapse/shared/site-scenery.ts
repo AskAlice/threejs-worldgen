@@ -77,10 +77,9 @@ export const WFC_AMBIENT_GRASS: Partial<GrassInput> = {
   cameraClearance: 2.0
 }
 
-/** Synchronous main-thread chunk builds prevent distant scatter from hovering over unrefined terrain LODs. */
+/** Worker-backed terrain config paired with warmup before dismiss keeps courtyard pads refined on frame 1. */
 export const WFC_TERRAIN_CONFIG = {
-  createWorker: undefined,
-  buildBudget: 45,
+  buildBudget: 4,
   castShadow: false
 } as TerrainInput
 

@@ -21,6 +21,7 @@ import {
   type CoastalFloraHandle
 } from '../shared/fauna-scene'
 import { createGlobeWorld } from '../../shared/globe'
+import { getDemoLoader, warmGrassAsync, warmRiversAsync } from '../../shared/loading'
 import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec } from '../../shared/r3f-shared'
 
 // threejs-fauna in React Three Fiber. Gallery: a <Fish> per species swimming in place, each species
@@ -192,6 +193,7 @@ function CoastalFlora({
     let cancelled = false
     let raf = 0
     let handle: CoastalFloraHandle | null = null
+    const floraTask = getDemoLoader().task('coastal-flora', 20, 'Growing coastal vegetation…')
     void createCoastalFlora({
       world,
       frame: world.frame,
@@ -201,18 +203,28 @@ function CoastalFlora({
       renderer: gl as unknown as THREE.WebGPURenderer,
       sun: demoWorld.sun,
       livestockCenter,
-      cameraPoints: [[-28, 48]]
-    }).then((flora) => {
+      cameraPoints: [[-28, 48]],
+      onProgress: (f, d) => {
+        if (!cancelled) floraTask.update(f * 0.7, d)
+      }
+    }).then(async (flora) => {
       if (cancelled) {
         flora.dispose()
         return
       }
-      flora.setOrigin(ORIGIN)
-      flora.grass.update(Infinity)
-      flora.scatter.update(Infinity)
-      demoWorld.rivers?.set({ absorption: [0.58, 0.24, 0.15], scatterColor: '#134248' })
-      demoWorld.rivers?.update(0, Infinity)
       handle = flora
+      flora.setOrigin(ORIGIN)
+      await warmGrassAsync(flora.grass, 180, (f, d) => {
+        if (!cancelled) floraTask.update(0.7 + f * 0.15, d)
+      })
+      if (cancelled) return
+      flora.scatter.update(14)
+      demoWorld.rivers?.set({ absorption: [0.58, 0.24, 0.15], scatterColor: '#134248' })
+      await warmRiversAsync(demoWorld.rivers, 220, (f, d) => {
+        if (!cancelled) floraTask.update(0.85 + f * 0.15, d)
+      })
+      if (cancelled) return
+      floraTask.done('Coastal habitat ready')
       let settle = 0
       const finish = () => {
         if (cancelled) return
@@ -269,7 +281,7 @@ function RiverMouth() {
         terrain={{
           buildBudget: 12,
           jobsPerWorker: 4,
-          castShadow: true,
+          castShadow: false,
           receiveShadow: true,
           material: { detail: 1.2, detailScale: 1.5, bump: 1.4, detailDistance: 260 }
         }}

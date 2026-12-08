@@ -252,7 +252,7 @@ function cylinder(segments: number, caps = true, inner = 0): MeshData {
 }
 
 /** Tapered smooth cylinder: radius `r0` at y = 0 tapering to `r1` at y = 1, with caps. */
-function taper(segments = 36, r0 = 0.5, r1 = 0.34): MeshData {
+function taper(segments = 16, r0 = 0.5, r1 = 0.34): MeshData {
   const b = new Builder()
   const dr = r0 - r1
   const nl = Math.hypot(1, dr)
@@ -317,7 +317,7 @@ function sphere(w = 36, h = 20): MeshData {
 }
 
 /** Smooth dome (half ellipsoid): radius 0.5 at y = 0 rising smoothly to apex y = 1, flat closed bottom. */
-function dome(w = 36, h = 16): MeshData {
+function dome(w = 16, h = 8): MeshData {
   const b = new Builder()
   for (let j = 0; j <= h; j++) {
     const v = j / h,
@@ -360,7 +360,7 @@ function dome(w = 36, h = 16): MeshData {
 }
 
 /** Half cylinder along z: a semi-ellipse in x (−0.5…0.5) and y (0…1), z −0.5…0.5, with end caps (mailbox tops). */
-function arch(segments = 32): MeshData {
+function arch(segments = 16): MeshData {
   const b = new Builder()
   const pt = (s: number) => {
     const a = (s / segments) * Math.PI
@@ -412,7 +412,7 @@ function arch(segments = 32): MeshData {
  * at (0, 0.5, z) wrapping from −35° to 215°, projecting furthest at the top (z = 0.5) and angling smoothly
  * back toward the lower cheeks (z = −0.10), open at the bottom for drainage.
  */
-function visor(segments = 28): MeshData {
+function visor(segments = 14): MeshData {
   const b = new Builder()
   const aStart = (-35 * Math.PI) / 180
   const aEnd = (215 * Math.PI) / 180
@@ -1186,7 +1186,7 @@ export function shapeData(id: ShapeId): MeshData {
         m = box()
         break
       case 'cylinder':
-        m = cylinder(36)
+        m = cylinder(16)
         break
       case 'cylinder3':
         m = cylinder(3)
@@ -1207,7 +1207,7 @@ export function shapeData(id: ShapeId): MeshData {
         m = arch()
         break
       case 'ring':
-        m = cylinder(36, true, 0.4)
+        m = cylinder(16, true, 0.4)
         break
       case 'ring8':
         m = cylinder(8, true, 0.455)

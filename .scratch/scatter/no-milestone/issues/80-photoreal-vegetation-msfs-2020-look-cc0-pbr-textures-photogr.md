@@ -69,7 +69,7 @@ Assessed at migration against committed code (`worldgen-design` at 6f1b8ff): **p
 - [ ] Scatter demo defaults to a photoreal forest with a photoreal/procedural toggle and fallback
 - [ ] Reads as photoreal at eye level and from about 300 m
 - [ ] About 60 fps at 1280x720 for a dense forest
-- [ ] Licence-clean
+- [x] Licence-clean
 - [ ] Before/after screenshots
 
 Evidence:
@@ -84,3 +84,7 @@ Related: #40, #44, #8, #50, #43
 ---
 <sub>Migrated from Linear ASK-257 · created 2026-10-11 by Alice Knag · </sub>
 <!-- linear-id: ASK-257 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: licence-clean is verified — scripts/fetch-assets.mjs:40 rejects any non-`CC0-1.0` entry, and packages/trees/cc0-assets.json (27 entries, 11 models) plus the only committed set (example/public/cc0, forrest_ground_01) are all CC0 with source/author/sha256. The procedural fallback is partly upgraded: procedural PBR bark/leaf textures (`getBarkPBRTextures`/`getLeafPBRTextures`, glb-materials.ts) and a two-sided alpha-to-coverage leaf material (materials.ts:494-497). Still open: CC0 assets download to the non-gitignored example/public/cc0, and the model set was pruned in 9187cce. There is no user glTF/SpeedTree loader, no model-to-species mapping, and no photoreal/procedural toggle in example/scatter/vanilla/scatter.ts. Hierarchical wind and crown AO are unverified, the photoreal look and the 60 fps target are unmet or unmeasured (the /tmp/perf-qa scatter capture still looks stylized), and there are no before/after shots.

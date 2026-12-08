@@ -10,7 +10,7 @@
 
 - [ ] Flowing lava crust (`packages/particles/src/mpm-lava.ts`) advects 3D material/rest coordinates (or flow-integrated UVW) so Voronoi plates and rope folds move cohesively with flow and wrap steep cliff toes cleanly without XZ stretching or `|N.x| -> 1` tangent singularities (`L1369`)
 - [ ] Cooling pāhoehoe crust exhibits fine vesicular/glassy basalt micro-normals and aerial haze blends cleanly over distant flows (`L1282`)
-- [ ] `example/particles/vanilla/mpm-lava.ts`, `mpm-lava-r3f.tsx`, & `mpm-lava-scene.ts` smoothly interpolate the 4 glow `PointLight`s every frame (eliminating 1.5 s light jumps), scope color saturation boost away from neutral sky/rock, add rocky basalt breakout geometry around `vent.at`, and emit wispy backlit volcanic fume
+- [x] `example/particles/vanilla/mpm-lava.ts`, `mpm-lava-r3f.tsx`, & `mpm-lava-scene.ts` smoothly interpolate the 4 glow `PointLight`s every frame (eliminating 1.5 s light jumps), scope color saturation boost away from neutral sky/rock, add rocky basalt breakout geometry around `vent.at`, and emit wispy backlit volcanic fume
 - [ ] `packages/particles` tests (`mpm-lava.test.ts`) and `?check` parity check pass
 
 ## Owned Files (Disjoint Scope)
@@ -31,3 +31,6 @@
 
 ## Related
 - particles #01, particles #02, particles #04, particles #05
+
+## Comments
+- **2026-12-08** — Reconciled against working tree: demo side done: glow PointLights blend toward read-back targets every frame with flicker (`updateLights`, example/particles/shared/mpm-lava-scene.ts:617-637), `lavaPost` scopes the saturation lift to HDR glow (:227-236), `createVentFissure` basalt breakout (:322) and `FUME` `shading: 'smoke'` plume (:148-173) are wired in vanilla/mpm-lava.ts:87-97 and react/mpm-lava-r3f.tsx:92,202,236. Shader mechanisms exist (advected material coords + `|N.x| > 0.9` axis switch at packages/particles/src/mpm-lava.ts:1531-1538, vesicle micro-normals :1577+, `fogAt` haze :1435), but the latest mpm-lava QA capture shows streaky moiré rope banding by the vent and faceted plates with no visible vesicular detail, so boxes 1–2 stay open. `mpm-lava.test.ts` passes; the browser `?check` parity run was not verified.

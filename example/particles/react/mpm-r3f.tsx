@@ -89,7 +89,8 @@ function Jelly({ stageRef }: { stageRef: { current: DemoWorldHandle | null } }) 
     if (contactShadow) contactShadow.object.visible = mpm.supported
   }, [mpm, shadowCaster, contactShadow, view.showParticles])
 
-  const stats = useMemo(() => mpm && jellyStats(mpm, world), [mpm])
+  const gl = useThree((s) => s.gl)
+  const stats = useMemo(() => mpm && jellyStats(mpm, world, gl as unknown as THREE.WebGPURenderer), [mpm, gl])
   const read = useRef({ busy: false, last: 0 })
   const fps = useRef(60)
   const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3 } | null
@@ -113,7 +114,7 @@ function Jelly({ stageRef }: { stageRef: { current: DemoWorldHandle | null } }) 
     }
     const now = performance.now(),
       r = read.current
-    if (mpm?.supported && stats && !r.busy && now - r.last > 2000) {
+    if (mpm?.supported && stats && !r.busy && now - r.last > 3500) {
       r.last = now
       r.busy = true
       void stats.measure().finally(() => (r.busy = false))
@@ -167,6 +168,7 @@ function Scene() {
         sunElevation={40}
         sunAzimuth={235}
         clouds={{ coverage: 0.32 }}
+        terrainWarmupMs={250}
         terrain={PARTICLES_TERRAIN_SYNC}
         sky={{
           shadowDistance: 60,
@@ -182,7 +184,6 @@ function Scene() {
             d.sun.shadow.intensity = 0.78
             d.sun.shadow.camera.layers.enable(1)
           }
-          d?.terrain?.update(250)
           if (d?.terrain) d.terrain.object.position.y = -0.04
           stageRef.current = d
         }}

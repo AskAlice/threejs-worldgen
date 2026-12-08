@@ -3,8 +3,14 @@ import assert from 'node:assert/strict'
 // The world module directly (not the threejs-biomes index), so these tests load no three.js.
 import { World } from '../../biomes/src/world.ts'
 import { HexGrid } from '../src/hex.ts'
-import { aggregatePopulation, generatePopulation, nightLights, type PopulationData } from '../src/population-model.ts'
-import { generateNetworks, reachable } from '../src/population-network.ts'
+import {
+  aggregatePopulation,
+  generatePopulation,
+  generatePopulationAsync,
+  nightLights,
+  type PopulationData
+} from '../src/population-model.ts'
+import { generateNetworks, generateNetworksAsync, reachable } from '../src/population-network.ts'
 import { renderPopulationMap } from '../src/population-map.ts'
 
 const small = { radius: 7000, totalPopulation: 250_000 }
@@ -200,4 +206,16 @@ test('night lights come as typed arrays with samplers', () => {
     lights.intensity[i]
   )
   assert.equal(lights.sampleLocal(1e6, 1e6), 0)
+})
+
+test('generatePopulationAsync and generateNetworksAsync match synchronous results', async () => {
+  const asyncData = await generatePopulationAsync(new World({ seed: 1 }), small, undefined, { budgetMs: 4 })
+  assert.deepEqual(asyncData.settlements, flatData.settlements)
+  assert.deepEqual(
+    asyncData.cells.map((c) => c.population),
+    flatData.cells.map((c) => c.population)
+  )
+  const syncNet = generateNetworks(flatData)
+  const asyncNet = await generateNetworksAsync(asyncData, {}, { budgetMs: 4 })
+  assert.deepEqual(asyncNet.edges, syncNet.edges)
 })

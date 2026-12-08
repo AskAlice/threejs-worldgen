@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-fauna` (`fauna.ts`: 2.5/10 gallery, 1.5/10 world)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately; bird geometry/feather shader runs concurrently in `fauna #02`).
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `deformBeforeInstancing()` in `packages/fauna/src/common.ts:172-179` rotates `normalLocal` consistently using `dx/dz` derivatives of `wave + bend` so specular highlights ripple accurately as fish swim
-- [ ] `createFishMaterial()` evaluates overlapping procedural scale normal bumps, wet mucus `clearcoat`/`clearcoatRoughness`, operculum crease + lateral line, spherical corneal eye dome (`roughness: 0.04`), scale-warped markings, and translucent rayed fins; `DEFAULT_FISH_DETAIL` (`fish-geometry.ts`) adds clean snout/jaw/eye fidelity without breaking watertightness
-- [ ] `example/fauna/vanilla/fauna.ts` `gallery()` renders with `AgXToneMapping`, underwater PMREM IBL (fixing black metallic silvery fish), vertical blue-cyan Beer-Lambert fog, animated caustics, and marine snow
-- [ ] `fauna.html?world` replaces `#9cc4e4` backdrop, coarse `3.2 m/vert` terrain, and unlit `opacity: 0.35` water quad with `threejs-sky` + PMREM IBL + haze, PBR riverbed gravel/banks (`WorldTerrain`), refractive `threejs-water`, `shadowMap` + `castShadow` on fish schools (`layer.ts`), underwater caustics, and terrain-clamped camera bounds eliminating the `fish-close.jpg` black bottom strip; `packages/fauna` tests pass
+- [x] `deformBeforeInstancing()` in `packages/fauna/src/common.ts:172-179` rotates `normalLocal` consistently using `dx/dz` derivatives of `wave + bend` so specular highlights ripple accurately as fish swim
+- [x] `createFishMaterial()` evaluates overlapping procedural scale normal bumps, wet mucus `clearcoat`/`clearcoatRoughness`, operculum crease + lateral line, spherical corneal eye dome (`roughness: 0.04`), scale-warped markings, and translucent rayed fins; `DEFAULT_FISH_DETAIL` (`fish-geometry.ts`) adds clean snout/jaw/eye fidelity without breaking watertightness
+- [x] `example/fauna/vanilla/fauna.ts` `gallery()` renders with `AgXToneMapping`, underwater PMREM IBL (fixing black metallic silvery fish), vertical blue-cyan Beer-Lambert fog, animated caustics, and marine snow
+- [x] `fauna.html?world` replaces `#9cc4e4` backdrop, coarse `3.2 m/vert` terrain, and unlit `opacity: 0.35` water quad with `threejs-sky` + PMREM IBL + haze, PBR riverbed gravel/banks (`WorldTerrain`), refractive `threejs-water`, `shadowMap` + `castShadow` on fish schools (`layer.ts`), underwater caustics, and terrain-clamped camera bounds eliminating the `fish-close.jpg` black bottom strip; `packages/fauna` tests pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `fauna #01` + `fauna #02` (`landing/media/fauna/fish-close.jpg` recapture runs in Wave 3 `common #30`). Do not edit `bird-species.ts`, `birds.ts`, `fauna.test.ts`, or `packages/fauna/src/index.ts` (parallel `fauna #02` runs concurrently).*
@@ -33,3 +33,7 @@
 
 ## Related
 - fauna #02, common #30 (Wave 3 landing recapture)
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: `deformBeforeInstancing` takes a deformed normal (`common.ts:192-200`) fed by the wave+bend dx/dz shear in `fish-material.ts:155-178`; the fish material has scale bumps, operculum/lateral line, cornea dome (roughness 0.04), clearcoat, fin rays and translucent fin sheen/glow (`fish-material.ts:188-450`) and `DEFAULT_FISH_DETAIL` is 28/16/10 (`fish-geometry.ts:61`). Gallery uses AgX (`fauna.ts:50`), PMREM underwater IBL + Beer-Lambert dome (`fauna-scene.ts:72,112-120`), caustics and marine snow (`fauna.ts:105,155`). `?world` uses createDemoWorld Sky/IBL/fog + WorldTerrain gravel/caustics + Ocean/Rivers with prepass, fish `castShadow` (`layer.ts:97,335`) and a terrain-clamped camera (`fauna.ts:398-405`); 15/15 fauna tests pass.

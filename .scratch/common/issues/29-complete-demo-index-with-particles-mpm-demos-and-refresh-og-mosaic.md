@@ -8,9 +8,9 @@
 **Blocked by:** worldgen #02 (`example/world.html` and `example/worldgen/vanilla/world.ts` must exist before removing placeholder badges and checking for zero 404s).
 **Status:** ready-for-agent
 
-- [ ] `example/demos.html` lists `particles`, `mpm`, `mpm-snow`, `mpm-water`, and `mpm-lava` (vanilla + R3F links) with genuine non-blank thumbnails
-- [ ] `threejs-worldgen` (`world.html`) card links directly to active `world.html` (no dimmed "in progress" badge or placeholder redirect), `gallery.html` uses a captured thumbnail instead of `thumb: null`, and `threejs-fauna` description covers fish schools, birds & world rivers
-- [ ] `landing/og.mjs:79` replaces the aggressive left-half black scrim (`rgba(8,12,10,.92)` to `.70` across 50%) with a localized soft radial backdrop behind title text so left-side mosaic tiles read clearly
+- [x] `example/demos.html` lists `particles`, `mpm`, `mpm-snow`, `mpm-water`, and `mpm-lava` (vanilla + R3F links) with genuine non-blank thumbnails
+- [x] `threejs-worldgen` (`world.html`) card links directly to active `world.html` (no dimmed "in progress" badge or placeholder redirect), `gallery.html` uses a captured thumbnail instead of `thumb: null`, and `threejs-fauna` description covers fish schools, birds & world rivers
+- [x] `landing/og.mjs:79` replaces the aggressive left-half black scrim (`rgba(8,12,10,.92)` to `.70` across 50%) with a localized soft radial backdrop behind title text so left-side mosaic tiles read clearly
 - [ ] `npm run check:manifests`, `node landing/check.mjs`, and demo index browser check pass with zero broken thumbnails or 404s
 
 ## Owned Files (Disjoint Scope)
@@ -28,3 +28,7 @@
 
 ## Related
 - #30, worldgen #02
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree (commit ff3ef14). Done: `example/demos.html:68-77` has the 5 particles/MPM cards, and all 10 vanilla and R3F pages exist. Their `landing/media/particles/*.jpg` thumbnails were viewed and none is blank. `example/demos.html:78-81` points the worldgen card at `world.html`, which is the real showcase (`example/world.html:91` loads `worldgen/vanilla/world.ts`), and the gallery card has `worldgen/gallery-thumb.jpg`. `example/demos.html:60-61` describes fish, birds and world rivers. `landing/og.mjs:120` makes `mosaic()` use a soft radial scrim behind the title. Remaining: `npm run check:manifests`, `node landing/check.mjs` and the demo-index browser 404 check were not re-run here, so the last box stays open.

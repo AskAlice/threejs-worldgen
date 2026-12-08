@@ -24,7 +24,7 @@ export interface DemoShotTarget {
 
 const CLEAN_STYLE_ID = 'demo-shot-clean'
 const CLEAN_CSS =
-  '#hud, #help, #map, #toolbar, #controls-bar, #panel, #ui, #controls, .lil-gui, #leva__root { display: none !important; }\n' +
+  '#hud, #demo-fps, #demo-loader, #help, #map, #toolbar, #controls-bar, #panel, #ui, #controls, .lil-gui, #leva__root { display: none !important; }\n' +
   'canvas[style*="position: fixed"][style*="left: 12px"] { display: none !important; }\n'
 
 /** Shows or hides demo UI overlays (`#hud`, `#help`, `#map`, `.lil-gui`, `#leva__root`, etc.). */

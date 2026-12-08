@@ -18,7 +18,16 @@ import {
 } from 'threejs-worldgen'
 import { addOptions, type Choices, type Ranges } from '../../shared/options-gui'
 import { globeDrop } from '../../shared/globe'
-import { createDemoWorld, keepAboveGround } from '../../shared/shared'
+import {
+  createDemoWorld,
+  getDemoLoader,
+  keepAboveGround,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint
+} from '../../shared/shared'
 
 // threejs-worldgen gallery: every registered asset (props and vehicles) in a fuzzy-searchable list,
 // filtered by category, kind and package, with its JSON parameters editable. Click the ground (or sea)
@@ -59,6 +68,10 @@ camActions.append(focusBtn, overviewBtn)
 actions.after(camActions)
 
 const LIGHT_DISTANCE = 240
+const demoLoader = getDemoLoader()
+const exhibitsTask = demoLoader.task('exhibits', 30, 'Waiting for world to place exhibits…')
+const floraTask = demoLoader.task('flora', 25, 'Preparing surrounding flora…')
+
 const env = await createDemoWorld({
   omit: ['props', 'vehicles', 'trees', 'scatter', 'grass'],
   seed,
@@ -68,11 +81,13 @@ const env = await createDemoWorld({
   near: 0.25,
   minDistance: 0.8,
   clearRadius: 130,
+  loading: { taskId: 'world', weight: 45 },
+  terrainWarmupMs: 250,
   terrain: {
-    buildBudget: 40,
+    buildBudget: 14,
     jobsPerWorker: 8,
     receiveShadow: true,
-    castShadow: true,
+    castShadow: false,
     keepAlive: 120,
     material: {
       detail: 1.35,
@@ -99,7 +114,7 @@ const env = await createDemoWorld({
     clouds: { coverage: 0.25 },
     skyFog: true
   },
-  water: { ocean: true, rivers: true }
+  water: { ocean: true, rivers: true, riverMaxDistance: 1200 }
 })
 const { renderer, scene } = env
 const camera = env.camera as THREE.PerspectiveCamera
@@ -320,7 +335,7 @@ async function spawn(): Promise<void> {
     (query.length > 0 && matches.length > 0 && matches.every((m) => m.asset.category === 'road'))
   const ids = (allowRoads ? matches : matches.filter((m) => m.asset.category !== 'road')).map((m) => m.asset.id)
   if (!ids.length) return
-  const targetAdd = entries.length === 0 ? 18 : 6
+  const targetAdd = entries.length === 0 ? 14 : 6
   const plans = planSpawns(
     registry,
     world,
@@ -333,6 +348,7 @@ async function spawn(): Promise<void> {
     { ids }
   )
   let added = 0
+  let sliceStart = performance.now()
   for (const plan of plans) {
     if (added >= targetAdd) break
     const asset = registry.get(plan.id)
@@ -354,6 +370,13 @@ async function spawn(): Promise<void> {
     if (overlapsExisting(plan.x, plan.z, measuredR, asset.placement.surface)) continue
     addEntry(plan, object, asset)
     added++
+    if (demoLoader.visible) {
+      exhibitsTask.update(Math.min(0.95, added / Math.max(1, targetAdd)), `Placing ${asset.id} (${added}/${targetAdd})…`)
+    }
+    if (performance.now() - sliceStart >= 12) {
+      await yieldToMain()
+      sliceStart = performance.now()
+    }
   }
   refreshFloraMask?.()
   render()
@@ -688,6 +711,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 
 render()
 await spawn()
+exhibitsTask.done('Exhibits placed')
 const focusParam = url.get('focus')
 if (focusParam) {
   const match = registry.get(focusParam) ?? registry.search(focusParam, 1)[0]?.asset
@@ -802,11 +826,19 @@ const GALLERY_SPECIES: VegetationSpecies[] = [
 ]
 const SMALL_GALLERY_FLORA = /^(sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|fern|boulder|rock)$/
 const floraSample = createSample(8)
-const grassColorSample = createSample(8)
+const floraCheckSample = createSample(8)
+let lastFloraX = NaN
+let lastFloraZ = NaN
 const sampleRaw = (lx: number, lz: number, out: typeof floraSample) => {
   const bp = frame.basePoint(lx, lz)
   world.sampleAt(bp[0], bp[1], bp[2], out)
   return out
+}
+const sampleFloraCached = (lx: number, lz: number) => {
+  if (lx === lastFloraX && lz === lastFloraZ) return floraSample
+  lastFloraX = lx
+  lastFloraZ = lz
+  return sampleRaw(lx, lz, floraSample)
 }
 const isNearPlacedAsset = (x: number, z: number, pad: number): boolean => {
   for (const e of entries) {
@@ -825,10 +857,10 @@ const isNearWaterGallery = (lx: number, lz: number, margin: number): boolean => 
     [0, margin],
     [0, -margin]
   ]) {
-    sampleRaw(lx + dx, lz + dz, floraSample)
-    if (floraSample.elevation < seaElev + 0.85) return true
-    if (!Number.isNaN(floraSample.waterLevel) && floraSample.elevation <= floraSample.waterLevel + 0.6) return true
-    if (floraSample.river > 0.012) return true
+    const s = dx === 0 && dz === 0 ? sampleFloraCached(lx, lz) : sampleRaw(lx + dx, lz + dz, floraCheckSample)
+    if (s.elevation < seaElev + 0.85) return true
+    if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.6) return true
+    if (s.river > 0.012) return true
   }
   return false
 }
@@ -837,25 +869,26 @@ const floraLayers = await createVegetationLayers({
   species: GALLERY_SPECIES,
   variants: 1,
   seed,
-  simplifiedDetail: 0.35,
+  simplifiedDetail: 0.25,
   castShadow: true,
   renderer: url.has('impostors') ? renderer : null,
-  lodDistances: [85, 220, 620],
+  lodDistances: [45, 115, 240],
   impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
+  onProgress: (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.6, detail),
   density: (name, x, z) => {
     const isSmall = SMALL_GALLERY_FLORA.test(name)
     if (isNearPlacedAsset(x, z, isSmall ? 3.2 : 8.5)) return 0
     if (!isSmall && Math.hypot(x - camera.position.x, z - camera.position.z) < 22) return 0
     if (isNearWaterGallery(x, z, isSmall ? 1.5 : 4.5)) return 0
-    sampleRaw(x, z, floraSample)
-    const aboveSea = floraSample.elevation - world.options.seaLevel
+    const s = sampleFloraCached(x, z)
+    const aboveSea = s.elevation - world.options.seaLevel
     if (aboveSea < (isSmall ? 0.9 : 2.2)) return 0
-    if (floraSample.temperature < world.options.ground.snowTemperature) return 0
+    if (s.temperature < world.options.ground.snowTemperature) return 0
     let w = 0
-    for (let k = 0; k < floraSample.count; k++) {
-      const b = world.options.biomes[floraSample.biomes[k]]
+    for (let k = 0; k < s.count; k++) {
+      const b = world.options.biomes[s.biomes[k]]
       const entry = b?.scatter.find((e) => e.species === name)
-      if (entry) w += floraSample.weights[k] * entry.probability
+      if (entry) w += s.weights[k] * entry.probability
     }
     if (w > 0) return Math.min(1, w * (isSmall ? 1.3 : 0.85))
     const shoreFactor = THREE.MathUtils.smoothstep(aboveSea, 1.0, 3.2)
@@ -866,15 +899,17 @@ const floraLayers = await createVegetationLayers({
     return 0
   }
 })
-const floraScatter = Scatter.create({
+const floraScatter = await Scatter.createAsync({
   camera,
   frame,
   origin: frame.origin,
   terrain: world.height,
   layers: floraLayers,
   seed,
-  maxDistance: 420,
-  buildBudget: 8
+  maxDistance: 190,
+  buildBudget: 2,
+  warmupMs: 700,
+  onProgress: (f, d) => floraTask.update(0.6 + f * 0.2, d)
 })
 scene.add(floraScatter.object)
 
@@ -905,11 +940,11 @@ const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
 const grassColorOut: [number, number, number] = [1, 1, 1]
 const grassTerrain = (x: number, z: number): number => {
   if (isNearPlacedAsset(x, z, 2.0)) return NaN
-  sampleRaw(x, z, floraSample)
-  if (floraSample.elevation < world.options.seaLevel + 0.9) return NaN
-  if (!Number.isNaN(floraSample.waterLevel) && floraSample.elevation <= floraSample.waterLevel + 0.55) return NaN
-  if (floraSample.river > 0.012) return NaN
-  if (floraSample.temperature < world.options.ground.snowTemperature) return NaN
+  const s = sampleFloraCached(x, z)
+  if (s.elevation < world.options.seaLevel + 0.9) return NaN
+  if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.55) return NaN
+  if (s.river > 0.012) return NaN
+  if (s.temperature < world.options.ground.snowTemperature) return NaN
   return world.height(x, z)
 }
 const floraGrass = await Grass.create({
@@ -923,26 +958,27 @@ const floraGrass = await Grass.create({
   type: 'blades',
   detail: 'ambient',
   tileSize: 25,
-  maxDistance: 165,
+  maxDistance: 95,
   bladeWidth: 0.045,
   lods: [
-    { distance: 22, density: 1, segments: 3 },
-    { distance: 55, density: 0.48, segments: 2 },
-    { distance: 110, density: 0.2, segments: 1 },
-    { distance: 165, density: 0.06, segments: 1 }
+    { distance: 14, density: 1, segments: 2 },
+    { distance: 36, density: 0.38, segments: 1 },
+    { distance: 68, density: 0.14, segments: 1 },
+    { distance: 95, density: 0.04, segments: 1 }
   ],
   maxBladeHeight: 0.34,
   cameraClearance: 2.6,
   maxSlope: 0.82,
-  buildBudget: 4,
+  buildBudget: 2,
+  onProgress: (f, d) => floraTask.update(0.8 + f * 0.2, d),
   density: (x, z) => {
     if (isNearPlacedAsset(x, z, 2.0)) return 0
-    sampleRaw(x, z, floraSample)
-    const aboveSea = floraSample.elevation - world.options.seaLevel
-    const aboveWater = Number.isNaN(floraSample.waterLevel) ? Infinity : floraSample.elevation - floraSample.waterLevel
-    if (aboveSea < 0.9 || aboveWater < 0.55 || floraSample.river > 0.012) return 0
+    const s = sampleFloraCached(x, z)
+    const aboveSea = s.elevation - world.options.seaLevel
+    const aboveWater = Number.isNaN(s.waterLevel) ? Infinity : s.elevation - s.waterLevel
+    if (aboveSea < 0.9 || aboveWater < 0.55 || s.river > 0.012) return 0
     const seaFade = THREE.MathUtils.smoothstep(aboveSea, 0.9, 2.2)
-    const waterFade = Number.isNaN(floraSample.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.4)
+    const waterFade = Number.isNaN(s.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.4)
     let minPad = 1
     for (const e of entries) {
       if (e.asset.placement.surface === 'air') continue
@@ -952,14 +988,14 @@ const floraGrass = await Grass.create({
     return Math.min(1, 0.8 * seaFade * waterFade * minPad)
   },
   sampleColor: (x, z) => {
-    sampleRaw(x, z, grassColorSample)
+    const s = sampleFloraCached(x, z)
     let r = 0,
       g = 0,
       b = 0,
       wSum = 0
-    for (let k = 0; k < grassColorSample.count; k++) {
-      const idx = grassColorSample.biomes[k]
-      const w = grassColorSample.weights[k]
+    for (let k = 0; k < s.count; k++) {
+      const idx = s.biomes[k]
+      const w = s.weights[k]
       r += biomeTintTable[idx * 3] * w
       g += biomeTintTable[idx * 3 + 1] * w
       b += biomeTintTable[idx * 3 + 2] * w
@@ -976,9 +1012,12 @@ const floraGrass = await Grass.create({
   }
 })
 scene.add(floraGrass.object)
-env.terrain?.update(250)
-floraScatter.update(80)
-floraGrass.update(80)
+floraScatter.update(14)
+await yieldToMain()
+await warmTerrainAsync(terrain, 400)
+await warmRiversAsync(rivers, 300)
+await warmGrassAsync(floraGrass, 250, (f, d) => floraTask.update(0.9 + f * 0.1, d))
+floraTask.done('Gallery ready')
 refreshFloraMask = () => {
   floraScatter.regenerate()
   floraScatter.update(24)
@@ -1009,6 +1048,11 @@ Object.assign(window, {
 })
 
 let lastTick = performance.now()
+let lastGalleryGrassSun: THREE.DirectionalLight | null = sky.sun
+if (demoLoader.visible && !demoLoader.failed) {
+  demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 
 renderer.setAnimationLoop(() => {
   const now = performance.now()
@@ -1036,10 +1080,11 @@ renderer.setAnimationLoop(() => {
   ocean.update(dt)
   rivers.update(dt)
   setTreeEnvironment({ sun: sky.sun })
-  floraScatter.setOrigin(frame.origin, frame)
   floraScatter.update()
-  floraGrass.setOrigin(frame.origin, frame)
-  floraGrass.set({ sun: sky.sun })
+  if (sky.sun !== lastGalleryGrassSun) {
+    lastGalleryGrassSun = sky.sun
+    floraGrass.set({ sun: sky.sun })
+  }
   floraGrass.update()
   env.render()
 })

@@ -3,4 +3,4 @@
 Tickets touching this package and milestone. Each links to its single canonical file.
 
 - [01: Fix grass mid-distance LOD peppering & billboard combs, and upgrade blade micro-shading, translucency & species palettes](issues/01-photoreal-meadow-grass-lod-blending-billboards-blade-micro-shading-and-presets.md) — P1 · Wave 1 · open
-- [02: Photorealistic corn tassels, stalk internodes, parallel leaf venation, canopy bump & detailed tractor](issues/02-corn-photoreal-tassels-internodes-venation-variation-and-tractor.md) — P1 · Wave 1 · open
+- [02: Photorealistic corn tassels, stalk internodes, parallel leaf venation, canopy bump & detailed tractor](issues/02-corn-photoreal-tassels-internodes-venation-variation-and-tractor.md) — P1 · Wave 1 · resolved

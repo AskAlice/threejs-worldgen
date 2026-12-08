@@ -6,12 +6,12 @@
 **Photorealism Audit:** `population` (`PopulationOverlay` / `landing/media/population/*.jpg`: 2.1/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `PopulationOverlay` computes valid face normals in `buildCells()` and uses `MeshStandardNodeMaterial` (`FrontSide`, clean depth sorting / depth prepass without double-blended seams or foreground terrain bleed)
-- [ ] `mode: 'lights'` drives warm sodium-amber HDR `emissiveNode` instead of flat muddy yellow/brown hexes
-- [ ] Network corridors (`buildLines`) ride cleanly above `max(ground, cellTop) + networkOffset` (or drape onto terrain surfaces when flat) instead of clipping through extruded 400 m prisms
-- [ ] `packages/city` tests (`population-overlay.test.ts`) pass with normal/depth/height clearance assertions
+- [x] `PopulationOverlay` computes valid face normals in `buildCells()` and uses `MeshStandardNodeMaterial` (`FrontSide`, clean depth sorting / depth prepass without double-blended seams or foreground terrain bleed)
+- [x] `mode: 'lights'` drives warm sodium-amber HDR `emissiveNode` instead of flat muddy yellow/brown hexes
+- [x] Network corridors (`buildLines`) ride cleanly above `max(ground, cellTop) + networkOffset` (or drape onto terrain surfaces when flat) instead of clipping through extruded 400 m prisms
+- [x] `packages/city` tests (`population-overlay.test.ts`) pass with normal/depth/height clearance assertions
 
 ## Owned Files (Disjoint Scope)
 *Renumbered from old `city #05` (`landing/media/population/*.jpg` full-horizon recaptures deferred to Wave 3 `common #30`). Do not edit any other `packages/city` or `example/city` files (parallel `city #01` and `city #02` run concurrently).*
@@ -27,3 +27,7 @@
 
 ## Related
 - #37, city #02, common #30 (Wave 3 landing `population/*.jpg` full-horizon recapture)
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: `population-overlay.ts` emits unit face normals (`:394-496`), uses FrontSide `MeshStandardNodeMaterial` (`:148-154`) with a colorWrite-off depth prepass (`:155-160,505-511`), wires a sodium-amber HDR `createLightsEmissiveNode` in lights mode (`:254-270,692-707`), and lifts ribbons to `max(ground, cellTop) + networkOffset` (`:892`). All 4 tests in `population-overlay.test.ts` pass (normal/depth/emissive/clearance assertions; 78/78 city tests).

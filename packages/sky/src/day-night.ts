@@ -20,15 +20,8 @@ import {
 } from 'three/webgpu'
 import { configureDirectionalShadow } from './shadows.ts'
 import { createSkyDome, type SkyUniforms } from './atmosphere.ts'
-import {
-  CLOUD_NOISE_SIZE,
-  bakeCloudNoiseVolume,
-  createCloudDome,
-  createCloudNoiseTexture,
-  createCloudUniforms,
-  getCloudEnvState,
-  type CloudUniforms
-} from './clouds.ts'
+import { CLOUD_NOISE_SIZE, createCloudNoiseTexture, getCachedCloudVolume } from './cloud-noise.ts'
+import { createCloudDome, createCloudUniforms, getCloudEnvState, type CloudUniforms } from './clouds.ts'
 import type { SkyState } from './observer.ts'
 import { luminance, skyRadiance, transmittance, type AtmosphereOptions } from './scattering.ts'
 import { DEG, hexToLinear, kelvinToRgb, smoothstep, type Vec3 } from './util.ts'
@@ -96,8 +89,8 @@ export const DEFAULT_LIGHTING: LightingOptions = {
   environment: true,
   environmentIntensity: 0.25,
   environmentResolution: 64,
-  environmentThreshold: 0.5,
-  environmentFacesPerFrame: 2,
+  environmentThreshold: 4.0,
+  environmentFacesPerFrame: 1,
   fog: true,
   fogDensity: 0,
   fogBrightness: 1,
@@ -243,13 +236,13 @@ export class DayNight {
 
   private readonly envScene = new Scene()
   private readonly envCloudUniforms: CloudUniforms = createCloudUniforms()
-  private readonly envCloudTexture: Data3DTexture = createCloudNoiseTexture(1, CLOUD_NOISE_SIZE)
+  private readonly envCloudTexture: Data3DTexture
   private readonly envCloudDome: Mesh
-  private envCloudSeed = 1
+  private envCloudSeed: number
   private lastCloudEnabled = false
   private lastCloudThreshold = -1
   private readonly cubeCamera: CubeCamera
-  private targets: CubeRenderTarget[] = []
+  private envTarget: CubeRenderTarget | null = null
   private face = -1
   private lastSun = new Vector3(0, -2, 0)
   private lastMoon = new Vector3(0, -2, 0)
@@ -263,10 +256,13 @@ export class DayNight {
    * @param uniforms Sky uniforms (the environment capture draws the sky from them).
    * @param renderer Needed for the environment map and auto exposure.
    * @param scene Receives `environment` and `fog`.
+   * @param initialCloudSeed Initial noise seed matching `Sky`'s clouds to avoid redundant seed-1 bakes.
    */
-  constructor(uniforms: SkyUniforms, renderer?: WebGPURenderer, scene?: Scene) {
+  constructor(uniforms: SkyUniforms, renderer?: WebGPURenderer, scene?: Scene, initialCloudSeed = 1) {
     this.renderer = renderer
     this.scene = scene
+    this.envCloudSeed = initialCloudSeed
+    this.envCloudTexture = createCloudNoiseTexture(initialCloudSeed, CLOUD_NOISE_SIZE)
     this.sun.name = 'Sun'
     this.moon.name = 'Moon light'
     configureDirectionalShadow(this.sun, { range: 60, mapSize: 2048, near: 1, far: 400 })
@@ -371,7 +367,7 @@ export class DayNight {
       dst = this.envCloudUniforms
     if (snap.seed !== this.envCloudSeed) {
       this.envCloudSeed = snap.seed
-      ;(this.envCloudTexture.image.data as Uint8Array).set(bakeCloudNoiseVolume(CLOUD_NOISE_SIZE, snap.seed))
+      ;(this.envCloudTexture.image.data as Uint8Array).set(getCachedCloudVolume(CLOUD_NOISE_SIZE, snap.seed))
       this.envCloudTexture.needsUpdate = true
     }
     // CubeCamera in envScene sits at (0, 0, 0), so o = cameraPosition - planetCenter = state.cameraToPlanet.
@@ -425,13 +421,13 @@ export class DayNight {
       this.lastCloudThreshold = this.envCloudUniforms.threshold.value
       this.face = 0
     }
-    if (this.targets.length === 0) {
+    if (!this.envTarget) {
       const res = Math.max(8, Math.round(s.environmentResolution))
-      this.targets = [0, 1].map(() => new CubeRenderTarget(res, { type: HalfFloatType, generateMipmaps: false }))
+      this.envTarget = new CubeRenderTarget(res, { type: HalfFloatType, generateMipmaps: false })
     }
-    const first = !this.targets.some((t) => t.texture === scene.environment) // nothing of ours shown yet: capture it all now
+    const target = this.envTarget
+    const first = scene.environment !== target.texture // nothing of ours shown yet: capture it all now
     this.forceEnv = false
-    const target = this.targets[0]
     const cube = this.cubeCamera
     if (cube.coordinateSystem !== renderer.coordinateSystem) {
       cube.coordinateSystem = renderer.coordinateSystem
@@ -448,16 +444,17 @@ export class DayNight {
     renderer.setRenderTarget(prevTarget, prevFace, prevLevel)
     if (this.face >= 6) {
       target.texture.needsPMREMUpdate = true
-      scene.environment = target.texture
-      this.targets.reverse() // draw the next capture into the other target while this one is in use
+      if (scene.environment !== target.texture) scene.environment = target.texture
       this.face = -1
     }
   }
 
   private disposeTargets() {
-    if (this.scene && this.targets.some((t) => t.texture === this.scene!.environment)) this.scene.environment = null
-    for (const t of this.targets) t.dispose()
-    this.targets = []
+    if (this.scene && this.envTarget && this.scene.environment === this.envTarget.texture) {
+      this.scene.environment = null
+    }
+    this.envTarget?.dispose()
+    this.envTarget = null
     this.face = -1
   }
 

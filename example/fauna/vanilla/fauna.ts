@@ -32,7 +32,7 @@ import {
   mountLivestockHerd,
   type CoastalFloraHandle
 } from '../shared/fauna-scene'
-import { createDemoWorld } from '../../shared/shared'
+import { createDemoWorld, getDemoLoader, warmGrassAsync, yieldToMain } from '../../shared/shared'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 
 // Sandbox for threejs-fauna. Default: every fish species swimming in place underwater with PMREM IBL,
@@ -43,6 +43,8 @@ const params = new URLSearchParams(location.search)
 applyCleanChromeFromSearch()
 const isWorld = params.has('world')
 const hud = document.getElementById('hud')
+const demoLoader = getDemoLoader()
+const rendererTask = isWorld ? null : demoLoader.task('renderer', 20, 'Initializing WebGPU renderer…')
 
 const renderer = new THREE.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: params.has('webgl') })
 renderer.toneMapping = THREE.AgXToneMapping
@@ -50,9 +52,14 @@ renderer.toneMappingExposure = 1.05
 renderer.shadowMap.enabled = true
 renderer.shadowMap.type = THREE.PCFShadowMap
 document.body.appendChild(renderer.domElement)
-await renderer.init()
+await renderer.init().catch((err) => {
+  demoLoader.fail(err)
+  throw err
+})
 renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
+rendererTask?.done('WebGPU renderer ready')
+await yieldToMain()
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, isWorld ? 0.2 : 0.03, isWorld ? 350_000 : 80)
@@ -99,7 +106,19 @@ async function gallery() {
   scene.add(snow)
 
   const ids = Object.keys(FISH_SPECIES)
-  const fishes = await Promise.all(ids.map((preset, i) => Fish.create({ renderer, scene, preset, seed: i + 1 })))
+  const fishTask = demoLoader.task('fish', 80, 'Generating fish species gallery…')
+  const fishes: Fish[] = []
+  let sliceStart = performance.now()
+  for (let i = 0; i < ids.length; i++) {
+    const preset = ids[i]
+    fishTask.update(i / Math.max(1, ids.length), `Generating ${preset} (${i + 1}/${ids.length})…`)
+    fishes.push(await Fish.create({ renderer, scene, preset, seed: i + 1 }))
+    if (performance.now() - sliceStart >= 12) {
+      await yieldToMain()
+      sliceStart = performance.now()
+    }
+  }
+  fishTask.done('Fish gallery ready')
   fishes.forEach((f, i) => {
     // Gallery: each fish shown about 0.6 m long so small and large species compare by shape.
     const k = 0.6 / FISH_SPECIES[ids[i]].length
@@ -129,6 +148,7 @@ async function gallery() {
   )
 
   const start = performance.now()
+  let dismissFrame = 0
   renderer.setAnimationLoop(() => {
     const t = (performance.now() - start) / 1000
     uTime.value = t
@@ -143,7 +163,14 @@ async function gallery() {
       camera.lookAt(controls.target)
     }
     dome.position.copy(camera.position)
+    if (demoLoader.visible && !demoLoader.failed) {
+      if (dismissFrame === 0) demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+      dismissFrame++
+    }
     renderer.render(scene, camera)
+    if (demoLoader.visible && !demoLoader.failed && dismissFrame >= 2 && !demoLoader.hasPendingTasks()) {
+      demoLoader.done()
+    }
     if (hud) hud.textContent = `${ids.length} species · one InstancedMesh each`
   })
   addEventListener('beforeunload', () => underwaterEnv.dispose())
@@ -157,6 +184,10 @@ async function worldMode() {
   controls.maxDistance = 350_000
   controls.update()
 
+  const faunaTask = demoLoader.task('fauna', 15, 'Waiting to populate fish & birds…')
+  const livestockTask = demoLoader.task('livestock', 15, 'Waiting for livestock herd…')
+  const floraTask = demoLoader.task('flora', 15, 'Preparing coastal vegetation…')
+
   const env = await createDemoWorld({
     omit: ['trees', 'scatter', 'grass', 'props', 'vehicles'],
     renderer,
@@ -166,11 +197,13 @@ async function worldMode() {
     seed: 26,
     near: 0.1,
     exposure: 1.05,
+    loading: { taskId: 'world', weight: 55, autoDone: false },
+    terrainWarmupMs: 250,
     water: { prepass: true, riverMaxDistance: 2000 },
     terrain: {
       buildBudget: 12,
       jobsPerWorker: 4,
-      castShadow: true,
+      castShadow: false,
       receiveShadow: true,
       material: { detail: 1.2, detailScale: 1.5, bump: 1.4, detailDistance: 260 }
     },
@@ -247,6 +280,7 @@ async function worldMode() {
   snow.visible = false
   scene.add(snow)
 
+  faunaTask.update(0.3, 'Populating fish schools & bird flocks…')
   const fauna = await Fauna.create({
     camera,
     scene,
@@ -257,11 +291,14 @@ async function worldMode() {
     fish: { castShadow: true, receiveShadow: true },
     birds: { castShadow: true, receiveShadow: true }
   })
+  faunaTask.done('Wildlife ready')
   const livestockGroup = new THREE.Group()
   livestockGroup.name = 'BlenderLivestock'
   scene.add(livestockGroup)
+  livestockTask.update(0.3, 'Loading livestock GLBs…')
   const templates = await loadBlenderAssets(BLENDER_LIVESTOCK_IDS, { fallback: false }).catch(() => new Map())
   const livestockCenter = mountLivestockHerd(livestockGroup, templates, frame, world.options.seaLevel)
+  livestockTask.done('Livestock ready')
   const flora: CoastalFloraHandle = await createCoastalFlora({
     world,
     frame,
@@ -271,11 +308,13 @@ async function worldMode() {
     renderer,
     sun: env.sun,
     livestockCenter,
-    cameraPoints: [[-28, 48]]
+    cameraPoints: [[-28, 48]],
+    onProgress: (f, d) => floraTask.update(f * 0.8, d)
   })
   flora.setOrigin(origin)
-  flora.grass.update(Infinity)
-  flora.scatter.update(Infinity)
+  await warmGrassAsync(flora.grass, 200, (f, d) => floraTask.update(0.8 + f * 0.2, d))
+  flora.scatter.update(14)
+  floraTask.done('Coastal habitat ready')
   Object.assign(globalThis, {
     fauna,
     THREE,
@@ -349,6 +388,7 @@ async function worldMode() {
 
   const start = performance.now()
   let last = start
+  let dismissFrame = 0
   renderer.setAnimationLoop(() => {
     const now = performance.now()
     const dt = Math.min(0.1, Math.max(0, (now - last) / 1000))
@@ -398,7 +438,14 @@ async function worldMode() {
     }
 
     if (submersion < 0.98) prepass?.update(renderer, scene)
+    if (demoLoader.visible && !demoLoader.failed) {
+      if (dismissFrame === 0) demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+      dismissFrame++
+    }
     renderer.render(scene, camera)
+    if (demoLoader.visible && !demoLoader.failed && dismissFrame >= 2 && !demoLoader.hasPendingTasks()) {
+      demoLoader.done()
+    }
 
     const t = controls.target
     frame.sample(center[0] + t.x, center[1] + t.z, sample, 1)

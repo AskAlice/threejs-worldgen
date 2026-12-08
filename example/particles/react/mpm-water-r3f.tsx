@@ -79,6 +79,7 @@ function Stage() {
         extent={4.2}
         sunElevation={58}
         sunAzimuth={225}
+        terrainWarmupMs={250}
         terrain={PARTICLES_TERRAIN_SYNC}
         sky={{
           shadowDistance: 12,
@@ -94,7 +95,6 @@ function Stage() {
           fogDensity: 0.0012
         }}
         onReady={(d) => {
-          d?.terrain?.update(250)
           if (!d?.sun) return
           d.sun.shadow.radius = 3
           d.sun.shadow.bias = -0.0005

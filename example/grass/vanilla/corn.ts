@@ -15,7 +15,7 @@ import {
   predrive,
   view
 } from '../shared/corn-shared'
-import { createDemoWorld, createGroundMaterial, keepAboveGround } from '../../shared/shared'
+import { createDemoWorld, createGroundMaterial, getDemoLoader, keepAboveGround } from '../../shared/shared'
 
 // Sandbox for threejs-grass corn: three fields (mature, harvested, young) in a grass meadow, and a box tractor
 // driving laps through the mature field, flattening a track. `?view=2|20|200|path` picks a camera; `?t=` the
@@ -23,11 +23,16 @@ import { createDemoWorld, createGroundMaterial, keepAboveGround } from '../../sh
 const params = new URLSearchParams(location.search)
 const hud = document.getElementById('hud')!
 const start = view(params.get('view') ?? '20')
+const demoLoader = getDemoLoader()
+const meadowTask = demoLoader.task('meadow', 20, 'Waiting to grow farm meadow…')
+const cornTask = demoLoader.task('corn', 35, 'Waiting to plant corn fields…')
 const env = await createDemoWorld({
   omit: ['grass', 'water', 'terrain', 'trees', 'scatter', 'props'],
   cameraPosition: start.position,
   target: start.target,
   bloom: true,
+  depthBuffer: 'logarithmic',
+  loading: { taskId: 'world', weight: 45 },
   sky: { elevation: SUN[0], azimuth: SUN[1], fogDensity: 0.0011 }
 })
 const { renderer, scene, camera } = env
@@ -51,14 +56,18 @@ const grass = await Grass.create({
   maxDistance: 165,
   preset: 'perennialRyegrass',
   bladeHeight: 0.35,
-  patchiness: 0.12
+  patchiness: 0.12,
+  onProgress: (f, d) => meadowTask.update(f * 0.7, d)
 })
 terrain.material = createGroundMaterial(grass)
+meadowTask.update(0.75, 'Scattering farm verge shrubs…')
 const verge = await createFarmVergeScatter(camera, scene)
 addEventListener('beforeunload', () => verge.dispose())
+meadowTask.done('Farm meadow ready')
 
+let cornDone = 0
 const corns = await Promise.all(
-  FIELDS.map(({ field, input }, i) =>
+  FIELDS.map(({ field, input, name }, i) =>
     Corn.create({
       camera,
       scene,
@@ -66,10 +75,16 @@ const corns = await Promise.all(
       terrain: farm,
       fields: [field],
       ...input,
-      interactors: i === 0 ? [{ object: tractor, radius: TRACTOR_RADIUS }] : []
+      interactors: i === 0 ? [{ object: tractor, radius: TRACTOR_RADIUS }] : [],
+      onProgress: (f, d) =>
+        cornTask.update((cornDone + f) / Math.max(1, FIELDS.length), `${name}: ${d}`)
+    }).then((res) => {
+      cornDone++
+      return res
     })
   )
 )
+cornTask.done('Corn fields ready')
 predrive(corns[0], t0)
 
 // Panel: every Corn option per field, plus the field's row direction and spacing (the farm planner's input).

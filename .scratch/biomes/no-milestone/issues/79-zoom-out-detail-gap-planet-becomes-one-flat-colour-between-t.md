@@ -87,3 +87,7 @@ Related: #40, #13, #57, #55
 ---
 <sub>Migrated from Linear ASK-256 · created 2026-10-11 by Alice Knag · </sub>
 <!-- linear-id: ASK-256 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: the sky demo now uses a biomes globe world + streaming WorldTerrain instead of the sine patch (example/sky/vanilla/sky.ts:20, :63). The sky fallback is still a flat `groundColor` uniform with Lambert lighting (packages/sky/src/atmosphere.ts:82, :425-439) with no albedo input or procedural Earth (no ground.ts/cloud-shell.ts in packages/sky/src); landing/media/sky/orbit.jpg still shows blotchy flat ground. The albedo input, continuous 1–1,000 km detail, colour match, zoom sequence and fps numbers remain.

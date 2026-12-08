@@ -416,7 +416,7 @@ export function createHorizonSkirt(): {
   const meshApron = new THREE.Mesh(apronGeo, mat)
   meshApron.name = 'heightfield-mesh-apron'
   meshApron.receiveShadow = true
-  meshApron.castShadow = true
+  meshApron.castShadow = false
 
   return {
     outerSkirt,
@@ -1850,10 +1850,10 @@ export async function createHeightfieldFlora(options: {
     species: HEIGHTFIELD_FLORA_SPECIES,
     variants: 1,
     seed,
-    simplifiedDetail: 0.35,
+    simplifiedDetail: 0.22,
     castShadow: true,
     renderer: null,
-    lodDistances: [110, 320, 900],
+    lodDistances: [45, 130, 360],
     density: (name, x, z) => {
       const r = Math.hypot(x, z)
       if (r > 184) return 0
@@ -1879,7 +1879,7 @@ export async function createHeightfieldFlora(options: {
     terrain: skirtHeight,
     layers,
     seed,
-    maxDistance: 260,
+    maxDistance: 210,
     buildBudget: 4
   })
   group.add(scatter.object)
@@ -1900,7 +1900,7 @@ export async function createHeightfieldFlora(options: {
     type: 'blades',
     detail: 'ambient',
     tileSize: 25,
-    maxDistance: 230,
+    maxDistance: 160,
     bladeWidth: 0.048,
     lods: [
       { distance: 24, density: 1, segments: 3 },
@@ -1925,8 +1925,10 @@ export async function createHeightfieldFlora(options: {
   })
   group.add(grass.object)
 
+  let lastSun: THREE.DirectionalLight | null = sun
   const update = (nextSun: THREE.DirectionalLight | null = sun) => {
-    if (nextSun) {
+    if (nextSun && nextSun !== lastSun) {
+      lastSun = nextSun
       setTreeEnvironment({ sun: nextSun })
       grass.set({ sun: nextSun })
     }

@@ -9,9 +9,9 @@
 **Status:** ready-for-agent
 
 - [ ] Mid-distance grass transitions (`25–120 m`) blend smoothly from foreground blades to meadow ground with zero dark dot peppering band or horizontal stipple stripes; billboard LOD (`billboards.jpg`) renders natural curved alpha-to-coverage tufts
-- [ ] Close-up grass blades (`tall-grass.jpg` angle) show subtle curved midribs (no hard `sign(uv.x - 0.5)` crease), longitudinal vein detail in albedo and `roughnessNode` (`~0.35–0.65`), and ~10–15% dry/senescent straw blades
-- [ ] Backlit blades glow with warm yellow-green chlorophyll translucency (`pow(..., 2.5)` + soft wrap diffuse) instead of cold pale plastic highlights
-- [ ] All 8 real-species presets (`kentuckyBluegrass`, `fineFescue`, `stAugustineGrass`, etc. in `packages/grass/src/presets.ts`) read naturally without cyan/teal Astroturf hues or white grazing washout; `packages/grass` tests (`lod-density.test.ts`) & `check:options` pass
+- [x] Close-up grass blades (`tall-grass.jpg` angle) show subtle curved midribs (no hard `sign(uv.x - 0.5)` crease), longitudinal vein detail in albedo and `roughnessNode` (`~0.35–0.65`), and ~10–15% dry/senescent straw blades
+- [x] Backlit blades glow with warm yellow-green chlorophyll translucency (`pow(..., 2.5)` + soft wrap diffuse) instead of cold pale plastic highlights
+- [x] All 8 real-species presets (`kentuckyBluegrass`, `fineFescue`, `stAugustineGrass`, etc. in `packages/grass/src/presets.ts`) read naturally without cyan/teal Astroturf hues or white grazing washout; `packages/grass` tests (`lod-density.test.ts`) & `check:options` pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `grass #01` (package parts) + `grass #02` (`example/shared/shared.ts` warm thatch & dirt path ground fixes moved to `common #28`). Do not edit `corn*.ts`, `example/grass/**`, `example/shared/shared.ts`, or `packages/grass/src/index.ts` (parallel `grass #02` and `common #28` run concurrently).*
@@ -30,3 +30,7 @@
 
 ## Related
 - common #28 (`example/shared/shared.ts` warm thatch/soil & dirt path micro-detail), grass #02
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: soft smoothstep cross-section replaces the `sign()` crease (`material.ts:362-364`), vein albedo/roughness 0.35-0.65 and ~12% dry blades (`:319,372-381`), warm `vec3(1.4, 1.35, 0.45)` chlorophyll translucency with power 2.5 and wrap (`:521-531`), and de-teal'd species presets covered by `lod-density.test.ts:191`; 52/52 grass tests and `check:options` pass. Remaining: the LOD mechanism is in code (widthCompensation cap `:231`, far root-AO ramp `:491`, height/width taper `:244-245`, alpha-to-coverage tufts `:395-440,548`), but no meadow/billboard capture is available to confirm the 25-120 m band is free of peppering.

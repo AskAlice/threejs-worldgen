@@ -42,6 +42,8 @@ import {
   type GdFootprint,
   type GdRoofStyle
 } from 'threejs-city'
+import { createShaderWarmupDismiss, getDemoLoader, yieldToMain } from '../../shared/loading'
+import { detectWebGPU } from '../../shared/demo-world-config'
 
 const params = new URLSearchParams(location.search)
 if (params.get('hideui') === '1') {
@@ -49,10 +51,17 @@ if (params.get('hideui') === '1') {
 }
 
 const hud = document.getElementById('hud') as HTMLElement
+const demoLoader = getDemoLoader()
+const initTask = demoLoader.task('init', 20, 'Initializing WebGPU renderer…')
+demoLoader.task('assets', 70, 'Loading GD asset manifest…')
+demoLoader.task('build', 10, 'Preparing building solver…')
+
+const hasWebGPU = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
-  forceWebGL: params.has('webgl')
+  forceWebGL: params.has('webgl') || !hasWebGPU
 })
+const loaderDismiss = createShaderWarmupDismiss(demoLoader, renderer, 5)
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.ACESFilmicToneMapping
@@ -60,7 +69,12 @@ renderer.toneMappingExposure = 0.84
 renderer.shadowMap.enabled = true
 renderer.shadowMap.type = THREE.VSMShadowMap
 document.body.appendChild(renderer.domElement)
-await renderer.init()
+await renderer.init().catch((err) => {
+  demoLoader.fail(err)
+  throw err
+})
+initTask.update(0.6, 'Baking sky environment…')
+await yieldToMain()
 
 const scene = new THREE.Scene()
 const horizonColor = new THREE.Color('#c2d3e2')
@@ -99,6 +113,8 @@ envScene.add(pmremSky, envGround)
 const envTarget = pmrem.fromScene(envScene, 0.02, 0.1, 2000)
 scene.environment = envTarget.texture
 scene.environmentIntensity = 0.32
+initTask.done('Environment ready')
+await yieldToMain()
 pmremSky.geometry.dispose()
 pmremSky.material.dispose()
 envGround.geometry.dispose()
@@ -287,7 +303,12 @@ for (const rf of GD_ROOF_STYLES) {
 }
 
 const manifestUrl = '/assets/glb/manifest.json'
-const manifest = await loadGdAssetManifest(manifestUrl)
+const manifestTask = demoLoader.task('assets', 70, 'Fetching GD asset manifest…')
+const manifest = await loadGdAssetManifest(manifestUrl).catch((err) => {
+  demoLoader.fail(err)
+  throw err
+})
+manifestTask.update(0.15, 'Catalog loaded')
 const typeSlugs = listGdBuildingTypes(manifest)
 const assetCache = createGdAssetCache()
 
@@ -451,29 +472,50 @@ function updateHud(b: GdBuilding, loadMs?: number): void {
 async function selectType(slug: string, initialOverrides: GdBuildingInput = {}, reframe = true): Promise<void> {
   const token = ++loadToken
   activeType = slug
-  hud.textContent = `loading ${manifest.buildingTypes[slug]?.name ?? slug}…`
-  const t0 = performance.now()
-  const loaded = await loadGdBuildingAssets(manifest, slug, {
-    baseUrl: '/assets/glb/',
-    cache: assetCache,
-    anisotropy: 16
-  })
-  if (token !== loadToken) return
+  const typeName = manifest.buildingTypes[slug]?.name ?? slug
+  hud.textContent = `loading ${typeName}…`
+  if (!demoLoader.visible) demoLoader.show(`Loading ${typeName}…`)
+  loaderDismiss.reset()
+  const assetsTask = demoLoader.task('assets', 70, `Loading ${typeName} assets…`)
+  const buildTask = demoLoader.task('build', 10, `Waiting for ${typeName} meshes…`)
+  try {
+    const t0 = performance.now()
+    const loaded = await loadGdBuildingAssets(manifest, slug, {
+      baseUrl: '/assets/glb/',
+      cache: assetCache,
+      anisotropy: 16,
+      onProgress: (done, total, detail) => {
+        if (token === loadToken) {
+          assetsTask.update(0.15 + 0.85 * (total > 0 ? done / total : 1), detail ?? `Loading ${typeName} (${done}/${total})…`)
+        }
+      }
+    })
+    if (token !== loadToken) return
 
-  activeAssets = loaded
-  if (!building) {
-    building = new GdBuilding(loaded, initialOverrides)
-    scene.add(building.object)
-  } else {
-    building.setAssets(loaded, initialOverrides)
+    assetsTask.done('Building assets ready')
+    buildTask.update(0.5, `Assembling ${typeName}…`)
+    await yieldToMain()
+    if (token !== loadToken) return
+
+    activeAssets = loaded
+    if (!building) {
+      building = new GdBuilding(loaded, initialOverrides)
+      scene.add(building.object)
+    } else {
+      building.setAssets(loaded, initialOverrides)
+    }
+
+    uGroundMode.value = loaded.typeSpec.group === 'city' || slug === 'supermarket' ? 0 : 1
+    syncControlsFromBuilding(building)
+    if (reframe) frameBuilding(building)
+    else fitSunShadow(building)
+    updateHud(building, performance.now() - t0)
+    buildTask.done('Building ready')
+    Object.assign(globalThis, { building, scene, camera, controls, manifest, selectType })
+  } catch (err) {
+    if (token === loadToken) demoLoader.fail(err)
+    throw err
   }
-
-  uGroundMode.value = loaded.typeSpec.group === 'city' || slug === 'supermarket' ? 0 : 1
-  syncControlsFromBuilding(building)
-  if (reframe) frameBuilding(building)
-  else fitSunShadow(building)
-  updateHud(building, performance.now() - t0)
-  Object.assign(globalThis, { building, scene, camera, controls, manifest, selectType })
 }
 
 // Parse optional URL overrides for first load
@@ -541,5 +583,7 @@ addEventListener('resize', () => {
 
 renderer.setAnimationLoop(() => {
   controls.update()
+  loaderDismiss.beforeRender()
   pipeline.render()
+  loaderDismiss.afterRender()
 })

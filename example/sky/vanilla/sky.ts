@@ -5,7 +5,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createSample } from 'threejs-biomes'
 import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
 import { classOf, createPanel } from '../../shared/panel'
-import { createDemoWorld } from '../../shared/shared'
+import {
+  createDemoWorld,
+  getDemoLoader,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint
+} from '../../shared/shared'
 import { DEMO_GLOBE_ATMOSPHERE, DEMO_GLOBE_CLOUDS, createGlobeWorld, globeDrop } from '../../shared/globe'
 
 // threejs-sky sandbox: day/night, moon phases, stars, meteors, clouds and labelled altitude shells over
@@ -51,10 +57,14 @@ let groundTarget: [number, number, number] = [-90, skySurfaceAt(-90, -15) + 6, -
   }
 }
 
+const skyLoader = getDemoLoader()
+const skyTask = skyLoader.task('sky', 35, 'Waiting to build atmosphere & clouds…')
+
 const env = await createDemoWorld({
   omit: ['sky', 'props', 'vehicles'],
   seed: 7,
   world: skyWorld,
+  loading: { taskId: 'world', weight: 65, autoDone: false },
   cameraPosition: groundCamPos,
   target: groundTarget,
   depthBuffer: 'logarithmic',
@@ -68,13 +78,13 @@ const env = await createDemoWorld({
   exclude: (x, z) => Math.hypot(x - groundCamPos[0], z - groundCamPos[2]) < 18,
   terrain: {
     buildBudget: 40,
-    castShadow: true,
+    castShadow: false,
     receiveShadow: true,
     material: { detail: 1.65, detailScale: 1.8, detailDistance: 320, bump: 1.6, brightness: 1.15 }
   },
   trees: {
-    maxDistance: 520,
-    impostors: true,
+    maxDistance: 340,
+    impostors: false,
     species: [
       {
         name: 'sagebrush',
@@ -190,12 +200,12 @@ const env = await createDemoWorld({
     detail: 'ambient',
     maxBladeHeight: 0.34,
     cameraClearance: 2.6,
-    maxDistance: 210,
+    maxDistance: 130,
     lods: [
-      { distance: 22, density: 1, segments: 3 },
-      { distance: 58, density: 0.48, segments: 2 },
-      { distance: 120, density: 0.2, segments: 1 },
-      { distance: 205, density: 0.06, segments: 1 }
+      { distance: 18, density: 1, segments: 3 },
+      { distance: 45, density: 0.4, segments: 2 },
+      { distance: 85, density: 0.16, segments: 1 },
+      { distance: 130, density: 0.05, segments: 1 }
     ],
     minAltitude: -Infinity,
     frame: skyWorld.frame,
@@ -229,7 +239,8 @@ const sky = await Sky.create({
   atmosphere: DEMO_GLOBE_ATMOSPHERE,
   lighting: { fogDensity: 0.00022, autoExposure: true, environmentIntensity: 0.65 },
   clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.35 },
-  shells: { enabled: true }
+  shells: { enabled: true },
+  onProgress: (f, d) => skyTask.update(f * 0.7, d)
 })
 sky.shells.object.visible = false
 sky.follow(controls.target)
@@ -238,19 +249,13 @@ env.syncLighting(sky.sun, sky.state.sunDirection)
 {
   const deadline = performance.now() + 4500
   while (env.terrain && env.terrain.stats.queued + env.terrain.stats.building > 0 && performance.now() < deadline) {
-    env.terrain.update(48)
-    await new Promise((r) => setTimeout(r, 80))
+    env.terrain.update(14)
+    skyTask.update(0.75, 'Streaming coastal sky terrain…')
+    await yieldToMain()
   }
 }
-env.terrain?.update(250)
-if (env.scatter) {
-  env.scatter.setOrigin(world.frame.origin, world.frame)
-  env.scatter.update(80)
-}
-if (env.grass) {
-  env.grass.setOrigin(world.frame.origin, world.frame)
-  env.grass.update(80)
-}
+await warmTerrainAsync(env.terrain, 250, (f, d) => skyTask.update(0.75 + f * 0.15, d))
+skyTask.done('Sky ready')
 
 const skyFill = new THREE.HemisphereLight('#c4dcff', '#584e3e', 0.28)
 scene.add(skyFill)
@@ -406,7 +411,49 @@ Object.assign(window, {
 const km = (m: number) =>
   m < 1 ? `${(m * 100).toFixed(1)} cm` : m < 1000 ? `${m.toFixed(1)} m` : `${(m / 1000).toFixed(m < 1e5 ? 1 : 0)} km`
 
+let dismissFrame = 0
+const allowSkyAdaptiveDpr = !location.search.includes('shot=')
+const pixelBudgetDpr = Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
+if (allowSkyAdaptiveDpr && renderer.getPixelRatio() > pixelBudgetDpr) {
+  renderer.setPixelRatio(pixelBudgetDpr)
+  renderer.setSize(innerWidth, innerHeight, false)
+}
+let dprFrames = 0
+let dprLastTs = 0
+let dprEmaMs = 16
+let dprSlowStreak = 0
+let dprLastStepTs = 0
+if (skyLoader.visible && !skyLoader.failed) {
+  skyLoader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 renderer.setAnimationLoop(() => {
+  if (skyLoader.visible && !skyLoader.failed) {
+    if (dismissFrame === 0) skyLoader.set(0.98, 'Compiling WebGPU shaders…')
+    dismissFrame++
+  } else if (allowSkyAdaptiveDpr) {
+    const now = performance.now()
+    if (dprLastTs > 0) {
+      const dtMs = Math.min(200, now - dprLastTs)
+      dprEmaMs = dprEmaMs * 0.85 + dtMs * 0.15
+      dprFrames++
+      if (dprFrames > 20 && now - dprLastStepTs > 1200) {
+        if (dprEmaMs > 31) dprSlowStreak++
+        else dprSlowStreak = 0
+        if (dprSlowStreak >= 15) {
+          const curDpr = renderer.getPixelRatio()
+          if (curDpr > 0.71) {
+            const nextDpr = Math.max(0.7, Math.round(curDpr * 0.85 * 100) / 100)
+            renderer.setPixelRatio(nextDpr)
+            renderer.setSize(innerWidth, innerHeight, false)
+          }
+          dprSlowStreak = 0
+          dprLastStepTs = now
+        }
+      }
+    }
+    dprLastTs = now
+  }
   if (ui.view === 'system') {
     systemControls.update()
     sky.update() // keeps time running
@@ -423,10 +470,6 @@ renderer.setAnimationLoop(() => {
     sky.update()
     env.syncLighting(sky.sun, sky.state.sunDirection)
     env.terrain?.update()
-    if (ui.view === 'ground') {
-      env.scatter?.setOrigin(world.frame.origin, world.frame)
-      env.grass?.setOrigin(world.frame.origin, world.frame)
-    }
     skyFill.intensity = 0.28 * (1 - sky.state.night * 0.9)
     if (ui.view === 'ground' && sky.lighting) {
       const s = sky.state
@@ -439,6 +482,9 @@ renderer.setAnimationLoop(() => {
       }
     }
     pipelines.ground.render()
+  }
+  if (skyLoader.visible && !skyLoader.failed && dismissFrame >= 2 && !skyLoader.hasPendingTasks()) {
+    skyLoader.done()
   }
   if (performance.now() - hudTimer > 250) {
     hudTimer = performance.now()

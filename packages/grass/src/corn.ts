@@ -122,6 +122,8 @@ export interface CornOptions extends CornInput {
    * again if it unmounts) — the same rule as `Grass`.
    */
   terrain?: Terrain | ObjectRef<Object3D>
+  /** Optional progress callback invoked during initial time-sliced chunk warmup. */
+  onProgress?: (fraction: number, detail: string) => void
 }
 
 /** Live counters of a {@link Corn} field. */
@@ -229,6 +231,7 @@ export class Corn {
   private flattenKey = ''
   private fieldBounds = { minX: 0, minZ: 0, maxX: 0, maxZ: 0 }
   private frame = 0
+  private lastPending = 0
   private retired: { attributes: InstancedBufferAttribute[]; geometries: InstancedBufferGeometry[]; frame: number }[] =
     []
   /** Each interactor's position at the frame it was last seen. */
@@ -242,16 +245,33 @@ export class Corn {
    * @throws If `renderer` is not a WebGPURenderer.
    */
   static async create(options: CornOptions): Promise<Corn> {
-    const { renderer } = options
+    const { renderer, onProgress } = options
     if (renderer && !renderer.isWebGPURenderer) throw new Error('Corn requires WebGPURenderer from "three/webgpu".')
     if (renderer?.hasInitialized?.() === false) await renderer.init?.()
     const corn = new Corn(options)
-    corn.update(Infinity)
+    corn.update(12)
+    let pending = corn.lastPending
+    const total = Math.max(1, pending + corn.stats.chunks)
+    let spent = 12
+    const maxWarmupMs = 450
+    while (pending > 0 && spent < maxWarmupMs) {
+      const done = Math.max(0, total - pending)
+      onProgress?.(
+        Math.min(0.95, Math.max(spent / maxWarmupMs, done / total)),
+        `Building corn field (${corn.stats.chunks} chunks)…`
+      )
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      const t0 = performance.now()
+      corn.update(12)
+      spent += Math.max(1, performance.now() - t0)
+      pending = corn.lastPending
+    }
+    onProgress?.(1, 'Corn ready…')
     return corn
   }
 
   /** Prefer {@link Corn.create}, which also validates/initialises the renderer and pre-builds chunks. */
-  constructor({ camera, scene, renderer: _renderer, terrain, ...input }: CornOptions) {
+  constructor({ camera, scene, renderer: _renderer, terrain, onProgress: _onProgress, ...input }: CornOptions) {
     this.camera = camera
     this.terrain = terrain
     this.resolvedTerrain = resolveTerrain(terrain)
@@ -432,12 +452,15 @@ export class Corn {
     }
     pending.sort((a, c) => a.dist - c.dist)
     const start = performance.now()
+    let builtCount = 0
     for (const p of pending) {
       if (performance.now() - start > budget) break
       const chunk = this.buildChunk(p.ix, p.iz)
       chunk.seen = frame
       if (chunk.mesh) plants += this.showChunk(chunk, p.dist)
+      builtCount++
     }
+    this.lastPending = Math.max(0, pending.length - builtCount)
     for (const [key, chunk] of this.chunks) {
       if (chunk.seen !== frame) {
         this.removeChunk(chunk)

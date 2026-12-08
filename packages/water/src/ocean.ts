@@ -242,10 +242,21 @@ export class Ocean {
       this.stats.vertices = this.object.geometry.attributes.position.count
     }
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
-      this.environment = s.environment
-      this.materialPrepass = this.prepass
-      this.object.material?.dispose()
-      this.object.material = createWaterMaterial(u, 'waves', s.environment, this.prepass)
+      const envNode = this.object.material?.userData?.environmentNode as { value?: unknown } | null | undefined
+      if (
+        this.prepass === this.materialPrepass &&
+        this.environment &&
+        s.environment &&
+        envNode
+      ) {
+        this.environment = s.environment
+        envNode.value = s.environment
+      } else {
+        this.environment = s.environment
+        this.materialPrepass = this.prepass
+        this.object.material?.dispose()
+        this.object.material = createWaterMaterial(u, 'waves', s.environment, this.prepass)
+      }
     }
     return this
   }

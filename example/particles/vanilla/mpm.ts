@@ -66,6 +66,7 @@ async function sandbox() {
       pointToSegmentDistXZ(x, z, c0[0], c0[2], c0[0] + 2.1 * edge, c0[2] + 2.4 * edge) < 4.5,
     trees: { species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 },
     grass: PARTICLES_AMBIENT_GRASS,
+    terrainWarmupMs: 250,
     terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: 40,
@@ -88,7 +89,6 @@ async function sandbox() {
     stage.sun.shadow.intensity = 0.78
     stage.sun.shadow.camera.layers.enable(1)
   }
-  stage.terrain?.update(250)
   if (stage.terrain) stage.terrain.object.position.y = -0.04
   stage.follow(domainTarget)
   scene.add(buildTerrain(world, origin, DX, RES[0], 24))
@@ -151,7 +151,7 @@ async function sandbox() {
     view
   })
 
-  const { stats, measure, hud: status } = jellyStats(mpm, world)
+  const { stats, measure, hud: status } = jellyStats(mpm, world, renderer)
   let reading = false,
     lastRead = 0
   addEventListener('resize', () => {
@@ -191,7 +191,7 @@ async function sandbox() {
       fluid.render(renderer, camera)
     }
     stage.render()
-    if (mpm.supported && !reading && now - lastRead > 2000) {
+    if (mpm.supported && !reading && now - lastRead > 3500) {
       lastRead = now
       reading = true
       void measure().finally(() => (reading = false))

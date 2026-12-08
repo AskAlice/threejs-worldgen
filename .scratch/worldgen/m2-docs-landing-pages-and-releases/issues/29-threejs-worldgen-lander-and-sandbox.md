@@ -40,3 +40,7 @@ Split from #5 and #28 in triage (2026-10-12). The worldgen package's lander and 
 - [ ] The site checker reports 0 errors and 0 broken links.
 
 **Out of scope:** building the world demo itself (#15).
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: the world demo is on the demos index with a thumbnail (example/demos.html:78, landing/media/worldgen/thumb.jpg). There is no lander yet (no landing/packages/worldgen.mjs), and world.ts builds its panel inline (example/worldgen/vanilla/world.ts:1295-1433) with no *.panel.ts manifest, so `check:options` does not cover it. The lander, homepage link, compiled code examples, coverage-check inclusion and a 0-error site check all remain.

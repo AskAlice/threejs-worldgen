@@ -12,7 +12,11 @@ import {
   applyCleanChromeFromSearch,
   createDemoWorld,
   createPlazaGroundMaterial,
-  installDemoShot
+  createShaderWarmupDismiss,
+  getDemoLoader,
+  installDemoShot,
+  yieldToMain,
+  yieldToPaint
 } from '../../shared/shared'
 import { WFC_AMBIENT_GRASS, WFC_PAD_OFFSET, WFC_TERRAIN_CONFIG, WFC_TREES_CONFIG } from '../shared/site-scenery'
 import {
@@ -95,11 +99,29 @@ const buildModelOptions = () => ({
   }
 })
 
-let { model, usedFallback } = await GraphGrammarModel.createWithFallback(
-  getGrammar(activePreset),
-  tilesetUrls,
-  buildModelOptions()
-)
+const loader = getDemoLoader()
+const grammarTask = loader.task('grammar', 45, 'Loading architectural grammar assets…')
+loader.task('world', 55, 'Waiting for grammar model…')
+
+let model!: GraphGrammarModel
+let usedFallback = false
+try {
+  ;({ model, usedFallback } = await GraphGrammarModel.createWithFallback(
+    getGrammar(activePreset),
+    tilesetUrls,
+    buildModelOptions(),
+    undefined,
+    {
+      onProgress: (loaded, total, detail) => {
+        grammarTask.update(total > 0 ? loaded / total : 1, detail ?? `Loading grammar tileset (${loaded}/${total})…`)
+      }
+    }
+  ))
+  grammarTask.done('Graph grammar synthesized')
+} catch (err) {
+  loader.fail(err)
+  throw err
+}
 
 const siteClearBox = { minX: -24, maxX: 24, minZ: -24, maxZ: 24 }
 if (model.result) {
@@ -123,6 +145,8 @@ const env = await createDemoWorld({
   toneMapping: THREE.ACESFilmicToneMapping,
   exposure: 0.96,
   bloom: false,
+  loading: { taskId: 'world', weight: 55, autoDone: false },
+  terrainWarmupMs: 250,
   flatPad: { radius: 48, falloff: 115, elevation: WFC_PAD_OFFSET },
   clearRadius: 24,
   exclude: (x, z) =>
@@ -441,6 +465,7 @@ const frameCameraToModel = () => {
   sky.follow(controls.target)
   sky.update(0)
 }
+await yieldToMain()
 frameCameraToModel()
 
 const hud = document.getElementById('hud') as HTMLElement
@@ -574,11 +599,18 @@ installDemoShot(() => ({
 }))
 
 let lastTime = performance.now()
+const loaderDismiss = createShaderWarmupDismiss(loader, renderer, 4)
+if (loader.visible && !loader.failed) {
+  loader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 renderer.setAnimationLoop(() => {
   const now = performance.now()
   const dt = Math.min(0.1, (now - lastTime) / 1000)
   lastTime = now
   model.update()
   env.update(dt)
+  loaderDismiss.beforeRender()
   env.render()
+  loaderDismiss.afterRender()
 })

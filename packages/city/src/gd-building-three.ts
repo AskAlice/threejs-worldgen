@@ -290,6 +290,8 @@ export interface LoadGdBuildingAssetsOptions {
   anisotropy?: number | GdAnisotropyRendererLike
   /** Load missing roof/gable materials from `typeSpec.buildingAsset` if absent from module GLBs (default `true`). */
   fetchFallbackRoofMaterials?: boolean
+  /** Optional progress callback invoked as module & clutter GLBs finish loading. */
+  onProgress?: (loaded: number, total: number, detail?: string) => void
 }
 
 function joinAssetUrl(baseUrl: string, relPath: string): string {
@@ -572,9 +574,33 @@ export async function loadGdBuildingAssets(
     if (id) uniqueModIds.add(id)
   }
 
+  const totalToLoad = Math.max(1, uniqueModIds.size + typeSpec.clutter.length)
+  let loadedCount = 0
+  let sliceStart = performance.now()
+  const onAssetReady = async (id: string) => {
+    loadedCount++
+    options.onProgress?.(loadedCount, totalToLoad, `Loading ${id} (${loadedCount}/${totalToLoad})…`)
+    if (performance.now() - sliceStart >= 12 && typeof setTimeout === 'function') {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      sliceStart = performance.now()
+    }
+  }
+
   const [loadedModsArr, loadedClutter] = await Promise.all([
-    Promise.all(Array.from(uniqueModIds).map(async (id) => [id, await loadOneModule(id, false)] as const)),
-    Promise.all(typeSpec.clutter.map((cid) => loadOneModule(cid, true)))
+    Promise.all(
+      Array.from(uniqueModIds).map(async (id) => {
+        const mod = await loadOneModule(id, false)
+        await onAssetReady(id)
+        return [id, mod] as const
+      })
+    ),
+    Promise.all(
+      typeSpec.clutter.map(async (cid) => {
+        const mod = await loadOneModule(cid, true)
+        await onAssetReady(cid)
+        return mod
+      })
+    )
   ])
 
   const loadedById = new Map<string, GdLoadedModule>(loadedModsArr)

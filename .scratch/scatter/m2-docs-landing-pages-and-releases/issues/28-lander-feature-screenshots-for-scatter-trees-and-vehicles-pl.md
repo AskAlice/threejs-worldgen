@@ -35,8 +35,12 @@ Split from #5 and #27 in triage (2026-10-12). These screenshots wait for the pho
 **Desired behavior:** Real screenshots from the live demos for every feature row of the three landers, plus a trees hero and thumbnail. Each image is at most about 200 KB, with descriptive alt text and the same framing conventions as the other landers. Captures use one short-lived headless Chrome behind the shared lock. Every image passes the photorealism review against real reference photos before it's committed.
 
 **Acceptance criteria:**
-- [ ] The landing build reports no missing-media warnings for scatter, trees and vehicles.
+- [x] The landing build reports no missing-media warnings for scatter, trees and vehicles.
 - [ ] Every image has been reviewed against reference photos and is at most about 200 KB.
 - [ ] The demo cards from #27 pick up the trees thumbnail.
 
 **Out of scope:** changing demo visuals, and other packages' screenshots.
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: every `img`/`thumb`/hero path in landing/packages/{scatter,trees,vehicles}.mjs exists under landing/media/ (incl. trees/hero.jpg and trees/thumb.jpg, trees.mjs:16-20), so landing/build.mjs:155-156 emits no missing-media warning for them; all files are ≤ ~195 KB. Remaining: no per-image photoreal review is recorded (the .scratch/photorealism/{scatter,trees,vehicles} reviews score live demo shots, not these landing images), and example/demos.html has no card using trees/thumb.jpg (the scatter+trees card uses scatter/thumb.jpg; only the landing home cards at build.mjs:482 pick it up).

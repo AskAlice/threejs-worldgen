@@ -1310,6 +1310,7 @@ export class GraphGrammarModel {
       for (const url of tilesetUrls) {
         try {
           const { library, catalog } = await loadGrammarDecorationLibrary(url, loaderOptions)
+          if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
           const model = new GraphGrammarModel(
             source,
             library,

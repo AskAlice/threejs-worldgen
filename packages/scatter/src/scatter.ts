@@ -242,15 +242,45 @@ export class Scatter {
   private pools: (Pool | null)[][] = []
   private renderKeys: string[] = []
   private layoutKey = ''
+  private frameKeyStr = ''
   private frame = 0
   private dirty = true
   private lastRefresh = new Vector3(Infinity, 0, 0)
+  private lastUpdateMs = -Infinity
   private unhook = () => {}
 
   /** Creates a scatter and generates every tile in range, so the first frame is complete. */
   static create(options: ScatterOptions): Scatter {
     const scatter = new Scatter(options)
     scatter.update(Infinity)
+    return scatter
+  }
+
+  /**
+   * Time-sliced async alternative to {@link Scatter.create} that builds tiles in ~12 ms slices
+   * across event-loop yields up to `warmupMs`, leaving distant tiles to stream smoothly on render.
+   */
+  static async createAsync(
+    options: ScatterOptions & { warmupMs?: number; onProgress?: (fraction: number, detail: string) => void }
+  ): Promise<Scatter> {
+    const { warmupMs = 900, onProgress, ...scatterOpts } = options
+    const scatter = new Scatter(scatterOpts)
+    let pending = scatter.stepWarmup(12)
+    const total = Math.max(1, pending + scatter.stats.tiles)
+    let spent = 12
+    const maxWarmupMs = Math.max(12, warmupMs)
+    while (pending > 0 && spent < maxWarmupMs) {
+      const done = Math.max(0, total - pending)
+      onProgress?.(
+        Math.min(0.95, Math.max(spent / maxWarmupMs, done / total)),
+        `Scattering foliage (${scatter.stats.tiles} tiles)…`
+      )
+      if (typeof setTimeout === 'function') await new Promise<void>((r) => setTimeout(r, 0))
+      const t0 = performance.now()
+      pending = scatter.stepWarmup(12)
+      spent += Math.max(1, performance.now() - t0)
+    }
+    onProgress?.(1, 'Foliage ready…')
     return scatter
   }
 
@@ -265,6 +295,7 @@ export class Scatter {
       const previous = scene.onBeforeRender
       scene.onBeforeRender = (...args) => {
         previous.apply(scene, args)
+        if (performance.now() - this.lastUpdateMs < 4) return
         this.update()
       }
       this.unhook = () => {
@@ -297,21 +328,34 @@ export class Scatter {
 
   /** Throws away all generated tiles; they are rebuilt (within the build budget) over the next frames. */
   regenerate(): void {
+    this.lastUpdateMs = -Infinity
     this.tiles.clear()
     this.dirty = true
   }
 
   /** Moves the floating origin (and optionally updates the tangent frame). Rebuilds tiles only if `frame` changed. */
   setOrigin(origin: ScatterOrigin, frame?: ScatterFrame | null): this {
-    const input: ScatterInput = { origin: normalizeOrigin(origin) }
+    const norm = normalizeOrigin(origin)
+    const cur = this.settings?.origin
+    const sameOrigin =
+      cur !== undefined &&
+      Math.abs(norm[0] - cur[0]) < 1e-9 &&
+      Math.abs(norm[1] - cur[1]) < 1e-9 &&
+      Math.abs(norm[2] - cur[2]) < 1e-9
+    const sameFrame =
+      frame === undefined || frame === this.settings?.frame || frameKey(frame ?? null) === this.frameKeyStr
+    if (sameOrigin && sameFrame) return this
+    const input: ScatterInput = { origin: norm }
     if (frame !== undefined) input.frame = frame
     return this.set(input)
   }
 
   private apply(): this {
+    this.lastUpdateMs = -Infinity
     const layers = (this.input.layers ?? []).map(resolveLayer)
     const { origin: originInput, frame: frameInput, layers: _layers, ...rest } = this.input
     const frame = frameInput ?? null
+    this.frameKeyStr = frameKey(frame)
     const origin = normalizeOrigin(originInput)
     const s: ScatterSettings = { ...DEFAULTS, ...rest, origin, frame, layers }
     this.settings = s
@@ -379,6 +423,11 @@ export class Scatter {
    * @param budget Milliseconds for tile generation this frame. Defaults to `settings.buildBudget`.
    */
   update(budget: number = this.settings.buildBudget): void {
+    this.stepWarmup(budget)
+  }
+
+  private stepWarmup(budget: number): number {
+    this.lastUpdateMs = performance.now()
     const s = this.settings
     const frame = ++this.frame
     if (this.camera.matrixAutoUpdate) this.camera.updateMatrixWorld()
@@ -427,13 +476,16 @@ export class Scatter {
 
     pending.sort((a, b) => a.tile.dist - b.tile.dist)
     const start = performance.now()
+    let builtCount = 0
     for (const { tile, group } of pending) {
       tile.groups.set(group.key, this.generate(tile.ix, tile.iz, group))
+      builtCount++
       this.dirty = true
       if (performance.now() - start > budget) break
     }
 
     if (this.dirty || cam.distanceToSquared(this.lastRefresh) > s.refreshDistance * s.refreshDistance) this.refresh(cam)
+    return Math.max(0, pending.length - builtCount)
   }
 
   /**

@@ -38,3 +38,7 @@ Additional to-do item: one optional float value that parametrically controls how
 ---
 <sub>Migrated from Linear ASK-16 · created 2026-10-09 by Alice Knag · </sub>
 <!-- linear-id: ASK-16 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: not started — no `voxel`/`voxelSize` option exists in any package (grep of packages/*/src only finds the cloud Worley helper `evalWorleyVoxel` in packages/sky/src/cloud-noise.ts:108 and a WFC massing comment in packages/city/src/wfc-buildings.ts:48). Terrain quantisation, the shared TSL snap node, placement snapping and the worldgen-level option all remain.

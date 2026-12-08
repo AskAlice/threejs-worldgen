@@ -7,7 +7,7 @@ import {
   renderWorldMap,
   createSample,
   earthLike,
-  bakePlanetMaps,
+  bakePlanetMapsAsync,
   createPlanetTextures,
   type LocalFrame,
   type MapMode,
@@ -15,7 +15,7 @@ import {
   type WorldInput
 } from 'threejs-biomes'
 import TerrainWorker from 'threejs-biomes/worker?worker'
-import { generatePlanetPopulation, renderPlanetNightLights, createPlanetNightLightsTexture } from 'threejs-city'
+import { generatePlanetPopulationAsync, renderPlanetNightLights, createPlanetNightLightsTexture } from 'threejs-city'
 import { Weather, WeatherAtmosphere, WeatherClouds } from 'threejs-weathering'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { Scatter, disposeLayers } from 'threejs-scatter'
@@ -25,6 +25,15 @@ import { patch } from '../../shared/options-gui'
 import { classOf, createPanel } from '../../shared/panel'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
+import {
+  createShaderWarmupDismiss,
+  getDemoLoader,
+  warmGrassAsync,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint
+} from '../../shared/loading'
+import { detectWebGPU } from '../../shared/demo-world-config'
 
 // threejs-biomes sandbox: every World and terrain option live, flat world or planet, ant to orbit.
 // `?embed`: chrome-less live hero mode for the landing page (no UI, slow deterministic orbit, play/pause via postMessage).
@@ -38,22 +47,34 @@ const urlLat = params.has('lat') ? Number(params.get('lat')) : NaN
 const urlLon = params.has('lon') ? Number(params.get('lon')) : NaN
 const urlSun = params.has('sun') ? Number(params.get('sun')) : NaN
 const urlView = params.get('view')
+const demoLoader = getDemoLoader()
+const initTask = demoLoader.task('init', 15, 'Initializing WebGPU renderer…')
+const mapsTask = planet ? demoLoader.task('maps', 45, 'Waiting to bake planet textures…') : null
+const waterTask = demoLoader.task('water', 15, 'Waiting to build ocean & rivers…')
+const floraTask = demoLoader.task('flora', 25, 'Preparing biome flora…')
 
+const hasWebGPU = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
-  reversedDepthBuffer: true,
-  forceWebGL: params.has('webgl')
+  reversedDepthBuffer: hasWebGPU,
+  forceWebGL: params.has('webgl') || !hasWebGPU
 })
+const loaderDismiss = createShaderWarmupDismiss(demoLoader, renderer, 4)
 renderer.toneMapping = THREE.AgXToneMapping
 renderer.toneMappingExposure = 1.05
 renderer.shadowMap.enabled = true
 renderer.shadowMap.type = THREE.PCFShadowMap
 document.body.appendChild(renderer.domElement)
-await renderer.init()
+await renderer.init().catch((err) => {
+  demoLoader.fail(err)
+  throw err
+})
 // Size after init, so the first presented frame is already at the final resolution.
 renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
 renderer.setSize(innerWidth, innerHeight)
+initTask.update(0.7, 'Building biome world…')
+await yieldToMain()
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(embed ? 48 : 52, innerWidth / innerHeight, 0.1, 1e7)
@@ -115,17 +136,21 @@ const atmosphere = new WeatherAtmosphere({
 scene.add(atmosphere.object)
 
 const clouds = planet
-  ? new WeatherClouds({
+  ? await WeatherClouds.create({
       weather,
       camera,
       altitude: 2400,
       coverage: -0.06,
       opacity: 0.8,
       mapWidth: 2048,
-      mapHeight: 1024
+      mapHeight: 1024,
+      budgetMs: 12,
+      onProgress: (f, d) => mapsTask?.update(f * 0.3, d)
     })
   : null
 if (clouds) scene.add(clouds.object)
+initTask.done('World ready')
+await yieldToMain()
 
 const sampleCloudAt = (latDeg: number, lonDeg: number): number => {
   if (!clouds) return 0
@@ -238,24 +263,34 @@ const terrain = await WorldTerrain.create({
   scene,
   createWorker: () => new TerrainWorker(),
   origin: controls.origin,
-  lodFactor: 2.5,
-  buildBudget: 40,
+  lodFactor: 1.45,
+  buildBudget: 12,
   jobsPerWorker: 8,
-  castShadow: true,
+  castShadow: false,
   material: { detail: 1.2, detailScale: 1.25, detailDistance: 420, bump: 1.1 }
 })
 
-const buildPlanetSurfaceMaps = () => {
+const buildPlanetSurfaceMapsAsync = async () => {
   if (!planet) return
   const oldPlanetTex = planetTex
   const oldNightTex = nightLightsTex
 
-  const baked = bakePlanetMaps(world, { width: 2048, height: 1024 })
+  const baked = await bakePlanetMapsAsync(world, {
+    width: 2048,
+    height: 1024,
+    budgetMs: 12,
+    onProgress: (f, d) => mapsTask?.update(0.3 + f * 0.4, d)
+  })
   planetTex = createPlanetTextures(baked)
 
-  const pop = generatePlanetPopulation(world, { seed: world.options.seed })
+  const pop = await generatePlanetPopulationAsync(world, {
+    seed: world.options.seed,
+    budgetMs: 12,
+    onProgress: (f, d) => mapsTask?.update(0.7 + f * 0.25, d)
+  })
   const nightPixels = renderPlanetNightLights(pop, { width: 2048, height: 1024 })
   nightLightsTex = createPlanetNightLightsTexture(nightPixels, 2048, 1024)
+  mapsTask?.update(0.98, 'Uploading planet GPU textures…')
 
   terrain.setPlanetMaps({
     albedoMap: planetTex.albedoMap,
@@ -272,9 +307,11 @@ const buildPlanetSurfaceMaps = () => {
     oldPlanetTex.surfaceMaskMap.dispose()
   }
   oldNightTex?.dispose()
+  mapsTask?.done('Planetary textures ready')
 }
 
-if (planet) buildPlanetSurfaceMaps()
+if (planet) await buildPlanetSurfaceMapsAsync()
+await yieldToMain()
 
 // Live procedural sky PMREM shared by `scene.environment` (IBL on terrain) and `Ocean`/`Rivers`/`Lakes`.
 const createSkyEnvironment = () => {
@@ -364,7 +401,7 @@ addEventListener('beforeunload', () => skyEnv.dispose())
 
 // The sea, from the water package: it reads sea level and radius from the world every frame and follows
 // the camera, so it works on the flat world and on the 60 km planet alike.
-const prepass = new WaterPrepass({ camera, resolutionScale: 0.75 })
+const prepass = new WaterPrepass({ camera, resolutionScale: 0.5 })
 const ocean = await Ocean.create({
   camera,
   scene,
@@ -391,8 +428,11 @@ const rivers = await Rivers.create({
   origin: controls.origin,
   maxDistance: 3000,
   environment: skyEnv.texture,
-  prepass
+  prepass,
+  onProgress: (f, d) => waterTask.update(f, d)
 })
+waterTask.done('Water systems ready')
+await yieldToMain()
 
 // Lakes come from drainage-basin hydrology on a patch around the focus.
 const LAKE_REGION = 2048
@@ -405,14 +445,40 @@ let floraFrame: LocalFrame = planet ? frameAtFocus(controls.origin) : world.fram
 const floraSample = createSample(8)
 const grassSample = createSample(8)
 const grassColorSample = createSample(8)
-const sampleRaw = (lx: number, lz: number, out: typeof floraSample) => {
-  if (planet) {
-    const bp = floraFrame.basePoint(lx, lz)
-    world.sampleAt(bp[0], bp[1], bp[2], out)
-  } else {
-    floraFrame.sample(lx, lz, out)
+const rawCacheSample = createSample(8)
+let lastRawX = NaN
+let lastRawZ = NaN
+let lastRawFrame: LocalFrame | null = null
+const copyWorldSample = (src: typeof rawCacheSample, dst: typeof rawCacheSample) => {
+  dst.elevation = src.elevation
+  dst.continentalness = src.continentalness
+  dst.erosion = src.erosion
+  dst.mountain = src.mountain
+  dst.temperature = src.temperature
+  dst.moisture = src.moisture
+  dst.valley = src.valley
+  dst.river = src.river
+  dst.waterLevel = src.waterLevel
+  dst.count = src.count
+  for (let i = 0; i < src.count; i++) {
+    dst.biomes[i] = src.biomes[i]
+    dst.weights[i] = src.weights[i]
   }
-  return out
+  return dst
+}
+const sampleRaw = (lx: number, lz: number, out: typeof floraSample) => {
+  if (lx !== lastRawX || lz !== lastRawZ || lastRawFrame !== floraFrame) {
+    lastRawX = lx
+    lastRawZ = lz
+    lastRawFrame = floraFrame
+    if (planet) {
+      const bp = floraFrame.basePoint(lx, lz)
+      world.sampleAt(bp[0], bp[1], bp[2], rawCacheSample)
+    } else {
+      floraFrame.sample(lx, lz, rawCacheSample)
+    }
+  }
+  return copyWorldSample(rawCacheSample, out)
 }
 
 const BIOME_SPECIES: VegetationSpecies[] = [
@@ -526,8 +592,14 @@ const BIOME_SPECIES: VegetationSpecies[] = [
 const SMALL_FLORA_RE = /^(sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|fern|boulder|rock)$/
 const isNearWaterFlora = (lx: number, lz: number, margin: number): boolean => {
   const seaElev = world.options.seaLevel
+  sampleRaw(lx, lz, floraSample)
+  if (floraSample.elevation < seaElev + 0.85) return true
+  if (!Number.isNaN(floraSample.waterLevel) && floraSample.elevation <= floraSample.waterLevel + 0.6) return true
+  if (floraSample.river > 0.012) return true
+  if (floraSample.elevation > seaElev + 4.5 && Number.isNaN(floraSample.waterLevel) && floraSample.river < 0.002) {
+    return false
+  }
   for (const [dx, dz] of [
-    [0, 0],
     [margin, 0],
     [-margin, 0],
     [0, margin],
@@ -551,6 +623,7 @@ const scatterLayers = await createVegetationLayers({
   renderer: params.has('impostors') ? renderer : null,
   lodDistances: [65, 165, 420],
   impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
+  onProgress: (done, total, d) => floraTask.update((total > 0 ? done / total : 1) * 0.55, d),
   density: (name, lx, lz) => {
     const isSmall = SMALL_FLORA_RE.test(name)
     if (isNearWaterFlora(lx, lz, isSmall ? 1.5 : 6.0)) return 0
@@ -579,7 +652,7 @@ const scatterLayers = await createVegetationLayers({
   }
 })
 
-const floraScatter = Scatter.create({
+const floraScatter = await Scatter.createAsync({
   camera,
   scene,
   frame: floraFrame,
@@ -588,7 +661,9 @@ const floraScatter = Scatter.create({
   layers: scatterLayers,
   seed: floraSeed,
   maxDistance: 300,
-  buildBudget: 8
+  buildBudget: 8,
+  warmupMs: 900,
+  onProgress: (f, d) => floraTask.update(0.55 + f * 0.2, d)
 })
 
 const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
@@ -617,6 +692,7 @@ const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
     biomeTintTable[i * 3 + 2] = Math.min(1.45, Math.max(0.88, (tb + 0.04) / (bm[2] + 0.04)))
   }
 }
+let lastFloraGrassSun: THREE.DirectionalLight | null = sun
 const grassColorOut: [number, number, number] = [1, 1, 1]
 const floraGrass = await Grass.create({
   camera,
@@ -650,6 +726,7 @@ const floraGrass = await Grass.create({
   cameraClearance: 2.6,
   maxSlope: 0.82,
   buildBudget: 4,
+  onProgress: (f, d) => floraTask.update(0.75 + f * 0.15, d),
   density: (lx, lz) => {
     sampleRaw(lx, lz, floraSample)
     const seaElev = world.options.seaLevel
@@ -758,7 +835,7 @@ const gui = createPanel([
           pending = setTimeout(() => {
             world.set(patch(path, value) as WorldInput)
             clouds?.rebake(0)
-            buildPlanetSurfaceMaps()
+            void buildPlanetSurfaceMapsAsync()
             mapDirty = true
           }, 180)
         },
@@ -948,7 +1025,10 @@ const loop = () => {
     setTreeEnvironment({ sun })
     floraScatter.setOrigin(controls.origin, floraFrame)
     floraGrass.setOrigin(controls.origin, floraFrame)
-    floraGrass.set({ sun })
+    if (sun !== lastFloraGrassSun) {
+      lastFloraGrassSun = sun
+      floraGrass.set({ sun })
+    }
   }
 
   if (planet) {
@@ -1042,7 +1122,9 @@ const loop = () => {
   fog.density = ui.fog ? (1 - veilBridge) * (1 - thin) * baseFogDensity : 0
 
   if (oceanOpacity > 0.005 || controls.distance < 3500) prepass.update(renderer, scene)
+  loaderDismiss.beforeRender()
   renderer.render(scene, camera)
+  loaderDismiss.afterRender()
 
   if (embed) {
     if (!readySent && terrain.stats.visible > 0) {
@@ -1106,12 +1188,21 @@ const syncRunning = () => {
   }
 }
 
-terrain.update(64)
+await warmTerrainAsync(terrain, 64, (f, d) => floraTask.update(0.9 + f * 0.05, d))
 floraScatter.setOrigin(controls.origin, floraFrame)
-floraScatter.update(80)
+floraScatter.update(14)
+await yieldToMain()
 floraGrass.setOrigin(controls.origin, floraFrame)
-floraGrass.update(120)
+await warmGrassAsync(floraGrass, 120, (f, d) => floraTask.update(0.95 + f * 0.05, d))
+floraTask.done('Scene ready')
+if (demoLoader.visible && !demoLoader.failed) {
+  demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 syncRunning()
+if (!playing || (embed && !isWebGPU && !params.has('webgl')) || (embed && document.hidden)) {
+  demoLoader.done()
+}
 
 if (embed) {
   addEventListener('message', (e) => {

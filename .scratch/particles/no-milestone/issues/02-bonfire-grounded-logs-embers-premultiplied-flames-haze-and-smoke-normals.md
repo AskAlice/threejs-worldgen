@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-particles` (`particles.ts` bonfire: 5.5/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately).
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `particles.html` renders crossed charred logs, blackbody-glowing ember bed, stone ring, and textured scorched ground instead of flames rising from an empty `#5d5446` plane
-- [ ] Scene integrates golden-hour/dusk `threejs-sky` + PMREM IBL + `shadowMap` so rocks and logs cast natural noise-driven flickering firelight shadows
-- [ ] `FLAMES` in `example/particles/shared/particles.panel.ts:35` uses `'premultiplied'` blending alongside a rising `shading: 'haze'` heat-shimmer `ParticleSystem`
-- [ ] `system.ts:buildMaterial()` (`L827-832`) perturbs smoke `Nrm` via finite-difference 3D noise density gradients for sculpted self-shadowing curls; `packages/particles` tests (`particles.test.ts`) & `check:options` pass
+- [x] `particles.html` renders crossed charred logs, blackbody-glowing ember bed, stone ring, and textured scorched ground instead of flames rising from an empty `#5d5446` plane
+- [x] Scene integrates golden-hour/dusk `threejs-sky` + PMREM IBL + `shadowMap` so rocks and logs cast natural noise-driven flickering firelight shadows
+- [x] `FLAMES` in `example/particles/shared/particles.panel.ts:35` uses `'premultiplied'` blending alongside a rising `shading: 'haze'` heat-shimmer `ParticleSystem`
+- [x] `system.ts:buildMaterial()` (`L827-832`) perturbs smoke `Nrm` via finite-difference 3D noise density gradients for sculpted self-shadowing curls; `packages/particles` tests (`particles.test.ts`) & `check:options` pass
 
 ## Owned Files (Disjoint Scope)
 *Do not edit `mpm*.ts`, `fluid-surface.ts`, or `packages/particles/src/index.ts` (parallel `particles #01` and `#03–#05` run concurrently).*
@@ -31,3 +31,6 @@
 
 ## Related
 - particles #01, particles #03, particles #04, particles #05
+
+## Comments
+- **2026-12-08** — Reconciled against working tree: `createBonfireScene` builds scorched PBR ground, blackbody ember bed + coals, crossed charred logs and stone ring (example/particles/shared/particles.panel.ts:428-673), used by vanilla/particles.ts:74 and react/particles-r3f.tsx:133; dusk `BONFIRE_SKY`/`configureBonfireSky` threejs-sky PMREM + shadow-casting noise-flickering `createFireLight`/`updateFireLight` (particles.panel.ts:246-320) with castShadow logs/stones/coals; `FLAMES` uses `blending: 'premultiplied'` (:70) beside `HAZE` `shading: 'haze'` (:150-175); smoke `Nrm` is bent by finite-difference noise-density gradients (packages/particles/src/system.ts:821-860). `particles.test.ts` ('smoke gradient normals, premultiplied flames, heat haze…') and `check:options` both pass.

@@ -22,7 +22,7 @@ import {
   buildCourtyardPerimeterProps
 } from '../shared/site-scenery'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createPlazaGroundMaterial } from '../../shared/shared'
+import { createPlazaGroundMaterial, getDemoLoader } from '../../shared/shared'
 import { DemoWorld, View, mount, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 
 const spec = panels['threejs-wave-function-collapse']
@@ -41,8 +41,24 @@ const parseVec3Param = (raw: string | null): V3 | null => {
 }
 const initialCamPos: V3 = parseVec3Param(params.get('cam')) ?? [28, 22 + WFC_STAGE_Y, 30]
 const initialCamTarget: V3 = parseVec3Param(params.get('target')) ?? [0, 6 + WFC_STAGE_Y, 0]
-const WFC_FLAT_PAD = { radius: 44, falloff: 110, elevation: WFC_STAGE_Y + WFC_PAD_OFFSET }
+const WFC_FLAT_PAD = { radius: 56, falloff: 120, elevation: WFC_STAGE_Y + WFC_PAD_OFFSET }
 const WFC_EXCLUDE = (x: number, z: number) => Math.max(Math.abs(x), Math.abs(z)) < 22
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const id = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms)
+    promise.then(
+      (v) => {
+        clearTimeout(id)
+        resolve(v)
+      },
+      (err) => {
+        clearTimeout(id)
+        reject(err)
+      }
+    )
+  })
+}
 
 interface LoadedTilesetBundle {
   readonly manifest: TilesetManifest
@@ -68,33 +84,59 @@ function Scene() {
     let ownedLibrary: AssetLibrary | null = null
 
     async function load() {
-      const candidates = resolveTilesetCandidates()
-      if (candidates) {
-        for (const url of candidates) {
-          try {
-            const manifest = await loadTilesetManifest(url)
-            const baseUrl = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : ''
-            const library = await loadAssetLibrary(manifest, { baseUrl, renderer: gl })
-            if (cancelled) {
-              library.dispose()
+      const loader = getDemoLoader()
+      const tilesetTask = loader.task('tileset', 35, 'Fetching WFC tileset manifest…')
+      const solveTask = loader.task('wfc-solve', 15, 'Waiting for tileset…')
+      try {
+        const candidates = resolveTilesetCandidates()
+        if (candidates) {
+          for (const url of candidates) {
+            try {
+              const manifest = await withTimeout(loadTilesetManifest(url), 20_000, `Fetching ${url}`)
+              const baseUrl = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : ''
+              const library = await withTimeout(
+                loadAssetLibrary(manifest, {
+                  baseUrl,
+                  renderer: gl,
+                  onProgress: (loaded, total, detail) => {
+                    if (!cancelled) {
+                      tilesetTask.update(
+                        total > 0 ? loaded / total : 1,
+                        detail ?? `Loading tileset (${loaded}/${total})…`
+                      )
+                    }
+                  }
+                }),
+                25_000,
+                'Loading WFC GLB tileset'
+              )
+              if (cancelled) {
+                library.dispose()
+                return
+              }
+              ownedLibrary = library
+              tilesetTask.done('Tileset loaded')
+              solveTask.update(0.25, 'Solving WFC building…')
+              setBundle({ manifest, library, usedFallback: false, loadedUrl: url })
               return
+            } catch {
+              // Try next candidate or fall back to synthetic tileset.
             }
-            ownedLibrary = library
-            setBundle({ manifest, library, usedFallback: false, loadedUrl: url })
-            return
-          } catch {
-            // Try next candidate or fall back to synthetic tileset.
           }
         }
+        const manifest = createSyntheticBuildingTileset()
+        const library = createSyntheticBuildingAssetLibrary(manifest)
+        if (cancelled) {
+          library.dispose()
+          return
+        }
+        ownedLibrary = library
+        tilesetTask.done('Synthetic tileset ready')
+        solveTask.update(0.25, 'Solving WFC building…')
+        setBundle({ manifest, library, usedFallback: true, loadedUrl: null })
+      } catch (err) {
+        if (!cancelled) loader.fail(err)
       }
-      const manifest = createSyntheticBuildingTileset()
-      const library = createSyntheticBuildingAssetLibrary(manifest)
-      if (cancelled) {
-        library.dispose()
-        return
-      }
-      ownedLibrary = library
-      setBundle({ manifest, library, usedFallback: true, loadedUrl: null })
     }
 
     void load()
@@ -127,20 +169,21 @@ function Scene() {
   const footprint = useMemo(() => buildFootprintPreset(footprintPreset, size), [footprintPreset, size])
   const modelRef = useRef<WFCModelImpl | null>(null)
 
-  useHud(() => {
-    const m = modelRef.current
-    if (!bundle || !m) return 'loading tileset…'
+  const formatHud = (m: WFCModelImpl | null, activeBundle: LoadedTilesetBundle | null): string => {
+    if (!activeBundle || !m) return 'loading tileset…'
     const s = m.stats()
-    const sourceLabel = bundle.usedFallback
-      ? `synthetic (${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
-      : `${bundle.manifest.name} (real GLBs · ${bundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
+    const sourceLabel = activeBundle.usedFallback
+      ? `synthetic (${activeBundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
+      : `${activeBundle.manifest.name} (real GLBs · ${activeBundle.manifest.tiles.length} base tiles → ${m.solver.compiled.protoCount} rotated)`
     return [
       `threejs-wave-function-collapse · R3F · ${sourceLabel}`,
       `grid ${size[0]}×${size[1]}×${size[2]} · footprint ${footprintPreset} · seed ${wfc.seed} · palette ${s.materialVariant} · status ${s.status}`,
       `solve ${s.solveMs.toFixed(2)} ms · steps ${s.steps} · backtracks ${s.backtracks} · restarts ${s.restarts}`,
       `placements ${s.placements} · draw calls ${s.drawCalls} · instances ${s.instances}`
     ].join('\n')
-  })
+  }
+
+  useHud(() => formatHud(modelRef.current, bundle))
 
   const plazaGeo = useMemo(
     () => createGlobePatchGeometry(46, 48, () => WFC_STAGE_Y, { lift: 0, edgeDrop: 0.52, taperStart: 0.41 }),
@@ -171,7 +214,7 @@ function Scene() {
         extent={45}
         sunElevation={34}
         sunAzimuth={220}
-        onReady={(d) => d?.terrain?.update(250)}
+        terrainWarmupMs={1200}
       />
       <View position={initialCamPos} target={initialCamTarget} />
       <mesh geometry={plazaGeo} material={plazaMat} receiveShadow />
@@ -190,6 +233,13 @@ function Scene() {
             {...wfc}
             size={size}
             footprint={footprint}
+            onReady={(readyModel) => {
+              if (readyModel) {
+                getDemoLoader().task('wfc-solve', 15).done('Building ready')
+                const el = document.getElementById('hud')
+                if (el) el.textContent = formatHud(readyModel, bundle)
+              }
+            }}
           />
         </group>
       )}
@@ -199,5 +249,9 @@ function Scene() {
 
 const hudEl = document.getElementById('hud')
 if (hudEl) hudEl.textContent = 'loading tileset…'
+
+const startupLoader = getDemoLoader()
+startupLoader.task('tileset', 35, 'Loading WFC tileset…')
+startupLoader.task('wfc-solve', 15, 'Waiting for tileset…')
 
 mount(<Scene />, { fov: 48, near: 0.2, far: 350_000, position: initialCamPos })

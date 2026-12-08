@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { LAVA_PRESETS, MPMLava, MPMSolver, ParticleLighting, ParticleSystem } from 'threejs-particles'
 import { createPanel, classOf, specOptions } from '../../shared/panel'
-import { createDemoWorld } from '../../shared/shared'
+import { createDemoWorld, createShaderWarmupDismiss, getDemoLoader } from '../../shared/shared'
 import { panels } from '../shared/mpm-lava.panel'
 import { PARTICLES_TERRAIN_SYNC, createParticlesRenderer } from '../shared/webgpu-ready'
 import {
@@ -27,13 +27,20 @@ import {
 // URL: `?preset=aa` (default pahoehoe), `?night`, `?check` (GPU vs CPU reference, recorded as a test fixture).
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
+const topLoader = getDemoLoader()
+const rendererTask = topLoader.task('renderer', 15, 'Initializing WebGPU / WebGL2 renderer…')
+topLoader.task('world', 50, 'Building volcanic terrain & sky…')
+const simTask = topLoader.task('sim', 35, 'Setting up MPM lava solver…')
 const { renderer } = await createParticlesRenderer(params, {
   depthBuffer: { hasWater: false, hasBloom: true, hasParticles: true },
   toneMapping: THREE.AgXToneMapping
 })
+rendererTask.done('Renderer ready')
 
-if (params.has('check')) hud.textContent = await check(renderer)
-else await sandbox()
+if (params.has('check')) {
+  hud.textContent = await check(renderer)
+  topLoader.done()
+} else await sandbox()
 
 async function sandbox() {
   const { world, DX, RES, origin, vent: v, camera: view0 } = lavaScene(params.has('close'))
@@ -46,7 +53,9 @@ async function sandbox() {
     near: 0.05,
     cameraPosition: view0.position,
     target: view0.target,
-    terrain: { ...PARTICLES_TERRAIN_SYNC, castShadow: true },
+    loading: { taskId: 'world', weight: 50, autoDone: false },
+    terrainWarmupMs: 250,
+    terrain: PARTICLES_TERRAIN_SYNC,
     sky: {
       elevation: params.has('night') ? -14 : 32,
       azimuth: 135,
@@ -60,18 +69,9 @@ async function sandbox() {
   const controls = env.controls!
   const sky = env.sky!
   const terrain = env.terrain!
-  terrain.update(250)
   // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
-  const glows = Array.from({ length: 4 }, (_, i) => {
+  const glows = Array.from({ length: 4 }, () => {
     const light = new THREE.PointLight('#ff8a3c', 0, 0, 2)
-    if (i < 2) {
-      light.castShadow = true
-      light.shadow.mapSize.set(512, 512)
-      light.shadow.bias = -0.0025
-      light.shadow.normalBias = 0.04
-      light.shadow.camera.near = 0.25
-      light.shadow.camera.far = 28
-    }
     return light
   })
   scene.add(...glows)
@@ -184,6 +184,9 @@ async function sandbox() {
     vent: v
   })
 
+  const demoLoader = getDemoLoader()
+  simTask.done('Simulation ready')
+  const loaderDismiss = createShaderWarmupDismiss(demoLoader, renderer, 4)
   let last = performance.now(),
     fps = 60
   renderer.setAnimationLoop(() => {
@@ -220,9 +223,11 @@ async function sandbox() {
     ]
     if (passes.length) renderer.compute(passes)
     if (mpm.supported) fume.sort(renderer)
+    loaderDismiss.beforeRender()
     lava.render(renderer, camera)
     pipeline.render()
-    if (!reading && mpm.time > 0.5 && now - lastRead > 1500) {
+    loaderDismiss.afterRender()
+    if (!reading && mpm.time > 0.5 && now - lastRead > 3500) {
       lastRead = now
       reading = true
       void measure().finally(() => (reading = false))

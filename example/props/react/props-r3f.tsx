@@ -18,6 +18,7 @@ import {
   type RoadPathProps
 } from 'threejs-props/react'
 import { panels } from '../shared/props.panel'
+import { getDemoLoader } from '../../shared/loading'
 import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec, type V3 } from '../../shared/r3f-shared'
 import {
   BLENDER_PROP_IDS,
@@ -236,6 +237,8 @@ function PropsBackdrop({
     if (!demoWorld) return
     let cancelled = false
     let handle: PropsFoliageHandle | null = null
+    const loader = getDemoLoader()
+    const foliageTask = loader.task('foliage', 40, 'Building roadside grass & trees…')
     void createPropsFoliage({
       world,
       landscape,
@@ -245,18 +248,26 @@ function PropsBackdrop({
       camera,
       sun: demoWorld.sky?.sun ?? null,
       initialPlacements,
-      impostors: false
-    }).then((h) => {
-      if (cancelled) {
-        h.dispose()
-        return
+      impostors: false,
+      onProgress: (f, d) => {
+        if (!cancelled) foliageTask.update(f, d)
       }
-      handle = h
-      foliageRef.current = h
-      h.syncWeather(states, demoWorld.sky?.sun ?? null)
-      h.update(true)
-      onFoliageReady()
     })
+      .then((h) => {
+        if (cancelled) {
+          h.dispose()
+          return
+        }
+        handle = h
+        foliageRef.current = h
+        h.syncWeather(states, demoWorld.sky?.sun ?? null)
+        h.update(true)
+        foliageTask.done('Foliage ready')
+        onFoliageReady()
+      })
+      .catch((err) => {
+        if (!cancelled) loader.fail(err)
+      })
     return () => {
       cancelled = true
       foliageRef.current = null
@@ -409,5 +420,9 @@ function Scene() {
     </>
   )
 }
+
+const startupLoader = getDemoLoader()
+startupLoader.task('world', 60, 'Initializing terrain, sky & roads…')
+startupLoader.task('foliage', 40, 'Waiting to build roadside grass & trees…')
 
 mount(<Scene />, { fov: 50, near: 0.3, far: 6000 }, { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1 })

@@ -5,7 +5,7 @@ import {
   SurfaceControls,
   World,
   WorldTerrain,
-  bakePlanetMaps,
+  bakePlanetMapsAsync,
   createPlanetTextures,
   createSample,
   earthLike,
@@ -13,7 +13,7 @@ import {
   type PlanetTextures
 } from 'threejs-biomes'
 import TerrainWorker from 'threejs-biomes/worker?worker'
-import { createPlanetNightLightsTexture, generatePlanetPopulation, renderPlanetNightLights } from 'threejs-city'
+import { createPlanetNightLightsTexture, generatePlanetPopulationAsync, renderPlanetNightLights } from 'threejs-city'
 import { Fauna } from 'threejs-fauna'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
@@ -43,6 +43,15 @@ import {
 } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
+import {
+  getDemoLoader,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain,
+  yieldToPaint
+} from '../../shared/loading'
+import { detectWebGPU } from '../../shared/demo-world-config'
 
 type ViewPreset = 'coastal' | 'forest' | 'river' | 'orbit'
 type WeatherPreset = 'breezy' | 'clear' | 'rain' | 'storm' | 'snow'
@@ -328,8 +337,11 @@ const initialView = parseViewPreset(params.get('view') ?? params.get('preset'))
 const initialWeather = parseWeatherPreset(params.get('weather'))
 
 // Logarithmic depth avoids reversed-depth float32 blits while keeping planetary orbital depth precision.
-const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
-const webgpu = !params.has('webgl') && gpu !== undefined && (await gpu.requestAdapter()) !== null
+const demoLoader = getDemoLoader()
+const rendererTask = demoLoader.task('renderer', 12, 'Initializing WebGPU renderer…')
+let dismissFrame = 0
+
+const webgpu = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
@@ -340,10 +352,21 @@ renderer.toneMapping = THREE.AgXToneMapping
 renderer.toneMappingExposure = 1.0
 renderer.shadowMap.enabled = true
 document.body.appendChild(renderer.domElement)
-await renderer.init()
-renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : 1.5))
+await renderer.init().catch((err) => {
+  demoLoader.fail(err)
+  throw err
+})
+const pixelBudgetDpr = Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
+renderer.setPixelRatio(Math.min(devicePixelRatio, embed ? 1 : pixelBudgetDpr))
 renderer.setSize(innerWidth, innerHeight)
 const isWebGPU = Boolean((renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend)
+demoLoader.task(
+  initialView === 'orbit' ? 'orbit' : 'surface',
+  88,
+  initialView === 'orbit' ? 'Baking planetary globe & atmosphere…' : 'Generating temperate region & terrain…'
+)
+rendererTask.done('Renderer ready')
+await yieldToMain()
 
 function slopeAt(world: World, x: number, z: number, d = 24): number {
   const gx = (world.height(x + d, z) - world.height(x - d, z)) / (2 * d)
@@ -572,9 +595,13 @@ function findOrbitCoast(world: World, sunDir: THREE.Vector3): [number, number] {
 
 /** Creates the surface world runtime composing terrain, sky, clouds, water, vegetation, grass, fauna, and weather. */
 async function createSurfaceRuntime(seed: number | string, weatherPreset: WeatherPreset): Promise<SurfaceRuntime> {
+  const surfaceTask = demoLoader.task('surface', 88, 'Generating temperate region & terrain…')
   setHudText('generating temperate region & terrain…')
   const world = createGlobeWorld({ seed, seaLevel: 0, continents: { landBias: 0.04 } })
+  await yieldToMain()
   const sites = findSurfaceSites(world)
+  surfaceTask.update(0.08, 'Preparing surface terrain meshes…')
+  await yieldToMain()
 
   const scene = new THREE.Scene()
   const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.5, 500_000)
@@ -590,15 +617,17 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   const terrain = await WorldTerrain.create({
     world,
     camera,
-    createWorker: undefined,
-    buildBudget: 40,
+    createWorker: () => new TerrainWorker(),
+    workers: 2,
+    buildBudget: 14,
     origin: world.frame.origin,
     viewDistance: 240_000,
     receiveShadow: true,
+    castShadow: false,
     keepAlive: 120,
     material: { detail: 1.45, detailScale: 1.5, detailDistance: 320, bump: 1.4 }
   })
-  terrain.update(250)
+  await warmTerrainAsync(terrain, 250, (f, d) => surfaceTask.update(0.08 + f * 0.14, d))
   scene.add(terrain.object)
 
   const sky = await Sky.create({
@@ -620,7 +649,8 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
       environmentIntensity: 0.58,
       sunIntensity: 3.6
     },
-    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 }
+    clouds: { ...DEMO_GLOBE_CLOUDS, coverage: 0.25 },
+    onProgress: (f, d) => surfaceTask.update(0.22 + f * 0.22, d)
   })
   Object.assign(sky.sun.shadow.camera, { left: -170, right: 170, top: 170, bottom: -170, near: 1, far: 700 })
   sky.sun.shadow.camera.updateProjectionMatrix()
@@ -629,14 +659,16 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
   const weather = new Weather({ seed, ...WEATHER_CONFIGS[weatherPreset] }, world)
-  const clouds = new WeatherClouds({
+  const clouds = await WeatherClouds.create({
     weather,
     camera,
     altitude: 1450,
     coverage: 0.14,
     opacity: 0,
     mapWidth: 512,
-    mapHeight: 256
+    mapHeight: 256,
+    budgetMs: 12,
+    onProgress: (f, d) => surfaceTask.update(0.44 + f * 0.06, d)
   })
   clouds.object.visible = false
   scene.add(clouds.object)
@@ -652,6 +684,8 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   )
 
   setHudText('building ocean & rivers…')
+  surfaceTask.update(0.52, 'Creating ocean & rivers…')
+  await yieldToMain()
   const ocean = await Ocean.create({
     camera,
     renderer,
@@ -673,7 +707,9 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     origin: world.frame.origin,
     environment: scene.environment,
     resolution: 64,
-    maxDistance: 2400
+    maxDistance: 1200,
+    buildBudget: 3,
+    onProgress: (f, d) => surfaceTask.update(0.55 + f * 0.1, d)
   })
   scene.add(rivers.object)
 
@@ -688,10 +724,19 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   const SMALL_FLORA_RE =
     /^(fern|reed|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|shrub|boulder|rock)$/
   const vegSample = createSample(8)
+  const vegCheckSample = createSample(8)
+  let lastVegX = NaN
+  let lastVegZ = NaN
   const sampleRaw = (lx: number, lz: number, out: typeof vegSample) => {
     const bp = world.frame.basePoint(lx, lz)
     world.sampleAt(bp[0], bp[1], bp[2], out)
     return out
+  }
+  const sampleVegCached = (lx: number, lz: number) => {
+    if (lx === lastVegX && lz === lastVegZ) return vegSample
+    lastVegX = lx
+    lastVegZ = lz
+    return sampleRaw(lx, lz, vegSample)
   }
   const isNearWaterFlora = (lx: number, lz: number, margin: number): boolean => {
     const seaElev = world.options.seaLevel
@@ -702,10 +747,10 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
       [0, margin],
       [0, -margin]
     ]) {
-      sampleRaw(lx + dx, lz + dz, vegSample)
-      if (vegSample.elevation < seaElev + 0.85) return true
-      if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.6) return true
-      if (vegSample.river > 0.012) return true
+      const s = dx === 0 && dz === 0 ? sampleVegCached(lx, lz) : sampleRaw(lx + dx, lz + dz, vegCheckSample)
+      if (s.elevation < seaElev + 0.85) return true
+      if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.6) return true
+      if (s.river > 0.012) return true
     }
     return false
   }
@@ -717,26 +762,22 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
         if (Math.hypot(x - p[0], z - p[2]) < 22) return 0
       }
     }
+    let s: typeof vegSample
     if (name === 'reed') {
-      sampleRaw(x, z, vegSample)
-      if (
-        Number.isNaN(vegSample.waterLevel) ||
-        vegSample.waterLevel > vegSample.elevation + 0.4 ||
-        vegSample.elevation > vegSample.waterLevel + 1.3
-      )
-        return 0
+      s = sampleVegCached(x, z)
+      if (Number.isNaN(s.waterLevel) || s.waterLevel > s.elevation + 0.4 || s.elevation > s.waterLevel + 1.3) return 0
     } else if (isNearWaterFlora(x, z, isSmall ? 1.5 : 4.5)) {
       return 0
     } else {
-      sampleRaw(x, z, vegSample)
+      s = sampleVegCached(x, z)
     }
-    const aboveSea = vegSample.elevation - world.options.seaLevel
+    const aboveSea = s.elevation - world.options.seaLevel
     if (name !== 'reed' && aboveSea < (isSmall ? 0.9 : 2.1)) return 0
-    if (vegSample.temperature < world.options.ground.snowTemperature) return 0
+    if (s.temperature < world.options.ground.snowTemperature) return 0
     let density = 0
-    for (let k = 0; k < vegSample.count; k++) {
-      const entry = world.options.biomes[vegSample.biomes[k]].scatter.find((item) => item.species === name)
-      if (entry) density += vegSample.weights[k] * entry.probability
+    for (let k = 0; k < s.count; k++) {
+      const entry = world.options.biomes[s.biomes[k]].scatter.find((item) => item.species === name)
+      if (entry) density += s.weights[k] * entry.probability
     }
     if (density > 0) return Math.min(1, density / (bestSpecies[name] || 1))
     const shoreFactor = THREE.MathUtils.smoothstep(aboveSea, 1.0, 3.4)
@@ -744,7 +785,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     if (name === 'rabbitbrush' || name === 'creosote' || name === 'yucca') return 0.2 * shoreFactor
     if (name === 'juniper' || name === 'pinyon' || name === 'scrubOak')
       return 0.14 * THREE.MathUtils.smoothstep(aboveSea, 2.4, 8.5)
-    if (name === 'cottonwood' && vegSample.valley > 0.15) return 0.2 * THREE.MathUtils.smoothstep(aboveSea, 1.8, 4.0)
+    if (name === 'cottonwood' && s.valley > 0.15) return 0.2 * THREE.MathUtils.smoothstep(aboveSea, 1.8, 4.0)
     return 0
   }
 
@@ -754,12 +795,14 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     species: VEGETATION_SPECIES,
     variants: 1,
     seed: numericSeed,
-    simplifiedDetail: 0.35,
+    simplifiedDetail: 0.25,
     castShadow: true,
-    renderer: params.has('noimpostors') ? null : renderer,
-    lodDistances: [105, 280, 880],
+    renderer: params.has('impostors') ? renderer : null,
+    lodDistances: [75, 210, 560],
     impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
     density: biomeDensity,
+    onProgress: (done, total, d) =>
+      demoLoader.task('surface', 88).update(0.65 + (total > 0 ? done / total : 1) * 0.2, d),
     weather: {
       wetness: fieldNodes.wetness,
       snow: fieldNodes.snow,
@@ -767,21 +810,30 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     }
   })
 
-  const scatter = Scatter.create({
+  const scatter = await Scatter.createAsync({
     camera,
     frame: world.frame,
     origin: world.frame.origin,
     terrain: world.height,
     layers,
     seed: numericSeed,
-    maxDistance: isWebGPU ? 600 : 520,
-    buildBudget: 8
+    maxDistance: isWebGPU ? 280 : 220,
+    buildBudget: 2,
+    warmupMs: 650,
+    onProgress: (f, d) => demoLoader.task('surface', 88).update(0.85 + f * 0.05, d)
   })
   scene.add(scatter.object)
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)
-  const grassColorSample = createSample(8)
+  let lastGrassX = NaN
+  let lastGrassZ = NaN
+  const sampleGrassCached = (lx: number, lz: number) => {
+    if (lx === lastGrassX && lz === lastGrassZ) return grassSample
+    lastGrassX = lx
+    lastGrassZ = lz
+    return sampleRaw(lx, lz, grassSample)
+  }
   const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
   {
     const baseStyle = grassPresets.utahSteppe
@@ -810,11 +862,11 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   }
   const grassColorOut: [number, number, number] = [1, 1, 1]
   const grassTerrain = (x: number, z: number): number => {
-    sampleRaw(x, z, grassSample)
-    if (grassSample.elevation < world.options.seaLevel + 0.9) return NaN
-    if (!Number.isNaN(grassSample.waterLevel) && grassSample.elevation <= grassSample.waterLevel + 0.55) return NaN
-    if (grassSample.river > 0.012) return NaN
-    if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
+    const s = sampleGrassCached(x, z)
+    if (s.elevation < world.options.seaLevel + 0.9) return NaN
+    if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.55) return NaN
+    if (s.river > 0.012) return NaN
+    if (s.temperature < world.options.ground.snowTemperature) return NaN
     return world.height(x, z)
   }
   const grass = await Grass.create({
@@ -828,49 +880,55 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     type: 'blades',
     detail: 'ambient',
     tileSize: 25,
-    maxDistance: isWebGPU ? 220 : 185,
+    maxDistance: isWebGPU ? 105 : 90,
     bladeWidth: 0.045,
-    lods: [
-      { distance: 22, density: 1, segments: 3 },
-      { distance: 58, density: 0.48, segments: 2 },
-      { distance: 120, density: 0.2, segments: 1 },
-      { distance: 205, density: 0.06, segments: 1 }
-    ],
+    lods: isWebGPU
+      ? [
+          { distance: 16, density: 1, segments: 2 },
+          { distance: 38, density: 0.38, segments: 1 },
+          { distance: 72, density: 0.14, segments: 1 },
+          { distance: 105, density: 0.04, segments: 1 }
+        ]
+      : [
+          { distance: 14, density: 1, segments: 2 },
+          { distance: 34, density: 0.35, segments: 1 },
+          { distance: 65, density: 0.12, segments: 1 },
+          { distance: 90, density: 0.04, segments: 1 }
+        ],
     maxBladeHeight: 0.34,
     cameraClearance: 2.6,
     maxSlope: 0.82,
-    buildBudget: 4,
+    buildBudget: 2,
+    onProgress: (f, d) => demoLoader.task('surface', 88).update(0.9 + f * 0.05, d),
     density: (x, z) => {
-      sampleRaw(x, z, grassSample)
-      const aboveSea = grassSample.elevation - world.options.seaLevel
-      const aboveWater = Number.isNaN(grassSample.waterLevel)
-        ? Infinity
-        : grassSample.elevation - grassSample.waterLevel
-      if (aboveSea < 0.9 || aboveWater < 0.55 || grassSample.river > 0.012) return 0
+      const s = sampleGrassCached(x, z)
+      const aboveSea = s.elevation - world.options.seaLevel
+      const aboveWater = Number.isNaN(s.waterLevel) ? Infinity : s.elevation - s.waterLevel
+      if (aboveSea < 0.9 || aboveWater < 0.55 || s.river > 0.012) return 0
       const seaFade = THREE.MathUtils.smoothstep(aboveSea, 0.9, 2.2)
-      const waterFade = Number.isNaN(grassSample.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.4)
+      const waterFade = Number.isNaN(s.waterLevel) ? 1 : THREE.MathUtils.smoothstep(aboveWater, 0.55, 1.4)
       const snowFade = THREE.MathUtils.smoothstep(
-        grassSample.temperature,
+        s.temperature,
         world.options.ground.snowTemperature,
         world.options.ground.snowTemperature + 3.0
       )
       let cov = 0
-      for (let k = 0; k < grassSample.count; k++) {
-        const b = world.options.biomes[grassSample.biomes[k]]
-        if (b?.grass.preset) cov += grassSample.weights[k] * b.grass.coverage
+      for (let k = 0; k < s.count; k++) {
+        const b = world.options.biomes[s.biomes[k]]
+        if (b?.grass.preset) cov += s.weights[k] * b.grass.coverage
       }
       const baseCov = cov > 0.02 ? Math.max(cov, 0.78) : 0.72
       return Math.min(1, baseCov * seaFade * waterFade * snowFade)
     },
     sampleColor: (x, z) => {
-      sampleRaw(x, z, grassColorSample)
+      const s = sampleGrassCached(x, z)
       let r = 0,
         g = 0,
         b = 0,
         wSum = 0
-      for (let k = 0; k < grassColorSample.count; k++) {
-        const idx = grassColorSample.biomes[k]
-        const w = grassColorSample.weights[k]
+      for (let k = 0; k < s.count; k++) {
+        const idx = s.biomes[k]
+        const w = s.weights[k]
         r += biomeTintTable[idx * 3] * w
         g += biomeTintTable[idx * 3 + 1] * w
         b += biomeTintTable[idx * 3 + 2] * w
@@ -889,6 +947,7 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
   scene.add(grass.object)
 
   setHudText('spawning fish schools & bird flocks…')
+  demoLoader.task('surface', 88).update(0.96, 'Spawning wildlife & fish…')
   const fauna = await Fauna.create({
     camera,
     renderer,
@@ -896,15 +955,16 @@ async function createSurfaceRuntime(seed: number | string, weatherPreset: Weathe
     origin: world.frame.origin,
     seed,
     predators: [{ object: camera, radius: 3 }],
-    fish: { density: 180, maxDistance: 260 },
-    birds: { density: 140, maxDistance: 420 }
+    fish: { density: 90, maxDistance: 200, castShadow: false },
+    birds: { density: 42, maxDistance: 280, castShadow: false }
   })
   scene.add(fauna.object)
-  terrain.update(120)
+  await warmTerrainAsync(terrain, 120)
+  await warmRiversAsync(rivers, 300)
   scatter.setOrigin(world.frame.origin, world.frame)
-  scatter.update(80)
+  scatter.update(14)
   grass.setOrigin(world.frame.origin, world.frame)
-  grass.update(80)
+  await warmGrassAsync(grass, 250)
 
   const rain = new Precipitation({ weather, camera })
   const lightning = new Lightning({ weather, camera, radius: 4500 })
@@ -1001,24 +1061,37 @@ async function createOrbitRuntime(seed: number | string, weatherPreset: WeatherP
   })
   scene.add(atmosphere.object)
 
+  const orbitTask = demoLoader.task('orbit', 88, 'Baking global planetary clouds & maps…')
   const mapW = isWebGPU ? 2048 : 1024
   const mapH = isWebGPU ? 1024 : 512
-  const clouds = new WeatherClouds({
+  const clouds = await WeatherClouds.create({
     weather,
     camera,
     altitude: 2200,
     coverage: -0.12,
     opacity: 0.84,
     mapWidth: mapW,
-    mapHeight: mapH
+    mapHeight: mapH,
+    budgetMs: 12,
+    onProgress: (f, d) => orbitTask.update(f * 0.3, d)
   })
   scene.add(clouds.object)
 
-  const baked = bakePlanetMaps(world, { width: mapW, height: mapH })
+  const baked = await bakePlanetMapsAsync(world, {
+    width: mapW,
+    height: mapH,
+    budgetMs: 12,
+    onProgress: (f, d) => orbitTask.update(0.3 + f * 0.4, d)
+  })
   const planetTex = createPlanetTextures(baked)
-  const pop = generatePlanetPopulation(world, { seed: world.options.seed })
+  const pop = await generatePlanetPopulationAsync(world, {
+    seed: world.options.seed,
+    budgetMs: 12,
+    onProgress: (f, d) => orbitTask.update(0.7 + f * 0.25, d)
+  })
   const nightPixels = renderPlanetNightLights(pop, { width: mapW, height: mapH })
   const nightTex = createPlanetNightLightsTexture(nightPixels, mapW, mapH)
+  orbitTask.done('Orbit view ready')
 
   terrain.setPlanetMaps({
     albedoMap: planetTex.albedoMap,
@@ -1087,10 +1160,16 @@ const ui = {
   seed: String(initialSeed)
 }
 
-if (initialView === 'orbit') {
-  orbit = await createOrbitRuntime(currentSeed, activeWeather)
-} else {
-  surface = await createSurfaceRuntime(currentSeed, activeWeather)
+try {
+  if (initialView === 'orbit') {
+    orbit = await createOrbitRuntime(currentSeed, activeWeather)
+  } else {
+    surface = await createSurfaceRuntime(currentSeed, activeWeather)
+    demoLoader.task('surface', 88).done('Surface view ready')
+  }
+} catch (err) {
+  demoLoader.fail(err)
+  throw err
 }
 
 const syncViewButtons = () => {
@@ -1138,8 +1217,11 @@ async function setView(next: ViewPreset): Promise<void> {
 
     if (next === 'orbit') {
       if (surface) surface.controls.enabled = false
-      if (!orbit) orbit = await createOrbitRuntime(currentSeed, activeWeather)
-      else attachOrbitControls(orbit)
+      if (!orbit) {
+        dismissFrame = 0
+        demoLoader.show('Preparing orbital globe view…')
+        orbit = await createOrbitRuntime(currentSeed, activeWeather)
+      } else attachOrbitControls(orbit)
       renderer.toneMappingExposure = 1.05
       orbit.terrain.setOrigin(orbit.controls?.origin ?? orbit.savedState.focus)
       orbit.ocean.setOrigin(orbit.controls?.origin ?? orbit.savedState.focus)
@@ -1147,7 +1229,12 @@ async function setView(next: ViewPreset): Promise<void> {
       orbit.ocean.update(0)
     } else {
       if (orbit) detachOrbitControls(orbit)
-      if (!surface) surface = await createSurfaceRuntime(currentSeed, activeWeather)
+      if (!surface) {
+        dismissFrame = 0
+        demoLoader.show('Preparing surface view…')
+        surface = await createSurfaceRuntime(currentSeed, activeWeather)
+        demoLoader.task('surface', 88).done('Surface view ready')
+      }
       surface.controls.enabled = true
       const framing = surface.sites[next]
       surface.camera.position.set(...framing.position)
@@ -1157,9 +1244,9 @@ async function setView(next: ViewPreset): Promise<void> {
       surface.sky.update(0)
       surface.terrain.update()
       surface.ocean.update(0)
-      surface.rivers.update(0, 80)
-      surface.scatter.update(80)
-      surface.grass.update(80)
+      surface.rivers.update(0, 14)
+      surface.scatter.update(14)
+      surface.grass.update(14)
       surface.fauna.update(0)
     }
     frameCounter = 0
@@ -1448,6 +1535,7 @@ installDemoShot(() => {
 const backendLabel = isWebGPU ? 'WebGPU' : 'WebGL2'
 const hudSample = createSample(8)
 const tmpColor = new THREE.Color()
+const skyBlueTint = new THREE.Color('#275d9b')
 let weatherTime = 15.5 * 3600
 let lastTick = performance.now()
 let lastFpsTick = performance.now()
@@ -1499,7 +1587,14 @@ const loop = () => {
 
     orbit.terrain.update()
     if (orbit.ocean.object.visible) orbit.ocean.update(dt)
+    if (demoLoader.visible && !demoLoader.failed) {
+      if (dismissFrame === 0) demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+      dismissFrame++
+    }
     renderer.render(orbit.scene, orbit.camera)
+    if (demoLoader.visible && !demoLoader.failed && dismissFrame >= 2 && !demoLoader.hasPendingTasks()) {
+      demoLoader.done()
+    }
 
     if (!embed) {
       const f = orbit.controls?.focus ?? orbit.savedState.focus
@@ -1553,7 +1648,7 @@ const loop = () => {
   }
   ui.timeOfDay = s.sky.state.solarTime
 
-  s.field.updateFromWeather(s.weather, weatherTime, 2)
+  s.field.updateFromWeather(s.weather, weatherTime, 1)
   s.field.update()
   s.rain.update(weatherTime)
   s.lightning.update(weatherTime)
@@ -1595,7 +1690,7 @@ const loop = () => {
     tmpColor.setRGB(fc[0], fc[1], fc[2])
     s.ocean.uniforms.horizonColor.value.copy(tmpColor)
     s.rivers.uniforms.horizonColor.value.copy(tmpColor)
-    s.ocean.uniforms.skyColor.value.copy(tmpColor).lerp(new THREE.Color('#275d9b'), 0.45)
+    s.ocean.uniforms.skyColor.value.copy(tmpColor).lerp(skyBlueTint, 0.45)
     s.rivers.uniforms.skyColor.value.copy(s.ocean.uniforms.skyColor.value)
   }
 
@@ -1608,7 +1703,14 @@ const loop = () => {
   s.grass.update()
   s.fauna.update(dt)
 
+  if (demoLoader.visible && !demoLoader.failed) {
+    if (dismissFrame === 0) demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+    dismissFrame++
+  }
   renderer.render(s.scene, s.camera)
+  if (demoLoader.visible && !demoLoader.failed && dismissFrame >= 2 && !demoLoader.hasPendingTasks()) {
+    demoLoader.done()
+  }
 
   if (!embed) {
     s.world.sample(s.camera.position.x, s.camera.position.z, hudSample)
@@ -1633,4 +1735,8 @@ const loop = () => {
   }
 }
 
+if (demoLoader.visible && !demoLoader.failed) {
+  demoLoader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 renderer.setAnimationLoop(loop)

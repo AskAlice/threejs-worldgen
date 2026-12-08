@@ -9,9 +9,9 @@
 **Status:** ready-for-agent
 
 - [ ] Street-level captures across all 6 settlement sizes in `city.html` show zero green terrain triangles poking through straight/curved carriageways or bridge approaches (`terrain.ts` / `road-mesh.ts` clearance + curb skirts)
-- [ ] Road intersections feature curb-filleted corners with continuous sidewalks, zebra crosswalks, and stop bars (`road-mesh.ts`, `road-material.ts`) instead of flat 20-gon discs cutting off sidewalks
-- [ ] Bottom-left minimap (`renderPopulationMap`) renders crisp 1–2 px outlined rings and center dots so underlying planner layers stay legible
-- [ ] `example/city/vanilla/city.ts` uses `threejs-sky` (`Sky` + outdoor IBL + aerial haze), `WorldTerrain` (with weather-synced grass/soil/gravel micro-texture), camera-following shadow frustum, `threejs-water`, street/park `threejs-trees`, and ambient `Traffic`; `packages/city` tests & `check:options` pass
+- [x] Road intersections feature curb-filleted corners with continuous sidewalks, zebra crosswalks, and stop bars (`road-mesh.ts`, `road-material.ts`) instead of flat 20-gon discs cutting off sidewalks
+- [x] Bottom-left minimap (`renderPopulationMap`) renders crisp 1–2 px outlined rings and center dots so underlying planner layers stay legible
+- [x] `example/city/vanilla/city.ts` uses `threejs-sky` (`Sky` + outdoor IBL + aerial haze), `WorldTerrain` (with weather-synced grass/soil/gravel micro-texture), camera-following shadow frustum, `threejs-water`, street/park `threejs-trees`, and ambient `Traffic`; `packages/city` tests & `check:options` pass
 
 ## Owned Files (Disjoint Scope)
 *Consolidated from old `city #03` and road/outdoor-scene portions of old `city #04`. Do not edit `building-mesh.ts`, `mesh-builder.ts`, `landmarks.ts`, `facade-material.ts`, `shader-utils.ts`, `lots.ts`, `population-overlay.ts`, or `packages/city/src/index.ts` (parallel `city #01` and `city #03` run concurrently).*
@@ -35,3 +35,7 @@
 
 ## Related
 - #37, city #01, city #03
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: filleted corners, continuous sidewalks, zebra crosswalks and stop bars are in `road-mesh.ts:215,275-317,553-663` + `road-material.ts:91-117` (test `road-markings.test.ts:86`); minimap draws anti-aliased outlined rings + centre dots (`population-map.ts:124-155`, test `population-map.test.ts:27`, visible in the city fps-check capture); `city.ts` runs Sky + IBL + fog (`:100-111`), weather-synced WorldTerrain (`:87-95,373`), camera-scaled shadow frustum (`:351-357`), Ocean/Rivers, threejs-trees (`:150`) and Traffic (`:155`), with 78/78 city tests and `check:options` passing. Remaining: no street-level captures across all 6 settlement sizes confirm zero terrain poke-through (roadbed recess/skirts exist in `terrain.ts:179` and `road-mesh.ts:467-512`, but only an overview capture is available).

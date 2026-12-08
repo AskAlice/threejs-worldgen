@@ -496,8 +496,9 @@ export async function createCoastalFlora(opts: {
   sun: THREE.DirectionalLight | null
   livestockCenter: [number, number] | null
   cameraPoints?: readonly (readonly [number, number])[]
+  onProgress?: (fraction: number, detail: string) => void
 }): Promise<CoastalFloraHandle> {
-  const { world, frame, origin, camera, scene, renderer, sun, livestockCenter, cameraPoints = [] } = opts
+  const { world, frame, origin, camera, scene, renderer, sun, livestockCenter, cameraPoints = [], onProgress } = opts
   const seaLevel = world.options.seaLevel
   const floraSample = createSample(8)
   const nbrSample = createSample(8)
@@ -539,6 +540,7 @@ export async function createCoastalFlora(opts: {
     simplifiedDetail: 0.35,
     castShadow: true,
     renderer: null,
+    onProgress: (done, total, detail) => onProgress?.((total > 0 ? done / total : 1) * 0.6, detail),
     density: (name, lx, lz) => {
       const isSmall = SMALL_COAST_RE.test(name)
       for (const [cx, cz] of cameraPoints) {
@@ -695,7 +697,8 @@ export async function createCoastalFlora(opts: {
     maxSlope: 0.82,
     density: grassDensity,
     sampleColor: grassColor,
-    buildBudget: 3
+    buildBudget: 3,
+    onProgress: (f, d) => onProgress?.(0.6 + f * 0.4, d)
   })
   grass.setOrigin(origin, frame)
   scatter.setOrigin(origin, frame)

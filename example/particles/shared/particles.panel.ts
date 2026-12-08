@@ -278,7 +278,7 @@ export function createFireLight(): THREE.PointLight {
   const light = new THREE.PointLight('#ff8234', 32, 34, 1.65)
   light.position.set(0, 0.72, 0)
   light.castShadow = true
-  light.shadow.mapSize.set(1024, 1024)
+  light.shadow.mapSize.set(512, 512)
   light.shadow.radius = 2.5
   light.shadow.bias = -0.0015
   light.shadow.normalBias = 0.02

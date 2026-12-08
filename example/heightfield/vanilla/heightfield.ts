@@ -33,7 +33,7 @@ if (!hudEl) throw new Error('threejs-heightfield sandbox: missing #hud element')
 const hud: HTMLElement = hudEl
 
 const env = await createDemoWorld({
-  omit: [],
+  omit: ['grass'],
   cameraPosition: CAMERA_POSITION,
   target: CAMERA_TARGET,
   near: 0.5,
@@ -41,22 +41,6 @@ const env = await createDemoWorld({
   flatPad: { radius: 185, falloff: 140, elevation: -7.0 },
   clearRadius: 145,
   terrain: { castShadow: false, buildBudget: 48, jobsPerWorker: 8 },
-  grass: {
-    preset: 'plainsPrairie',
-    type: 'blades',
-    detail: 'ambient',
-    bladeWidth: 0.048,
-    maxBladeHeight: 0.34,
-    cameraClearance: 2.6,
-    maxDistance: 250,
-    lods: [
-      { distance: 24, density: 1, segments: 3 },
-      { distance: 65, density: 0.5, segments: 2 },
-      { distance: 135, density: 0.22, segments: 1 },
-      { distance: 225, density: 0.08, segments: 1 }
-    ],
-    minAltitude: -Infinity
-  },
   sky: {
     elevation: 26,
     azimuth: 252,
@@ -70,7 +54,7 @@ const env = await createDemoWorld({
 })
 const { renderer, scene, camera } = env
 const controls = env.controls!
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2))
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
 renderer.setSize(innerWidth, innerHeight)
 const survey = createSurveyState()
 const terrainMat = createTerrainMaterial(survey)
@@ -79,13 +63,13 @@ const skirt = createHorizonSkirt()
 // Function source: drawn as a 200 m terrain mesh, sampled straight from `hills`.
 const fnGeo = surface(SIZE, 160)
 const fnSource = new THREE.Mesh(fnGeo, terrainMat)
-fnSource.castShadow = true
+fnSource.castShadow = false
 fnSource.receiveShadow = true
 
 // Mesh source: a 140 m patch (NaN outside it), a stratified rock outcrop and a stone masonry arch bridge.
 const patchGeo = surface(PATCH_SIZE, 112)
 const patchMesh = new THREE.Mesh(patchGeo, terrainMat)
-patchMesh.castShadow = true
+patchMesh.castShadow = false
 patchMesh.receiveShadow = true
 const outcrop = createRockOutcrop(survey)
 const bridge = createStoneArchBridge(survey)
@@ -280,15 +264,15 @@ hud.textContent = 'streaming valley terrain…'
 {
   const deadline = performance.now() + 3500
   while (env.terrain && env.terrain.stats.queued + env.terrain.stats.building > 0 && performance.now() < deadline) {
-    env.terrain.update(48)
-    await new Promise((r) => setTimeout(r, 80))
+    env.terrain.update(14)
+    await new Promise((r) => setTimeout(r, 16))
   }
 }
-env.terrain?.update(64)
-flora.scatter.update(80)
-flora.grass.update(80)
-env.grass?.update(80)
-env.scatter?.update(80)
+env.terrain?.update(14)
+flora.scatter.update(14)
+flora.grass.update(14)
+env.grass?.update(14)
+env.scatter?.update(14)
 showHud()
 
 let lastTick = performance.now()

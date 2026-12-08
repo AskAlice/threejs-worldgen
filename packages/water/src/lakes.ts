@@ -196,16 +196,30 @@ export class Lakes {
       applyWaves(this.riverUniforms, [], s.waves.direction[0], s.waves.direction[1])
     }
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
-      this.environment = s.environment
-      this.materialPrepass = this.prepass
-      this.lakeMaterial?.dispose()
-      this.riverMaterial?.dispose()
-      this.lakeMaterial = createWaterMaterial(this.uniforms, 'waves', s.environment, this.prepass)
-      // Finite lakes do not span the planetary horizon; keep depthWrite off so shallow feathered shores and overlapping rivers never contaminate the depth buffer.
-      this.lakeMaterial.depthWrite = false
-      this.riverMaterial = createWaterMaterial(this.riverUniforms, 'flow', s.environment, this.prepass)
-      if (this.lakeMesh) this.lakeMesh.material = this.lakeMaterial
-      if (this.riverMesh) this.riverMesh.material = this.riverMaterial
+      const lakeEnvNode = this.lakeMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
+      const riverEnvNode = this.riverMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
+      if (
+        this.prepass === this.materialPrepass &&
+        this.environment &&
+        s.environment &&
+        lakeEnvNode &&
+        riverEnvNode
+      ) {
+        this.environment = s.environment
+        lakeEnvNode.value = s.environment
+        riverEnvNode.value = s.environment
+      } else {
+        this.environment = s.environment
+        this.materialPrepass = this.prepass
+        this.lakeMaterial?.dispose()
+        this.riverMaterial?.dispose()
+        this.lakeMaterial = createWaterMaterial(this.uniforms, 'waves', s.environment, this.prepass)
+        // Finite lakes do not span the planetary horizon; keep depthWrite off so shallow feathered shores and overlapping rivers never contaminate the depth buffer.
+        this.lakeMaterial.depthWrite = false
+        this.riverMaterial = createWaterMaterial(this.riverUniforms, 'flow', s.environment, this.prepass)
+        if (this.lakeMesh) this.lakeMesh.material = this.lakeMaterial
+        if (this.riverMesh) this.riverMesh.material = this.riverMaterial
+      }
     }
     const meshKey = JSON.stringify([s.expand, s.rivers, s.flowSpeed, s.minFlowSpeed, s.maxFlowSpeed])
     if (meshKey !== this.meshKey) {

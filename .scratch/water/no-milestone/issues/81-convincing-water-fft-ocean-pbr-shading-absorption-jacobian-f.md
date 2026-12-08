@@ -52,3 +52,6 @@ Related: #49
 ---
 <sub>Migrated from Linear ASK-258 · created 2026-10-11 by Alice Knag · </sub>
 <!-- linear-id: ASK-258 -->
+
+## Comments
+- **2026-12-08** — Reconciled against working tree: partly done. A Gerstner-wave `Ocean` exists (the plan's fallback; there is no GPU FFT ocean in packages/water/src), with Fresnel F0 + per-channel Beer–Lambert absorption (material.ts:81-149), Jacobian whitecaps (`waveJacobian`, waves.ts:163-167) and slope-variance distance filtering (`detailFilter`/`roughnessFromVariance`, material.ts:343-374). Remaining: FFT cascades, any evidence that the load-in progression is fixed, a 60 fps measurement and before/after screenshots; the latest water.html QA capture still shows smeared, low-contrast swell with no visible shoreline foam.

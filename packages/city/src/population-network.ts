@@ -38,10 +38,19 @@ export interface Network {
  *   the plan over settlements above `railPopulation` with a much stronger slope cost. Power lines are straight
  *   spans along a spanning tree of settlements above `powerlinePopulation`.
  */
-export function generateNetworks(data: PopulationData, input: Partial<NetworkOptions> = {}): Network {
+interface NetworkBuildPlan {
+  o: NetworkOptions
+  nodes: Settlement[]
+  roads: { a: Settlement; b: Settlement; type: NetworkType }[]
+  rails: [Settlement, Settlement][]
+  power: [Settlement, Settlement][]
+  usedRoad: Uint8Array
+  usedRail: Uint8Array
+}
+
+function prepareNetworkBuild(data: PopulationData, input: Partial<NetworkOptions>): NetworkBuildPlan | null {
   const o = { ...data.options.network, ...input }
-  const edges: NetworkEdge[] = []
-  if (!o.enabled) return { edges }
+  if (!o.enabled) return null
   const nodes = data.settlements.filter((s) => s.class !== 'farmstead')
 
   // Roads: tree + gravity links, most important first so the rest merge into them.
@@ -58,20 +67,81 @@ export function generateNetworks(data: PopulationData, input: Partial<NetworkOpt
       p.a.id - q.a.id ||
       p.b.id - q.b.id
   )
-  const usedRoad = new Uint8Array(data.cells.length)
-  for (const r of roads) edges.push(routed(data, edges.length, r.type, r.a, r.b, o.slopeCost, o, usedRoad))
-
+  const rails: [Settlement, Settlement][] = []
   if (o.railPopulation > 0) {
     const big = nodes.filter((s) => s.population >= o.railPopulation)
-    const usedRail = new Uint8Array(data.cells.length)
-    for (const [a, b] of plan(big, o))
-      edges.push(routed(data, edges.length, 'rail', big[a], big[b], o.railSlopeCost, o, usedRail))
+    for (const [a, b] of plan(big, o)) rails.push([big[a], big[b]])
   }
-
+  const power: [Settlement, Settlement][] = []
   if (o.powerlinePopulation > 0) {
     const fed = nodes.filter((s) => s.population >= o.powerlinePopulation)
-    for (const [a, b] of spanningTree(fed)) edges.push(straight(data, edges.length, fed[a], fed[b]))
+    for (const [a, b] of spanningTree(fed)) power.push([fed[a], fed[b]])
   }
+  return {
+    o,
+    nodes,
+    roads,
+    rails,
+    power,
+    usedRoad: new Uint8Array(data.cells.length),
+    usedRail: new Uint8Array(data.cells.length)
+  }
+}
+
+export function generateNetworks(data: PopulationData, input: Partial<NetworkOptions> = {}): Network {
+  const edges: NetworkEdge[] = []
+  const built = prepareNetworkBuild(data, input)
+  if (!built) return { edges }
+  const { o, roads, rails, power, usedRoad, usedRail } = built
+  for (const r of roads) edges.push(routed(data, edges.length, r.type, r.a, r.b, o.slopeCost, o, usedRoad))
+  for (const [a, b] of rails) edges.push(routed(data, edges.length, 'rail', a, b, o.railSlopeCost, o, usedRail))
+  for (const [a, b] of power) edges.push(straight(data, edges.length, a, b))
+  return { edges }
+}
+
+/**
+ * Asynchronous time-sliced variant of {@link generateNetworks} yielding every `budgetMs` (`12 ms`)
+ * across road/rail A* routing and powerline spans.
+ */
+export async function generateNetworksAsync(
+  data: PopulationData,
+  input: Partial<NetworkOptions> = {},
+  asyncOpts: { budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+): Promise<Network> {
+  const edges: NetworkEdge[] = []
+  const yieldTick = () =>
+    typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+  const built = prepareNetworkBuild(data, input)
+  if (!built) {
+    asyncOpts.onProgress?.(1, 'Regional networks disabled')
+    return { edges }
+  }
+  const { o, roads, rails, power, usedRoad, usedRail } = built
+  const budgetMs = Math.max(4, asyncOpts.budgetMs ?? 12)
+  const total = Math.max(1, roads.length + rails.length + power.length)
+  let done = 0
+  let sliceStart = performance.now()
+  const maybeYield = async (detail: string) => {
+    done++
+    if (performance.now() - sliceStart >= budgetMs && done < total) {
+      asyncOpts.onProgress?.(Math.min(0.98, done / total), detail)
+      await yieldTick()
+      sliceStart = performance.now()
+    }
+  }
+  for (const r of roads) {
+    edges.push(routed(data, edges.length, r.type, r.a, r.b, o.slopeCost, o, usedRoad))
+    await maybeYield(`Routing regional roads (${done}/${total})…`)
+  }
+  for (const [a, b] of rails) {
+    edges.push(routed(data, edges.length, 'rail', a, b, o.railSlopeCost, o, usedRail))
+    await maybeYield(`Routing regional rail (${done}/${total})…`)
+  }
+  for (const [a, b] of power) {
+    edges.push(straight(data, edges.length, a, b))
+    await maybeYield(`Linking power corridors (${done}/${total})…`)
+  }
+  asyncOpts.onProgress?.(1, 'Regional networks ready…')
   return { edges }
 }
 

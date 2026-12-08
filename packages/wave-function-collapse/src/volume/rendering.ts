@@ -1258,7 +1258,8 @@ export class VolumeBuildingModel {
     grid: VolumeGrid,
     configSetUrl: string | readonly string[] | null,
     fallbackConfigSet: ConfigSetManifest,
-    options: VolumeBuildingModelOptions = {}
+    options: VolumeBuildingModelOptions = {},
+    loaderOptions: { readonly onProgress?: (loaded: number, total: number, detail?: string) => void } = {}
   ): Promise<{
     readonly model: VolumeBuildingModel
     readonly usedFallback: boolean
@@ -1274,7 +1275,8 @@ export class VolumeBuildingModel {
       try {
         const manifest = await loadConfigSetManifest(url)
         const baseUrl = url.includes('/') ? url.slice(0, url.lastIndexOf('/') + 1) : ''
-        const library = await loadConfigSetAssetLibrary(manifest, { baseUrl })
+        const library = await loadConfigSetAssetLibrary(manifest, { ...loaderOptions, baseUrl })
+        if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
         return {
           model: new VolumeBuildingModel(grid, manifest, library, options, true),
           usedFallback: false,
@@ -1285,6 +1287,7 @@ export class VolumeBuildingModel {
       }
     }
     const library = createSyntheticConfigSetAssetLibrary(fallbackConfigSet)
+    if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
     return {
       model: new VolumeBuildingModel(grid, fallbackConfigSet, library, options, true),
       usedFallback: true,

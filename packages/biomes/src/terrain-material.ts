@@ -338,6 +338,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const sampleTriplanar = (
     tex: DataTexture,
     scaleUv: Node<'float'>,
+    lod: Node<'float'>,
     rotMode: 'none' | 'micro' | 'a' | 'alt' = 'none',
     drift: Node<'vec2'> | null = null
   ) => {
@@ -348,9 +349,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     const uy = drift ? uy0.add(drift) : uy0
     const uz = drift ? uz0.add(drift) : uz0
     return {
-      sx: texture(tex, applyRot(ux, rotMode)),
-      sy: texture(tex, applyRot(uy, rotMode)),
-      sz: texture(tex, applyRot(uz, rotMode))
+      sx: texture(tex, applyRot(ux, rotMode)).level(lod),
+      sy: texture(tex, applyRot(uy, rotMode)).level(lod),
+      sz: texture(tex, applyRot(uz, rotMode)).level(lod)
     }
   }
   const blendTri = (s: { sx: Node<'vec4'>; sy: Node<'vec4'>; sz: Node<'vec4'> }) =>
@@ -376,59 +377,68 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const uvScaleMicro = float(1.45).mul(tileScale)
   const uvScaleA = float(0.275).mul(tileScale)
   const uvScaleB = float(0.132).mul(tileScale)
+  const explicitDetailLod = (scaleUv: Node<'float'>, texSize: number, maxMip: number) =>
+    clamp(log2(max(effFootprint.mul(scaleUv).mul(texSize), 1e-4)), 0, maxMip)
+  const lodSoilMicro = explicitDetailLod(uvScaleMicro, 512, 8)
+  const lodSoilA = explicitDetailLod(uvScaleA, 512, 8)
+  const lodSoilB = explicitDetailLod(uvScaleB, 512, 8)
+  const sandUvScaleMicro = float(0.65).mul(tileScale)
+  const sandUvScaleA = float(0.18).mul(tileScale)
+  const lodSandMicro = explicitDetailLod(sandUvScaleMicro, 256, 7)
+  const lodSandA = explicitDetailLod(sandUvScaleA, 256, 7)
   const tileBlend = smoothstep(-0.22, 0.22, midFine.mul(0.6).add(midCoarse.mul(0.4)))
-  const soilNormMicro = sampleTriplanar(soilNormalMap, uvScaleMicro, 'micro')
-  const soilNormA = sampleTriplanar(soilNormalMap, uvScaleA, 'a')
-  const soilNormB = sampleTriplanar(soilNormalMap, uvScaleB, 'alt')
-  const soilSurfMicro = sampleTriplanar(soilSurfaceMap, uvScaleMicro, 'micro')
-  const soilSurfA = sampleTriplanar(soilSurfaceMap, uvScaleA, 'a')
-  const soilSurfB = sampleTriplanar(soilSurfaceMap, uvScaleB, 'alt')
-  const soilNormScalarMicro = blendTri(soilNormMicro)
-  const soilNormScalarMid = mix(blendTri(soilNormA), blendTri(soilNormB), tileBlend)
-  const soilSurfScalarMicro = blendTri(soilSurfMicro)
-  const soilSurfScalarMid = mix(blendTri(soilSurfA), blendTri(soilSurfB), tileBlend)
-  const soilNormDeltaMid = mix(triNormalDeltaWorld(soilNormA, 'a'), triNormalDeltaWorld(soilNormB, 'alt'), tileBlend)
 
-  const soilAlbedoDelta = soilSurfScalarMid.r
-    .sub(0.5)
-    .mul(nearTexMix.mul(0.56))
-    .add(soilSurfScalarMicro.r.sub(0.5).mul(microMix.mul(0.68)))
-  const soilMicroAO = clamp(
-    mix(float(1), soilNormScalarMid.b, nearTexMix.mul(0.48)).mul(
-      mix(float(1), soilNormScalarMicro.b, microMix.mul(0.68))
-    ),
-    0.58,
-    1
-  )
-  const soilRoughSample = mix(
-    soilSurfScalarMid.g,
-    soilSurfScalarMid.g.mul(0.55).add(soilSurfScalarMicro.g.mul(0.45)),
-    microMix
-  )
-  const soilRough = mix(float(0.88), clamp(soilRoughSample.mul(0.32).add(0.66), 0.76, 0.98), texAnyMix)
-  const soilMineralSpec = max(soilSurfScalarMid.b.mul(nearTexMix), soilSurfScalarMicro.b.mul(microMix))
-  const pebbleMask = max(soilSurfScalarMid.a.mul(nearTexMix), soilSurfScalarMicro.a.mul(microMix))
-  const soilNormalDeltaWorld = soilNormDeltaMid
-    .mul(nearTexMix.mul(0.5))
-    .add(triNormalDeltaWorld(soilNormMicro, 'micro').mul(microMix.mul(0.6)))
+  // Gated triplanar soil normal/AO (skipped outside micro/mid distance thresholds using explicit mip LODs).
+  const soilNormPacked = Fn(() => {
+    const normDelta = vec3(0).toVar()
+    const ao = float(1).toVar()
+    If(nearTexMix.greaterThan(0.002), () => {
+      const soilNormA = sampleTriplanar(soilNormalMap, uvScaleA, lodSoilA, 'a')
+      const soilNormB = sampleTriplanar(soilNormalMap, uvScaleB, lodSoilB, 'alt')
+      const midScalar = mix(blendTri(soilNormA), blendTri(soilNormB), tileBlend)
+      const midDelta = mix(triNormalDeltaWorld(soilNormA, 'a'), triNormalDeltaWorld(soilNormB, 'alt'), tileBlend)
+      normDelta.addAssign(midDelta.mul(nearTexMix.mul(0.5)))
+      ao.mulAssign(mix(float(1), midScalar.b, nearTexMix.mul(0.48)))
+    })
+    If(microMix.greaterThan(0.002), () => {
+      const soilNormMicro = sampleTriplanar(soilNormalMap, uvScaleMicro, lodSoilMicro, 'micro')
+      const microScalar = blendTri(soilNormMicro)
+      normDelta.addAssign(triNormalDeltaWorld(soilNormMicro, 'micro').mul(microMix.mul(0.6)))
+      ao.mulAssign(mix(float(1), microScalar.b, microMix.mul(0.68)))
+    })
+    return vec4(normDelta, clamp(ao, 0.58, 1))
+  })()
+  const soilNormalDeltaWorld = soilNormPacked.xyz
+  const soilMicroAO = soilNormPacked.w
 
-  const sandMicro = sampleTriplanar(sandNormalMap, float(0.65).mul(tileScale), 'micro')
-  const sandA = sampleTriplanar(sandNormalMap, float(0.18).mul(tileScale), 'none', vec2(midCoarse, midFine).mul(0.12))
-  const sandScalarMicro = blendTri(sandMicro)
-  const sandScalarA = blendTri(sandA)
-  const sandCrest = mix(
-    float(0.5),
-    mix(sandScalarA.b, sandScalarMicro.b.mul(0.5).add(sandScalarA.b.mul(0.5)), microMix),
-    max(texAnyMix, sandTexMix)
-  )
-  const sandRoughTex = mix(
-    float(0.68),
-    mix(sandScalarA.a, sandScalarMicro.a, microMix.mul(0.5)),
-    max(texAnyMix, sandTexMix)
-  )
-  const sandNormalDeltaWorld = triNormalDeltaWorld(sandA, 'none')
-    .mul(max(nearTexMix, sandTexMix).mul(0.95))
-    .add(triNormalDeltaWorld(sandMicro, 'micro').mul(microMix.mul(0.8)))
+  // Gated triplanar soil surface albedo/roughness/spec/pebble masks.
+  const soilSurfPacked = Fn(() => {
+    const out = vec4(0, 0.88, 0, 0).toVar()
+    If(texAnyMix.greaterThan(0.002), () => {
+      const midScalar = vec4(0.5).toVar()
+      If(nearTexMix.greaterThan(0.002), () => {
+        const soilSurfA = sampleTriplanar(soilSurfaceMap, uvScaleA, lodSoilA, 'a')
+        const soilSurfB = sampleTriplanar(soilSurfaceMap, uvScaleB, lodSoilB, 'alt')
+        midScalar.assign(mix(blendTri(soilSurfA), blendTri(soilSurfB), tileBlend))
+      })
+      const microScalar = vec4(0.5).toVar()
+      If(microMix.greaterThan(0.002), () => {
+        const soilSurfMicro = sampleTriplanar(soilSurfaceMap, uvScaleMicro, lodSoilMicro, 'micro')
+        microScalar.assign(blendTri(soilSurfMicro))
+      })
+      const albedoDelta = midScalar.r.sub(0.5).mul(nearTexMix.mul(0.56)).add(microScalar.r.sub(0.5).mul(microMix.mul(0.68)))
+      const roughSample = mix(midScalar.g, midScalar.g.mul(0.55).add(microScalar.g.mul(0.45)), microMix)
+      const rough = mix(float(0.88), clamp(roughSample.mul(0.32).add(0.66), 0.76, 0.98), texAnyMix)
+      const mineralSpec = max(midScalar.b.mul(nearTexMix), microScalar.b.mul(microMix))
+      const pebble = max(midScalar.a.mul(nearTexMix), microScalar.a.mul(microMix))
+      out.assign(vec4(albedoDelta, rough, mineralSpec, pebble))
+    })
+    return out
+  })()
+  const soilAlbedoDelta = soilSurfPacked.x
+  const soilRough = soilSurfPacked.y
+  const soilMineralSpec = soilSurfPacked.z
+  const pebbleMask = soilSurfPacked.w
 
   // Close-range low-frequency macro patches, Nyquist-filtered rock grain, and snow sparkle.
   const wRockGrain = resolved(0.85)
@@ -508,6 +518,44 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     .mul(sandFade)
   const flatSand = sand.mul(smoothstep(0.32, 0.08, slope))
   const wet = smoothstep(0.35, 0.85, river).mul(0.65)
+
+  // Gated triplanar sand ripples (skipped completely on inland non-sand pixels).
+  const sandMixWeight = max(texAnyMix, sandTexMix)
+  const sandNormPacked = Fn(() => {
+    const normDelta = vec3(0).toVar()
+    const crest = float(0.5).toVar()
+    If(flatSand.mul(sandMixWeight).greaterThan(0.002), () => {
+      const sandA = sampleTriplanar(sandNormalMap, sandUvScaleA, lodSandA, 'none', vec2(midCoarse, midFine).mul(0.12))
+      const sandScalarA = blendTri(sandA)
+      normDelta.addAssign(triNormalDeltaWorld(sandA, 'none').mul(max(nearTexMix, sandTexMix).mul(0.95)))
+      const sandScalarMicroB = float(sandScalarA.b).toVar()
+      If(microMix.greaterThan(0.002), () => {
+        const sandMicro = sampleTriplanar(sandNormalMap, sandUvScaleMicro, lodSandMicro, 'micro')
+        const sandScalarMicro = blendTri(sandMicro)
+        normDelta.addAssign(triNormalDeltaWorld(sandMicro, 'micro').mul(microMix.mul(0.8)))
+        sandScalarMicroB.assign(sandScalarMicro.b)
+      })
+      crest.assign(mix(float(0.5), mix(sandScalarA.b, sandScalarMicroB.mul(0.5).add(sandScalarA.b.mul(0.5)), microMix), sandMixWeight))
+    })
+    return vec4(normDelta, crest)
+  })()
+  const sandNormalDeltaWorld = sandNormPacked.xyz
+  const sandCrest = sandNormPacked.w
+
+  const sandRoughTex = Fn(() => {
+    const out = float(0.68).toVar()
+    If(flatSand.mul(sandMixWeight).greaterThan(0.002), () => {
+      const sandA = sampleTriplanar(sandNormalMap, sandUvScaleA, lodSandA, 'none', vec2(midCoarse, midFine).mul(0.12))
+      const sandScalarA = blendTri(sandA)
+      const microA = float(sandScalarA.a).toVar()
+      If(microMix.greaterThan(0.002), () => {
+        const sandMicro = sampleTriplanar(sandNormalMap, sandUvScaleMicro, lodSandMicro, 'micro')
+        microA.assign(blendTri(sandMicro).a)
+      })
+      out.assign(mix(float(0.68), mix(sandScalarA.a, microA, microMix.mul(0.5)), sandMixWeight))
+    })
+    return out
+  })()
 
   // Below the waterline the ground reads turquoise → blue-green → dark with depth. Depth is evaluated
   // per fragment from that fragment's height above the sea (negative = below) plus the same

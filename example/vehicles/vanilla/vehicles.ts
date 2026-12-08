@@ -36,7 +36,13 @@ import {
   worldMicroReliefNode
 } from 'threejs-sky'
 import { DEMO_GLOBE_RADIUS, createGlobeWorld } from '../../shared/globe'
-import { createDemoWorld } from '../../shared/shared'
+import {
+  createDemoWorld,
+  createShaderWarmupDismiss,
+  getDemoLoader,
+  warmGrassAsync,
+  yieldToMain
+} from '../../shared/shared'
 import {
   DEFAULT_VEHICLE,
   Fleet,
@@ -83,6 +89,7 @@ import {
   threeQuarter
 } from '../shared/vehicles-rows'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
+import { detectWebGPU } from '../../shared/demo-world-config'
 
 // threejs-vehicles sandbox. Default: a studio tarmac gallery of every vehicle type organized into
 // real-scale and comparative scale zones, plus real-scale rows of the car lookalikes, pickups, trucks
@@ -93,20 +100,26 @@ import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-s
 const params = new URLSearchParams(location.search)
 applyCleanChromeFromSearch()
 const hud = document.getElementById('hud')!
+const loader = getDemoLoader({ title: 'threejs-vehicles' })
+const rendererTask = loader.task('renderer', 15, 'Initializing WebGPU / WebGL2 renderer…')
+loader.task('world', 45, 'Preparing world & terrain…')
+const vehiclesTask = loader.task('vehicles', 40, 'Building vehicle fleet…')
 
-const webgpu = !params.has('webgl')
+const webgpu = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
   reversedDepthBuffer: webgpu,
   forceWebGL: !webgpu
 })
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5))
+const pixelBudgetDpr = Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
+renderer.setPixelRatio(Math.min(devicePixelRatio, pixelBudgetDpr))
 renderer.setSize(innerWidth, innerHeight)
 renderer.toneMapping = THREE.ACESFilmicToneMapping
 renderer.toneMappingExposure = 0.86
 document.body.appendChild(renderer.domElement)
 await renderer.init()
+rendererTask.done('Renderer ready')
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.2, 350_000)
@@ -153,6 +166,7 @@ async function gallery() {
     camera,
     controls,
     seed: 11,
+    loading: { taskId: 'world', weight: 45, autoDone: false },
     flatPad: { radius: 580, falloff: 260, elevation: -0.65 },
     clearRadius: 0,
     exclude: (x, z) => isGallerySurfaceExcluded(x, z, false),
@@ -160,7 +174,7 @@ async function gallery() {
       detail: 'ambient',
       minAltitude: -10_000,
       maxAltitude: 10_000,
-      maxDistance: 240,
+      maxDistance: 140,
       tileSize: 25,
       maxBladeHeight: 0.26
     },
@@ -185,7 +199,7 @@ async function gallery() {
   const sky = env.sky!
   configureDirectionalShadow(sky.sun, {
     range: rowName ? 80 : 190,
-    mapSize: env.isWebGPU ? 4096 : 2048,
+    mapSize: 2048,
     near: 2,
     far: 850,
     radius: 2
@@ -375,8 +389,11 @@ async function gallery() {
     }
   }
   controls.update()
-  env.scatter?.update(Infinity)
-  env.grass?.update(Infinity)
+  for (let i = 0; i < 5; i++) {
+    env.scatter?.update(16)
+    await yieldToMain()
+  }
+  await warmGrassAsync(env.grass, 180)
   const all = {
     set: (input: any) => {
       for (const { v } of vehicles) {
@@ -481,7 +498,7 @@ async function gallery() {
   blenderRvs.name = 'BlenderRVs'
   scene.add(blenderRvs)
   const blenderRvIds = ['rv-motorhome-sand', 'rv-motorhome-white', 'rv-travel-trailer', 'rv-aluminium-caravan'] as const
-  void loadBlenderAssets(blenderRvIds, { fallback: false }).then((templates) => {
+  const blenderRvsReady = loadBlenderAssets(blenderRvIds, { fallback: false }).then((templates) => {
     blenderRvIds.forEach((id, i) => {
       const tpl = templates.get(id)
       if (!tpl) return
@@ -502,6 +519,9 @@ async function gallery() {
       blenderRvs.add(rvShadow)
     })
   })
+  await blenderRvsReady
+  await warmGrassAsync(env.grass, 200)
+  vehiclesTask.done('Vehicles gallery ready')
   Object.assign(window, {
     vehicles,
     rows,
@@ -513,10 +533,12 @@ async function gallery() {
     scene,
     camera,
     controls,
+    renderer,
     focus,
     all
   })
   installDemoShot({ camera, controls, scene, renderer, extras: { focus, blenderRvs } })
+  const loaderDismiss = createShaderWarmupDismiss(loader, renderer, 5)
   let last = performance.now()
   renderer.setAnimationLoop(() => {
     const now = performance.now(),
@@ -536,7 +558,9 @@ async function gallery() {
     pullAway(smoke)
     smoke.update(dt)
     exhaust.update(renderer, dt, camera)
+    loaderDismiss.beforeRender()
     env.render()
+    loaderDismiss.afterRender()
     tickFps()
     hud.textContent = `${fps.toFixed(0)} fps · ${VEHICLE_TYPES.length} vehicle types · real-scale land bays, scale-model plinths & rows\nstudio tarmac apron · one InstancedMesh per part, shared material`
   })
@@ -565,6 +589,7 @@ async function liveScene() {
     camera,
     controls,
     world,
+    loading: { taskId: 'world', weight: 45, autoDone: false },
     sky: {
       elevation: 34,
       azimuth: 145,
@@ -1247,12 +1272,14 @@ async function liveScene() {
     controls.target.copy(target())
     camera.position.copy(controls.target).add(new THREE.Vector3(o[0], o[1], o[2]))
     controls.update()
-    liveGrass.update(100)
-    liveScatter.update(180)
+    liveGrass.update(14)
+    liveScatter.update(14)
   }
   goTo('town')
-  liveGrass.update(250)
-  liveScatter.update(450)
+  await warmGrassAsync(liveGrass, 200)
+  liveScatter.update(14)
+  await yieldToMain()
+  vehiclesTask.done('Live traffic & fleet ready')
 
   const fleetSync = {
     set(input: Record<string, unknown>) {
@@ -1318,6 +1345,7 @@ async function liveScene() {
     graph,
     scene,
     camera,
+    renderer,
     goTo,
     ui,
     syncEnv,
@@ -1326,6 +1354,7 @@ async function liveScene() {
   }) // for the console
   installDemoShot({ camera, controls, scene, renderer, extras: { goTo, setStates, setNight } })
 
+  const loaderDismiss = createShaderWarmupDismiss(loader, renderer, 5)
   let last = performance.now()
   renderer.setAnimationLoop(() => {
     const now = performance.now(),
@@ -1369,7 +1398,9 @@ async function liveScene() {
     padSteam.set({ rate: rAlt < 85 && rThr > 0.05 ? 95 : 0 })
     padLighting.fromScene(scene)
     padSteam.update(renderer, dt, camera)
+    loaderDismiss.beforeRender()
     demoWorld.render()
+    loaderDismiss.afterRender()
     tickFps()
     let burning = 0
     for (let i = 0; i < fleet.count; i++) if (fleet.sim.heat[i] > 0) burning++

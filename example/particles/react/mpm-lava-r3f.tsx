@@ -51,16 +51,8 @@ const solverSpec = { ...panel.MPMSolver, target: resolveMPMOptions(config) }
 const lavaSpec = { ...panel.MPMLava, target: resolveLavaOptions(lavaInput(presetName)) }
 const lighting = new ParticleLighting()
 // The lava as a light source: a few point lights over the brightest clusters of glowing surface (from the read-back).
-const glows = Array.from({ length: 4 }, (_, i) => {
+const glows = Array.from({ length: 4 }, () => {
   const light = new THREE.PointLight('#ff8a3c', 0, 0, 2)
-  if (i < 2) {
-    light.castShadow = true
-    light.shadow.mapSize.set(512, 512)
-    light.shadow.bias = -0.0025
-    light.shadow.normalBias = 0.04
-    light.shadow.camera.near = 0.25
-    light.shadow.camera.far = 28
-  }
   return light
 })
 
@@ -162,7 +154,7 @@ function Eruption({ sky, terrain }: { sky: SkyImpl; terrain: Ref<WorldTerrainImp
     fissure.update(mpm?.time ?? 0, demo.vent && Boolean(mpm?.supported))
     const now = performance.now(),
       r = read.current
-    if (stats && mpm && !r.busy && mpm.time > 0.5 && now - r.last > 1500) {
+    if (stats && mpm && !r.busy && mpm.time > 0.5 && now - r.last > 3500) {
       r.last = now
       r.busy = true
       void stats.measure().finally(() => (r.busy = false))
@@ -227,10 +219,10 @@ function Scene() {
         sunElevation={params.has('night') ? -14 : 32}
         sunAzimuth={135}
         clouds={{ coverage: 0.34 }}
-        terrain={{ ...PARTICLES_TERRAIN_SYNC, castShadow: true }}
+        terrainWarmupMs={250}
+        terrain={PARTICLES_TERRAIN_SYNC}
         sky={{ lighting: { autoExposure: true, exposureRange: [0.25, 0.7], fogDensity: 0.003 }, skyFog: true }}
         onReady={(d) => {
-          d?.terrain?.update(250)
           terrain.current = d?.terrain ?? null
           if (d?.camera instanceof THREE.PerspectiveCamera && d.camera.near > 0.05) {
             d.camera.near = 0.05

@@ -54,23 +54,37 @@ function Splats({
   grid: Ref<ParticleGridImpl>
 }) {
   const gl = useThree((s) => s.gl) as unknown as THREE.WebGPURenderer
+  const cache = useRef<{
+    f: ParticleSystemImpl
+    s: ParticleSystemImpl
+    g: ParticleGridImpl
+    passes: THREE.ComputeNode[]
+  } | null>(null)
   useFrame(() => {
     const isWebGPU = (gl.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend === true
     const f = flames.current,
       s = smoke.current,
       g = grid.current
     if (!isWebGPU || !f || !s || !g) return
-    const cell = g.cellSize()
-    gl.compute([
-      g.splat(f, 0, (p) => p.temperature.sub(400).max(0).div(1200).mul(0.02)), // heat per second
-      g.splat(s, 1, (p) =>
-        p.size
-          .mul(p.size)
-          .mul(p.size)
-          .mul(0.2 / (cell.x * cell.y * cell.z))
-          .mul(p.t.oneMinus())
-      )
-    ])
+    if (!cache.current || cache.current.f !== f || cache.current.s !== s || cache.current.g !== g) {
+      const cell = g.cellSize()
+      cache.current = {
+        f,
+        s,
+        g,
+        passes: [
+          g.splat(f, 0, (p) => p.temperature.sub(400).max(0).div(1200).mul(0.02)), // heat per second
+          g.splat(s, 1, (p) =>
+            p.size
+              .mul(p.size)
+              .mul(p.size)
+              .mul(0.2 / (cell.x * cell.y * cell.z))
+              .mul(p.t.oneMinus())
+          )
+        ]
+      }
+    }
+    gl.compute(cache.current.passes)
   })
   return null
 }
@@ -165,13 +179,13 @@ function Scene() {
         }
         trees={{ species: PARTICLES_STEPPE_SPECIES, variants: 2, impostors: false, maxDistance: 120, buildBudget: 4 }}
         grass={{ ...PARTICLES_AMBIENT_GRASS, maxDistance: 48 }}
+        terrainWarmupMs={250}
         terrain={PARTICLES_TERRAIN_SYNC}
         sunElevation={3.8}
         sunAzimuth={255}
         clouds={{ coverage: 0.38 }}
         sky={{ ...BONFIRE_SKY, skyFog: true }}
         onReady={(d) => {
-          d?.terrain?.update(250)
           if (d?.sky) configureBonfireSky(d.sky)
           setSky(d?.sky ?? null)
         }}

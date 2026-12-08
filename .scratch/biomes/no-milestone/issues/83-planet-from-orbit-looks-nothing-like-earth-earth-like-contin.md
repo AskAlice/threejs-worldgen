@@ -64,3 +64,7 @@ Related: #40, #15, #51
 ---
 <sub>Migrated from Linear ASK-260 · created 2026-10-11 by Alice Knag · </sub>
 <!-- linear-id: ASK-260 -->
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: the biomes side has largely landed: `earthLike()` scales continents with radius and adds Hadley/Ferrel belts (packages/biomes/src/world.ts:1311), and the terrain demo bakes planet albedo/night-light maps and clouds (example/biomes/vanilla/terrain.ts:273-300); landing/media/biomes/orbit.jpg shows ocean, sun glint, cloud systems, a limb and stars. Still open: the sky fallback is a flat `groundColor` (packages/sky/src/atmosphere.ts:82, see #79), latitude belts are not visible in the orbit capture, and there is no side-by-side comparison with the Artemis II photo.

@@ -129,6 +129,24 @@ export function createExclusionPredicate(
 export type DepthBufferMode = 'auto' | 'reversed' | 'logarithmic' | 'standard'
 
 /**
+ * Checks whether a WebGPU adapter is available on startup with brief cold-start retries when `navigator.gpu`
+ * exists (over plain HTTP LAN `navigator.gpu` is undefined so it returns `false` immediately).
+ */
+export async function detectWebGPU(params?: URLSearchParams | string): Promise<boolean> {
+  const sp = typeof params === 'string' ? new URLSearchParams(params) : params
+  if (sp?.has('webgl')) return false
+  if (typeof navigator === 'undefined') return false
+  const gpu = (navigator as unknown as { gpu?: { requestAdapter(): Promise<unknown> } }).gpu
+  if (gpu === undefined) return false
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const adapter = await gpu.requestAdapter().catch(() => null)
+    if (adapter !== null) return true
+    if (attempt < 2) await new Promise<void>((r) => setTimeout(r, 80))
+  }
+  return false
+}
+
+/**
  * Picks `reversedDepthBuffer` / `logarithmicDepthBuffer` flags for `THREE.WebGPURenderer`:
  * in `'auto'` mode, WebGPU scenes combining `water` or `particles` (`viewportDepthTexture`) with
  * `RenderPipeline` (`bloom`) select logarithmic depth so PassNode depth matches cleanly.

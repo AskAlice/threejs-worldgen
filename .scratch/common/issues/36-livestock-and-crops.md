@@ -64,3 +64,4 @@
     CC0 scans exist, hence `needs-info`. Committed as progress, since it is strictly better than the boxes.
   - The agent's note about `toon_kit.mat()` sheen round-trip parity went to 52; the `Farmer.field` plant-count report
     went to 51.
+- **2026-12-08** — Reconciled against working tree: the CC-BY question from the coordinator review is not answered in this ticket or anywhere else in `.scratch`. The livestock builders are unchanged since 94f4f88: `scripts/blender/rural.py:1640` cow, `:1786` sheep, `:1903` pig and `:1993` chicken. Later commits 50b3caf and 68d0958 only touched the silo, hay bale, crop counts and kit materials. R57/R58/R11 stay done; R53–R56 still wait on the licence answer and scanned or professionally modelled animals.

@@ -8,9 +8,9 @@
 **Blocked by:** None (can start immediately; fresh JPEG recaptures run in Wave 3 `common #30`).
 **Status:** ready-for-agent
 
-- [ ] Both `example/heightfield/vanilla/heightfield.ts` and `example/heightfield/react/heightfield-r3f.tsx` render with physical `SkyMesh`, PMREM IBL, directional cast/receive shadows, aerial haze, and a surrounding terrain skirt (no floating square slab in `#9cb8cc` void)
-- [ ] `heightfield-scene.ts` enriches `hills()` with ridged-fBm rock detail, uses TSL slope-driven triplanar PBR terrain (meadow flats, stratified cliff faces, damp hollows, micro-normals/roughness), and replaces bare `BoxGeometry`/`TorusGeometry` with a weathered stone masonry arch bridge + rock outcrop
-- [ ] Surface survey visualization defaults to clean terrain-projected elevation contours + translucent slope heatmap + surface-aligned ray-hit reticle (preserving the 9,216 spheres as an optional `markers` toggle so `check:options` passes 100%)
+- [x] Both `example/heightfield/vanilla/heightfield.ts` and `example/heightfield/react/heightfield-r3f.tsx` render with physical `SkyMesh`, PMREM IBL, directional cast/receive shadows, aerial haze, and a surrounding terrain skirt (no floating square slab in `#9cb8cc` void)
+- [x] `heightfield-scene.ts` enriches `hills()` with ridged-fBm rock detail, uses TSL slope-driven triplanar PBR terrain (meadow flats, stratified cliff faces, damp hollows, micro-normals/roughness), and replaces bare `BoxGeometry`/`TorusGeometry` with a weathered stone masonry arch bridge + rock outcrop
+- [x] Surface survey visualization defaults to clean terrain-projected elevation contours + translucent slope heatmap + surface-aligned ray-hit reticle (preserving the 9,216 spheres as an optional `markers` toggle so `check:options` passes 100%)
 - [ ] `landing/packages/heightfield.mjs` stops referencing borrowed `threejs-grass` (`terrain.jpg`) metadata/captions and points cleanly to heightfield captures (`prove-heightfield` & `check:options` pass)
 
 ## Owned Files (Disjoint Scope)
@@ -31,3 +31,7 @@
 
 ## Related
 - common #30 (Wave 3 landing media recapture)
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: done: both sandboxes run on DemoWorld with threejs-sky, sky PMREM env, shadows, fog haze and `createHorizonSkirt` (vanilla heightfield.ts:35-55, r3f heightfield-r3f.tsx:292-310, heightfield-scene.ts:402). `hills()` uses ridged fBm (heightfield-scene.ts:130, :220) with triplanar PBR terrain (:825), a masonry arch bridge (:1115) and an outcrop (:1564). The survey defaults to contours + heatmap + reticle, with `markers: false` / `markerGrid: 96` as a toggle (heightfield.ts:94-97); `check:options` exits 0 with heightfield ✓. Remaining: landing/packages/heightfield.mjs now points only at heightfield/* (commit e017920), but the `prove-heightfield` gate is unverified and only heightfield/thumb.jpg exists on disk (the recaptures belong to Wave 3).

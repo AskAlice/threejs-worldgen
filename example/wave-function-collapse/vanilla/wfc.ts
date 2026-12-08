@@ -6,7 +6,7 @@ import {
   type WFCModelOptions
 } from 'threejs-wave-function-collapse'
 import { createGlobePatchGeometry } from '../../shared/globe'
-import { createDemoWorld, createPlazaGroundMaterial } from '../../shared/shared'
+import { createDemoWorld, createPlazaGroundMaterial, getDemoLoader, yieldToPaint } from '../../shared/shared'
 import { classOf, createPanel, specOptions } from '../../shared/panel'
 import { FOOTPRINT_PRESETS, buildFootprintPreset, panels, type FootprintPreset } from '../shared/wfc.panel'
 import {
@@ -23,6 +23,9 @@ import {
 // falling back automatically to the built-in synthetic contract-compliant tileset (`?synthetic` forces synthetic).
 const params = new URLSearchParams(location.search)
 const STAGE_Y = WFC_STAGE_Y
+const loader = getDemoLoader()
+const tilesetTask = loader.task('tileset', 40, 'Waiting for world setup…')
+const solveTask = loader.task('wfc-solve', 10, 'Preparing WFC solver…')
 const env = await createDemoWorld({
   omit: [],
   fov: 48,
@@ -30,7 +33,9 @@ const env = await createDemoWorld({
   target: [0, 6 + STAGE_Y, 0],
   exposure: 1,
   bloom: true,
-  flatPad: { radius: 44, falloff: 110, elevation: STAGE_Y + WFC_PAD_OFFSET },
+  loading: { taskId: 'world', weight: 50, autoDone: false },
+  terrainWarmupMs: 1200,
+  flatPad: { radius: 56, falloff: 120, elevation: STAGE_Y + WFC_PAD_OFFSET },
   clearRadius: 23,
   exclude: (x, z) => Math.max(Math.abs(x), Math.abs(z)) < 22,
   trees: WFC_TREES_CONFIG,
@@ -99,18 +104,37 @@ const buildSandboxFootprint = (preset: FootprintPreset, size: Vec3) => {
   return { width: nx, depth: nz, cells }
 }
 
-const { model, usedFallback } = await WFCModel.createWithFallback(
-  tilesetUrls,
-  fallbackManifest,
-  {
-    seed: initialSeed,
-    size: initialSize,
-    facadeCoherence: initialCoherence,
-    materialVariant: initialVariant,
-    footprint: buildSandboxFootprint(activePreset, initialSize)
-  },
-  { renderer }
-)
+let modelResult: Awaited<ReturnType<typeof WFCModel.createWithFallback>>
+try {
+  modelResult = await WFCModel.createWithFallback(
+    tilesetUrls,
+    fallbackManifest,
+    {
+      seed: initialSeed,
+      size: initialSize,
+      facadeCoherence: initialCoherence,
+      materialVariant: initialVariant,
+      footprint: buildSandboxFootprint(activePreset, initialSize)
+    },
+    {
+      renderer,
+      onProgress: (loaded, total, detail) => {
+        if (total > 0 && loaded >= total) {
+          tilesetTask.done('Tileset loaded')
+          solveTask.update(0.35, 'Solving WFC building…')
+        } else {
+          tilesetTask.update(total > 0 ? loaded / total : 1, detail ?? `Loading tileset (${loaded}/${total})…`)
+        }
+      }
+    }
+  )
+} catch (err) {
+  loader.fail(err)
+  throw err
+}
+tilesetTask.done()
+solveTask.done('Building ready')
+const { model, usedFallback } = modelResult
 model.object.position.y = STAGE_Y
 scene.add(model.object)
 
@@ -200,7 +224,17 @@ addEventListener('beforeunload', () => {
 })
 
 let lastTime = performance.now()
+let dismissFrame = 0
+if (loader.visible && !loader.failed) {
+  loader.set(0.98, 'Compiling WebGPU shaders…')
+  await yieldToPaint()
+}
 renderer.setAnimationLoop(() => {
+  if (loader.visible && !loader.failed) {
+    if (dismissFrame === 0) loader.set(0.98, 'Compiling WebGPU shaders…')
+    dismissFrame++
+    if (dismissFrame >= 2 && !loader.hasPendingTasks()) loader.done()
+  }
   const now = performance.now()
   const dt = Math.min(0.1, (now - lastTime) / 1000)
   lastTime = now

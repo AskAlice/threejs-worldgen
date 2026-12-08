@@ -68,6 +68,8 @@ export interface GrassOptions extends GrassInput {
    * mounts (and dropped again if it unmounts) — the same rule in the vanilla and React entry points.
    */
   terrain?: Terrain | ObjectRef<Object3D>
+  /** Optional progress callback invoked during initial time-sliced tile warmup. */
+  onProgress?: (fraction: number, detail: string) => void
 }
 
 /**
@@ -126,6 +128,7 @@ export class Grass {
   /** `settings.type` resolved once per apply; decides geometry, density, clumping and material. */
   private billboard = false
   private materialKey = ''
+  private lastUpdateMs = -Infinity
   private unhook = () => {}
 
   /**
@@ -133,7 +136,7 @@ export class Grass {
    * @throws If `renderer` is not a WebGPURenderer.
    */
   static async create(options: GrassOptions): Promise<Grass> {
-    const { renderer } = options
+    const { renderer, onProgress } = options
     if (renderer && !renderer.isWebGPURenderer) {
       throw new Error(
         'Grass requires WebGPURenderer from "three/webgpu" (it uses WebGL2 automatically when WebGPU is unavailable).'
@@ -141,12 +144,27 @@ export class Grass {
     }
     if (renderer?.hasInitialized?.() === false) await renderer.init?.()
     const grass = new Grass(options)
-    grass.update(Infinity) // build every tile up front so the first frame is complete
+    let pending = grass.stepWarmup(12)
+    const total = Math.max(1, pending + grass.stats.tiles)
+    let spent = 12
+    const maxWarmupMs = 1200
+    while (pending > 0 && spent < maxWarmupMs) {
+      const done = Math.max(0, total - pending)
+      onProgress?.(
+        Math.min(0.95, Math.max(spent / maxWarmupMs, done / total)),
+        `Populating grass (${grass.stats.tiles} tiles)…`
+      )
+      if (typeof setTimeout === 'function') await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      const t0 = performance.now()
+      pending = grass.stepWarmup(12)
+      spent += Math.max(1, performance.now() - t0)
+    }
+    onProgress?.(1, 'Grass ready…')
     return grass
   }
 
   /** Prefer {@link Grass.create}, which also validates/initialises the renderer and pre-builds tiles. */
-  constructor({ camera, scene, renderer: _renderer, terrain, ...input }: GrassOptions) {
+  constructor({ camera, scene, renderer: _renderer, terrain, onProgress: _onProgress, ...input }: GrassOptions) {
     this.camera = camera
     this.terrain = terrain
     this.resolvedTerrain = resolveTerrain(terrain)
@@ -155,7 +173,10 @@ export class Grass {
     this.set(input)
     if (scene) {
       scene.add(this.object)
-      this.unhook = subscribeScene(scene, () => this.update())
+      this.unhook = subscribeScene(scene, () => {
+        if (performance.now() - this.lastUpdateMs < 4) return
+        this.update()
+      })
     }
   }
 
@@ -186,12 +207,23 @@ export class Grass {
 
   /** Moves the floating origin (and optionally updates the tangent frame). Keeps cached tiles unless `frame` changed. */
   setOrigin(origin: GrassOrigin, frame?: GrassFrame | null): this {
-    const input: GrassInput = { origin: normalizeOrigin(origin) }
+    const norm = normalizeOrigin(origin)
+    const cur = this.settings?.origin
+    const sameOrigin =
+      cur !== undefined &&
+      Math.abs(norm[0] - cur[0]) < 1e-9 &&
+      Math.abs(norm[1] - cur[1]) < 1e-9 &&
+      Math.abs(norm[2] - cur[2]) < 1e-9
+    const sameFrame =
+      frame === undefined || frame === this.settings?.frame || computeFrameKey(frame ?? null) === this.frameKey
+    if (sameOrigin && sameFrame) return this
+    const input: GrassInput = { origin: norm }
     if (frame !== undefined) input.frame = frame
     return this.set(input)
   }
 
   private apply(): this {
+    this.lastUpdateMs = -Infinity
     const s = resolveSettings(this.input)
     this.settings = s
     this.billboard = s.type === 'billboards'
@@ -250,17 +282,14 @@ export class Grass {
    * here once it mounts (and dropped again if it unmounts); see {@link Grass.update}.
    */
   private adoptTerrain(terrain: Terrain | undefined): void {
+    this.lastUpdateMs = -Infinity
     this.resolvedTerrain = terrain
     this.sampleHeight = createHeightSampler(terrain)
     this.stream.clear()
   }
 
-  /**
-   * Re-centres the tiles on the camera, streams tiles in/out and refreshes interactors and the sun.
-   * Called automatically when a `scene` was given (and by the `<Grass>` component); otherwise call it once per frame.
-   * @param budget Milliseconds allowed for tile (re)builds this frame. Defaults to `settings.buildBudget`.
-   */
-  update(budget: number = this.settings.buildBudget): void {
+  private stepWarmup(budget: number): number {
+    this.lastUpdateMs = performance.now()
     const s = this.settings
     // A terrain ref's object mounts (or unmounts) without a render, so the frame loop is where it is adopted.
     // Both entry points share this rule: the React wrapper hands refs straight through.
@@ -272,7 +301,7 @@ export class Grass {
     this.syncFrameUniforms()
     const cam = this.camera.getWorldPosition(_cam)
     const camLocal = this.worldToLocal(cam, _camLocal)
-    const { tiles, instances } = this.stream.update(camLocal, budget)
+    const { tiles, instances, pending } = this.stream.update(camLocal, budget)
 
     this.uniforms.viewPosition.value.copy(cam)
     const sun = s.sun
@@ -284,6 +313,16 @@ export class Grass {
     writeInteractors(this.uniforms, s.interactors)
     this.stats.tiles = tiles
     this.stats.instances = instances
+    return pending
+  }
+
+  /**
+   * Re-centres the tiles on the camera, streams tiles in/out and refreshes interactors and the sun.
+   * Called automatically when a `scene` was given (and by the `<Grass>` component); otherwise call it once per frame.
+   * @param budget Milliseconds allowed for tile (re)builds this frame. Defaults to `settings.buildBudget`.
+   */
+  update(budget: number = this.settings.buildBudget): void {
+    this.stepWarmup(budget)
   }
 
   private applyFrameTransform(s: GrassSettings): void {

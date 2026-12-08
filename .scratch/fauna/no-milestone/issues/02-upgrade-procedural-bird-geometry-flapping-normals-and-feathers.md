@@ -6,12 +6,12 @@
 **Photorealism Audit:** `threejs-fauna` (`birds.jpg`, `fauna.ts?world`: 1.5/10)
 **Parallel Wave:** Wave 1 (parallel)
 **Blocked by:** None (can start immediately; `landing/media/fauna/birds.jpg` recapture runs in Wave 3 `common #30`).
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `buildBirdMesh()` (`packages/fauna/src/bird-species.ts`) articulates tapered neck/head/beak silhouettes (`rings: 16, sides: 12`), cambered airfoil wing sections, and feathered tail fans (eliminating origami V/T shapes)
-- [ ] `createBirdMaterial()` (`packages/fauna/src/birds.ts:60-62`) rotates `normalLocal` alongside flapping wing vertex animation (with outer primary phase lag) so sun/sky lighting tracks upstrokes & downstrokes
-- [ ] Wing shaders include slotted primary feather alpha cutouts, fine feather-barb micro-normal/albedo variation, and warm backlit feather-edge translucency
-- [ ] `packages/fauna` bird geometry/material tests (`birds.test.ts`) pass without breaking watertightness or bounds invariants
+- [x] `buildBirdMesh()` (`packages/fauna/src/bird-species.ts`) articulates tapered neck/head/beak silhouettes (`rings: 16, sides: 12`), cambered airfoil wing sections, and feathered tail fans (eliminating origami V/T shapes)
+- [x] `createBirdMaterial()` (`packages/fauna/src/birds.ts:60-62`) rotates `normalLocal` alongside flapping wing vertex animation (with outer primary phase lag) so sun/sky lighting tracks upstrokes & downstrokes
+- [x] Wing shaders include slotted primary feather alpha cutouts, fine feather-barb micro-normal/albedo variation, and warm backlit feather-edge translucency
+- [x] `packages/fauna` bird geometry/material tests (`birds.test.ts`) pass without breaking watertightness or bounds invariants
 
 ## Owned Files (Disjoint Scope)
 *Renumbered from old `fauna #03` (`landing/media/fauna/birds.jpg` recapture deferred to Wave 3 `common #30`). Do not edit `common.ts`, `fish-material.ts`, `fish-geometry.ts`, `layer.ts`, `example/fauna/vanilla/fauna.ts`, `fauna.test.ts`, or `packages/fauna/src/index.ts` (parallel `fauna #01` runs concurrently).*
@@ -28,3 +28,7 @@
 
 ## Related
 - fauna #01, common #30 (Wave 3 landing recapture)
+
+## Comments
+
+- **2026-12-08** — Reconciled against working tree: `buildBirdMesh(shape, rings = 16, sides = 12)` sculpts beak/head/neck, cambered airfoil wings and tail fan (`bird-species.ts:231-303`); `createBirdMaterial` (MeshSSSNodeMaterial, `birds.ts:87`) flaps with outer-primary lag and assigns `normalLocal` from the deformation Jacobian (`birds.ts:104-151`), cuts slotted primaries (`:155-165`, alphaTest 0.5), adds herringbone barb albedo/micro-normal (`:212-259`) and backlit edge translucency (`:265`). All 4 `birds.test.ts` tests pass (watertight/bounds, silhouette, normal lag, Jacobian).
