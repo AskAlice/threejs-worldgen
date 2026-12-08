@@ -75,3 +75,8 @@ Files: `scripts/blender/toon_kit.py` (materials and primitives), `building_types
   `blender -b --factory-startup --python scripts/blender/gd_building.py -- --type "Office Tower" --seed 7 --check --render <png> --save <blend>`.
   It reuses the city street's materials, clutter, lighting and checks. `--check` passed for Office Tower seed 7 (T
   footprint, 12 floors) and Brownstone seed 3 (L footprint); renders reviewed.
+- **2026-12-08** — alice-linux searched too: none of the four `.blend` files survive there either (its `/tmp` is
+  tmpfs, cleared on its 2026-12-07 reboot). Its worktree (now on `t3/wave-function-collapse`) does hold newer,
+  still-gitignored assets than the set committed here: `ts_assets.json` (427 MB, 2026-12-07), `glb/`, `cfg/`, and
+  bakes up to 2026-12-06 21:45. The city ticket 53 demo renders there sit in a `/tmp` scratchpad and will go at its
+  next reboot.
