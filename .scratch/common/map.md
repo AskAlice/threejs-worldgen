@@ -46,6 +46,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — 22 new own generators by niche (forest floor, understory, edge, clearing/corridor, riparian, dry/high) → 38 shrubs and plants plus deadfall, stumps and a sapling age option; the 7 unplaced species all placed; understory density follows light from canopy cover; floor = litter/duff/moss ground material plus near pieces; shared option set per generator
 - [Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — deep pits become small ponds inside one tile core, else marsh; arid biomes get dry washes, semi-arid ones run only their larger creeks; noise rivers stay but their surface falls monotonically where creeks join
 - [Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — farmland is the best land within each settlement's farming radius, the rest is wilderness at its biome cover target; demos default to 1 city (~500 k), 2 towns, 20 villages, ~150 hamlets, ~450 farmsteads; farmland mix per biome (hedgerowed fields, hay meadows, olive groves and vineyards, grain and rangeland, plantations, oasis strips); land use is a cover-field term read by every tier
+- [Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — the gallery drops its own flora and omits nothing: shared forests, corridors, creeks and settlements, plus an asset layer that clears around placed assets and the inspection sightline; four fixed gallery views join the reference shots
 
 ## Not yet specified
 
@@ -55,7 +56,8 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
   riparian strips need a third, 64 m routing level for views from 1.5–10 km altitude.
 - **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
   weather on far tiers (`threejs-weathering`), night.
-- **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo) and landing media refresh.
+- **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo; plus the four gallery views
+  from common 75) and landing media refresh.
 
 ## Out of scope
 
