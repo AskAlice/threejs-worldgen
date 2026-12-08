@@ -39,4 +39,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [73: Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — map · HITL · resolved
 - [74: Research: streaming and build budget for forests and the settlement network](issues/74-research-streaming-and-build-budget-for-forests-and-networks.md) — map · AFK · resolved
 - [75: Grilling: moving the worldgen gallery onto the shared world path](issues/75-grilling-gallery-migration-onto-the-shared-world.md) — map · HITL · resolved
-- [76: Grilling: settlement network built in tiles — populations and road shape](issues/76-grilling-settlement-network-in-tiles.md) — map · HITL
+- [76: Grilling: settlement network built in tiles — populations and road shape](issues/76-grilling-settlement-network-in-tiles.md) — map · HITL · resolved

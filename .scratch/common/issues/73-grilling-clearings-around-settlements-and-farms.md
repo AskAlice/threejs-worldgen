@@ -65,3 +65,4 @@ radius added to the root [`CONTEXT.md`](../../../CONTEXT.md).
 - **2026-12-08** — Graduated from the map's "Settlement interplay" fog after common 68 put the settlement network in every demo.
 - **2026-12-08** — Common 70 places `apple` in orchards around farms and `hawthorn`/`bramble` in hedgerows; decide here how big orchards are and where they sit.
 - **2026-12-08** — Resolved in the coordinator session (farming radius, default population, farmland mix, land-use cover term).
+- **2026-12-08** — The default counts are average densities per 24 km disc (±25%), with demos starting near a city: decided in [Grilling: settlement network built in tiles](76-grilling-settlement-network-in-tiles.md).

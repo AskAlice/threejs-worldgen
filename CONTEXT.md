@@ -126,6 +126,10 @@ _Avoid_: wild land, nature, unused land
 A small stand kept inside farmland, usually on steep or wet ground.
 _Avoid_: copse, grove, coppice
 
+**Market area**:
+The land a settlement serves: the ground nearer to it than to any other settlement of the same rank or higher.
+_Avoid_: catchment, hinterland, service area
+
 **Farming radius**:
 How far from a settlement or farmstead its land is farmed; it grows with population.
 _Avoid_: hinterland, catchment (a catchment drains to a creek)
