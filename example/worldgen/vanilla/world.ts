@@ -337,7 +337,8 @@ const initialSeed = parseSeed(params.get('seed'))
 const initialView = parseViewPreset(params.get('view') ?? params.get('preset'))
 const initialWeather = parseWeatherPreset(params.get('weather'))
 
-// Logarithmic depth avoids reversed-depth float32 blits while keeping planetary orbital depth precision.
+// Reversed float depth keeps orbital precision without logarithmic depth's per-fragment depth writes, which
+// disable early-Z for every material and shadow pass (1.6-3x the GPU time on the gallery and forest views, common 79).
 const demoLoader = getDemoLoader()
 const rendererTask = demoLoader.task('renderer', 12, 'Initializing WebGPU renderer…')
 let dismissFrame = 0
@@ -346,7 +347,7 @@ const webgpu = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
-  logarithmicDepthBuffer: webgpu,
+  reversedDepthBuffer: webgpu,
   forceWebGL: !webgpu
 })
 renderer.toneMapping = THREE.AgXToneMapping

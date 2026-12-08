@@ -76,7 +76,6 @@ const floraTask = demoLoader.task('flora', 25, 'Preparing surrounding flora…')
 const env = await createDemoWorld({
   omit: ['props', 'vehicles', 'trees', 'scatter', 'grass'],
   seed,
-  depthBuffer: 'logarithmic',
   toneMapping: THREE.AgXToneMapping,
   exposure: 1.0,
   near: 0.25,
