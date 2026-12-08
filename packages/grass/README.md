@@ -206,6 +206,7 @@ class Grass {
   update(budgetMs?: number): void
   dispose(): void
   densityAt(distance: number): number
+  densityNode(distance: Node<'float'>): Node<'float'>
   mapNode(worldXZ: Node<'vec2'>): GrassMapSample
 }
 ```
@@ -360,6 +361,18 @@ console.log(grass.densityAt(10), grass.densityAt(100)) // e.g. 0.88, 0.04
 const grass = useRef<GrassImpl>(null)
 useEffect(() => console.log(grass.current?.densityAt(50)), [])
 <Grass ref={grass} terrain={terrain} />
+```
+
+#### `grass.densityNode(distance)`
+
+TSL node of the same LOD density curve, for terrain shaders. Blades thin out with distance, so fade dark
+under-grass soil towards your meadow colour by `1 - density`. Otherwise a dark band shows through the thinning.
+
+**three.js**
+```ts
+import { cameraPosition, float, length, mix, positionWorld } from 'three/tsl'
+const thinned = float(1).sub(grass.densityNode(length(positionWorld.xz.sub(cameraPosition.xz))))
+terrain.material.colorNode = mix(soil, meadow, thinned)
 ```
 
 #### `grass.mapNode(worldXZ)`

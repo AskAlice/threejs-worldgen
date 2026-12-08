@@ -175,11 +175,13 @@ const BALANCED_LODS: GrassLOD[] = [
   { distance: 52, density: 0.09, segments: 2 },
   { distance: 105, density: 0.02, segments: 1 }
 ]
+// Ambient grass is ground cover: thin it gently so soil never shows between blades past a few metres
+// (grass #03). Single-segment far blades keep it cheaper than `balanced` in vertices.
 const AMBIENT_LODS: GrassLOD[] = [
   { distance: 6, density: 1, segments: 3 },
-  { distance: 16, density: 0.35, segments: 2 },
-  { distance: 38, density: 0.1, segments: 1 },
-  { distance: 80, density: 0.02, segments: 1 }
+  { distance: 20, density: 0.42, segments: 2 },
+  { distance: 50, density: 0.16, segments: 1 },
+  { distance: 110, density: 0.05, segments: 1 }
 ]
 const DEFAULT_WIND: WindOptions = { direction: [1, 0.35], strength: 0.45, scale: 0.045, speed: 0.8 }
 

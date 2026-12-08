@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BIOMES, World, createSample, earthLike } from '../src/index.ts'
+import { BIOMES, World, createSample, earthLike, hexToRgb } from '../src/index.ts'
 
 test('BIOMES includes Utah and Great Plains flora across matching ecological scatter tables', () => {
   assert.equal(BIOMES.length, 20)
@@ -114,4 +114,45 @@ test('World.sampleAt tapers coastal river waterLevel smoothly into sea without a
     mouthLevels[mouthLevels.length - 1] <= planet.options.seaLevel + 0.2,
     `planet coastal river mouth waterLevel (${mouthLevels[mouthLevels.length - 1]}) tapers near sea`
   )
+})
+
+test('ground.grassCover leans grassy soil towards its turf so land reads as grass past the blades (grass #03)', () => {
+  const idx = (w: World, id: string) => w.options.biomes.findIndex((b) => b.id === id)
+  const groundOf = (grassCover: number, id: string) => {
+    const w = new World({ seed: 3, ground: { ...new World().options.ground, grassCover } })
+    const s = createSample()
+    s.count = 1
+    s.biomes[0] = idx(w, id)
+    s.weights[0] = 1
+    const g = w.ground(s, 0, undefined, undefined, false)
+    return { weights: Array.from(g.weights), color: Array.from(g.color) }
+  }
+  // GROUND_MATERIALS order: grass, dryGrass, dirt, sand, rock, snow, mud.
+  const bare = groundOf(0, 'steppe')
+  assert.deepEqual(
+    bare.weights.map((v) => Math.round(v * 100) / 100),
+    [0, 0.7, 0.3, 0, 0, 0, 0],
+    'grassCover 0 keeps the biome soil mix'
+  )
+  const covered = groundOf(0.6, 'steppe')
+  const sum = covered.weights.reduce((a, b) => a + b, 0)
+  assert.ok(Math.abs(sum - 1) < 1e-6, 'weights still sum to 1')
+  // steppe: autumnHaze coverage 0.9 → turf 0.54 of its own (dry) grass.
+  assert.ok(Math.abs(covered.weights[2] - 0.3 * (1 - 0.54)) < 1e-6, `dirt shrinks: ${covered.weights[2]}`)
+  assert.ok(Math.abs(covered.weights[1] - (0.7 * (1 - 0.54) + 0.54)) < 1e-6, `dry grass grows: ${covered.weights[1]}`)
+  // A green biome stays green; a biome without grass keeps its soil.
+  assert.ok(groundOf(0.6, 'grassland').weights[0] > groundOf(0, 'grassland').weights[0], 'grassland turf is green grass')
+  assert.deepEqual(groundOf(0.6, 'desert').weights, groundOf(0, 'desert').weights, 'no grass, no turf')
+  // A grassy biome whose soil has no grass material (badlands) gets dry-grass turf.
+  assert.ok(groundOf(0.6, 'badlands').weights[1] > 0, 'badlands turf falls back to dry grass')
+  // Turf shows the grass colour, not the biome's soil tint (badlands' red would turn it orange).
+  const redness = (c: number[]) => c[0] / c[1]
+  const dryGrass = Array.from(hexToRgb(new World().options.ground.colors.dryGrass))
+  const coveredBadlands = groundOf(1, 'badlands').color
+  assert.ok(redness(coveredBadlands) < redness(groundOf(0, 'badlands').color), 'turf pulls badlands off red soil')
+  assert.ok(
+    Math.abs(redness(groundOf(10, 'savanna').color) - redness(dryGrass)) < 1e-6,
+    'full turf is the untinted grass colour'
+  )
+  assert.ok(new World().options.ground.grassCover > 0, 'grass cover is on by default')
 })

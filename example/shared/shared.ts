@@ -545,7 +545,10 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
     const shoulderPebbles = pebbles.mul(shoulderZone)
 
     const distToCam = distance(positionWorld, cameraPosition)
-    const farBlend = smoothstep(22, 95, distToCam)
+    // Dark humus only where blades are dense: as the LODs thin them out, the soil turns meadow-coloured by the
+    // same amount, so no dark band shows through the 20–60 m thinning (grass #01).
+    const thinned = float(1).sub(grass.densityNode(length(p.sub(cameraPosition.xz))))
+    const farBlend = max(smoothstep(22, 95, distToCam), thinned)
     const dryPatch = smoothstep(0.42, 0.72, nMacro).mul(u.patchiness)
     const meadowBase = mix(u.baseColor, u.tipColor, 0.44)
     const field = mix(meadowBase, vec3(0.26, 0.2, 0.085), dryPatch.mul(0.38)).mul(

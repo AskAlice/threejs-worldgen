@@ -5,6 +5,7 @@ import { GLSLNodeBuilder, type Mesh, PerspectiveCamera, Scene, WGSLNodeBuilder, 
 import { Grass, presets, type GrassLOD, type PresetName } from '../src/index.ts'
 import { resolveSettings } from '../src/grass-settings.ts'
 import { createGrassMaterial, createGrassUniforms } from '../src/material.ts'
+import { float } from 'three/tsl'
 
 type Vec4 = [number, number, number, number]
 
@@ -65,7 +66,7 @@ test('lod density: material.ts still implements the pinned four-level curve', ()
   const src = squash(readFileSync(new URL('../src/material.ts', import.meta.url), 'utf8'))
   for (const line of [
     'const seg = (a: any, b: any) => dist.sub(a).div(max(b.sub(a), 1e-3)).clamp(0, 1)',
-    'const density = mix(mix(mix(k.x, k.y, seg(d.x, d.y)), k.z, seg(d.y, d.z)), k.w, seg(d.z, d.w))'
+    'return mix(mix(mix(k.x, k.y, seg(d.x, d.y)), k.z, seg(d.y, d.z)), k.w, seg(d.z, d.w))'
   ])
     assert.ok(src.includes(squash(line)), `material.ts lost: ${line}`)
 })
@@ -81,6 +82,40 @@ test('lod density: tuned default LODs taper smoothly across mid-far distances', 
   assert.ok(lods[0].distance >= 10 && lods[1].distance >= 25 && lods[2].distance >= 60 && lods[3].distance >= 120)
   assert.ok(grass.densityAt(grass.settings.maxDistance) <= 0.03, 'far field density stays sparse')
   grass.dispose()
+})
+
+test('lod density: densityNode exposes the shader curve to terrain materials (grass #01 mid-band soil)', () => {
+  // The blade shader and grass.densityNode() share one TSL helper, so a ground material fading its soil
+  // by the same thinning can never drift from the blades.
+  const squash = (s: string) => s.replace(/\s+/g, '')
+  const material = squash(readFileSync(new URL('../src/material.ts', import.meta.url), 'utf8'))
+  assert.ok(material.includes(squash('export function lodDensityNode(u: GrassUniforms, dist: Node<\'float\'>)')))
+  assert.ok(material.includes(squash('const density = lodDensityNode(u, dist)')), 'blades use the shared curve')
+  const grass = field()
+  assert.equal(typeof grass.densityNode, 'function')
+  const node = grass.densityNode(float(12)) as unknown as { isNode?: boolean }
+  assert.ok(node.isNode, 'returns a TSL node')
+  grass.dispose()
+})
+
+test('lod density: ambient LODs keep the ground covered past the first few metres (grass #03)', () => {
+  // Relative projected blade area per square metre: thinned density times the shader's capped width
+  // compensation (`min(1 / sqrt(density), 2.8)` in src/material.ts). Below ~0.35 the soil shows through.
+  const s = resolveSettings({ detail: 'ambient' })
+  const d = s.lods.map((l) => l.distance) as Vec4
+  const k = s.lods.map((l) => l.density) as Vec4
+  const cover = (dist: number) => {
+    const density = shaderDensity(dist, d, k)
+    return density * Math.min(1 / Math.sqrt(Math.max(density, 0.05)), 2.8)
+  }
+  for (const dist of [10, 20, 30, 45, 60]) assert.ok(cover(dist) >= 0.35, `ambient cover at ${dist} m: ${cover(dist)}`)
+  // Until the blades start fading out at 76% of maxDistance.
+  for (let dist = 60; dist <= s.maxDistance * 0.76; dist += 5)
+    assert.ok(cover(dist) >= 0.2, `ambient far cover at ${dist} m: ${cover(dist)}`)
+  for (let i = 1; i < 4; i++) {
+    assert.ok(d[i] > d[i - 1] && k[i] < k[i - 1], `ambient LOD ${i} still thins with distance`)
+    assert.ok(s.lods[i].segments <= s.lods[i - 1].segments, `ambient LOD ${i} segments taper`)
+  }
 })
 
 interface BuiltShader {

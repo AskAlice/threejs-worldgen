@@ -121,6 +121,15 @@ const world = new World(
         }
       }
 )
+// The coastal grass below floors its coverage on all grassy land, so the terrain's turf tint (ground.grassCover)
+// follows it instead of showing the sparse biome's bare soil between the blades (grass #03). The grass carpets
+// every grassy biome here, so the turf follows its coverage in full.
+world.set({
+  ground: { grassCover: 1 },
+  biomes: world.options.biomes.map((b) =>
+    b.grass.preset ? { ...b, grass: { ...b.grass, coverage: Math.max(b.grass.coverage, planet ? 0.72 : 0.85) } } : b
+  )
+})
 const frame: LocalFrame = world.frame
 const center: [number, number] = planet ? [0, 0] : [-10400, 6200]
 const h0 = Math.max(0, frame.height(center[0], center[1]))

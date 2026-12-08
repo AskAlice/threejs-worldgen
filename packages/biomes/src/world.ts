@@ -176,6 +176,12 @@ export interface GroundOptions {
   sandBand: number
   /** Colours of the ground materials (`#rrggbb`). */
   colors: Record<GroundMaterial, string>
+  /**
+   * How much a biome's grass hides its soil (0…1): the ground mix leans towards the biome's turf (its own
+   * grass/dryGrass share, dry grass if it has none) by `grass.coverage × grassCover`, so grassy land still
+   * reads as grass between sparse blades and past the distance where grass is drawn. 0 = bare biome soil.
+   */
+  grassCover: number
 }
 
 /** Flattens a circular area to a height (e.g. a town square or a building pad). */
@@ -322,7 +328,7 @@ export const DEFAULT_WORLD: WorldOptions = {
     mangroveTemperature: 23
   },
   volcanoes: { chance: 0.05, regionSize: 14000, radius: 2200, height: 1100, crater: 0.14 },
-  ground: { rockSlope: 0.85, snowTemperature: -3, sandBand: 1.2, colors: { ...GROUND_COLORS } },
+  ground: { rockSlope: 0.85, snowTemperature: -3, sandBand: 1.2, colors: { ...GROUND_COLORS }, grassCover: 0.8 },
   biomes: BIOMES.map((b) => structuredClone(b)),
   modifiers: []
 }
@@ -408,6 +414,8 @@ export class World {
   private overrideIdx: Record<string, number> = {}
   private tints: Float32Array = new Float32Array(0)
   private groundMix: Float32Array = new Float32Array(0)
+  /** Per-biome share of the ground mix that is grass turf (from `ground.grassCover`); not soil-tinted. */
+  private turf: Float32Array = new Float32Array(0)
   private listeners = new Set<(world: World, region?: WorldRegion) => void>()
   private readonly cell: CellSample = { distance: 0, point: [0, 0, 0], random: 0 }
   private readonly w3: Vec3 = [0, 0, 0]
@@ -478,12 +486,24 @@ export class World {
     const m = GROUND_MATERIALS.length
     this.tints = new Float32Array(n * 3)
     this.groundMix = new Float32Array(n * m)
+    this.turf = new Float32Array(n)
     o.biomes.forEach((b, i) => {
       const [r, g, bl] = hexToRgb(b.groundTint)
       this.tints.set([r, g, bl], i * 3)
       let total = 0
       for (const k of GROUND_MATERIALS) total += b.ground[k] ?? 0
       GROUND_MATERIALS.forEach((k, j) => (this.groundMix[i * m + j] = (b.ground[k] ?? 0) / (total || 1)))
+      // Grass cover: blades hide the soil they grow on, so the mix leans towards the biome's turf.
+      const turf = b.grass.preset ? Math.min(1, Math.max(0, b.grass.coverage * o.ground.grassCover)) : 0
+      this.turf[i] = turf
+      if (turf > 0) {
+        const lush = this.groundMix[i * m]
+        const dry = this.groundMix[i * m + 1]
+        const share = lush + dry
+        for (let j = 0; j < m; j++) this.groundMix[i * m + j] *= 1 - turf
+        this.groundMix[i * m] += share > 0 ? (turf * lush) / share : 0
+        this.groundMix[i * m + 1] += share > 0 ? (turf * dry) / share : turf
+      }
     })
     this.frame = new LocalFrame(this)
     this.modifierIndex = new ModifierGrid(buildModifierIndex(o.modifiers))
@@ -876,11 +896,13 @@ export class World {
     weightsOut.fill(0)
     let tr = 0,
       tg = 0,
-      tb = 0
+      tb = 0,
+      turf = 0
     for (let i = 0; i < sample.count; i++) {
       const b = sample.biomes[i]
       const w = sample.weights[i]
       for (let j = 0; j < m; j++) weightsOut[j] += w * this.groundMix[b * m + j]
+      turf += w * this.turf[b]
       tr += w * this.tints[b * 3]
       tg += w * this.tints[b * 3 + 1]
       tb += w * this.tints[b * 3 + 2]
@@ -896,6 +918,7 @@ export class World {
     const blend = (j: number, t: number) => {
       for (let k = 0; k < m; k++) weightsOut[k] *= 1 - t
       weightsOut[j] += t
+      turf *= 1 - t
     }
     if (overrides) {
       blend(6, mud)
@@ -912,8 +935,8 @@ export class World {
       gg += weightsOut[j] * cols[j * 3 + 1]
       bb += weightsOut[j] * cols[j * 3 + 2]
     }
-    // Biome tint applies to living/soil materials, not to rock and snow.
-    const tintAmount = 1 - weightsOut[4] - weightsOut[5]
+    // Biome tint applies to soil, not to rock, snow or the grass turf covering it.
+    const tintAmount = Math.max(0, 1 - weightsOut[4] - weightsOut[5] - turf)
     colorOut[0] = r * lerp(1, tr, tintAmount)
     colorOut[1] = gg * lerp(1, tg, tintAmount)
     colorOut[2] = bb * lerp(1, tb, tintAmount)

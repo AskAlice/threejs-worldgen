@@ -92,7 +92,7 @@ biome can shape the ground: dunes, mesa terraces, tundra hummocks, flattened wet
 | `climate` | base/equator/pole temperatures, `lapseRate 6.5` °C/km, moisture, rain shadow, wind |
 | `rules` | biome blend softness, coast height, treeline, glacier temperature, wetland and mangrove rules |
 | `volcanoes` | `chance 0.05`, `regionSize 14000`, `radius 2200`, `height 1100`, `crater 0.14` |
-| `ground` | rock slope, snow temperature, sand band, material colours |
+| `ground` | rock slope, snow temperature, sand band, material colours, `grassCover` (how much a biome's grass coverage turns its soil to turf) |
 | `biomes` | the biome table (replace or edit freely) |
 | `modifiers` | data-only height edits (`circle`, `path`) — cities flatten their roads and lots here |
 
