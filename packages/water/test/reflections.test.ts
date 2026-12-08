@@ -5,6 +5,7 @@ import {
   reflectionDirection,
   screenEdgeFade,
   screenReflectionWeight,
+  shallowReflectionWeight,
   surfaceHitWeight
 } from '../src/material.ts'
 
@@ -105,6 +106,31 @@ test('surface hit weight: hits above the reflecting point trace, sub-surface one
   for (let i = -10; i <= 20; i++) {
     const w = surfaceHitWeight(i / 100)
     assert.ok(w >= previous - 1e-12 && w >= 0 && w <= 1, 'rises with height')
+    previous = w
+  }
+})
+
+test('shallow reflection weight: a shallow bed fades the trace, a submerged wall does not', () => {
+  // Next to a hull the point behind the water is the hull wall a few centimetres down and the hit is its
+  // mirror image straight above it (rise ≈ 1): the trace must reach the waterline. A hit on a bank or bed
+  // lies off to the side of the point behind (rise ≈ 0.1–0.3) and fades out in shallow water, as before.
+  for (const depth of [0, 0.03, 0.1, 0.3]) {
+    assert.equal(shallowReflectionWeight(depth, 1), 1, `hull wall ${depth} m down: fully traced`)
+    assert.equal(shallowReflectionWeight(depth, 0.92), 1, `wall hit deflected sideways by a ripple: traced`)
+  }
+  assert.equal(shallowReflectionWeight(0.05, 0.15), 0, 'sandbar 5 cm down: sky only')
+  assert.equal(shallowReflectionWeight(0.05, 0.5), 0, 'a steep bank is still a bank')
+  assert.equal(shallowReflectionWeight(0.6, 0.15), 1, 'bed 0.6 m down: fully traced')
+  let previous = 0
+  for (let i = 0; i <= 60; i++) {
+    const w = shallowReflectionWeight(i / 100, 0.15)
+    assert.ok(w >= previous - 1e-12 && w >= 0 && w <= 1, 'rises with depth over a bed')
+    previous = w
+  }
+  previous = 0
+  for (let i = -100; i <= 100; i++) {
+    const w = shallowReflectionWeight(0.05, i / 100)
+    assert.ok(w >= previous - 1e-12 && w >= 0 && w <= 1, 'rises as the hit moves from beside to above the point')
     previous = w
   }
 })

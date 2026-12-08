@@ -323,6 +323,21 @@ export function surfaceHitWeight(above: number): number {
 }
 
 /**
+ * Reflection weight of a screen-space hit by the water depth (m) behind the surface and by `rise`, the
+ * vertical share of the hit's offset from the point behind the surface ((hit − behind)·up / |hit − behind|).
+ * Over a shallow bed half-resolution prepass texels trace dark contours, so the trace fades out below
+ * ~0.5 m. Next to a hull or a pier post the point behind is the submerged wall a few centimetres down
+ * and the hit is its mirror image on the same wall, nearly straight above it (`rise` ≈ 1): depth says
+ * nothing there, so the trace is kept and the reflection reaches the waterline. A hit on a bank or bed
+ * lies off to the side of the point behind (`rise` ≈ 0.1–0.3). The shader mirrors this.
+ */
+export function shallowReflectionWeight(depth: number, rise: number): number {
+  const shallow = ease((depth - 0.12) / (0.5 - 0.12))
+  const wall = ease((rise - 0.75) / (0.9 - 0.75))
+  return wall + (1 - wall) * shallow
+}
+
+/**
  * Reflection weight of a screen-space hit by its distance from the frame's border (UV): 1 inside,
  * fading to 0 over `width` so a traced hit blends into the environment without a visible seam.
  */
@@ -1192,11 +1207,12 @@ export function createWaterMaterial(
     const path = min(max(dist.mul(min(ownZ, viewZ).div(viewZ).sub(1)), 0), float(2000))
     // The shoreline stays on the full-resolution depth, so it does not coarsen.
     const rawDepth = path.mul(max(dot(V, U), 0.02)) // ≈ vertical water depth
+    // The scene point behind the surface: the bed, or a submerged wall (hull, post).
+    const terrainView = positionView.mul(ownZ.div(min(viewZ, float(-1e-4))))
+    const upView = cameraViewMatrix.mul(vec4(U, 0)).xyz
     let depth: typeof rawDepth = rawDepth
     let dryDiscard: ReturnType<typeof isFarSky.not>
     if (kind === 'waves') {
-      const safeViewZ = min(viewZ, float(-1e-4))
-      const terrainView = positionView.mul(ownZ.div(safeViewZ))
       const terrainWorld = cameraWorldMatrix.mul(vec4(terrainView, 1)).xyz
       const seaPoint = positionWorld.sub(U.mul(vWaveH!))
       const bedDelta = terrainWorld.sub(seaPoint)
@@ -1281,15 +1297,20 @@ export function createWaterMaterial(
       // Water reflects the air hemisphere only: the lifted ray only rises, so a hit below the reflecting
       // point is the bed seen through the water (`surfaceHitWeight` mirrors the fade). A height ramp
       // offset above the surface would reject every waterline hit of a grazing ray. Ultra-shallow shoals
-      // fade by water depth instead, so half-res prepass depth texels never trace dark contours onto sandbars.
+      // fade by water depth instead, so half-res prepass depth texels never trace dark contours onto sandbars;
+      // a submerged wall (hull, post) behind the surface is not a shoal, so the trace reaches its waterline.
       const hitPos = getViewPosition(hitUv, prepass.depth(hitUv), cameraProjectionMatrixInverse)
-      const above = dot(hitPos.sub(positionView), cameraViewMatrix.mul(vec4(U, 0)).xyz)
+      const above = dot(hitPos.sub(positionView), upView)
+      // A wall's reflection lands nearly straight above the point behind the surface; a bank's lies off to
+      // the side. `shallowReflectionWeight` mirrors this.
+      const fromBehind = hitPos.sub(terrainView)
+      const rise = dot(fromBehind, upView).div(max(length(fromBehind), 1e-6))
       const zDiff = prepass.viewZ(hitUv).sub(hitRayZ)
       const maxThick = max(float(2.0), dist.mul(0.06))
       const validHit = hit.and(zDiff.greaterThanEqual(float(-0.25))).and(zDiff.lessThan(maxThick))
       const edge = max(min(min(hitUv.x, float(1).sub(hitUv.x)), min(hitUv.y, float(1).sub(hitUv.y))), 0)
       const weight = smoothstep(0, SURFACE_HIT_FADE, above)
-        .mul(smoothstep(0.12, 0.5, depth))
+        .mul(mix(smoothstep(0.12, 0.5, depth), float(1), smoothstep(0.75, 0.9, rise)))
         .mul(smoothstep(0, 0.08, edge))
         .mul(smoothstep(0.08, 0.45, rough).oneMinus())
         .mul(smoothstep(6, 1.5, footprint))
