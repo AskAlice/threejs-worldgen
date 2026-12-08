@@ -1,10 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  BUMP_OVERSAMPLE,
   FAR_DETAIL_OCTAVES,
+  HILL_BREAK_OCTAVES,
   MID_DETAIL_BAND,
   OCTAVE_FULL,
   OCTAVE_ZERO,
+  bumpOctaveWeight,
   farDetailAt,
   farWeight,
   midWeight,
@@ -85,4 +88,22 @@ test('mid and far opacities sum to one, so the hand-over neither gaps nor double
   assert.equal(midWeight(detailDistance * MID_DETAIL_BAND.fadeEnd, detailDistance), 0)
   assert.equal(farWeight(detailDistance * MID_DETAIL_BAND.fadeEnd, detailDistance), 1)
   assert.equal(farWeight(50_000, detailDistance), 1)
+})
+
+test('hill-break relief octaves fade out before the screen-space bump undersamples them', () => {
+  // The bump differentiates the relief across a pixel quad. On a crest seen edge-on one pixel spans metres down the
+  // slope (1.5 m at 60 m, 4 m at 100 m on the volcano flank of the MPM lava demo); relief octaves still drawn there
+  // shaded as a dotted dark line along the crest (biomes #20).
+  assert.ok(HILL_BREAK_OCTAVES.length > 0)
+  for (const o of HILL_BREAK_OCTAVES) {
+    const name = `${o.wavelength.toFixed(1)} m octave`
+    assert.ok(o.wavelength > 0 && o.amplitude > 0, `${name} has a wavelength and an amplitude`)
+    assert.equal(bumpOctaveWeight(o.wavelength, 0.3), 1, `${name} keeps its relief at walking range`)
+    assert.equal(bumpOctaveWeight(o.wavelength, o.wavelength / (2 * BUMP_OVERSAMPLE)), 0, `${name} past its bump band`)
+    assert.equal(bumpOctaveWeight(o.wavelength, 4), 0, `${name} drawn at the crest's 4 m footprint`)
+    assert.ok(
+      bumpOctaveWeight(o.wavelength, 1) <= octaveWeight(o.wavelength, 1),
+      `${name} bump band stricter than colour`
+    )
+  }
 })

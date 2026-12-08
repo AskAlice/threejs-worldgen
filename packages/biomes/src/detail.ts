@@ -16,6 +16,21 @@ export const FAR_DETAIL_OCTAVES = [
   { wavelength: 240, amplitude: 0.2 }
 ] as const
 
+/** Wavelength in metres of the broadest hill-break octave (the mid band's slope-scale relief). */
+export const HILL_BREAK_WAVELENGTH = 1 / 0.036
+
+/**
+ * Hill-break relief octaves: wavelength in metres, relative amplitude, noise-space offset, and whether the octave is
+ * ridged (`1 - |n|`). Each is weighted by {@link bumpOctaveWeight} on the pixel footprint, so a crest seen edge-on
+ * (metres per pixel) drops the relief it cannot resolve instead of shading it as a dotted line through the bump.
+ */
+export const HILL_BREAK_OCTAVES = [
+  { wavelength: HILL_BREAK_WAVELENGTH, amplitude: 0.4, offset: 0, ridged: false },
+  { wavelength: HILL_BREAK_WAVELENGTH / 2.7, amplitude: 0.35, offset: 7.1, ridged: false },
+  { wavelength: HILL_BREAK_WAVELENGTH / 1.85, amplitude: 0.58, offset: 11.3, ridged: true },
+  { wavelength: HILL_BREAK_WAVELENGTH / 4.8, amplitude: 0.42, offset: 3.3, ridged: false }
+] as const
+
 /**
  * Period in metres of the far-detail coordinates. Chunk centres are reduced modulo it to stay in
  * float32 range, so the pattern repeats once per period; 256 km keeps the repeat out of an aerial
@@ -33,6 +48,18 @@ const FAR_DETAIL_SEED = 5171
  */
 export function octaveWeight(wavelength: number, footprint: number): number {
   return 1 - smoothstep(wavelength * OCTAVE_FULL, wavelength * OCTAVE_ZERO, footprint)
+}
+
+/**
+ * Footprint multiplier for octaves that feed the terrain's screen-space bump. The bump differentiates the height
+ * across a pixel quad, which needs several samples per wavelength where colour needs two, so a bump octave is full
+ * up to 1/16 of its wavelength per pixel and gone by 1/8 (see {@link bumpOctaveWeight}).
+ */
+export const BUMP_OVERSAMPLE = 4
+
+/** {@link octaveWeight} for an octave that feeds the screen-space bump: band-limited {@link BUMP_OVERSAMPLE}× sooner. */
+export function bumpOctaveWeight(wavelength: number, footprint: number): number {
+  return octaveWeight(wavelength, footprint * BUMP_OVERSAMPLE)
 }
 
 /** Opacity of the near (metre-scale) detail layer at `distance` metres from the camera. */
