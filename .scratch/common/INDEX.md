@@ -5,7 +5,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [01: Screen-space reflections with sky fallback](issues/01-screen-space-reflections-with-sky-fallback.md)
 - [02: Volumetric atmosphere and clouds](issues/02-volumetric-atmosphere-and-clouds.md)
 - [03: Seamless LOD swaps](issues/03-seamless-lod-swaps.md)
-- [04: Seabed depth shading](issues/04-seabed-depth-shading.md)
+- [04: Seabed depth shading](issues/04-seabed-depth-shading.md) — resolved
 - [05: Aerial-range ground detail](issues/05-aerial-range-ground-detail.md)
 - [06: Inland water via Rivers and Lakes](issues/06-inland-water-via-rivers-and-lakes.md)
 - [07: Particles exported API is documented and honest](issues/07-particles-exported-api-documented-and-honest.md)
