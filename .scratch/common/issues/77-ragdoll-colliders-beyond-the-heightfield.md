@@ -17,3 +17,15 @@ rest of the world collides with it.
 - [ ] Determinism and the stability tests still hold
 
 ## Comments
+- **2026-12-08** — `threejs-character` (common 17) is waiting on these reports. Its triggers read `TriggerContext.hits`,
+  a list of `{ body, impulse, speed, tag }` for the current step, which `Character.hit()` fills today. The solver
+  should drain one event per new or strengthened contact each step:
+  - `body`: the ragdoll body name
+  - `tag`: the tag of the other collider
+  - impulse, as a vector and a magnitude
+  - relative normal speed
+  - contact point
+
+  The `impact` and `contact` conditions then work unchanged. Partial ragdoll also needs a per-body kinematic mode;
+  that is tracked in common 81.
+

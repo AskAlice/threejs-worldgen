@@ -1,0 +1,162 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { Vector3 } from 'three/webgpu'
+import { Character, DEFAULT_CHARACTER, type CharacterOptions } from '../src/index.ts'
+
+const DT = 1 / 60
+const run = (c: Character, seconds: number) => {
+  for (let i = 0; i < Math.round(seconds / DT); i++) c.update(DT)
+}
+const runner = (vars: Partial<CharacterOptions['vars']> = {}, terrain = (_x: number, _z: number) => 0) =>
+  new Character({ vars: { ...DEFAULT_CHARACTER.vars, speed: 4.5, ...vars } }, { terrain })
+const hips = (c: Character) => c.ragdoll.sim.bodies[0]
+
+test('a runner plays the run clip on the ground, moving at the asked speed', () => {
+  const c = runner()
+  run(c, 2)
+  assert.equal(c.state, 'locomotion')
+  assert.equal(c.mode, 'animated')
+  assert.ok(Math.abs(c.vars.velocity - 4.5) < 1e-9)
+  assert.ok(c.position.z > 6, `moved ${c.position.z} m`)
+  assert.equal(c.position.y, 0)
+  // The ragdoll's bodies follow the animated pose: hips about standing height, feet near the ground.
+  const feet = c.ragdoll.sim.bodies.filter((b) => b.name.endsWith('Foot'))
+  assert.ok(hips(c).position.y > 0.7 && hips(c).position.y < 1, `hips at ${hips(c).position.y}`)
+  for (const f of feet) assert.ok(f.position.y > -0.05 && f.position.y < 0.8, `${f.name} at ${f.position.y}`)
+  const low = Math.min(...feet.map((f) => f.position.y))
+  assert.ok(low < 0.3, `lowest foot at ${low}`)
+  c.dispose()
+})
+
+test('a hit at 10 m/s or more knocks a runner into a powered ragdoll that keeps its momentum', () => {
+  const c = runner()
+  run(c, 2)
+  const z0 = hips(c).position.z
+  c.hit({ body: 'chest', impulse: new Vector3(3, 0, 0), point: hips(c).position.clone(), speed: 12, tag: 'ball' })
+  c.update(DT)
+  assert.equal(c.mode, 'ragdoll')
+  assert.equal(c.state, 'protect', 'the motors chase the protective curl')
+  assert.equal(c.lastTrigger, 'knockdown')
+  assert.equal(c.vars.health, 100 - 35 - 5, 'the knockdown and the stagger both took health; only one changed state')
+  assert.ok(hips(c).velocity.z > 3.5, `hips carry the run forward at ${hips(c).velocity.z} m/s`)
+  run(c, 0.4)
+  assert.ok(hips(c).position.z - z0 > 1, `tumbled ${hips(c).position.z - z0} m forward`)
+  c.dispose()
+})
+
+test('a softer hit makes it flinch without leaving animation, then it runs on', () => {
+  const c = runner()
+  run(c, 1)
+  c.hit({ body: 'chest', impulse: new Vector3(0, 0, -5), speed: 5 })
+  c.update(DT)
+  assert.equal(c.mode, 'animated')
+  assert.equal(c.state, 'flinch')
+  assert.equal(c.vars.health, 95)
+  run(c, 1)
+  assert.equal(c.state, 'locomotion')
+  c.dispose()
+})
+
+test('a knocked-down ragdoll settles, gets up blending from where it lies, and walks on', () => {
+  const c = runner({ speed: 1.4 })
+  run(c, 1)
+  c.hit({ body: 'chest', impulse: new Vector3(0, 0, -20), speed: 15 })
+  const states: string[] = []
+  let before: Vector3 | null = null
+  let jump = 0
+  for (let i = 0; i < 12 / DT; i++) {
+    const was = c.mode
+    const head = c.ragdoll.sim.bodies.find((b) => b.name === 'head')!.position.clone()
+    c.update(DT)
+    if (states.at(-1) !== c.state) states.push(c.state)
+    if (was === 'ragdoll' && c.mode === 'animated') {
+      before = head
+      jump = c.ragdoll.sim.bodies.find((b) => b.name === 'head')!.position.distanceTo(head)
+    }
+  }
+  assert.ok(before, 'it got up')
+  assert.ok(jump < 0.05, `the head moved ${jump} m in the frame it got up: the get-up blends from the ragdoll pose`)
+  assert.deepEqual(states.slice(0, 1), ['protect'])
+  assert.ok(
+    states.includes('getUpBack') || states.includes('getUpFront'),
+    `got up through a get-up clip: ${states.join(' → ')}`
+  )
+  assert.equal(states.at(-1), 'locomotion')
+  assert.equal(c.mode, 'animated')
+  assert.ok(c.vars.velocity > 1, 'walking again')
+  c.dispose()
+})
+
+test('walking off a 5 m ledge falls, and the fall trigger drops it into a ragdoll', () => {
+  const c = runner({ speed: 1.4 }, (_x, z) => (z < 2 ? 0 : -5))
+  let airborne = false
+  for (let i = 0; i < 4 / DT && c.mode === 'animated'; i++) {
+    c.update(DT)
+    airborne ||= c.vars.grounded === 0
+  }
+  assert.ok(airborne)
+  assert.equal(c.mode, 'ragdoll')
+  assert.equal(c.lastTrigger, 'fall')
+  assert.ok(c.position.y < 0 && hips(c).position.y > -4, 'caught mid-fall, above the lower ground')
+  c.dispose()
+})
+
+test('turn on the spot plays the turn state, and steering back out returns to locomotion', () => {
+  const c = runner({ speed: 0, turn: 1.5 })
+  run(c, 0.5)
+  assert.equal(c.state, 'turn')
+  assert.ok(c.heading > 0.5)
+  c.setParam('speed', 1.4)
+  run(c, 0.5)
+  assert.equal(c.state, 'locomotion')
+  c.dispose()
+})
+
+test('the same inputs give bit-identical bodies', () => {
+  const play = () => {
+    const c = runner({ turn: 0.4 })
+    for (let i = 0; i < 360; i++) {
+      if (i === 90) c.hit({ body: 'leftUpperArm', impulse: new Vector3(-8, 2, 1), speed: 14 })
+      c.update(DT)
+    }
+    const out = c.ragdoll.sim.bodies.map((b) => [...b.position.toArray(), ...b.quaternion.toArray()])
+    c.dispose()
+    return out
+  }
+  assert.deepEqual(play(), play())
+})
+
+test('events, nearby objects and live options', () => {
+  const c = new Character({
+    triggers: [
+      {
+        name: 'fire',
+        once: true,
+        when: { near: { tag: 'fire', radius: 3 } },
+        do: [{ emit: 'hot' }, { setVar: { name: 'fear', value: 1 } }]
+      }
+    ]
+  })
+  let heard = 0
+  const off = c.on('hot', () => heard++)
+  c.objects.push({ tag: 'fire', position: [2, 0, 0] })
+  run(c, 0.2)
+  assert.equal(heard, 1)
+  assert.equal(c.vars.fear, 1)
+  off()
+  // set() writes only the variables that changed, and rejects triggers the grammar doesn't know.
+  c.vars.health = 50
+  c.set({ vars: { speed: 2, turn: 0, health: 100 } })
+  assert.equal(c.vars.speed, 2)
+  assert.equal(c.vars.health, 50)
+  assert.throws(() => c.set({ triggers: [{ name: 'bad', when: { teleport: {} } as never, do: [] }] }), /teleport/)
+  assert.throws(
+    () =>
+      c.set({
+        graph: { ...DEFAULT_CHARACTER.graph, states: { ...DEFAULT_CHARACTER.graph.states, x: { clip: 'nope' } } }
+      }),
+    /nope/
+  )
+  assert.equal(c.options.triggers[0].name, 'fire', 'a rejected set changes nothing')
+  c.dispose()
+})

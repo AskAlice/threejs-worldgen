@@ -129,6 +129,11 @@ export const DEMOS = {
     'threejs-ragdoll demo · Powered ragdolls with joint limits for three.js',
     'Live sandbox for threejs-ragdoll: a humanoid ragdoll falls and settles on terrain, with anatomical joint limits and motors whose strength you tune live.'
   ],
+  'character/vanilla/character.html': [
+    'character',
+    'threejs-character demo · Animation states, triggers and ragdoll blending for three.js',
+    'Live sandbox for threejs-character: a character runs a blend tree of idle, walk and run, gets knocked into a powered ragdoll by thrown balls, and gets up again.'
+  ],
   'particles/vanilla/particles.html': [
     'particles',
     'threejs-particles demo · GPU particle systems for three.js WebGPU',
@@ -168,6 +173,11 @@ export const DEMOS = {
     'ragdoll',
     'threejs-ragdoll React Three Fiber demo · Powered ragdolls in R3F',
     'The threejs-ragdoll <Ragdoll> component in React Three Fiber: a humanoid ragdoll with joint limits and motors falling onto terrain, with live controls.'
+  ],
+  'character/react/character-r3f.html': [
+    'character',
+    'threejs-character React Three Fiber demo · Character states and triggers in R3F',
+    'The threejs-character <Character> component in React Three Fiber: a state machine, JSON triggers and ragdoll get-up blending, with live controls.'
   ],
   'particles/react/particles-r3f.html': [
     'particles',

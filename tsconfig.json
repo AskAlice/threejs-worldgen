@@ -99,6 +99,12 @@
       "threejs-ragdoll/react": [
         "./packages/ragdoll/src/react.tsx"
       ],
+      "threejs-character": [
+        "./packages/character/src/index.ts"
+      ],
+      "threejs-character/react": [
+        "./packages/character/src/react.tsx"
+      ],
       "threejs-wave-function-collapse": [
         "./packages/wave-function-collapse/src/index.ts"
       ],

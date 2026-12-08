@@ -18,7 +18,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [14: Rule: optimized instancing and buffer geometry wherever possible](issues/14-rule-optimized-instancing-and-buffer-geometry-wherever-possi.md)
 - [15: Epic: Houdini-style ragdoll + MoGraph/Mixamo animation hybrid for crowd agents](issues/15-epic-houdini-style-ragdoll-mograph-mixamo-animation-hybrid-f.md)
 - [16: Ragdoll joint limits and motors (threejs-ragdoll)](issues/16-ragdoll-joint-limits-and-motors-threejs-ragdoll.md) — resolved
-- [17: States, triggers and blending (threejs-character)](issues/17-states-triggers-and-blending-threejs-character.md)
+- [17: States, triggers and blending (threejs-character)](issues/17-states-triggers-and-blending-threejs-character.md) — resolved
 - [18: Crowds of agents (threejs-crowd)](issues/18-crowds-of-agents-threejs-crowd.md)
 - [19: Rule: no jaggies or sparkle — procedural AA (fwidth), smooth state fields, anisotropic filtering, Earth-like palettes](issues/19-rule-no-jaggies-or-sparkle-procedural-aa-fwidth-smooth-state.md)
 - [20: threejs-photoreal: shared render pipeline with the three.js equivalents of Blender's realism settings](issues/20-threejs-photoreal-shared-render-pipeline-with-the-three-js-e.md)
@@ -44,3 +44,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [78: Ragdoll landing page and demo thumbnail](issues/78-ragdoll-landing-page-and-thumbnail.md) — needs-triage
 - [79: Gallery and world pages cost ~2× the GPU time on WebGPU that they cost on WebGL](issues/79-gallery-and-world-pages-cost-2x-gpu-on-webgpu.md) — needs-triage
 - [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — needs-triage
+- [81: threejs-character: retargeting, partial ragdoll, foot IK and effector layers](issues/81-character-retargeting-partial-ragdoll-foot-ik-effectors.md) — needs-triage
+- [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — needs-triage
