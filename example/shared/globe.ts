@@ -53,6 +53,8 @@ export const DEMO_GLOBE_CLOUDS: Partial<CloudOptions> = {
   cirrus: { amount: 0.55, altitude: [3400, 4400], size: [2500, 6000] },
   depth: 1200,
   featureSize: 9000,
+  // Weather systems ~45 km across on the 120 km globe: storm clusters and clear gaps from orbit.
+  systemSize: 45_000,
   haze: 34_000
 }
 

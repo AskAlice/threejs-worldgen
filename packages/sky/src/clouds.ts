@@ -5,8 +5,9 @@
  * tops catch the sun and the edges glow when you look towards it. Clouds are composited over the
  * already-drawn sky, so the sun disc, the horizon haze and the atmosphere all show through.
  *
- * The weather field (coverage, feature size, wind) is shared with {@link cloudCover}, which you can
- * use to align rain, shadows or gameplay with the cloudy parts of the sky.
+ * The weather field (coverage, feature size, weather systems, wind) is shared with {@link cloudCover}
+ * and {@link cloudWeather}, which you can use to align rain, shadows or gameplay with the cloudy parts of
+ * the sky.
  */
 import {
   BackSide,
@@ -89,8 +90,13 @@ export interface CloudOptions {
   coverage: number
   /** Optical density multiplier. */
   density: number
-  /** Size of weather systems (cloudy vs clear regions), metres. */
+  /** Size of cloud clusters (the cells inside a weather system), metres. */
   featureSize: number
+  /**
+   * Size of weather systems, metres (0 = off): storm bands and overcast cores with clear gaps between
+   * them, the structure you see from orbit. Without it the cells repeat uniformly across the planet.
+   */
+  systemSize: number
   /** Cumulus: puffy clusters with flat bases (sets the low deck's base altitude). */
   cumulus: CloudGenus
   /** Stratus: low flat sheets. When `amount > 0` it lowers the low deck's base (both share one slab). */
@@ -122,6 +128,7 @@ export const DEFAULT_CLOUDS: CloudOptions = {
   coverage: 0.35,
   density: 1,
   featureSize: 12_000,
+  systemSize: 300_000,
   cumulus: { amount: 1, altitude: [1200, 2400], size: [700, 2200] },
   stratus: { amount: 0.25, altitude: [950, 1700], size: [2500, 5000] },
   cirrus: { amount: 0.6, altitude: [7000, 10_000], size: [3000, 8000] },
@@ -180,15 +187,77 @@ export function cloudCover(
   options: Pick<CloudOptions, 'coverage' | 'featureSize'>,
   seed: number,
   p: Vec3,
-  genus = 0
+  genus = 0,
+  weather = 0
 ): number {
   const s = 1 / Math.max(1, options.featureSize * (genus ? 1.8 : 1))
-  const v = fbm(seed + genus * 7919, p[0] * s, p[1] * s, p[2] * s)
+  // `weather` ({@link cloudWeather}) shifts the field the same way it shifts the shader's noise (similar spread).
+  const v = fbm(seed + genus * 7919, p[0] * s, p[1] * s, p[2] * s) + weather
   // The fBm is roughly normal (median 0.52, sd 0.09): threshold at the (1 − coverage) quantile, so
   // `coverage` is the fraction of the sky covered.
   const c = Math.min(0.999, Math.max(0.001, options.coverage * (genus ? 0.8 : 1)))
   const t = 0.52 + (0.09 * Math.log((1 - c) / c)) / 1.702
   return smooth(t - 0.03, t + 0.03, v)
+}
+
+// Weather systems: a domain-warped, low-frequency pass over the cloud volume. Mean and gain standardise the
+// blend (measured over seeds: mean 0.513, sd 0.08) so one sd moves the cloud noise by 0.26, enough to empty
+// a region or fill it.
+const WEATHER_MEAN = 0.513
+const WEATHER_GAIN = 3.25
+
+/** Trilinear, repeat-wrapped sample (RGB, 0..1) of an RGBA `n`³ volume at texture coordinates, like the GPU's linear filter. */
+function sampleVolume(vol: Uint8Array, x: number, y: number, z: number): Vec3 {
+  const n = Math.round(Math.cbrt(vol.length / 4))
+  const fx = x * n - 0.5,
+    fy = y * n - 0.5,
+    fz = z * n - 0.5
+  const x0 = Math.floor(fx),
+    y0 = Math.floor(fy),
+    z0 = Math.floor(fz)
+  const tx = fx - x0,
+    ty = fy - y0,
+    tz = fz - z0
+  const wrap = (i: number) => ((i % n) + n) % n
+  const out: Vec3 = [0, 0, 0]
+  for (let c = 0; c < 8; c++) {
+    const dx = c & 1,
+      dy = (c >> 1) & 1,
+      dz = c >> 2
+    const w = ((dx ? tx : 1 - tx) * (dy ? ty : 1 - ty) * (dz ? tz : 1 - tz)) / 255
+    const i = ((wrap(z0 + dz) * n + wrap(y0 + dy)) * n + wrap(x0 + dx)) * 4
+    out[0] += w * vol[i]
+    out[1] += w * vol[i + 1]
+    out[2] += w * vol[i + 2]
+  }
+  return out
+}
+
+/**
+ * Weather-system shift of the cloud field at body-frame point `p` (metres from the planet centre): positive
+ * in storm cores, negative in the clear gaps, about 0 on average, smooth over `systemSize` (0 = off, returns 0).
+ * `volume` is the seeded cloud noise ({@link getCachedCloudVolume}); `offset` is the seeded shift in system
+ * units. Mirrors the shader's `weatherAt`; keep the two in step.
+ */
+export function cloudWeather(volume: Uint8Array, p: Vec3, systemSize: number, offset: Vec3 = [0, 0, 0]): number {
+  if (!(systemSize > 0)) return 0
+  const x = p[0] / systemSize + offset[0],
+    y = p[1] / systemSize + offset[1],
+    z = p[2] / systemSize + offset[2]
+  const a = sampleVolume(volume, x * 0.25 + 0.13, y * 0.25 + 0.71, z * 0.25 + 0.37)
+  const b = sampleVolume(
+    volume,
+    x * 0.5 + 0.24 * (a[0] - 0.5) + 0.41,
+    y * 0.5 + 0.24 * (a[1] - 0.5) + 0.07,
+    z * 0.5 + 0.24 * (a[2] - 0.5) + 0.83
+  )
+  const c = sampleVolume(
+    volume,
+    x * 0.25 + 0.2 * (b[0] - 0.5) + 0.29,
+    y * 0.25 + 0.2 * (b[1] - 0.5) + 0.61,
+    z * 0.25 + 0.2 * (b[2] - 0.5) + 0.17
+  )
+  return (0.6 * c[0] + 0.4 * a[0] - WEATHER_MEAN) * WEATHER_GAIN
 }
 
 /**
@@ -288,8 +357,12 @@ export function createCloudUniforms() {
     base: uniform(1200),
     /** Cloud layer top altitude, metres. */
     top: uniform(4000),
-    /** Detail size of the noise (weather system size), metres. */
+    /** Detail size of the noise (cloud cluster size), metres. */
     feature: uniform(18_000),
+    /** Weather-system size, metres (0 = off). */
+    system: uniform(0),
+    /** Wind drift of the weather systems in system units (wrapped to the field's period of 4). */
+    systemWind: uniform(new Vector3()),
     /** Noise threshold: lower = more cloud. */
     threshold: uniform(0.55),
     /** Cirrus deck: base altitude, metres (0 = no cirrus). */
@@ -473,22 +546,34 @@ export function cloudColorNode(
         .mul(smoothstep(0, 0.4, hb))
         .mul(float(1).sub(smoothstep(0.6, 1, hb)))
         .mul(u.cirrusDensity)
+    // Weather systems (3 taps; mirrors `cloudWeather`): shifts the cloud noise up in storm cores and down in
+    // the clear gaps. Evaluated per ray, not per sample; it changes over tens of kilometres.
+    const hasSystems = u.system.greaterThan(0)
+    const weatherAt = Fn(([pos]: [any]) => {
+      const x = u.rotation.mul(vec3(pos)).div(max(u.system, float(1))).mod(4).add(u.offset).add(u.systemWind)
+      const a = texture3D(noiseTex, fract(x.mul(0.25).add(vec3(0.13, 0.71, 0.37))), float(0))
+      const bq = x.mul(0.5).add(a.rgb.sub(0.5).mul(0.24)).add(vec3(0.41, 0.07, 0.83))
+      const bw = texture3D(noiseTex, fract(bq), float(0))
+      const cq = x.mul(0.25).add(bw.rgb.sub(0.5).mul(0.2)).add(vec3(0.29, 0.61, 0.17))
+      const c = texture3D(noiseTex, fract(cq), float(0))
+      return c.r.mul(0.6).add(a.r.mul(0.4)).sub(WEATHER_MEAN).mul(WEATHER_GAIN)
+    })
     // Fast macro low-deck density for the sun light march (1 hardware 3D tap).
-    const lowLightDensityAt = Fn(([pos]: [any]) => {
+    const lowLightDensityAt = Fn(([pos, weather]: [any, any]) => {
       const den = float(0).toVar()
       const h = length(pos).sub(R)
       const hb = h.sub(u.base).div(max(u.top.sub(u.base), float(1)))
       If(hb.greaterThan(0).and(hb.lessThan(1)), () => {
         const q = wrapQ(pos, u.feature).add(u.offset).add(u.wind)
         const macro = sampleMacro(q)
-        const n = mix(macro.r, macro.g, 0.18)
+        const n = mix(macro.r, macro.g, 0.18).add(weather)
         const hbWarped = clamp(hb.add(macro.g.sub(0.5).mul(0.08)), 0, 1)
         den.assign(lowDeck(hbWarped, n, macro.g))
       })
       return den
     })
     // Multi-octave domain-warped low deck for the view march (3 hardware 3D taps); cirrus evaluates separately.
-    const lowDensityAt = Fn(([pos]: [any]) => {
+    const lowDensityAt = Fn(([pos, weather]: [any, any]) => {
       const den = float(0).toVar()
       const h = length(pos).sub(R)
       const hb = h.sub(u.base).div(max(u.top.sub(u.base), float(1)))
@@ -499,7 +584,7 @@ export function cloudColorNode(
         const qDet = q.add(vec3(warp.x, warp.y.mul(0.5), warp.y))
         const detail = sampleDetail(qDet)
         const micro = sampleMicro(qDet)
-        const n = mix(macro.r, macro.g, 0.18)
+        const n = mix(macro.r, macro.g, 0.18).add(weather)
         const bump = detail.g.mul(0.52).add(detail.b.mul(0.24)).add(detail.a.mul(0.12)).add(micro.g.mul(0.12))
         const hbWarped = clamp(hb.add(macro.g.sub(0.5).mul(0.08)), 0, 1)
         den.assign(lowDeck(hbWarped, n, bump))
@@ -532,8 +617,12 @@ export function cloudColorNode(
       () => {
         const cPos = p.add(d.mul(tc.add(b)))
         const cSin = max(abs(dot(normalize(cPos), d)), float(0.16))
-        const cn0 = cirrusField(cPos, vec3(0, 0, 0))
-        const cn1 = cirrusField(cPos, vec3(0.08, 0.24, -0.06))
+        const cWeather = float(0).toVar()
+        If(hasSystems, () => {
+          cWeather.assign(weatherAt(cPos))
+        })
+        const cn0 = cirrusField(cPos, vec3(0, 0, 0)).add(cWeather)
+        const cn1 = cirrusField(cPos, vec3(0.08, 0.24, -0.06)).add(cWeather)
         const cDen = mix(cirrusSheet(float(0.35), cn0), cirrusSheet(float(0.65), cn1), 0.45).mul(u.density)
         If(cDen.greaterThan(0.001), () => {
           const cThick = min(max(u.cirrusTop.sub(u.cirrusBottom), float(1)).mul(0.035).div(cSin), float(650))
@@ -557,6 +646,13 @@ export function cloudColorNode(
       trans.mulAssign(float(1).sub(cA))
     })
     If(len.greaterThan(0).and(hTop2.greaterThan(0)).and(u.opacity.greaterThan(0)).and(trans.greaterThan(0.02)), () => {
+      // Weather at both ends of the march, blended along it.
+      const w0 = float(0).toVar(),
+        w1 = float(0).toVar()
+      If(hasSystems, () => {
+        w0.assign(weatherAt(p.add(d.mul(start.add(b)))))
+        w1.assign(weatherAt(p.add(d.mul(start.add(len).add(b)))))
+      })
       Loop(stepCount, ({ i }) => {
         const u0 = float(i).div(stepCount),
           u1 = float(i).add(1).div(stepCount)
@@ -565,7 +661,8 @@ export function cloudColorNode(
         const t = start.add(len.mul(uSample.pow(1.75)))
         const dt = len.mul(u1.pow(1.75).sub(u0.pow(1.75)))
         const pos = p.add(d.mul(t.add(b)))
-        const den = lowDensityAt(pos)
+        const weather = mix(w0, w1, uSample.pow(1.75))
+        const den = lowDensityAt(pos, weather)
         If(den.greaterThan(0.001), () => {
           const h = length(pos).sub(R)
           const hb = min(max(h.sub(u.base).div(max(u.top.sub(u.base), float(1))), float(0)), float(1))
@@ -578,7 +675,9 @@ export function cloudColorNode(
           const lightStep = max(u.top.sub(u.base), float(1)).mul(remain).div(float(lightCount).mul(slant))
           const tau = float(0).toVar()
           Loop(lightCount, ({ i: j }) => {
-            tau.addAssign(lowLightDensityAt(pos.add(sunDir.mul(lightStep.mul(float(j).add(0.5))))).mul(lightStep))
+            tau.addAssign(
+              lowLightDensityAt(pos.add(sunDir.mul(lightStep.mul(float(j).add(0.5)))), weather).mul(lightStep)
+            )
             If(tau.mul(u.extinction).greaterThan(6), () => {
               Break()
             })
@@ -701,6 +800,7 @@ export class Clouds {
   private orbitMat: NodeMaterial | null = null
   private aboveDeck = false
   private wind: [number, number] = [0, 0]
+  private offset: Vec3 = [0, 0, 0]
 
   /** Creates the cloud dome; anything not given uses {@link DEFAULT_CLOUDS}. */
   constructor(input: CloudInput = {}) {
@@ -756,7 +856,8 @@ export class Clouds {
       this.noiseTexture.needsUpdate = true
     }
     const rand = mulberry32(hash3(this.seed, 0xc10d))
-    u.offset.value.set(rand() * 50, rand() * 50, rand() * 50)
+    this.offset = [rand() * 50, rand() * 50, rand() * 50]
+    u.offset.value.set(...this.offset)
     u.density.value = o.density
     u.extinction.value = 0.0035
     u.color.value.set(...hexToLinear(o.color))
@@ -814,7 +915,10 @@ export class Clouds {
    */
   coverAt(x: number, y: number, z: number): number {
     const [tx, tz] = this.toTangent([x, y, z])
-    return cloudCover(this.scaled(), this.seed, this.fieldPoint(tx - this.wind[0], tz - this.wind[1]))
+    const p = this.fieldPoint(tx - this.wind[0], tz - this.wind[1])
+    const systems = this.settings.systemSize > 0 ? Math.max(200, this.settings.systemSize * this.scale) : 0
+    const weather = systems ? cloudWeather(getCachedCloudVolume(CLOUD_NOISE_SIZE, this.seed), p, systems, this.offset) : 0
+    return cloudCover(this.scaled(), this.seed, p, 0, weather)
   }
 
   /**
@@ -883,6 +987,7 @@ export class Clouds {
     u.base.value = low * s
     u.top.value = u.base.value + o.depth * s
     u.feature.value = Math.max(200, o.featureSize * s)
+    u.system.value = o.systemSize > 0 ? Math.max(200, o.systemSize * s) : 0
     const cirrus = o.cirrus.amount > 0
     u.cirrusBottom.value = cirrus ? o.cirrus.altitude[0] * s : 0
     u.cirrusTop.value = cirrus ? o.cirrus.altitude[1] * s : 0
@@ -899,6 +1004,10 @@ export class Clouds {
     const wrapUv = (v: number) => ((v % 50) + 50) % 50
     u.wind.value.set(wrapUv((this.wind[0] * s) / f), 0, wrapUv((this.wind[1] * s) / f))
     u.cirrusWind.value.set(wrapUv((this.wind[0] * s) / fc), 0, wrapUv((this.wind[1] * s) / fc))
+    // The weather field repeats every 4 system units, so wrap its drift there (50 would jump).
+    const sys = Math.max(1, u.system.value)
+    const wrap4 = (v: number) => ((v % 4) + 4) % 4
+    u.systemWind.value.set(wrap4((this.wind[0] * s) / sys), 0, wrap4((this.wind[1] * s) / sys))
     const camAlt = Math.hypot(...state.cameraToPlanet) - state.planetRadius
     const aboveDeck = camAlt > u.top.value + 50
     const nextOrder = aboveDeck ? 2 : -999

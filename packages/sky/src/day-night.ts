@@ -469,6 +469,8 @@ export class DayNight {
     dst.base.value = src.base.value
     dst.top.value = src.top.value
     dst.feature.value = src.feature.value
+    dst.system.value = src.system.value
+    dst.systemWind.value.copy(src.systemWind.value)
     dst.threshold.value = src.threshold.value
     dst.cirrusBottom.value = src.cirrusBottom.value
     dst.cirrusTop.value = src.cirrusTop.value

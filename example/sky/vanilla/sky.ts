@@ -335,6 +335,7 @@ const gui = createPanel([
           coverage: [0, 1, 0.01],
           amount: [0, 2, 0.01],
           featureSize: [1000, 100_000, 500],
+          systemSize: [0, 400_000, 1000],
           haze: [1000, 300_000, 1000],
           depth: [500, 8000, 100],
           opacity: [0, 1, 0.01],
