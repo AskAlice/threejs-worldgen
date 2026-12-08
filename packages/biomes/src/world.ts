@@ -923,8 +923,9 @@ export class World {
     const g = o.ground
     // Overrides: steep ground is rock, cold ground is snow, the waterline is sand, river banks are mud.
     const rock = smoothstep(g.rockSlope * 0.7, g.rockSlope, slope)
+    // Steep ground sheds snow: each unit of slope counts as 2.5 °C warmer (as in the terrain shader).
     const snow =
-      smoothstep(g.snowTemperature + 1.5, g.snowTemperature - 1.5, sample.temperature) *
+      smoothstep(g.snowTemperature + 1.5, g.snowTemperature - 1.5, sample.temperature + 2.5 * slope) *
       (1 - smoothstep(1.2, 1.8, slope))
     const sand = smoothstep(g.sandBand, g.sandBand * 0.3, Math.abs(sample.elevation - o.seaLevel)) * (1 - rock)
     const mud = sample.river * 0.8

@@ -54,6 +54,7 @@ import { CURVATURE_NORMAL_SCALE } from './chunk.ts'
 import {
   BUMP_OVERSAMPLE,
   FAR_DETAIL_OCTAVES,
+  FORMATION_BEDS,
   HILL_BREAK_OCTAVES,
   HILL_BREAK_WAVELENGTH,
   MID_DETAIL_BAND,
@@ -529,10 +530,13 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     river = climate.z,
     slope = climate.w
   const rock = smoothstep(u.rockSlope.mul(0.7), u.rockSlope, slope.add(patches.mul(0.25)).add(farDetail.mul(0.08)))
+  // Snow lies on benches and cirque floors and sheds off steep faces: each unit of slope (rise/run) counts as 2.5 °C
+  // warmer (as in `World.ground`), so near the snowline the cover breaks into fields between bare rock instead of one
+  // white cap (common #05). The far octaves lobe the snowline by about ±1 °C, some 170 m of height.
   const snow = smoothstep(
     u.snowTemperature.add(1.5),
     u.snowTemperature.sub(1.5),
-    temperature.add(patches.mul(3)).add(farDetail.mul(3))
+    temperature.add(patches.mul(3)).add(farDetail.mul(8)).add(slope.mul(2.5))
   ).mul(smoothstep(1.8, 1.2, slope))
   // Talus scree aprons collect at cliff bases and steep gullies below the sheer rock threshold.
   const talusSlope = smoothstep(
@@ -657,26 +661,30 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
 
   // Triplanar sedimentary rock strata, vertical fracture joints, and talus scree clasts,
   // Nyquist-attenuated by `pxFootprint` so distant mountain ranges stay crisp without aliasing.
+  // Weight of a term of `wavelength` metres (of ground or of height) on this pixel, faded at its Nyquist footprint.
+  const band = (wavelength: number) =>
+    smoothstep(wavelength * OCTAVE_FULL, wavelength * OCTAVE_ZERO, pxFootprint).oneMinus()
   const strataDetail = Fn(() => {
     const out = vec4(0, 0, 0, 0).toVar()
     If(max(rock, talus).mul(submerge.oneMinus()).mul(u.detail).greaterThan(0.002), () => {
       const warpedElev = aboveSea.add(farDetail.mul(16)).add(mid.mul(midFade).mul(3.5)).add(patches.mul(2.4))
 
-      const wMacro = smoothstep(14, 5.5, pxFootprint)
-      const wMed = smoothstep(3.2, 1.3, pxFootprint)
-      const wFine = smoothstep(0.75, 0.3, pxFootprint)
+      // Each bed and noise term fades at its own Nyquist footprint (common 19): a pixel on a steep face spans up to
+      // `pxFootprint` metres of height, and the old per-group weights kept the 10.6 m and 2.7 m beds, the bedding
+      // noise and the joints drawn past it (common #05).
+      const bed = (k: number, phase = 0) => sin(warpedElev.mul(k).add(phase)).mul(band((2 * Math.PI) / k))
 
-      const macroBeds = sin(warpedElev.mul(0.26))
-        .mul(0.65)
-        .add(sin(warpedElev.mul(0.59).add(1.3)).mul(0.35))
+      const macroBeds = bed(0.26).mul(0.65).add(bed(0.59, 1.3).mul(0.35))
       const medBeds = sin(warpedElev.mul(1.12).add(macroBeds.mul(0.65)))
+        .mul(band((2 * Math.PI) / 1.12))
         .mul(0.6)
-        .add(sin(warpedElev.mul(2.35)).mul(0.4))
-      const fineBeds = sin(warpedElev.mul(4.6).add(medBeds.mul(0.5)))
+        .add(bed(2.35).mul(0.4))
+      const fineBeds = sin(warpedElev.mul(4.6).add(medBeds.mul(0.5))).mul(band((2 * Math.PI) / 4.6))
 
-      const strata = macroBeds.mul(wMacro).mul(0.46).add(medBeds.mul(wMed).mul(0.34)).add(fineBeds.mul(wFine).mul(0.2))
+      const strata = macroBeds.mul(0.46).add(medBeds.mul(0.34)).add(fineBeds.mul(0.2))
 
-      const triScale = smoothstep(45, 8, pxFootprint)
+      // Lattice wavelengths: 3.6 m of height for the bedding noise, 1.9 m for the joint network.
+      const triScale = band(3.6)
       const tp = p.mul(0.22)
       const bedX = mx_noise_float(vec3(tp.z.mul(0.55), warpedElev.mul(0.28), 1.3))
       const bedY = mx_noise_float(vec3(tp.x.mul(0.9), 2.7, tp.z.mul(0.9)))
@@ -687,7 +695,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
       const crackY = mx_noise_float(vec3(tp.x.mul(1.6), 5.3, tp.z.mul(1.6)))
       const crackZ = mx_noise_float(vec3(tp.x.mul(2.4), tp.y.mul(0.45), 11.7))
       const crackField = crackX.mul(triW.x).add(crackY.mul(triW.y)).add(crackZ.mul(triW.z))
-      const crack = smoothstep(0.18, 0.0, abs(crackField)).mul(smoothstep(18, 2.5, pxFootprint))
+      const crack = smoothstep(0.18, 0.0, abs(crackField)).mul(band(1.9))
 
       const scree = float(0).toVar()
       If(nearMix.mul(talus).greaterThan(0.002), () => {
@@ -710,6 +718,18 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     crack = strataDetail.z,
     scree = strataDetail.w
 
+  // Formation-scale bedding (common #05): bands of 62-440 m of height, folded by the far octaves so they do not trace
+  // contours, each band-limited on the pixel footprint. The strata above are gone by 12 m/px, and at aerial LOD the
+  // vertex slope seldom reaches the rock threshold, so this tone rides on talus as well as rock.
+  const formationElev = aboveSea.add(farPacked.x.mul(60))
+  let formation: Node<'float'> = float(0)
+  for (const b of FORMATION_BEDS) {
+    formation = formation.add(
+      sin(formationElev.mul((2 * Math.PI) / b.wavelength)).mul(band(b.wavelength).mul(b.amplitude))
+    )
+  }
+  const bedTone = mix(vec3(1), vec3(1.24, 1.18, 1.08), formation.mul(clamp(u.detail, 0, 1)))
+
   const biomeRock = mix(u.rockColor, base.mul(1.45), 0.38)
   const warmRock = vec3(1.16, 1.03, 0.88).mul(biomeRock)
   const coolRock = vec3(0.86, 0.84, 0.81).mul(biomeRock)
@@ -718,10 +738,17 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const seamMask = smoothstep(0.35, 0.82, strata)
   let stratifiedRock = mix(coolRock, warmRock, strataMix)
   stratifiedRock = mix(stratifiedRock, seamRock, seamMask.mul(0.45))
-  stratifiedRock = stratifiedRock.mul(float(1).add(triBed.mul(0.24))).mul(float(1).sub(crack.mul(0.38)))
+  stratifiedRock = stratifiedRock
+    .mul(float(1).add(triBed.mul(0.24)))
+    .mul(float(1).sub(crack.mul(0.38)))
+    .mul(bedTone)
   const shadedRock = mix(biomeRock, stratifiedRock, clamp(u.detail, 0, 1))
 
-  const talusTone = mix(biomeRock.mul(0.74), biomeRock.mul(1.12), smoothstep(-0.35, 0.45, scree.add(patches.mul(0.3))))
+  const talusTone = mix(
+    biomeRock.mul(0.74),
+    biomeRock.mul(1.12),
+    smoothstep(-0.35, 0.45, scree.add(patches.mul(0.3)))
+  ).mul(bedTone)
   const talusMask = talus.mul(rock.oneMinus()).mul(clamp(u.detail, 0, 1))
 
   const soilMask = rock.oneMinus().mul(snow.oneMinus()).mul(sand.oneMinus()).mul(submerge.oneMinus())
@@ -803,6 +830,12 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   )
   // Taper richSoil seamlessly to forestFloorBase using strictly clamped activeDetailMix.
   richSoil = mix(forestFloorBase, richSoil, activeDetailMix)
+  // Valley-floor sediment (common #05): rivers flatten their valleys (`World.sampleAt`) and outwash plains are near
+  // level, so flat ground reads as pale silt where cover is sparse (soil redder than green: no canopy). Slope drives
+  // it; the far tone only lobes its edge.
+  const sparseCover = smoothstep(-0.01, 0.04, base.r.sub(base.g))
+  const silt = soilMask.mul(smoothstep(0.1, 0.025, slope.add(farPacked.z.mul(0.25)))).mul(sparseCover)
+  richSoil = mix(richSoil, richSoil.mul(vec3(1.2, 1.13, 1.0)), silt.mul(0.7))
 
   const coastalSandColor = mix(
     u.sandColor,
