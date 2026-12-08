@@ -29,7 +29,7 @@ import {
   vec3,
   vec4
 } from 'three/tsl'
-import { applySkyState, createSkyUniforms, domeDirection, farDomePosition, type SkyUniforms } from './atmosphere.ts'
+import { FarDomeMaterial, applySkyState, createSkyUniforms, domeDirection, type SkyUniforms } from './atmosphere.ts'
 import {
   DEFAULT_MILKY_WAY,
   applyMilkyWay,
@@ -286,13 +286,12 @@ export class Stars {
       this.uniforms.planetRadius.value = 0
       this.uniforms.density.value = 0
     }
-    const material = new NodeMaterial()
+    const material = new FarDomeMaterial()
     material.side = BackSide
     material.transparent = true
     material.blending = AdditiveBlending
     material.depthWrite = false
     material.fog = false
-    material.vertexNode = farDomePosition()
     material.colorNode = vec4(starsColorNode(this.uniforms, this.starUniforms, this.milkyWay), 1)
     this.object = new Mesh(new SphereGeometry(1, 48, 24), material)
     this.object.name = 'Stars'

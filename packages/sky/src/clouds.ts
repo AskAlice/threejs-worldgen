@@ -55,7 +55,7 @@ import {
   vec4,
   viewportDepthTexture
 } from 'three/tsl'
-import { farDomePosition, domeDirection } from './atmosphere.ts'
+import { FarDomeMaterial, domeDirection } from './atmosphere.ts'
 import type { SkyState } from './observer.ts'
 import { surfaceFrame } from './observer.ts'
 import { CLOUD_NOISE_SIZE, bakeCloudNoiseVolume, createCloudNoiseTexture, getCachedCloudVolume } from './cloud-noise.ts'
@@ -476,11 +476,9 @@ export function cloudColorNode(
       .and(tBaseNear.greaterThan(start))
       .and(tBaseNear.lessThan(tTopFar))
       .select(tBaseNear, tTopFar)
-    end = hPlanet2
-      .greaterThan(0)
-      .and(tPlanetNear.greaterThan(start))
-      .and(tPlanetNear.lessThan(end))
-      .select(tPlanetNear, end)
+    // The planet ends the march wherever it is hit, even before `start`: from under the deck a downward ray's only
+    // slab crossing is on the far side of the planet, and marching it painted clouds over the ground (sky #03).
+    end = hPlanet2.greaterThan(0).and(tPlanetNear.greaterThan(0)).select(min(end, tPlanetNear), end)
     if (sceneInfo) {
       end = occludeWithScene.select(min(end, sceneInfo.tScene), end)
     }
@@ -732,13 +730,12 @@ export function createCloudDome(
   options: CloudNodeOptions = {}
 ): Mesh<SphereGeometry, NodeMaterial> {
   const { color, transmittance } = cloudColorNode(u, noiseTex, options)
-  const m = new NodeMaterial()
+  const m = new FarDomeMaterial()
   m.side = BackSide
   m.transparent = true
   m.premultipliedAlpha = true
   m.depthWrite = false
   m.fog = false
-  m.vertexNode = farDomePosition()
   m.colorNode = vec4(color, float(1).sub(transmittance))
   const mesh = new Mesh(new SphereGeometry(1, 48, 24), m)
   mesh.name = 'Clouds'
@@ -761,14 +758,13 @@ function cloudMaterial(
     jitter: true,
     sceneOcclusion
   })
-  const m = new NodeMaterial()
+  const m = new FarDomeMaterial()
   m.side = BackSide
   m.transparent = true
   m.premultipliedAlpha = true
   m.depthWrite = false
   m.depthTest = !sceneOcclusion
   m.fog = false
-  m.vertexNode = farDomePosition()
   m.colorNode = vec4(color, float(1).sub(transmittance))
   return m
 }

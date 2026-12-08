@@ -284,6 +284,17 @@ export function fluidMistOcclusion(
   return sceneOcc * (1 + (waterOcc - 1) * cov)
 }
 
+/**
+ * Depth slope (metres per texel) the bilateral blur removes before range-weighting, from linear depths `d0` at the
+ * pixel and `dp`/`dm` at `b` texels either side; 0 where a neighbour is empty or off the pixel's plane (another surface).
+ */
+export function fluidBlurSlope(d0: number, dp: number, dm: number, b: number, radius: number): number {
+  if (!(dp > 0 && dm > 0)) return 0
+  // A plane is linear in 1/depth across the screen however steep, so its bend is ~0; a drop in front of a pool is not.
+  const bend = Math.abs(d0 / dp + d0 / dm - 2) * d0
+  return bend > radius * FLUID_BILATERAL_RANGE_RADII * 1.5 ? 0 : (dp - dm) / (2 * b)
+}
+
 /** Construction options: settings plus object inputs. */
 export interface FluidSurfaceConfig extends FluidSurfaceInput {
   /** Sun and sky light (default: a new one; call `fluid.lighting.fromScene(scene)`). */
@@ -769,11 +780,13 @@ export class FluidSurface {
         const b = clamp(px.mul(0.5).floor(), 2, 7)
         const dp = this.blurInput.sample(c.add(step.mul(b))).x,
           dm = this.blurInput.sample(c.sub(step.mul(b))).x
-        const slope = select(dp.greaterThan(0).and(dm.greaterThan(0)), dp.sub(dm).div(b.mul(2)), float(0)).toVar()
-        // A neighbour far off the plane (a drop in front of the pool) is another surface: excluded.
-        If(abs(slope.mul(b)).greaterThan(range.mul(1.5)), () => {
-          slope.assign(0)
-        })
+        // A neighbour off the plane (a drop in front of the pool) is another surface: excluded. A plane is linear in
+        // 1/depth across the screen however steep, so test its bend, not the slope's size: capping the slope flattened
+        // the jelly's top face seen at a grazing angle, and the range weights then cut it into terraces (particles #47).
+        // Mirrored by `fluidBlurSlope`.
+        const onSurface = dp.greaterThan(0).and(dm.greaterThan(0))
+        const bend = abs(d0.div(select(onSurface, dp, d0)).add(d0.div(select(onSurface, dm, d0))).sub(2)).mul(d0)
+        const slope = select(onSurface.and(bend.lessThan(range.mul(1.5))), dp.sub(dm).div(b.mul(2)), float(0)).toVar()
         // Every texel out to the cap (skipping texels, or fractional offsets on this nearest-sampled float buffer, aliases
         // into stripes across the blur direction).
         Loop({ start: -14, end: 15, type: 'int', condition: '<' }, ({ i }: { i: any }) => {

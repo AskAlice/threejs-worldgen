@@ -3,10 +3,20 @@
  * TSL over a spherical planet, so it works from the ground, from a mountain top and from orbit (where
  * the planet becomes a ball with a glowing limb). Also draws the sun and moon discs.
  *
- * The dome is a sphere pinned to the camera at 98% of its far plane, so it works with any depth mode
- * (standard, reversed or logarithmic) and any camera, including cube cameras for IBL.
+ * The dome is a sphere pinned to the camera at 98% of its far plane ({@link FarDomeMaterial}), so it works with any
+ * depth mode (standard, reversed or logarithmic) and any camera, including cube cameras for IBL.
  */
-import { BackSide, Color, DataTexture, Matrix3, Mesh, NodeMaterial, SphereGeometry, Vector3 } from 'three/webgpu'
+import {
+  BackSide,
+  Color,
+  DataTexture,
+  Matrix3,
+  Mesh,
+  NodeMaterial,
+  SphereGeometry,
+  Vector3,
+  type NodeBuilder
+} from 'three/webgpu'
 import {
   Discard,
   Fn,
@@ -21,6 +31,7 @@ import {
   cameraProjectionMatrix,
   cameraViewMatrix,
   clamp,
+  depth,
   dot,
   exp,
   float,
@@ -43,7 +54,9 @@ import {
   uniform,
   vec2,
   vec3,
+  varying,
   vec4,
+  viewZToLogarithmicDepth,
   viewportDepthTexture
 } from 'three/tsl'
 import { moonCoverage, moonRadiance } from './moon.ts'
@@ -194,6 +207,40 @@ export const farDomePosition = (dir: any = positionLocal) =>
 
 /** Unit view direction of a far-dome fragment. */
 export const domeDirection = () => normalize(positionLocal)
+
+/**
+ * Material for a camera-pinned dome at 98% of the far plane along `dir` ({@link farDomePosition}).
+ *
+ * With a logarithmic depth buffer three writes each fragment's depth from `positionView`, which for a `vertexNode`
+ * material it rebuilds as P⁻¹·clip. At 0.98 × a 4e8 m far plane over a 17 m near plane that cancels to float32
+ * noise, so depth-tested domes (clouds, stars) leaked through nearer terrain in dithered patches shaped like the
+ * dome's triangles (sky #03). This writes the log depth from the dome direction's exact view depth instead. Standard
+ * and reversed depth keep the hardware depth, and with it early-z, which skips the cloud march behind terrain.
+ */
+export class FarDomeMaterial extends NodeMaterial {
+  private readonly domeViewZ
+
+  constructor(dir: any = positionLocal) {
+    super()
+    this.vertexNode = farDomePosition(dir)
+    const unit: any = normalize(dir)
+    this.domeViewZ = varying(cameraViewMatrix.mul(vec4(unit, 0)).z.mul(cameraFar.mul(0.98)))
+  }
+
+  override setupDepth(builder: NodeBuilder): void {
+    const { renderer, camera } = builder as any
+    if (
+      this.depthNode === null &&
+      renderer.logarithmicDepthBuffer &&
+      camera.isPerspectiveCamera &&
+      !renderer.getMRT()?.has('depth')
+    ) {
+      ;(depth as any).assign(viewZToLogarithmicDepth(this.domeViewZ, cameraNear, cameraFar)).toStack()
+    } else {
+      super.setupDepth(builder)
+    }
+  }
+}
 
 const PI = Math.PI
 
@@ -509,11 +556,10 @@ export function skyColorNode(u: SkyUniforms, d: any, options: SkyMaterialOptions
 
 /** Creates the far-dome sphere mesh with a sky material. */
 export function createSkyDome(u: SkyUniforms, options: SkyMaterialOptions): Mesh<SphereGeometry, NodeMaterial> {
-  const material = new NodeMaterial()
+  const material = new FarDomeMaterial()
   material.side = BackSide
   material.depthWrite = false
   material.fog = false
-  material.vertexNode = farDomePosition()
   material.colorNode = vec4(skyColorNode(u, domeDirection(), options), 1)
   const geometry = new SphereGeometry(1, 48, 24)
   const mesh = new Mesh(geometry, material)
@@ -521,14 +567,13 @@ export function createSkyDome(u: SkyUniforms, options: SkyMaterialOptions): Mesh
   mesh.frustumCulled = false
   mesh.renderOrder = -1000
   if (options.discs) {
-    const orbitalMat = new NodeMaterial()
+    const orbitalMat = new FarDomeMaterial()
     orbitalMat.side = BackSide
     orbitalMat.transparent = true
     orbitalMat.premultipliedAlpha = true
     orbitalMat.depthTest = false
     orbitalMat.depthWrite = false
     orbitalMat.fog = false
-    orbitalMat.vertexNode = farDomePosition()
     orbitalMat.colorNode = buildAtmosphereNode(u, domeDirection(), options, true)
     const orbitalMesh = new Mesh(geometry, orbitalMat)
     orbitalMesh.name = 'OrbitalAtmosphere'
