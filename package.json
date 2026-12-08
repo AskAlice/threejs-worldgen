@@ -12,6 +12,7 @@
     "packages/heightfield",
     "packages/ragdoll",
     "packages/character",
+    "packages/crowd",
     "packages/biomes",
     "packages/scatter",
     "packages/trees",

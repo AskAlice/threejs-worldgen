@@ -17,6 +17,7 @@ export {
 export {
   ColliderSet,
   colliderDistance,
+  segmentParam,
   type BoxCollider,
   type CapsuleCollider,
   type Collider,

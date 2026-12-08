@@ -32,6 +32,8 @@
     "packages/ragdoll/src/react.tsx",
     "packages/character/src/index.ts",
     "packages/character/src/react.tsx",
+    "packages/crowd/src/index.ts",
+    "packages/crowd/src/react.tsx",
     "packages/wave-function-collapse/src/index.ts",
     "packages/wave-function-collapse/src/react.tsx",
     "packages/worldgen/src/index.ts",
