@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL)
 
-**Status:** ready-for-human
+**Status:** claimed (coordinator session, 2026-12-08)
 
 **Blocked by:** None (can start immediately). (73 and 74 resolved 2026-12-08.)
 
