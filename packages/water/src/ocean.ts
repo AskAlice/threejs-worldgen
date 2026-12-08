@@ -15,13 +15,17 @@ import {
   DEFAULT_APPEARANCE,
   applyAppearance,
   applyWaves,
+  createFftMaps,
   createWaterMaterial,
   createWaterUniforms,
   setWavePhases,
   updateSun,
+  uploadFft,
+  type FftMaps,
   type WaterAppearance,
   type WaterUniforms
 } from './material.ts'
+import { FFT_CASCADES, FftOcean } from './fft.ts'
 import type { WaterPrepass } from './prepass.ts'
 import { MAX_WAVES, createWaves, sampleWaves, type Wave, type WaveOptions, type WaveSample } from './waves.ts'
 
@@ -35,6 +39,13 @@ export interface OceanSettings extends WaterAppearance {
   origin: [x: number, y: number, z: number]
   /** The wind sea. */
   waves: WaveOptions
+  /**
+   * How the wind sea is made from `waves`. `'fft'`: a Tessendorf spectrum (Pierson–Moskowitz, wind-spread)
+   * re-synthesised every frame by inverse FFTs on the CPU (three 64² cascades, about 2 ms), irregular like
+   * a real sea, with mip-filtered slopes and foam that outlives its crest. `'gerstner'`: a sum of `waves.count`
+   * Gerstner waves evaluated on the GPU (no per-frame CPU work, more regular). Both have the same height variance.
+   */
+  waveModel: 'fft' | 'gerstner'
   /** 0 … 1 foam on the steepest crests. Calm water cannot whitecap however high this is; a steeper sea breaks at lower settings. */
   whitecaps: number
   /** Vertices around each ring. Vertex spacing ≈ distance × 2π / segments, so the grid looks the same at every scale. */
@@ -112,6 +123,7 @@ export const DEFAULT_OCEAN: OceanSettings = {
     choppiness: 0.75,
     speed: 1
   },
+  waveModel: 'fft',
   whitecaps: 0.3,
   segments: 128,
   range: 1e7,
@@ -128,8 +140,9 @@ export const DEFAULT_OCEAN: OceanSettings = {
  * are dense under the camera and sparse at the horizon, and the grid scales with the camera's height.
  * It is built in the local tangent plane under the camera and, on planets, bent onto the sea sphere in
  * the vertex shader (with float32-exact series), clamped at the horizon — so the same mesh covers a
- * beach and a whole hemisphere seen from orbit. Waves are a sum of Gerstner waves whose phases are
- * computed on the CPU in float64, so they stay smooth and stable millions of metres from the origin.
+ * beach and a whole hemisphere seen from orbit. Waves come from an FFT wind-sea spectrum (`waveModel: 'fft'`,
+ * the default) or a sum of Gerstner waves; either way their phases or patch offsets are computed on the CPU in
+ * float64, so they stay smooth and stable millions of metres from the origin.
  *
  * @example
  * ```ts
@@ -159,6 +172,11 @@ export class Ocean {
   private input: OceanInput = {}
   private waves: Wave[] = []
   private waveKey = ''
+  private fft: FftOcean | null = null
+  private fftMaps: FftMaps | null = null
+  private materialFft: FftMaps | null | undefined = undefined
+  /** Per cascade, the float64 grid origin added to the shader's patch coordinates (x at 2c, z at 2c + 1). */
+  private fftOffset = new Float64Array(FFT_CASCADES * 2)
   private geometryKey = ''
   private environment: unknown = undefined
   private materialPrepass: WaterPrepass | null = null
@@ -172,7 +190,9 @@ export class Ocean {
     point: [0, 0, 0],
     east: [1, 0, 0],
     south: [0, 0, 1],
-    phase: new Float64Array(MAX_WAVES)
+    phase: new Float64Array(MAX_WAVES),
+    /** Tangent-plane metres the anchor has moved since it was set, in the frames it was carried through (FFT patch offset). */
+    shift: [0, 0]
   }
   private phases = new Float64Array(MAX_WAVES)
   private grid = { u: 0, v: 0, sphere: false, rs: 0, sea: 0, east: [1, 0, 0], up: [0, 1, 0], south: [0, 0, 1] }
@@ -233,7 +253,15 @@ export class Ocean {
       this.waveKey = waveKey
       this.waves = createWaves(s.waves)
       applyWaves(u, this.waves, s.waves.direction[0], s.waves.direction[1])
+      this.fft = null
     }
+    if (s.waveModel === 'fft' && !this.fft) {
+      this.fft = new FftOcean(s.waves)
+      this.fftMaps ??= createFftMaps()
+      this.fft.update(this.time)
+      uploadFft(this.fftMaps, this.fft, this.fftOffset)
+    }
+    const fftMaps = s.waveModel === 'fft' ? this.fftMaps : null
     const geometryKey = JSON.stringify([s.segments, s.range])
     if (geometryKey !== this.geometryKey) {
       this.geometryKey = geometryKey
@@ -241,10 +269,11 @@ export class Ocean {
       this.object.geometry = createRingGeometry(s.segments, s.range)
       this.stats.vertices = this.object.geometry.attributes.position.count
     }
-    if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
+    if (s.environment !== this.environment || this.prepass !== this.materialPrepass || fftMaps !== this.materialFft) {
       const envNode = this.object.material?.userData?.environmentNode as { value?: unknown } | null | undefined
       if (
         this.prepass === this.materialPrepass &&
+        fftMaps === this.materialFft &&
         this.environment &&
         s.environment &&
         envNode
@@ -254,8 +283,9 @@ export class Ocean {
       } else {
         this.environment = s.environment
         this.materialPrepass = this.prepass
+        this.materialFft = fftMaps
         this.object.material?.dispose()
-        this.object.material = createWaterMaterial(u, 'waves', s.environment, this.prepass)
+        this.object.material = createWaterMaterial(u, 'waves', s.environment, this.prepass, fftMaps)
       }
     }
     return this
@@ -323,6 +353,7 @@ export class Ocean {
       if (a.valid) {
         a.valid = false
         a.phase.fill(0)
+        a.shift = [0, 0]
       }
       altitude = py - sea
       g.u = px
@@ -359,6 +390,15 @@ export class Ocean {
       ph[i] = wrap(wv.k * (wv.dirX * g.u + wv.dirZ * g.v) + a.phase[i] - wv.omega * this.time)
     }
     setWavePhases(u, ph)
+    if (s.waveModel === 'fft' && this.fft && this.fftMaps) {
+      const off = this.fftOffset
+      for (let c = 0; c < FFT_CASCADES; c++) {
+        off[c * 2] = a.shift[0] + g.u
+        off[c * 2 + 1] = a.shift[1] + g.v
+      }
+      this.fft.update(this.time)
+      uploadFft(this.fftMaps, this.fft, off)
+    }
     updateSun(u, s.sun, this.object, this.sunCache)
 
     this.stats.altitude = altitude
@@ -372,11 +412,13 @@ export class Ocean {
       // Carry the phase at the new anchor point over, so waves don't jump.
       for (let i = 0; i < this.waves.length; i++)
         a.phase[i] = wrap(a.phase[i] + this.waves[i].k * (this.waves[i].dirX * du + this.waves[i].dirZ * dv))
+      a.shift = [a.shift[0] + du, a.shift[1] + dv]
       const e = sub3(a.east, scale3(up, dot3(a.east, up)))
       const l = Math.hypot(e[0], e[1], e[2]) || 1
       a.east = [e[0] / l, e[1] / l, e[2] / l]
     } else {
       a.phase.fill(0)
+      a.shift = [0, 0]
       const e = [up[2], 0, -up[0]] // local east (Y × up), as threejs-biomes frames use
       const l = Math.hypot(e[0], e[2])
       a.east = l > 1e-6 ? [e[0] / l, 0, e[2] / l] : [1, 0, 0]
@@ -406,8 +448,18 @@ export class Ocean {
       pz = z + oz
     const extra = _extra
     for (let i = 0; i < this.waves.length; i++) extra[i] = a.phase[i] - this.waves[i].omega * this.time
+    const fft = this.settings.waveModel === 'fft' ? this.fft : null
+    if (fft) {
+      fft.update(this.time)
+      for (let c = 0; c < FFT_CASCADES; c++) {
+        _shift[c * 2] = g.sphere ? a.shift[0] : 0
+        _shift[c * 2 + 1] = g.sphere ? a.shift[1] : 0
+      }
+    }
+    const wave = (x: number, z: number): WaveSample =>
+      fft ? fft.sample(x, z, _shift, _ws) : sampleWaves(this.waves, x, z, 0, _ws, extra)
     if (!g.sphere) {
-      const ws = sampleWaves(this.waves, px, pz, 0, _ws, extra)
+      const ws = wave(px, pz)
       out.height = ws.height
       out.depth = g.sea + ws.height - py
       out.surface = [x, g.sea + ws.height - oy, z]
@@ -418,7 +470,7 @@ export class Ocean {
     const up = [px / len, py / len, pz / len]
     const u = dot3(up, a.east) * g.rs - dot3(a.point, a.east),
       v = dot3(up, a.south) * g.rs - dot3(a.point, a.south)
-    const ws = sampleWaves(this.waves, u, v, 0, _ws, extra)
+    const ws = wave(u, v)
     const e = sub3(a.east, scale3(up, dot3(a.east, up)))
     const el = Math.hypot(e[0], e[1], e[2]) || 1
     const east = [e[0] / el, e[1] / el, e[2] / el]
@@ -437,6 +489,8 @@ export class Ocean {
     this.object.removeFromParent()
     this.object.geometry.dispose()
     this.object.material.dispose()
+    const m = this.fftMaps
+    if (m) for (const t of [...m.displacement, ...m.slope, ...m.moments]) t.dispose()
   }
 }
 
@@ -496,3 +550,4 @@ const _z = new Vector3()
 const _m = new Matrix4()
 const _ws: WaveSample = { height: 0, nx: 0, ny: 1, nz: 0 }
 const _extra = new Float64Array(MAX_WAVES)
+const _shift = new Float64Array(FFT_CASCADES * 2)

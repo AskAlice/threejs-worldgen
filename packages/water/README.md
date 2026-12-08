@@ -15,8 +15,9 @@ npm i threejs-water threejs-biomes three
 
 - **`Ocean`**: one draw call at every altitude. A camera-centred grid of concentric rings (dense under the camera,
   sparse at the horizon, scaled with the camera's height) built in the local tangent plane and bent onto the planet in
-  the vertex shader, clamped at the horizon. Gerstner waves with float64 phases (stable millions of metres from the
-  origin), per-pixel wave normals that fade out before they alias, ripples, Fresnel sky or environment reflections, a
+  the vertex shader, clamped at the horizon. A Tessendorf FFT wind sea (three 64² cascades re-synthesised on the CPU
+  each frame, mip-filtered with LEAN slope variance) or a sum of Gerstner waves, placed in float64 (stable millions of
+  metres from the origin), per-pixel normals that fade out before they alias, ripples, Fresnel sky or environment reflections, a
   GGX sun glint, refraction of the bed with Beer–Lambert absorption and a scattering tint, and foam (whitecaps where
   the wave Jacobian breaks, at the shoreline and around obstacles). Floating origin: everything is placed relative to
   `origin`.
@@ -135,11 +136,12 @@ widened, by its screen-space derivative, so it cannot alias at a grazing angle o
 
 Foam appears where the water actually breaks, never as a wash over still water:
 
-- **Whitecaps** come from the wave Jacobian: the horizontal Gerstner displacement squeezes the surface's
+- **Whitecaps** come from the wave Jacobian: the horizontal displacement squeezes the surface's
   area, and where the determinant of that Jacobian drops past a threshold the crest is steep enough to
   break. The threshold moves into milder crests with `whitecaps`, and calm water cannot whitecap at all
-  however high the setting is. A discarded copy of the same mask one lifetime ago leaves a short trail,
-  so a crest fades out over ~0.35 s instead of blinking off in the frame it relaxes.
+  however high the setting is. A crest leaves a trail instead of blinking off in the frame it relaxes: the FFT
+  model holds each texel's fold and lets it decay (1/e in 1.4 s); the Gerstner model reads the same mask one
+  lifetime (~0.35 s) ago.
 - **Shoreline foam** is full at the waterline and eases to zero by `foamWidth` metres of depth, so a
   shallow shelf is not covered in it. It also needs a bank: the bed must rise about 0.5–3% across the
   surface, so a thin sheet over near-flat ground stays clear instead of foaming all over.
@@ -167,7 +169,8 @@ Foam appears where the water actually breaks, never as a wash over still water:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `waves.count` | `12` | Gerstner waves summed (≤ 16). |
+| `waveModel` | `'fft'` | `'fft'`: a Pierson–Moskowitz spectrum spread around the wind, re-synthesised by inverse FFTs on the CPU (3 cascades of 64², ~2 ms a frame); irregular like a real sea, with whitecap trails. `'gerstner'`: `waves.count` Gerstner waves on the GPU (no CPU work, more regular). Same height variance either way. |
+| `waves.count` | `12` | Gerstner waves summed (≤ 16). The FFT model uses the same set only for its height variance. |
 | `waves.amplitude` | `0.45` | Amplitude of the longest wave, m; shorter waves keep its steepness. |
 | `waves.wavelength` | `[0.6, 42]` | Shortest and longest wavelength, m. |
 | `waves.direction` | `[1, 0.35]` | Wind direction [x, z] in the tangent plane. |

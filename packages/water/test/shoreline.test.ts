@@ -18,6 +18,7 @@ import {
   createWaterMaterial,
   createWaterUniforms,
   shallowDepthTaper,
+  shoreBand,
   shoreCoverage
 } from '../src/material.ts'
 import { WaterPrepass } from '../src/prepass.ts'
@@ -237,4 +238,36 @@ test('createWaterMaterial compiles WGSL and GLSL cleanly with bounded physical c
   waveMat.dispose()
   flowMat.dispose()
   prepass.dispose()
+})
+
+test('shoreBand: a quad straddling a steep bank cannot turn deep water translucent (#22 dashed outline)', () => {
+  // One pixel column measured on the water demo at 2.6 m altitude (rows from the waterline outward):
+  // depth per pixel and `fwidth` of the clamped depth of the 2×2 quad each pixel belongs to. The bank
+  // steepens 5 px from the shore, so that quad's fwidth is 4× its neighbours'.
+  const rows: [depth: number, quadStep: number][] = [
+    [0.118, 0.105],
+    [0.218, 0.105],
+    [0.321, 0.098],
+    [0.418, 0.107],
+    [0.554, 0.397],
+    [0.938, 0.407],
+    [1.848, 0],
+    [1.917, 0]
+  ]
+  const footprint = 0.1
+  let last = 0
+  for (const [depth, step] of rows) {
+    const c = shoreCoverage(depth, shoreBand(0.6, step, footprint))
+    assert.ok(c >= last - 1e-9, `coverage falls from ${last.toFixed(2)} to ${c.toFixed(2)} at ${depth} m`)
+    last = c
+  }
+  assert.ok(shoreCoverage(0.554, shoreBand(0.6, 0.397, footprint)) > 0.95, 'half a metre of water is opaque')
+})
+
+test('shoreBand: at least the base, widened by the pixel change, capped by half the foam width or the footprint', () => {
+  assert.ok(Math.abs(shoreBand(0.6, 0, 0.1) - 0.09) < 1e-9, 'flat water keeps 0.15 × foamWidth')
+  assert.equal(shoreBand(0.1, 0, 0.1), 0.06, 'never thinner than 6 cm')
+  assert.ok(Math.abs(shoreBand(0.6, 0.05, 0.1) - 0.05 * COVERAGE_AA_PIXELS) < 1e-9, 'widens over the AA pixels')
+  assert.equal(shoreBand(0.6, 1, 0.1), 0.3, 'capped at half the foamWidth near the camera')
+  assert.equal(shoreBand(0.6, 2, 20), 5, 'aerial range: the cap grows with the footprint, so the edge stays smooth')
 })
