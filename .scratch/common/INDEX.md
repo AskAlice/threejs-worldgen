@@ -35,5 +35,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [69: Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — map · AFK · resolved
 - [70: Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — map · HITL · resolved
 - [71: Scene `onBeforeRender` hook chains drop or resurrect siblings when disposed out of order](issues/71-scene-onbeforerender-hook-chains-break-on-non-lifo-dispose.md)
-- [72: Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — map · HITL
+- [72: Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — map · HITL · resolved
 - [73: Grilling: clearings around settlements and farms](issues/73-grilling-clearings-around-settlements-and-farms.md) — map · HITL

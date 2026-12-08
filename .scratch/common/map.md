@@ -44,6 +44,7 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Grilling: where forests grow and how dense](issues/67-grilling-forest-cover-rules.md) — per-biome cover targets (deciduous 85%, taiga 75%, grassland 15%, steppe 5% …) realised by a seeded terrain-following cover field (moisture, shaded aspect, 20–80 m riparian strips, steep hangers in open biomes, treeline krummholz, 0.5–200 ha stands); soft natural edges, hard human ones; biome tables are the species mix, all species built on demand; terms in root CONTEXT.md
 - [Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — the shared settlement network is the only corridor source, in every demo and streamed to the planet; cleared widths highway 40 m, road 20 m, track 6 m (closed canopy), rail 25 m, power line 40 m of grass and low scrub; corridors are a zero-cover term in the cover field so every tier shows them; roads, rail and pylons drawn everywhere; culverts and fords on creeks, bridges on rivers
 - [Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — 22 new own generators by niche (forest floor, understory, edge, clearing/corridor, riparian, dry/high) → 38 shrubs and plants plus deadfall, stumps and a sapling age option; the 7 unplaced species all placed; understory density follows light from canopy cover; floor = litter/duff/moss ground material plus near pieces; shared option set per generator
+- [Grilling: creek character — ponds, dry washes and the river hand-off](issues/72-grilling-creek-character-ponds-washes-and-rivers.md) — deep pits become small ponds inside one tile core, else marsh; arid biomes get dry washes, semi-arid ones run only their larger creeks; noise rivers stay but their surface falls monotonically where creeks join
 
 ## Not yet specified
 
@@ -64,3 +65,5 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 
 - CC0 / photogrammetry vegetation (scatter #80's CC0 path) — ruled out by the own-procedural-models decision.
 - Fauna in forests, forestry/logging or wildfire simulation, real-world GIS data.
+- Replacing the noise rivers with routed rivers ("big creeks" from the coarse routing levels) — beyond a forest spec;
+  a later, separate effort (decided in [Grilling: creek character](issues/72-grilling-creek-character-ponds-washes-and-rivers.md)).

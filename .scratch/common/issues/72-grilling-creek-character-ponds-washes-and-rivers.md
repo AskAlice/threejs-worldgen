@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL)
 
-**Status:** claimed (coordinator session with Alice, 2026-12-08)
+**Status:** resolved
 
 **Blocked by:** None (can start immediately).
 
@@ -14,10 +14,33 @@ What do creeks look like across biomes, given the recommended "creek tiles" rout
 
 ## Acceptance
 
-- [ ] Decisions on ponds, dry washes and the noise-river hand-off written down (in scope here, or ruled out of scope)
-- [ ] New terms settled in `CONTEXT.md`
-- [ ] A one-line gist added to the map's Decisions so far
+- [x] Decisions on ponds, dry washes and the noise-river hand-off written down (in scope here, or ruled out of scope)
+- [x] New terms settled in `CONTEXT.md`
+- [x] A one-line gist added to the map's Decisions so far
+
+## Answer
+
+Decided with Alice, 2026-12-08, one question at a time. Builds on the "creek tiles" recommendation of common 69
+(`.scratch/common/research/creeks.md`); every threshold is a parametric default.
+
+**Pits: small ponds.** Where a creek ends in a pit it cannot breach (deeper than `maxBreach`, 2 m), the pit fills to
+its spill level as a small pond with reeds, sedge and lily pads, when the pond lies fully inside one routing tile's
+core (the seam-safe case). Larger ponds, or ponds crossing a tile edge, become a marsh: wetland ground, reeds and
+sedge, no open water. (Rejected: marsh only; always breaching.)
+
+**Dry biomes: by aridity.** Arid biomes (hot desert, rocky desert and mesa) get washes: a carved sandy or gravel bed
+with no water, denser shrubs on the banks, and fewer channels because a larger source area is needed to start one.
+Semi-arid biomes (steppe, savanna, Mediterranean, dry forest) carry water only in the larger creeks; the small ones
+are washes. Humid biomes: every creek carries water. (Rejected: water everywhere; no creeks in dry biomes.)
+
+**Noise rivers: kept, with a surface fix.** Rivers stay today's noise rivers in this map. Their water surface is
+made to fall monotonically downstream where creeks join, so no creek meets a reach that runs uphill. Replacing them
+with routed rivers ("big creeks" from the coarse routing levels) is out of scope for this map, as a later, separate
+effort. (Rejected: leaving them as is; replacing them inside this map.)
+
+**Terms:** pond, marsh and wash added to the root [`CONTEXT.md`](../../../CONTEXT.md).
 
 ## Comments
 
 - **2026-12-08** — Graduated from open questions 2–4 of the creek research (common 69).
+- **2026-12-08** — Resolved in the coordinator session (ponds, washes, river hand-off). River replacement recorded under the map's Out of scope.

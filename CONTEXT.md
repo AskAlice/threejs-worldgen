@@ -71,6 +71,18 @@ _Avoid_: dwarf trees
 A natural stream smaller than a river; the smallest channel the world shows.
 _Avoid_: stream, brook
 
+**Pond**:
+Small still water filling a pit where a creek ends.
+_Avoid_: lake (larger), pool
+
+**Marsh**:
+Waterlogged open ground with reeds and sedge but no open water.
+_Avoid_: swamp (a swamp is forested), bog (a bog is moss peat), wet patch
+
+**Wash**:
+A creek bed that carries no water, in arid and semi-arid land.
+_Avoid_: arroyo, wadi, dry creek
+
 **Riparian strip**:
 A belt of trees and shrubs, 20–80 m wide, that follows a creek or river, even through open land.
 _Avoid_: gallery forest, riverine strip
