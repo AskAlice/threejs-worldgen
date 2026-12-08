@@ -20,6 +20,9 @@ export const ORDER = [
   'props',
   'vehicles',
   'fauna',
+  'ragdoll',
+  'character',
+  'crowd',
   'weathering',
   'sky',
   'worldgen'
