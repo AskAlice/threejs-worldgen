@@ -4,7 +4,7 @@
 
 **Type:** grilling (HITL)
 
-**Status:** ready-for-human
+**Status:** claimed (coordinator session with Alice, 2026-12-08)
 
 **Blocked by:** None (67, Grilling: where forests grow and how dense, resolved 2026-12-08).
 
