@@ -22,7 +22,7 @@ import {
   type TerrainUniforms
 } from './terrain-material.ts'
 import type { Vec3 } from './noise.ts'
-import { FAR_DETAIL_PERIOD } from './detail.ts'
+import { farDetailOffset } from './detail.ts'
 import type { World, WorldRegion } from './world.ts'
 
 /** Every terrain setting (plain data). Change at runtime with {@link WorldTerrain.set}. */
@@ -528,9 +528,9 @@ export class WorldTerrain {
     )
     // Far detail uses the same trick over a much longer period so kilometre-scale noise has no seam.
     mesh.userData.farOffset = new Vector3(
-      mod(data.center[0], FAR_DETAIL_PERIOD),
-      mod(data.center[1], FAR_DETAIL_PERIOD),
-      mod(data.center[2], FAR_DETAIL_PERIOD)
+      farDetailOffset(data.center[0]),
+      farDetailOffset(data.center[1]),
+      farDetailOffset(data.center[2])
     )
     mesh.userData.morphRange = new Vector2(
       ...morphBand(this.options.lodFactor, this.options.lodMargin ?? 0.1, data.size)

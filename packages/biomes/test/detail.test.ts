@@ -10,6 +10,7 @@ import {
   OCTAVE_ZERO,
   bumpOctaveWeight,
   farDetailAt,
+  farDetailOffset,
   farWeight,
   midWeight,
   octaveWeight
@@ -52,15 +53,18 @@ test('far detail is continuous across a chunk boundary', () => {
     assert.ok(Math.abs(a - b) < 1e-4, `jump of ${Math.abs(a - b)} at the 4 km grid line, z ${z}`)
   }
 
-  // The shader builds its coordinate as vertex-local + chunk centre modulo the period. Adjacent
-  // chunks must map a shared world vertex to the same coordinate (this is what stops a seam).
-  const period = 262_144
-  const mod = (v: number, p: number) => ((v % p) + p) % p
-  const coord = (world: number, center: number) => world - center + mod(center, period)
+  // The shader builds its coordinate as vertex-local + `farDetailOffset(chunk centre)`. Adjacent chunks must map a
+  // shared world vertex to the same coordinate (this is what stops a seam), including across the plane origin and
+  // the planet axes, where a plain `centre mod period` wrapped and drew a straight tone seam (biomes #90).
+  const coord = (world: number, center: number) => world - center + farDetailOffset(center)
   for (const [centerA, size] of [
     [100_000, 4096],
     [-37_000, 8192],
-    [200_000, 16_384]
+    [200_000, 16_384],
+    [-2048, 4096],
+    [-512, 1024],
+    [-8, 16],
+    [-120_000, 32_768]
   ]) {
     const centerB = centerA + size
     for (let i = 0; i <= 8; i++) {
@@ -68,6 +72,10 @@ test('far detail is continuous across a chunk boundary', () => {
       assert.equal(coord(world, centerA), coord(world, centerB), `chunk coordinates disagree at ${world}`)
     }
   }
+  // Centred: the offset stays within half a period (float32-safe), and is the centre itself near the origin.
+  for (const c of [-131_000, -1, 0, 5, 120_000, 131_000, 400_000, -6_371_000])
+    assert.ok(Math.abs(farDetailOffset(c)) <= 131_072, `offset ${farDetailOffset(c)} for centre ${c}`)
+  assert.equal(farDetailOffset(-2048), -2048)
 })
 
 test('far detail varies at mid scales and vanishes once the footprint outgrows it', () => {

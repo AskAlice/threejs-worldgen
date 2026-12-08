@@ -946,9 +946,21 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     lod: lodTint.mul(ground.add(0.25)),
     splat: vec3(rock.add(snow), snow.add(sand), snow.add(wet))
   }
+  // TSL emits a node shared by several branches where it is first built; first built inside an `If`, it is assigned
+  // only in that branch and reads 0 wherever the branch is skipped (biomes #91: past the near-detail range
+  // `pxFootprint` read 0, so no band limit applied, and `p` read 0, so the triplanar bedding noise varied with height
+  // alone and hatched steep faces with contour lines). The colour is the first output the fragment stage builds, so
+  // building the shared inputs at its head puts them ahead of every branch. They are assigned, not just `.toVar()`ed:
+  // three drops a var nothing reads.
+  const hoist = (out: Node<'vec3'>) =>
+    Fn(() => {
+      float(0).toVar().assign(pxFootprint)
+      vec3(0).toVar().assign(p)
+      return out
+    })()
   // Debug views swap the colour node (one recompile) instead of branching per fragment.
   const setDebug = (debug: TerrainDebug) => {
-    material.colorNode = views[debug] ?? views.none
+    material.colorNode = hoist(views[debug] ?? views.none)
     material.needsUpdate = true
   }
   setDebug(o.debug)

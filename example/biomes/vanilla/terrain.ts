@@ -37,7 +37,8 @@ import { detectWebGPU } from '../../shared/demo-world-config'
 
 // threejs-biomes sandbox: every World and terrain option live, flat world or planet, ant to orbit.
 // `?embed`: chrome-less live hero mode for the landing page (no UI, slow deterministic orbit, play/pause via postMessage).
-// `?surface=plane|sphere`, `?distance=<m>`, `?lat=<deg>`, `?lon=<deg>`, `?sun=<deg>` set initial framing.
+// `?surface=plane|sphere`, `?distance=<m>`, `?lat=<deg>`, `?lon=<deg>`, `?sun=<deg>`, `?azimuth=<rad>`,
+// `?elevation=<rad>` set initial framing.
 const params = new URLSearchParams(location.search)
 applyCleanChromeFromSearch()
 const embed = params.has('embed')
@@ -47,6 +48,8 @@ const urlLat = params.has('lat') ? Number(params.get('lat')) : NaN
 const urlLon = params.has('lon') ? Number(params.get('lon')) : NaN
 const urlSun = params.has('sun') ? Number(params.get('sun')) : NaN
 const urlView = params.get('view')
+const urlAzimuth = params.has('azimuth') ? Number(params.get('azimuth')) : undefined
+const urlElevation = params.has('elevation') ? Number(params.get('elevation')) : undefined
 const demoLoader = getDemoLoader()
 const initTask = demoLoader.task('init', 15, 'Initializing WebGPU renderer…')
 const mapsTask = planet ? demoLoader.task('maps', 45, 'Waiting to bake planet textures…') : null
@@ -254,6 +257,7 @@ const jumpView = (name: string) => {
 
 if (urlView) jumpView(urlView)
 else if (!embed && planet && !Number.isFinite(urlDistance)) jumpView('coast')
+controls.setAngles(urlAzimuth, urlElevation)
 controls.update()
 
 // Create streaming terrain after initial view selection so coast/aerial URLs stream the target bay immediately.
@@ -1153,7 +1157,7 @@ const loop = () => {
 ${biome} · ${sample.temperature.toFixed(1)} °C · moisture ${sample.moisture.toFixed(2)} · elevation ${sample.elevation.toFixed(1)} m
 chunks ${s.visible} drawn / ${s.cached} cached · ${s.building} building · ${s.queued} queued · depth ${s.deepest} · ${(s.triangles / 1e6).toFixed(2)} M tris
 sea ${sea.depth >= 0 ? `${fmt(sea.depth)} deep` : `${fmt(-sea.depth)} above the waterline`} at the focus · camera ${fmt(ocean.stats.altitude)} above sea level
-rivers ${rivers.stats.meshes}/${rivers.stats.tiles} tiles · ${lakes ? `${lakes.hydrology.lakes.length} lakes` : 'lakes…'}`
+rivers ${rivers.stats.meshes}/${rivers.stats.tiles} tiles · ${lakes ? `${lakes.hydrology.lakes.length} lakes` : controls.distance < LAKE_REGION * 1.5 ? 'lakes…' : 'lakes off at this range'}`
 
   const moved = Math.hypot(f[0] - lastMapFocus[0], f[1] - lastMapFocus[1], f[2] - lastMapFocus[2]) > ui.mapSize * 0.05
   if (mapDirty || moved) {

@@ -759,10 +759,11 @@ export class World {
       const l = Math.hypot(wx, wz) || 1
       return [wx / l, 0, wz / l]
     }
-    // Local east on the sphere: up × north-pole axis.
+    // Local east on the sphere: up × north-pole axis. East spins round the poles, so the wind fades to calm
+    // within about a mountain wavelength of them; normalising it there made heights jump at mm scale (#89).
     const ex = -z,
       ez = x
-    const l = Math.hypot(ex, ez) || 1
+    const l = Math.hypot(ex, ez, this.options.mountains.scale)
     return [ex / l, 0, ez / l]
   }
 

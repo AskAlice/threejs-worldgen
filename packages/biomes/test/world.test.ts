@@ -289,3 +289,43 @@ test('Dunes fade into a desert beach without a berm: no hump behind the waterlin
   }
   assert.ok(checked >= 5, `only ${checked} desert coast trough transects`)
 })
+
+test('Sphere height is smooth at millimetre scale around the pole origin (biomes #89)', () => {
+  // The demo globe (`createGlobeWorld`, no flat pad). The rain shadow's wind used to be the normalised local
+  // east, which spins round the pole, so the upwind sample jumped and heights changed by up to 26 cm over 2 mm.
+  const world = new World({
+    seed: 11,
+    surface: 'sphere',
+    radius: 120_000,
+    origin: [90, 0],
+    seaLevel: -12,
+    continents: { landBias: 0.22 },
+    climate: { poleTemperature: 16, equatorTemperature: 28, hadleyBelts: 0 }
+  })
+  const step = 0.002
+  // Largest height change between samples 2 mm apart, around a ring of radius `r` about the origin.
+  const ringJump = (r: number) => {
+    let worst = 0
+    for (let a = 0; a < 48; a++) {
+      const x = r * Math.cos((a / 48) * Math.PI * 2),
+        z = r * Math.sin((a / 48) * Math.PI * 2)
+      const h = world.height(x, z)
+      worst = Math.max(worst, Math.abs(world.height(x + step, z) - h), Math.abs(world.height(x, z + step) - h))
+    }
+    return worst
+  }
+  const far = Math.max(ringJump(100), ringJump(50), ringJump(20))
+  for (const r of [0.03, 0.1, 0.5, 1, 2, 5]) {
+    const jump = ringJump(r)
+    assert.ok(jump <= far * 1.5, `${r} m from the pole: ${(jump * 1000).toFixed(2)} mm per 2 mm (far: ${(far * 1000).toFixed(2)} mm)`)
+  }
+  // A 5 mm grid over the 10 cm square around the origin: neighbours never differ by more than a millimetre.
+  let worst = 0
+  for (let i = -10; i <= 10; i++)
+    for (let j = -10; j <= 10; j++) {
+      const h = world.height(i * 0.005, j * 0.005)
+      worst = Math.max(worst, Math.abs(world.height(i * 0.005 + 0.005, j * 0.005) - h))
+      worst = Math.max(worst, Math.abs(world.height(i * 0.005, j * 0.005 + 0.005) - h))
+    }
+  assert.ok(worst < 0.001, `5 mm grid at the pole: neighbours differ by ${(worst * 1000).toFixed(2)} mm`)
+})
