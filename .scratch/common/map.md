@@ -66,4 +66,5 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - CC0 / photogrammetry vegetation (scatter #80's CC0 path) — ruled out by the own-procedural-models decision.
 - Fauna in forests, forestry/logging or wildfire simulation, real-world GIS data.
 - Replacing the noise rivers with routed rivers ("big creeks" from the coarse routing levels) — beyond a forest spec;
-  a later, separate effort (decided in [Grilling: creek character](issues/72-grilling-creek-character-ponds-washes-and-rivers.md)).
+  a later, separate effort (decided in [Grilling: creek character](issues/72-grilling-creek-character-ponds-washes-and-rivers.md);
+  filed as biomes 88).
