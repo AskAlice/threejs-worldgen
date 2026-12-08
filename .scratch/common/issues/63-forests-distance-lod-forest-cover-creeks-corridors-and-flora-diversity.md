@@ -17,11 +17,11 @@ Spans scatter, trees, biomes, worldgen, city/props (roads, pylons) and water (cr
 **Blocked by:** None. To be mapped into child tickets with `/wayfinder` before implementation (Alice's choice,
 2026-12-08).
 
-**Status:** needs-triage
+**Status:** ready-for-human (mapped — work the map `.scratch/common/map.md`)
 
 ## Acceptance
 
-- [ ] `/wayfinder` map written (`.scratch/common/map.md`) with child tickets for LOD forests, forest cover rules,
+- [x] `/wayfinder` map written (`.scratch/common/map.md`) with child tickets for LOD forests, forest cover rules,
       creeks, corridors and flora diversity
 - [ ] Wooded hillsides visible to the horizon in the gallery/world demos (before/after screenshots), >= 30 fps
       (target 60) on WebGPU and `?webgl`
@@ -39,3 +39,4 @@ Spans scatter, trees, biomes, worldgen, city/props (roads, pylons) and water (cr
   with variable level of detail based on viewing distance… way too many hills with zero trees… areas densely
   covered with forests and creeks, with roads and power lines clearing a path through the forests… a more diverse
   set of shrubs and plants". Alice chose to map it with `/wayfinder` first.
+- **2026-12-08** — Charted with `/wayfinder` into [the map](../map.md): destination = a locked spec; scope = everywhere incl. planet/orbit; perf floor 60 fps WebGPU / 30 fps WebGL2; order LOD+cover → corridors → creeks → diversity; own procedural models only. Child tickets 64–70; frontier: 64 (research), 65 (baseline task), 67 (cover rules grilling), 69 (creek research).

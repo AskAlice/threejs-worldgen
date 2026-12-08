@@ -1,0 +1,55 @@
+# Map: Forests from ground to orbit
+
+Wayfinder map for [63: Forests — distance-LOD forest cover, creeks, corridors and flora diversity](issues/63-forests-distance-lod-forest-cover-creeks-corridors-and-flora-diversity.md).
+Open tickets are not listed here; they are the open `**Map:** common/map.md` tickets in `issues/` (frontier = open,
+unblocked, unclaimed, first by number wins).
+
+## Destination
+
+A locked **spec** for forests in threejs-worldgen — LOD tiers and distances from ground to orbit, forest cover rules,
+road/power-line corridors, creeks, the new species list, the perf budget split and the verification shot list —
+ready for `/to-spec` to turn into implementation tickets for the agent pool.
+
+## Notes
+
+- **Scope:** everywhere — every demo built on the shared world path (`createDemoWorld`, `gallery.html` moved onto it,
+  `world.html`) **and the planet demos, with trees reading correctly from high altitude and orbit.**
+- **Perf floor:** forests may not drop any demo below **60 fps on WebGPU** or **30 fps on the `?webgl` fallback**
+  (RTX 3070, 1280×720, pixel ratio ≤ 1.5). A parametric forest-detail option scales it down.
+- **Order:** forest LOD tiers + forest cover first (they fix the bare hills), then corridors, creeks, flora diversity.
+- **Models:** every new tree/shrub/plant is our **own procedural, parametric, seeded** generator in `packages/trees`
+  — no CC0 scans or downloads (same rule as livestock, common 36).
+- **Repo rules apply:** parametric options with optional realism (common 12), no `Math.random` (common 13, enforced by
+  `scripts/no-runtime-random.test.mjs`), plain three.js first + optional R3F, instancing/buffer geometry (common 14),
+  no jaggies or sparkle (common 19).
+- **Skills:** `/grilling` + `/domain-modeling` for HITL tickets (write settled terms — forest, stand, canopy, corridor,
+  creek — to a root `CONTEXT.md` as they resolve); `/prototype` for prototype tickets; research assets go in
+  `.scratch/common/research/`.
+- **Facts at charting time (2026-12-08):** no tree draws past 190–360 m (`demo-world.ts:1028`, `gallery.ts:909`,
+  trees `layers.ts:127` scales the last LOD by tree height); impostors are off by default; nothing stands in beyond
+  the last tier (no canopy layer, terrain shows brown `groundTint`); the demo builds 13 of 39 plant species (beech,
+  maple, fir, redwood, pine never spawn); biome `spacing`/`cluster` are ignored; `generateNetworks`
+  (`packages/city/src/population-network.ts`) already yields world-level highway/road/track/rail/powerline polylines
+  but nothing clears vegetation along them; creeks have no size class and flow hydrology does not run in
+  `createDemoWorld`.
+
+## Decisions so far
+
+<!-- one line per closed ticket -->
+
+## Not yet specified
+
+- **Altitude hand-off on the planet:** how the far forest tier blends into planet albedo/night maps between ~10 km and
+  orbit, and what "trees read correctly from orbit" means visually — depends on the far-field representation.
+- **Streaming and build budget for dense forests on infinite worlds:** CPU placement per 64 m tile may not scale to
+  wooded hillsides out to many km (workers? GPU placement? coarser far tiles?) — depends on the tier chain.
+- **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
+  weather on far tiers (`threejs-weathering`), night.
+- **Gallery migration** onto the shared world path (it currently disables shared trees and has its own arid list).
+- **Settlement interplay:** clearings around towns, farms and buildings beyond the city demo's `isExcludedByCity`.
+- **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo) and landing media refresh.
+
+## Out of scope
+
+- CC0 / photogrammetry vegetation (scatter #80's CC0 path) — ruled out by the own-procedural-models decision.
+- Fauna in forests, forestry/logging or wildfire simulation, real-world GIS data.
