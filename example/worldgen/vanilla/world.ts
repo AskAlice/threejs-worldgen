@@ -30,7 +30,8 @@ import {
   WeatherClouds,
   applyMaterialStatesTo
 } from 'threejs-weathering'
-import { classOf, createPanel, type PanelClass } from '../../shared/panel'
+import { classOf, createPanel, specOptions, type PanelClass } from '../../shared/panel'
+import { panels } from './world.panel'
 import {
   DEMO_GLOBE_ATMOSPHERE,
   DEMO_GLOBE_CLOUDS,
@@ -1292,55 +1293,30 @@ if (viewsEl) {
 }
 syncViewButtons()
 
-// GUI panel covering showcase controls and live package options.
+// GUI panel covering showcase controls and live package options. What each class skips, and why, is in
+// world.panel.ts (checked by `npm run check:options`).
 const panelClasses: { name: string; classes: PanelClass[] }[] = []
 if (surface) {
   const s = surface
   const { layers: _layers, frame: _frame, ...scatterSettings } = s.scatter.settings
+  const spec = (pkg: string, cls: string) => specOptions(panels[pkg][cls])
   panelClasses.push(
     {
       name: 'threejs-biomes',
-      classes: [
-        classOf('WorldTerrain', s.terrain, s.terrain.options, {
-          skip: ['origin', 'jobsPerWorker', 'keepAlive'],
-          choices: { debug: ['none', 'biomes', 'lod', 'splat'] },
-          ranges: {
-            resolution: [9, 65, 8],
-            lodFactor: [0.5, 6, 0.1],
-            minChunkSize: [0.5, 64, 0.5],
-            viewDistance: [2000, 48_000, 500],
-            buildBudget: [1, 24, 1]
-          }
-        })
-      ]
+      classes: [classOf('WorldTerrain', s.terrain, s.terrain.options, spec('threejs-biomes', 'WorldTerrain'))]
     },
     {
       name: 'threejs-sky',
-      classes: [
-        classOf('Sky', s.sky, s.sky.settings, {
-          skip: ['system', 'frame', 'clouds', 'shells'],
-          ranges: {
-            exposureKey: [0.1, 1, 0.01],
-            fogDensity: [0, 0.002, 0.00002],
-            environmentIntensity: [0, 1.5, 0.02],
-            sunIntensity: [0.5, 10, 0.1]
-          }
-        })
-      ]
+      classes: [classOf('Sky', s.sky, s.sky.settings, spec('threejs-sky', 'Sky'))]
     },
     {
       name: 'threejs-weathering',
       classes: [
-        classOf('Weather', s.weather, s.weather.options, {
-          skip: ['seed', 'direction'],
-          ranges: { coverage: [-1, 1, 0.01], temperatureOffset: [-30, 30, 0.5], chance: [0, 1, 0.01] }
-        }),
-        classOf('WeatherClouds', s.clouds, s.clouds.options, {
-          skip: ['surface', 'radius', 'mapWidth', 'mapHeight']
-        }),
-        classOf('Precipitation', s.rain, s.rain.options, { skip: ['override', 'seed'] }),
-        classOf('Lightning', s.lightning, s.lightning.options),
-        classOf('StateLook', s.look, s.look.options)
+        classOf('Weather', s.weather, s.weather.options, spec('threejs-weathering', 'Weather')),
+        classOf('WeatherClouds', s.clouds, s.clouds.options, spec('threejs-weathering', 'WeatherClouds')),
+        classOf('Precipitation', s.rain, s.rain.options, spec('threejs-weathering', 'Precipitation')),
+        classOf('Lightning', s.lightning, s.lightning.options, spec('threejs-weathering', 'Lightning')),
+        classOf('StateLook', s.look, s.look.options, spec('threejs-weathering', 'StateLook'))
       ]
     },
     {
@@ -1350,19 +1326,13 @@ if (surface) {
           'Ocean',
           s.ocean,
           { ...s.ocean.settings, sun: null, environment: null },
-          {
-            skip: ['origin', 'sun', 'environment', 'seaLevel', 'radius'],
-            ranges: { whitecaps: [0, 1, 0.01], roughness: [0.01, 0.6, 0.01], foam: [0, 2, 0.05] }
-          }
+          spec('threejs-water', 'Ocean')
         ),
         classOf(
           'Rivers',
           s.rivers,
           { ...s.rivers.settings, sun: null, environment: null },
-          {
-            skip: ['origin', 'sun', 'environment'],
-            ranges: { maxDistance: [400, 5000, 100], rapids: [0.5, 6, 0.1], flowSpeed: [0.2, 4, 0.05] }
-          }
+          spec('threejs-water', 'Rivers')
         )
       ]
     },
@@ -1381,26 +1351,13 @@ if (surface) {
             sampleColor: null,
             frame: null
           },
-          {
-            skip: ['grassMap', 'interactors', 'lods', 'sun', 'densityFn', 'sampleColor', 'frame'],
-            ranges: {
-              maxDistance: [30, 300, 10],
-              bladeHeight: [0.05, 2, 0.01],
-              density: [10, 150, 1],
-              interactionStrength: [0, 3, 0.1]
-            }
-          }
+          spec('threejs-grass', 'Grass')
         )
       ]
     },
     {
       name: 'threejs-scatter',
-      classes: [
-        classOf('Scatter', s.scatter, scatterSettings, {
-          skip: ['seed', 'frame'],
-          ranges: { maxDistance: [200, 2000, 20], tileSize: [24, 192, 8], buildBudget: [1, 16, 0.5] }
-        })
-      ]
+      classes: [classOf('Scatter', s.scatter, scatterSettings, spec('threejs-scatter', 'Scatter'))]
     },
     {
       name: 'threejs-fauna',
@@ -1411,7 +1368,7 @@ if (surface) {
                 'FishSchools',
                 { set: (input: object) => s.fauna.set({ fish: input }) },
                 { ...s.fauna.layers.fish.settings, predators: [] },
-                { skip: ['origin', 'predators', 'species'] }
+                spec('threejs-fauna', 'FishSchools')
               )
             ]
           : []),
@@ -1421,7 +1378,7 @@ if (surface) {
                 'BirdFlocks',
                 { set: (input: object) => s.fauna.set({ birds: input }) },
                 { ...s.fauna.layers.birds.settings, predators: [] },
-                { skip: ['origin', 'predators', 'species'] }
+                spec('threejs-fauna', 'BirdFlocks')
               )
             ]
           : [])

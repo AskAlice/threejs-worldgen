@@ -46,11 +46,12 @@ const RELATED = {
   fauna: ['biomes', 'water', 'trees', 'sky'],
   weathering: ['sky', 'trees', 'city', 'grass'],
   sky: ['weathering', 'biomes', 'water', 'fauna'],
-  heightfield: ['grass', 'scatter', 'biomes']
+  heightfield: ['grass', 'scatter', 'biomes'],
+  worldgen: ['biomes', 'water', 'scatter', 'grass', 'weathering', 'sky']
 }
 
-// Package order: ORDER in landing/seo.mjs. threejs-heightfield gets a lander but no homepage card: the homepage links
-// it from the foundations note.
+// Package order: ORDER in landing/seo.mjs. threejs-heightfield and threejs-worldgen get landers but no homepage card:
+// the homepage links them from its foundations and umbrella notes.
 // The package files are imported with this module's own query, so the dev server's re-import (?v=<mtime>) reloads them.
 const bust = new URL(import.meta.url).search
 const pkgs = await Promise.all(
@@ -59,7 +60,7 @@ const pkgs = await Promise.all(
     .map(async (f) => (await import(pathToFileURL(join(root, 'landing/packages', f)).href + bust)).default)
 )
 pkgs.sort((a, b) => ORDER.indexOf(a.short) - ORDER.indexOf(b.short))
-const cards = pkgs.filter((p) => p.short !== 'heightfield')
+const cards = pkgs.filter((p) => p.short !== 'heightfield' && p.short !== 'worldgen')
 
 // ---------- helpers ----------
 
@@ -606,7 +607,7 @@ function home() {
         </ul>
         <div class="foundations reveal">
           <div><b>Foundations: threejs-heightfield</b>Bakes any mesh into a fast <code>(x, z) =&gt; y</code> lookup with slope and ray-marching. It's the ground every other package stands on. <span class="links"><a href="heightfield/">Overview</a> ${variants(by.heightfield)}</span></div>
-          <div><b>Umbrella: threejs-worldgen</b>One <code>&lt;World&gt;</code> that composes all of the above with biome-driven grass and a scale-aware camera. Work in progress. <span class="links"><span class="variant"><b>Docs</b><a href="docs/modules/threejs-worldgen.html">three.js</a><a href="docs/modules/threejs-worldgen_react.html">R3F</a></span></span></div>
+          <div><b>Umbrella: threejs-worldgen</b>Every package above in one world on one seed, clock and camera, with a shared, searchable asset registry. A one-call <code>&lt;World&gt;</code> is in progress. <span class="links"><a href="worldgen/">Overview</a> <span class="variant"><b>Demo</b><a href="demo/world.html">world</a><a href="demo/worldgen/vanilla/gallery.html">gallery</a></span><span class="variant"><b>Docs</b><a href="docs/modules/threejs-worldgen.html">three.js</a><a href="docs/modules/threejs-worldgen_react.html">R3F</a></span></span></div>
         </div>
       </div>
     </section>

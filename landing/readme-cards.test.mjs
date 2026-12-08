@@ -119,7 +119,7 @@ const mapPkgs = [
   pkg('grass', ['grass/vanilla/index.html', 'grass/react/r3f.html']),
   pkg('city', ['city/vanilla/city.html', 'city/react/city-r3f.html', 'population.html']),
   pkg('particles', [], { landing: false }), // no lander: its demos come from DEMOS in landing/seo.mjs
-  pkg('worldgen', [], { landing: false })
+  pkg('fauna', [], { landing: false }) // no lander and none of its demos in `files`: "No demo yet"
 ]
 const files = [
   'city/react/city-r3f.html',
@@ -164,7 +164,7 @@ test('demoOwners: lander demos first (first package wins), then DEMOS, else no o
   assert.equal(owners.get('grass'), 'grass')
   assert.equal(owners.get('mpm'), 'particles', 'from DEMOS')
   assert.equal(owners.get('props'), null, 'DEMOS names props, which is not in this map')
-  assert.equal(owners.get('world'), null)
+  assert.equal(owners.get('world'), null, 'DEMOS names worldgen, which is not in this map')
 })
 
 test('docsMap: API, /react and landing links, three.js and R3F side by side, "not yet" for a missing twin', () => {
