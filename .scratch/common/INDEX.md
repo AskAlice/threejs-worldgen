@@ -34,3 +34,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [68: Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — map · HITL · blocked by 67
 - [69: Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — map · AFK
 - [70: Grilling: which shrubs and plants to add](issues/70-grilling-shrub-and-plant-diversity.md) — map · HITL · blocked by 67
+- [71: Scene `onBeforeRender` hook chains drop or resurrect siblings when disposed out of order](issues/71-scene-onbeforerender-hook-chains-break-on-non-lifo-dispose.md)
