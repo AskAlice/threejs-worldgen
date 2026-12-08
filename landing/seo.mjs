@@ -6,7 +6,8 @@ export const SITE_NAME = 'threejs-worldgen'
 export const OG = { width: 1200, height: 630 } // every card in landing/media/og/ (see landing/og.mjs)
 
 // Package order on the homepage (landing/build.mjs) and in the README cards (landing/readme-cards.mjs) follows the
-// pipeline: ground, then what grows on it, then people, then the sky. threejs-heightfield sits under all of them.
+// pipeline: ground, then what grows on it, then people, then the sky. threejs-heightfield sits under all of them and
+// threejs-worldgen composes them.
 export const ORDER = [
   'heightfield',
   'biomes',
@@ -20,7 +21,8 @@ export const ORDER = [
   'vehicles',
   'fauna',
   'weathering',
-  'sky'
+  'sky',
+  'worldgen'
 ]
 
 // Search titles and descriptions for the built demo pages (post-processed by landing/build.mjs): file -> [package short,
@@ -113,12 +115,12 @@ export const DEMOS = {
     'Live WebGPU sandbox for threejs-weathering: rain, snow, wind and lightning, wildfires that spread and regrow, and wet, snowy and burnt materials.'
   ],
   'world.html': [
-    null,
+    'worldgen',
     'Combined world demo · threejs-worldgen procedural world in three.js',
     'Every threejs-worldgen package in one WebGPU scene: procedural terrain and biomes, water, forests, grass, cities, traffic, wildlife, weather and sky.'
   ],
   'worldgen/vanilla/gallery.html': [
-    null,
+    'worldgen',
     'Asset gallery · threejs-worldgen procedural assets for three.js',
     'Browse the procedural assets of threejs-worldgen side by side: trees, plants, rocks, buildings, props, vehicles and animals, generated in three.js.'
   ],
