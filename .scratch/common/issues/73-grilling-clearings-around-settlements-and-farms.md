@@ -21,3 +21,4 @@ Now that the settlement network runs in every demo (common 68), every demo has t
 ## Comments
 
 - **2026-12-08** — Graduated from the map's "Settlement interplay" fog after common 68 put the settlement network in every demo.
+- **2026-12-08** — Common 70 places `apple` in orchards around farms and `hawthorn`/`bramble` in hedgerows; decide here how big orchards are and where they sit.

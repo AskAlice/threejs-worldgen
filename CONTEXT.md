@@ -113,3 +113,30 @@ _Avoid_: tunnel, drain
 A place where a track crosses a creek through the water, over a shallow gravel bed.
 _Avoid_: crossing, wade
 
+### Flora
+
+**Niche**:
+A kind of place where certain plants grow: forest floor, understory, edge, clearing, riparian strip, or dry and high
+ground.
+_Avoid_: habitat, zone, layer
+
+**Forest floor**:
+The ground beneath a forest's understory: litter, moss, deadfall and low herbs.
+_Avoid_: ground cover, undergrowth
+
+**Litter**:
+Fallen leaves or needles lying on the forest floor; needle litter is called duff.
+_Avoid_: debris, mulch
+
+**Deadfall**:
+Fallen dead trunks and large branches lying on the forest floor.
+_Avoid_: logs, windfall, debris
+
+**Sapling**:
+A young tree, shorter than about 4 m, of a canopy species.
+_Avoid_: seedling (smaller still), young tree
+
+**Hedgerow**:
+A planted line of shrubs and small trees marking a field boundary.
+_Avoid_: hedge, windbreak
+
