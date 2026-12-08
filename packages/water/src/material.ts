@@ -333,6 +333,19 @@ export function shoreCoverage(depth: number, band: number): number {
   return t * t * (3 - 2 * t)
 }
 
+/**
+ * Depth (m) over which the shoreline {@link shoreCoverage} ramps: `0.15 × foamWidth` (at least 6 cm),
+ * widened to span {@link COVERAGE_AA_PIXELS} pixels of the depth's screen-space change `depthStep`
+ * (`fwidth`, per 2×2 quad). The widening is capped at half the `foamWidth`, or a quarter of the pixel `footprint`
+ * (m) at range: `fwidth` is constant per quad, so a quad straddling a steeper bit of bank several
+ * pixels from the waterline got a band of metres and turned half a metre of water translucent while
+ * its neighbours stayed opaque — a dashed outline along the shore at grazing angles (#22).
+ */
+export function shoreBand(foamWidth: number, depthStep: number, footprint: number): number {
+  const widened = Math.max(antiAlias(foamWidth * 0.15, depthStep, COVERAGE_AA_PIXELS), 0.06)
+  return Math.min(widened, Math.max(foamWidth * 0.5, footprint * 0.25, 0.06))
+}
+
 /** Hermite ease of `x` clamped to 0 … 1. */
 function ease(x: number): number {
   const t = Math.min(1, Math.max(0, x))
@@ -1005,7 +1018,12 @@ export function createWaterMaterial(
     // 2x2 quads straddling a horizon / seabed-cliff edge must not inflate `band` to thousands of metres.
     const shoreDepth = min(depth, max(u.foamWidth.mul(2), float(1.5)))
     const shoreStep = fwidth(shoreDepth) as any
-    const band = max(aa(u.foamWidth.mul(0.15), shoreStep, COVERAGE_AA_PIXELS), float(0.06))
+    // Mirrors `shoreBand`: widened by the quad's depth change, but capped so a steep quad off the
+    // waterline cannot make deep water translucent.
+    const band = min(
+      max(aa(u.foamWidth.mul(0.15), shoreStep, COVERAGE_AA_PIXELS), float(0.06)),
+      max(max(u.foamWidth.mul(0.5), footprint.mul(0.25)), float(0.06))
+    )
     const coverage = smoothstep(0.002, band, depth)
     if (prepass) {
       const mirrored = normalize(cameraViewMatrix.mul(vec4(R, 0)).xyz).toVar()
@@ -1263,8 +1281,11 @@ export function createWaterMaterial(
     const contactFoam = contactAvg.mul(flowBoost).clamp(0, 1).mul(contactDepthGate).mul(contactTex).mul(contactScale)
     const foam = max(max(shore, contactFoam), surfaceFoam).mul(u.foam).clamp(0, 1)
 
-    const reflShore = smoothstep(0.04, max(band.mul(3.2), float(0.42)), depth)
-    const lit = mix(body, reflection, F.mul(coverage).mul(reflShore)).add(glint.mul(coverage))
+    // Fresnel does not depend on depth: a film of water reflects the sky as much as the open sea does, so
+    // the shoreline fades the surface out through alpha (`coverage`) only. Scaling the reflection down there
+    // as well left the dark scattering body showing through the 1–2 px partly covered rows at grazing
+    // angles: a dark dashed outline round every shallow patch.
+    const lit = mix(body, reflection, F).add(glint.mul(coverage))
     const mistTerm = sprayMist
       .mul(pow(float(1).sub(NdotV), 1.7))
       .mul(0.42)

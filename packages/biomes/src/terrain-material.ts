@@ -575,11 +575,11 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const distantBeachDamp = smoothstep(u.sandBand.mul(2.4), 0.1, shoreHeight)
     .mul(smoothstep(110, 220, camDist))
     .mul(rock.oneMinus())
-  const underwaterBedDark = mix(
-    float(1),
-    float(0.28),
-    smoothstep(-0.02, 0.35, depth).mul(smoothstep(16, 4, pxFootprint))
-  )
+  // Near-camera bed darkening rides the same 0 … 1.5 m `submerge` ramp as the seabed colours. Ramping it
+  // over the first 35 cm made the bed just under the waterline near-black; the water's coverage fades out
+  // over that band, so at grazing angles (≈0.3 m of depth per pixel row) it showed as a dark dashed
+  // outline round every shore. The water's own Beer–Lambert absorption darkens deeper beds.
+  const underwaterBedDark = mix(float(1), float(0.28), submerge.mul(smoothstep(16, 4, pxFootprint)))
   const swashFilm = smoothstep(0.28, -0.02, shoreHeight)
     .mul(submerge.oneMinus())
     .mul(rock.oneMinus())
@@ -783,7 +783,10 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   ground = mix(ground, shadedRock, rock)
   ground = mix(ground, u.snowColor, snow)
   const deepShelfFade = max(smoothstep(1.8, 7.5, depth), smoothstep(4, 18, pxFootprint))
-  const wetBedColor = mix(forestFloorBase, coastalSandColor, sand).mul(0.26)
+  // Wet sediment (~0.6 of its dry albedo, the usual wet/dry ratio of sand and soil). It was 0.26, which with
+  // `wetDark` and `underwaterBedDark` left the first ~2 m of bed at ~2% of the beach: a black strip under
+  // every waterline that the water's shoreline fade exposed as a dashed outline.
+  const wetBedColor = mix(forestFloorBase, coastalSandColor, sand).mul(0.62)
   const littoralBed = mix(wetBedColor.mul(submerge), seabed, deepShelfFade)
   ground = ground.mul(submerge.oneMinus()).add(littoralBed)
   const variation = float(1).add(patches.mul(0.11)).add(grain.mul(rock).mul(0.18))
