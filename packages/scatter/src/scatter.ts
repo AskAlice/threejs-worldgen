@@ -13,7 +13,7 @@ import {
   type Object3D,
   type Texture
 } from 'three/webgpu'
-import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
+import { createHeightSampler, subscribeScene, type HeightFn, type Terrain } from 'threejs-heightfield'
 import { selectLod } from './lod.ts'
 import { DEFAULT_PLACEMENT, groupSeed, INSTANCE_STRIDE, placeTile, type PlacementRules } from './placement.ts'
 
@@ -292,15 +292,10 @@ export class Scatter {
     this.set(input)
     if (scene) {
       scene.add(this.object)
-      const previous = scene.onBeforeRender
-      scene.onBeforeRender = (...args) => {
-        previous.apply(scene, args)
+      this.unhook = subscribeScene(scene, () => {
         if (performance.now() - this.lastUpdateMs < 4) return
         this.update()
-      }
-      this.unhook = () => {
-        scene.onBeforeRender = previous
-      }
+      })
     }
   }
 
