@@ -1,6 +1,6 @@
 # 88: Ragdoll, character and crowd R3F demos draw the planet terrain overhead and black ground
 
-**Status:** needs-triage
+**Status:** resolved
 
 **Blocked by:** None (can start immediately).
 
@@ -18,11 +18,28 @@ It has not yet been checked in a headed browser or on WebGL.
 
 The landers for these packages use vanilla-page images only, so they are not affected.
 
-- [ ] Reproduce in a headed browser on WebGPU and WebGL; note which backends are affected
-- [ ] Find what these three pages do differently from `fauna-r3f` (camera start, ground height, globe frame)
-- [ ] Fix it so each R3F page matches its vanilla page from the same seed and camera; screenshot all three
+- [x] Reproduce in a headed browser on WebGPU and WebGL; note which backends are affected
+- [x] Find what these three pages do differently from `fauna-r3f` (camera start, ground height, globe frame)
+- [x] Fix it so each R3F page matches its vanilla page from the same seed and camera; screenshot all three
 
 ## Comments
 
 - **2026-12-08** — Filed from common 78/82/85. Contact sheet of the three R3F pages next to `fauna-r3f` was kept in
   the capture scratch directory (not committed).
+- **2026-12-09** — Reproduced on both WebGPU and WebGL (both headless and headed Chrome). Root cause was two interacting
+  bugs in the shared R3F/capture path:
+  1. `<DemoWorld>` (`example/shared/demo-world-r3f.tsx`) allowed R3F's render loop to render the half-built scene while
+     `createDemoWorld()` was still awaiting `Sky.create`, `warmTerrainAsync`, `Ocean.create` and `Rivers.create`. At that
+     point `Sky.create` had added the planet dome with `EQUINOX_DATE` at the north pole (0° twilight sun → dark olive
+     sky dome overhead + near-black local terrain), while `scene.fogNode` still used the initial daytime `uSunDir`
+     (bright blue-white fogged mountain band between the dark ground and dark sky dome), and `setGlobeSkySun` /
+     `syncGlobeTerrain` had not run yet. Vanilla pages never showed this because they `await createDemoWorld()` before
+     starting `setAnimationLoop`.
+  2. Unlike `fauna-r3f` (`'loading coastal flora…'`) and `city-r3f` (`'generating…'`), `ragdoll-r3f`, `character-r3f`
+     and `crowd-r3f` wrote non-ellipsis `#hud` text immediately while `#demo-loader` was hidden by `?clean`. Because
+     `scripts/photorealism/capture.mjs` only checked `#hud` for a trailing ellipsis, it exited its wait early and
+     captured the half-built scene mid-load.
+  Fixed in `example/shared/demo-world-r3f.tsx` (mount a positive-priority `<HoldRender />` while `!handle` so R3F skips
+  rendering until `createDemoWorld` resolves) and `scripts/photorealism/capture.mjs` (also wait on
+  `'demoLoading' in document.body.dataset`). Verified before/after screenshots for all three R3F demos against their
+  vanilla counterparts on WebGPU (0 console/page errors; no half-built frames on 1s–8s timeline).

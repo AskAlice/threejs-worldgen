@@ -304,8 +304,9 @@ export function fluidMistOcclusion(
 
 /**
  * Depth slope (metres per texel) the bilateral blur removes before range-weighting, from linear depths `d0` at the
- * pixel and `dp`/`dm` at `b` texels either side, else `dp1`/`dm1` at 1 texel either side; 0 where a neighbour is empty or
- * off the pixel's plane (another surface).
+ * pixel and symmetric neighbours at `±b` (`dp`, `dm`), optional mid-span `±k` (`dpk`, `dmk`) and one-sided `±k/±2k`
+ * (`dp2k`, `dm2k`), falling back to `±1` (`dp1`, `dm1`) and one-sided `±1/±2` (`dp2`, `dm2`); 0 where neighbours are
+ * empty or off the pixel's plane (another surface).
  */
 export function fluidBlurSlope(
   d0: number,
@@ -314,14 +315,72 @@ export function fluidBlurSlope(
   b: number,
   radius: number,
   dp1 = 0,
-  dm1 = 0
+  dm1 = 0,
+  k = 0,
+  dpk = 0,
+  dmk = 0,
+  dp2k = 0,
+  dm2k = 0
 ): number {
-  // A plane is linear in 1/depth across the screen however steep, so its bend is ~0; a drop in front of a pool is not.
-  const planar = (p: number, q: number) =>
-    p > 0 && q > 0 && Math.abs(d0 / p + d0 / q - 2) * d0 < radius * FLUID_BILATERAL_RANGE_RADII * 1.5
-  if (planar(dp, dm)) return (dp - dm) / (2 * b)
-  // A strip thinner than 2b texels (a top face at a grazing angle): its adjacent texels still carry the slope.
-  return planar(dp1, dm1) ? (dp1 - dm1) / 2 : 0
+  const limit = radius * FLUID_BILATERAL_RANGE_RADII * 1.5
+  // Any three equally spaced samples (a, mid, c) on one plane are linear in 1/depth, so |mid/a + mid/c - 2|·mid ≈ 0;
+  // a drop in front of a pool has large bend and is rejected.
+  const planar3 = (a: number, mid: number, c: number, lim = limit) =>
+    a > 0 && mid > 0 && c > 0 && Math.abs(mid / a + mid / c - 2) * mid < lim
+  if (planar3(dm, d0, dp)) return (dp - dm) / (2 * b)
+  if (k > 0) {
+    if (planar3(dmk, d0, dpk)) return (dpk - dmk) / (2 * k)
+    // Near a silhouette (within b texels of empty sky), probe inward on one side using the interior pair (dpk, dp2k)
+    // rather than d0 so raw edge-sphere bumps are smoothed onto the interior plane instead of amplified (particles #50).
+    // Tighter planarity tolerance keeps one-sided extrapolation on genuinely flat grazing faces, not curved rims.
+    const edgeLimit = radius * FLUID_BILATERAL_RANGE_RADII * 0.75
+    if (planar3(d0, dpk, dp2k, edgeLimit)) return (dp2k - dpk) / k
+    if (planar3(dm2k, dmk, d0, edgeLimit)) return (dmk - dm2k) / k
+  }
+  // A strip thinner than 2k texels (a top face at an extreme grazing angle): adjacent texels still carry the slope.
+  if (planar3(dm1, d0, dp1)) return (dp1 - dm1) / 2
+  return 0
+}
+
+/**
+ * Depth-aware 2×2 bilinear sample of a nearest-filtered depth buffer at fractional texel offset `(fx, fy)` ∈ [0, 1]²:
+ * averages only non-zero taps within `range` of the nearest non-zero tap (preventing depth smearing between a
+ * foreground drop and a background pool), returns the effective center-of-mass offset `(ex, ey)` of the valid taps
+ * so edge normals never collapse their span, and returns bilinear silhouette occupancy `allOcc` (0…1, 1 whenever all
+ * 4 taps are covered, including drop-over-pool).
+ */
+export function fluidBilinearDepth(
+  d00: number,
+  d10: number,
+  d01: number,
+  d11: number,
+  fx: number,
+  fy: number,
+  range: number
+): { depth: number; occ: number; ex: number; ey: number } {
+  const w00 = (1 - fx) * (1 - fy)
+  const w10 = fx * (1 - fy)
+  const w01 = (1 - fx) * fy
+  const w11 = fx * fy
+  const allOcc = (d00 > 0 ? w00 : 0) + (d10 > 0 ? w10 : 0) + (d01 > 0 ? w01 : 0) + (d11 > 0 ? w11 : 0)
+  let dMin = Infinity
+  if (d00 > 0 && d00 < dMin) dMin = d00
+  if (d10 > 0 && d10 < dMin) dMin = d10
+  if (d01 > 0 && d01 < dMin) dMin = d01
+  if (d11 > 0 && d11 < dMin) dMin = d11
+  if (!Number.isFinite(dMin)) return { depth: 0, occ: 0, ex: fx, ey: fy }
+  const k00 = d00 > 0 && d00 - dMin < range ? w00 : 0
+  const k10 = d10 > 0 && d10 - dMin < range ? w10 : 0
+  const k01 = d01 > 0 && d01 - dMin < range ? w01 : 0
+  const k11 = d11 > 0 && d11 - dMin < range ? w11 : 0
+  const wSum = k00 + k10 + k01 + k11
+  if (wSum <= 1e-5) return { depth: 0, occ: 0, ex: fx, ey: fy }
+  return {
+    depth: (d00 * k00 + d10 * k10 + d01 * k01 + d11 * k11) / wSum,
+    occ: allOcc,
+    ex: (k10 + k11) / wSum,
+    ey: (k01 + k11) / wSum
+  }
 }
 
 /** Construction options: settings plus object inputs. */
@@ -807,24 +866,46 @@ export class FluidSurface {
         // surface so thin-sheet edges do not curl into beads.
         const step = u.direction.mul(u.texel)
         const b = clamp(px.mul(0.5).floor(), 2, 7)
+        const k = max(b.mul(0.5).floor(), 2)
         const dp = this.blurInput.sample(c.add(step.mul(b))).x,
           dm = this.blurInput.sample(c.sub(step.mul(b))).x
-        // A neighbour off the plane (a drop in front of the pool) is another surface: excluded. A plane is linear in
-        // 1/depth across the screen however steep, so test its bend, not the slope's size: capping the slope flattened
-        // the jelly's top face seen at a grazing angle, and the range weights then cut it into terraces (particles #47).
-        // A strip thinner than 2b texels (the top face at ~6°) falls back to the adjacent texels, else the range weights
-        // cut it into texel blocks (particles #49). Mirrored by `fluidBlurSlope`.
-        const planar = (p: any, q: any) => {
-          const on = p.greaterThan(0).and(q.greaterThan(0))
-          const bend = abs(d0.div(select(on, p, d0)).add(d0.div(select(on, q, d0))).sub(2)).mul(d0)
-          return on.and(bend.lessThan(range.mul(1.5)))
+        // A neighbour off the plane (a drop in front of the pool) is another surface: excluded. Any 3 equally spaced
+        // samples (a, mid, q) on one plane are linear in 1/depth, so |mid/a + mid/q - 2|·mid ≈ 0 (particles #47).
+        // Within b texels of a silhouette, step down to ±k then one-sided +k/+2k and -k/-2k so the grazing plane keeps
+        // its macro slope right up to the far edge instead of collapsing toward the camera (particles #50), with ±1 and
+        // ±1/±2 fallbacks for strips thinner than 2k texels (particles #49). Mirrored by `fluidBlurSlope`.
+        const planar3 = (a: any, mid: any, q: any, lim: any) => {
+          const on = a.greaterThan(0).and(mid.greaterThan(0)).and(q.greaterThan(0))
+          const sMid = select(on, mid, float(1))
+          const sA = select(on, a, float(1))
+          const sQ = select(on, q, float(1))
+          const bend = abs(sMid.div(sA).add(sMid.div(sQ)).sub(2)).mul(sMid)
+          return on.and(bend.lessThan(lim))
         }
+        const limSym = range.mul(1.5)
+        const limEdge = range.mul(0.75)
+        const dpk = this.blurInput.sample(c.add(step.mul(k))).x,
+          dmk = this.blurInput.sample(c.sub(step.mul(k))).x
+        const dp2k = this.blurInput.sample(c.add(step.mul(k.mul(2)))).x,
+          dm2k = this.blurInput.sample(c.sub(step.mul(k.mul(2)))).x
         const dp1 = this.blurInput.sample(c.add(step)).x,
           dm1 = this.blurInput.sample(c.sub(step)).x
         const slope = select(
-          planar(dp, dm),
+          planar3(dm, d0, dp, limSym),
           dp.sub(dm).div(b.mul(2)),
-          select(planar(dp1, dm1), dp1.sub(dm1).div(2), float(0))
+          select(
+            planar3(dmk, d0, dpk, limSym),
+            dpk.sub(dmk).div(k.mul(2)),
+            select(
+              planar3(d0, dpk, dp2k, limEdge),
+              dp2k.sub(dpk).div(k),
+              select(
+                planar3(dm2k, dmk, d0, limEdge),
+                dmk.sub(dm2k).div(k),
+                select(planar3(dm1, d0, dp1, limSym), dp1.sub(dm1).div(2), float(0))
+              )
+            )
+          )
         ).toVar()
         // Every texel out to the cap (skipping texels, or fractional offsets on this nearest-sampled float buffer, aliases
         // into stripes across the blur direction).
@@ -888,13 +969,55 @@ export class FluidSurface {
     const color = Fn(() => {
       const c = screenUV
       const sceneZ = sceneZAt(c).toVar()
-      const dSmooth = depthTex.sample(c).x.toVar()
       const T = thickTex.sample(c).toVar()
       const drop = clamp(T.z.div(max(T.x, 1e-6)), 0, 1).toVar()
       const depthAt = (cc: any): any => mix(depthTex.sample(cc).x, rawTex.sample(cc).x, drop)
-      const d = depthAt(c).toVar()
-      const hasWater = dSmooth.greaterThan(0)
-      const P: any = view(c, select(hasWater, d, sceneZ)).toVar()
+      const range = u.radius.mul(FLUID_BILATERAL_RANGE_RADII)
+      // Depth-aware 2×2 bilinear sample of the nearest-filtered depth buffer (mirrored by `fluidBilinearDepth`):
+      // eliminates depth-texel stair-steps at resolution < 1 while keeping drop-over-pool silhouettes un-smeared,
+      // and at resolution = 1 reduces cleanly to the single texel at `c` (particles #50).
+      const bilinDepth = (uv: any) => {
+        const pos: any = uv.div(u.texel).sub(0.5)
+        const f: any = fract(pos)
+        const base: any = floor(pos).add(0.5).mul(u.texel)
+        const d00 = depthAt(base)
+        const d10 = depthAt(base.add(vec2(u.texel.x, 0)))
+        const d01 = depthAt(base.add(vec2(0, u.texel.y)))
+        const d11 = depthAt(base.add(u.texel))
+        const w00: any = f.x.oneMinus().mul(f.y.oneMinus())
+        const w10: any = f.x.mul(f.y.oneMinus())
+        const w01: any = f.x.oneMinus().mul(f.y)
+        const w11: any = f.x.mul(f.y)
+        const allOcc: any = select(d00.greaterThan(0), w00, float(0))
+          .add(select(d10.greaterThan(0), w10, float(0)))
+          .add(select(d01.greaterThan(0), w01, float(0)))
+          .add(select(d11.greaterThan(0), w11, float(0)))
+        const big = float(1e9)
+        const dMin: any = min(
+          min(select(d00.greaterThan(0), d00, big), select(d10.greaterThan(0), d10, big)),
+          min(select(d01.greaterThan(0), d01, big), select(d11.greaterThan(0), d11, big))
+        )
+        const ok = (dk: any) => dk.greaterThan(0).and(dk.sub(dMin).lessThan(range))
+        const k00: any = select(ok(d00), w00, float(0))
+        const k10: any = select(ok(d10), w10, float(0))
+        const k01: any = select(ok(d01), w01, float(0))
+        const k11: any = select(ok(d11), w11, float(0))
+        const wSum: any = k00.add(k10).add(k01).add(k11)
+        const safeW: any = max(wSum, 1e-5)
+        const depth: any = select(
+          wSum.greaterThan(1e-5),
+          d00.mul(k00).add(d10.mul(k10)).add(d01.mul(k01)).add(d11.mul(k11)).div(safeW),
+          float(0)
+        )
+        const uvEff: any = base.add(vec2(k10.add(k11).div(safeW), k01.add(k11).div(safeW)).mul(u.texel))
+        return { depth, occ: allOcc, uvEff }
+      }
+      const centerSample = bilinDepth(c)
+      const d = centerSample.depth.toVar()
+      const edgeOcc = centerSample.occ.toVar()
+      const cEff = centerSample.uvEff.toVar()
+      const hasWater = d.greaterThan(0).and(edgeOcc.greaterThan(0.002))
+      const P: any = view(select(hasWater, cEff, c), select(hasWater, d, sceneZ)).toVar()
       const Pw: any = cameraWorldMatrix.mul(vec4(P, 1)).xyz.toVar()
       const rippleAA = smoothstep(0.008, 0.002, fwidth(float(Pw.x)))
       // Sample the scene sun shadow map in uniform control flow before entering per-pixel branches.
@@ -952,19 +1075,34 @@ export class FluidSurface {
       const surface = vec3(0).toVar(),
         coverage = float(0).toVar()
       If(hasWater, () => {
-        // Normal: of the two one-sided differences per axis, the smaller (no smearing across silhouettes).
+        // Normal: central difference when both sides lie on one plane (smooth, unbiased), else the smaller one-sided
+        // difference (no smearing across silhouettes), evaluated at `cEff` so sub-texel edges keep their full span.
         const tx = u.texel.x,
           ty = u.texel.y
-        const side = (dc: any): any => {
-          const dd = depthAt(c.add(dc))
-          return select(dd.greaterThan(0), view(c.add(dc), dd), P.add(P.sub(view(c.sub(dc), depthAt(c.sub(dc))))))
+        const axisDiff = (dc: any): any => {
+          const dcLen2 = max(dot(dc, dc), 1e-12)
+          const sp = bilinDepth(cEff.add(dc))
+          const sm = bilinDepth(cEff.sub(dc))
+          const dp = sp.depth,
+            dm = sm.depth
+          // Effective step in texels along `dc`: reject neighbours whose valid footprint collapsed back toward `cEff`
+          // at an edge, and normalize by the actual step so one-sided / central differences stay unbiased.
+          const stepP = dot(sp.uvEff.sub(cEff), dc).div(dcLen2)
+          const stepM = dot(cEff.sub(sm.uvEff), dc).div(dcLen2)
+          const pOn = dp.greaterThan(0).and(stepP.greaterThanEqual(0.5))
+          const mOn = dm.greaterThan(0).and(stepM.greaterThanEqual(0.5))
+          const vp = view(sp.uvEff, dp),
+            vm = view(sm.uvEff, dm)
+          const rawP = vp.sub(P).div(max(stepP, 0.5))
+          const rawM = P.sub(vm).div(max(stepM, 0.5))
+          const flat = view(cEff.add(dc), d).sub(P)
+          const diffP: any = select(pOn, rawP, select(mOn, rawM, flat))
+          const diffM: any = select(mOn, rawM, select(pOn, rawP, flat))
+          const onPlane = pOn.and(mOn).and(abs(diffP.z.sub(diffM.z)).lessThan(range.mul(0.5)))
+          return select(onPlane, diffP.add(diffM).mul(0.5), select(abs(diffP.z).lessThan(abs(diffM.z)), diffP, diffM))
         }
-        const xr = side(vec2(tx, 0)).sub(P),
-          xl = P.sub(side(vec2(tx, 0).negate()))
-        const yu = side(vec2(0, ty)).sub(P),
-          yd = P.sub(side(vec2(0, ty).negate()))
-        const ddx: any = select(abs(xr.z).lessThan(abs(xl.z)), xr, xl)
-        const ddy: any = select(abs(yu.z).lessThan(abs(yd.z)), yu, yd)
+        const ddx: any = axisDiff(vec2(tx, 0))
+        const ddy: any = axisDiff(vec2(0, ty))
         const nv: any = normalize(cross(ddy, ddx)).toVar()
         If(dot(nv, P).greaterThan(0), () => {
           nv.assign(nv.negate())
@@ -1111,10 +1249,12 @@ export class FluidSurface {
         // sphere depth (smoothing sinks a film into the ground it lies on), with a particle radius of slack for spheres
         // poking into the ground they rest on.
         const fw = fwidth(thick)
-        const hidden = rawTex.sample(c).x.sub(sceneZ)
+        const rawC = rawTex.sample(c).x
+        const hidden = select(rawC.greaterThan(0), rawC, d).sub(sceneZ)
         const film = clamp(M.z.mul(0.7), 0, 1)
         coverage.assign(
           smoothstep(u.edge.mul(0.15).sub(fw), u.edge.add(fw), thick)
+            .mul(edgeOcc)
             .mul(smoothstep(u.radius.mul(2), u.radius, hidden))
             .mul(mix(float(1), float(0.3), film))
         )

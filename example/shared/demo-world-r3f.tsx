@@ -99,6 +99,16 @@ function DemoWorldBloomRender({ handle }: { handle: DemoWorldHandle }) {
 }
 
 /**
+ * While `createDemoWorld` is still building, a positive-priority `useFrame` that draws nothing: R3F then skips its
+ * own render, so the canvas never shows the half-built world (equinox twilight sky dome, unlit terrain), matching
+ * the vanilla pages which do not start their loop until `await createDemoWorld` resolves. Other `useFrame`s keep running.
+ */
+function HoldRender() {
+  useFrame(() => {}, 1)
+  return null
+}
+
+/**
  * React Three Fiber counterpart of {@link createDemoWorld}: instantiates the shared spherical-globe
  * environment (`biomes`, `terrain`, `sky`, `weathering`, `water`, `trees`, `grass`, `scatter`, `props`,
  * `vehicles`) omitting any packages listed in `omit`.
@@ -332,7 +342,7 @@ export function DemoWorld({
 
   return (
     <DemoWorldContext.Provider value={handle}>
-      {handle && bloom ? <DemoWorldBloomRender handle={handle} /> : null}
+      {!handle ? <HoldRender /> : bloom ? <DemoWorldBloomRender handle={handle} /> : null}
       {children}
     </DemoWorldContext.Provider>
   )
