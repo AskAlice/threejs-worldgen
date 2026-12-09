@@ -1,9 +1,10 @@
 import { DEFAULT_CHARACTER } from 'threejs-character'
-import { STRENGTH_PRESETS } from 'threejs-ragdoll'
+import { HAIR_STYLES, OUTFIT_PRESETS, STRENGTH_PRESETS } from 'threejs-ragdoll'
 import type { PanelSpec } from '../../shared/panel'
 import { panels as ragdollPanels } from '../../ragdoll/shared/ragdoll.panel.ts'
 
 const states = Object.keys(DEFAULT_CHARACTER.graph.states)
+const ragdollSpec = ragdollPanels['threejs-ragdoll'].Ragdoll
 
 // Panel manifest of the character sandboxes (character.ts and character-r3f.tsx); checked by
 // scripts/options-coverage.mjs. The graph and the triggers are plain JSON, so with `arrays` every state, transition,
@@ -49,11 +50,21 @@ export const panels: PanelSpec = {
         sync: ['phase', 'none'],
         op: ['<', '<=', '>', '>=', '==', '!='],
         mode: ['powered', 'limp'],
-        strength: Object.keys(STRENGTH_PRESETS)
+        strength: Object.keys(STRENGTH_PRESETS),
+        outfit: ['random', ...OUTFIT_PRESETS, 'capsules'],
+        hair: ['random', ...HAIR_STYLES]
       }
     }
   },
-  'threejs-ragdoll': ragdollPanels['threejs-ragdoll']
+  'threejs-ragdoll': {
+    Ragdoll: {
+      ...ragdollSpec,
+      skip: {
+        ...ragdollSpec.skip,
+        appearance: 'set on Character.appearance'
+      }
+    }
+  }
 }
 
 /** The classes character-r3f.tsx shows (with `useSpec`, from this manifest); checked the same way. */

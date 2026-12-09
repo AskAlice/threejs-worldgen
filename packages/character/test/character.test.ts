@@ -233,3 +233,12 @@ test('hit() stays a manual path next to the physics contacts', () => {
   assert.equal(c.state, 'flinch', 'a manual hit with no impulse still triggers')
   c.dispose()
 })
+
+test('Character forwards appearance options to its owned ragdoll live', () => {
+  const c = new Character({ appearance: { outfit: 'knight', seed: 12, hair: 'cropped' } })
+  assert.equal(c.ragdoll.options.appearance.outfit, 'knight')
+  assert.equal(c.ragdoll.options.appearance.seed, 12)
+  c.set({ appearance: { outfit: 'capsules', seed: 12, hair: 'cropped' } })
+  assert.equal(c.ragdoll.options.appearance.outfit, 'capsules')
+  c.dispose()
+})

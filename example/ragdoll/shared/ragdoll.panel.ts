@@ -1,4 +1,4 @@
-import { DEFAULT_RAGDOLL } from 'threejs-ragdoll'
+import { DEFAULT_RAGDOLL, HAIR_STYLES, OUTFIT_PRESETS } from 'threejs-ragdoll'
 import type { PanelSpec } from '../../shared/panel'
 
 // Panel manifest of the ragdoll sandboxes (ragdoll.ts and ragdoll-r3f.tsx); checked by scripts/options-coverage.mjs.
@@ -21,7 +21,12 @@ export const panels: PanelSpec = {
         physicsHz: [30, 240, 1],
         substeps: [1, 30, 1],
         contactThreshold: [0, 50, 0.1],
-        maxAngularVelocity: [5, 100, 1]
+        maxAngularVelocity: [5, 100, 1],
+        seed: [1, 1000, 1]
+      },
+      choices: {
+        outfit: ['random', ...OUTFIT_PRESETS, 'capsules'],
+        hair: ['random', ...HAIR_STYLES]
       }
     }
   }

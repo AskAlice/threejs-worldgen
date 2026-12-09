@@ -48,14 +48,16 @@ export function Character({
   const character = useInstance(
     () => {
       const c = new CharacterImpl(latest.current.options, { terrain: resolve(ground.source) })
-      c.ragdoll.reset(latest.current.ragdollOptions)
+      const rOpts = latest.current.ragdollOptions
+      c.ragdoll.reset(rOpts?.appearance ? rOpts : { ...rOpts, appearance: c.options.appearance })
       return c
     },
     {
       dispose: (c) => c.dispose(),
       reset: (c) => {
         c.reset(latest.current.options)
-        c.ragdoll.reset(latest.current.ragdollOptions)
+        const rOpts = latest.current.ragdollOptions
+        c.ragdoll.reset(rOpts?.appearance ? rOpts : { ...rOpts, appearance: c.options.appearance })
       },
       deps: [ground.key],
       ref

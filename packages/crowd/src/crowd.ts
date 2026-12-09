@@ -10,7 +10,16 @@ import {
 } from 'three/webgpu'
 import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
 import { Character, DEFAULT_CHARACTER, type CharacterOptions, type Trigger } from 'threejs-character'
-import { Ragdoll, RagdollWorld, createHumanoid, segmentParam, type ColliderSet } from 'threejs-ragdoll'
+import {
+  CrowdHumanoidRenderer,
+  DEFAULT_APPEARANCE,
+  Ragdoll,
+  RagdollWorld,
+  createHumanoid,
+  segmentParam,
+  type ColliderSet,
+  type CrowdRenderAgent
+} from 'threejs-ragdoll'
 import { orcaVelocity, type OrcaAgent, type OrcaObstacle } from './orca.ts'
 import { DEFAULT_CROWD, type CrowdOptions } from './options.ts'
 import { findRoute, nearestNode, roadNode, type RoadNetwork } from './roads.ts'
@@ -171,6 +180,8 @@ export class Crowd {
   private readonly height: HeightFn
   private readonly material = new MeshStandardNodeMaterial({ roughness: 0.75, metalness: 0 })
   private meshes: InstancedMesh[] = []
+  private humanoids: CrowdHumanoidRenderer | null = null
+  private renderAgents: CrowdRenderAgent[] = []
   private accumulator = 0
   private active = 0
   /** Far agents tick once every this many ticks. */
@@ -188,7 +199,11 @@ export class Crowd {
    * @param deps The ground, the props, the roads and where agents may go.
    */
   constructor(input: Partial<CrowdOptions> = {}, deps: CrowdDeps = {}) {
-    this.options = structuredClone({ ...DEFAULT_CROWD, ...input })
+    this.options = structuredClone({
+      ...DEFAULT_CROWD,
+      ...input,
+      appearance: { ...DEFAULT_APPEARANCE, ...input.appearance }
+    })
     this.deps = deps
     this.height = createHeightSampler(deps.terrain)
     this.object.name = 'Crowd'
@@ -212,14 +227,20 @@ export class Crowd {
     const next = structuredClone(input)
     const differs = (k: keyof CrowdOptions) => next[k] !== undefined && JSON.stringify(next[k]) !== JSON.stringify(o[k])
     const respawn = (['seed', 'count', 'center', 'radius', 'heights', 'speeds'] as const).some(differs)
+    const appearance = differs('appearance')
     const character = differs('character')
     const ragdoll = differs('ragdoll') || differs('physicsHz') || differs('farHz')
+    if (next.appearance) next.appearance = { ...o.appearance, ...next.appearance }
     Object.assign(o, next)
     this.every = everyOf(o)
     if (respawn) this.spawn()
     else {
       if (character) for (const a of this.agents) a.character.reset(this.characterOptions(a.index))
       if (ragdoll) for (const a of this.agents) a.character.ragdoll.reset(this.ragdollOptions(a))
+      if (appearance) {
+        this.disposeMeshes()
+        this.buildMeshes()
+      }
     }
     this.setInteractors()
     return this
@@ -303,13 +324,24 @@ export class Crowd {
       a.character.ragdoll.dispose()
     }
     this.agents = []
+    this.renderAgents = []
+    this.disposeMeshes()
+    this.active = 0
+  }
+
+  /** Frees the active instanced meshes (skinned humanoids or debug capsules). */
+  private disposeMeshes() {
+    if (this.humanoids) {
+      this.object.remove(this.humanoids.object)
+      this.humanoids.dispose()
+      this.humanoids = null
+    }
     for (const m of this.meshes) {
       this.object.remove(m)
       m.dispose()
       m.geometry.dispose()
     }
     this.meshes = []
-    this.active = 0
   }
 
   private characterOptions(i: number): Partial<CharacterOptions> {
@@ -351,7 +383,8 @@ export class Crowd {
       placed.push(at)
       const ragdoll = new Ragdoll(this.ragdollOptions({ height, far: false }), {
         terrain: this.deps.terrain,
-        colliders: this.deps.colliders
+        colliders: this.deps.colliders,
+        headless: true
       })
       const character = new Character(this.characterOptions(i), { terrain: this.deps.terrain, ragdoll })
       const agent = new Agent(i, character, height, speed, own)
@@ -578,9 +611,20 @@ export class Crowd {
     }
   }
 
-  /** The 15 instanced meshes, one per body part, at the reference humanoid's size; each agent scales its own. */
+  /** Builds either GPU-skinned instanced humanoids or the 15 debug capsule InstancedMeshes. */
   private buildMeshes() {
     const n = this.agents.length
+    if (this.options.appearance.outfit !== 'capsules') {
+      this.humanoids = new CrowdHumanoidRenderer(n, this.options.seed, this.options.appearance)
+      this.object.add(this.humanoids.object)
+      this.renderAgents = this.agents.map((a) => ({
+        index: a.index,
+        height: a.height,
+        bodies: a.character.ragdoll.sim.bodies
+      }))
+      this.draw()
+      return
+    }
     this.meshes = REFERENCE.bodies.map((body) => {
       const half = Math.hypot(body.b[0] - body.a[0], body.b[1] - body.a[1], body.b[2] - body.a[2]) / 2
       const mesh = new InstancedMesh(new CapsuleGeometry(body.radius, 2 * half, 3, 10), this.material, Math.max(1, n))
@@ -605,14 +649,18 @@ export class Crowd {
 
   /** Writes every agent's bodies into the instanced meshes, and moves the grass interactors. */
   private draw() {
-    for (const a of this.agents) {
-      const k = a.height / 1.75
-      _s.set(k, k, k)
-      a.character.ragdoll.sim.bodies.forEach((b, i) => {
-        this.meshes[i].setMatrixAt(a.index, _m.compose(b.position, b.quaternion, _s))
-      })
+    if (this.humanoids) {
+      this.humanoids.update(this.renderAgents)
+    } else {
+      for (const a of this.agents) {
+        const k = a.height / 1.75
+        _s.set(k, k, k)
+        a.character.ragdoll.sim.bodies.forEach((b, i) => {
+          this.meshes[i].setMatrixAt(a.index, _m.compose(b.position, b.quaternion, _s))
+        })
+      }
+      for (const m of this.meshes) m.instanceMatrix.needsUpdate = true
     }
-    for (const m of this.meshes) m.instanceMatrix.needsUpdate = true
     if (!this.interactors.length) return
     // Interactors: the agents nearest the focus (ties by index), at their root or their pelvis while ragdolls.
     const order = this.order

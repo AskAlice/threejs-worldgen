@@ -221,3 +221,19 @@ test('Crowd: a threejs-city road graph works as the road network', async () => {
     crowd.dispose()
   }
 })
+
+test('Crowd: draws GPU-skinned instanced humanoids in few draw calls and switches to capsules without respawning', () => {
+  const crowd = new Crowd({ count: 32, radius: 10, seed: 5 })
+  const first = crowd.agents[0]
+  assert.equal(crowd.object.children.length, 1, 'single CrowdHumanoids group')
+  const humanGroup = crowd.object.children[0]
+  assert.ok(humanGroup.children.length >= 1 && humanGroup.children.length <= 10, `few instanced draw calls (${humanGroup.children.length})`)
+  // Switching outfit preset or capsules keeps existing agents in place.
+  crowd.set({ appearance: { outfit: 'mage', seed: 9, hair: 'long' } })
+  assert.equal(crowd.agents[0], first, 'outfit change does not respawn agents')
+  assert.ok(crowd.object.children[0].children.length <= 3, 'single outfit uses <=3 draw calls')
+  crowd.set({ appearance: { outfit: 'capsules', seed: 9, hair: 'long' } })
+  assert.equal(crowd.agents[0], first, 'capsules toggle does not respawn agents')
+  assert.equal(crowd.object.children.length, 15, 'capsules debug mode draws 15 instanced body parts')
+  crowd.dispose()
+})

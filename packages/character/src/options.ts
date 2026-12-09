@@ -1,3 +1,4 @@
+import { DEFAULT_APPEARANCE, type AppearanceOptions } from 'threejs-ragdoll'
 import type { GraphOptions } from './graph.ts'
 import { CLIPS, type Clip } from './pose.ts'
 import type { Trigger } from './triggers.ts'
@@ -9,6 +10,8 @@ import type { Trigger } from './triggers.ts'
 export interface CharacterOptions {
   /** Seed of the `chance` conditions' draws. */
   seed: number
+  /** Procedural human body and fantasy outfit appearance (or `'capsules'` debug mode). */
+  appearance: AppearanceOptions
   /** How fast the ground speed follows the asked-for `speed` variable, m/s². */
   acceleration: number
   /** Gravity on the root while airborne (off a ledge), m/s² (negative is down). */
@@ -39,6 +42,7 @@ const states = ['locomotion', 'turn', 'flinch']
  */
 export const DEFAULT_CHARACTER: CharacterOptions = {
   seed: 1,
+  appearance: { ...DEFAULT_APPEARANCE },
   acceleration: 6,
   gravity: -9.81,
   stepDown: 0.3,

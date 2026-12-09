@@ -129,12 +129,18 @@ export class Character {
    * @throws If the graph or the triggers are invalid (unknown keys, states or clips).
    */
   constructor(input: Partial<CharacterOptions> = {}, deps: CharacterDeps = {}) {
-    this.options = structuredClone({ ...DEFAULT_CHARACTER, ...input })
+    this.options = structuredClone({
+      ...DEFAULT_CHARACTER,
+      ...input,
+      appearance: { ...DEFAULT_CHARACTER.appearance, ...input.appearance }
+    })
     validate(this.options)
     this.vars = { ...this.options.vars }
     this.height = createHeightSampler(deps.terrain)
     this.owned = !deps.ragdoll
-    this.ragdoll = deps.ragdoll ?? new Ragdoll({}, { terrain: deps.terrain, colliders: deps.colliders })
+    this.ragdoll =
+      deps.ragdoll ??
+      new Ragdoll({ appearance: this.options.appearance }, { terrain: deps.terrain, colliders: deps.colliders })
     this.object.name = 'Character'
     this.object.add(this.ragdoll.object)
     this.rt = createRuntime(this.options.graph)
@@ -164,9 +170,13 @@ export class Character {
       next[k] !== undefined && JSON.stringify(next[k]) !== JSON.stringify(o[k])
     const graph = changed('graph')
     const triggers = changed('triggers')
+    const appearance =
+      next.appearance !== undefined && JSON.stringify(next.appearance) !== JSON.stringify(o.appearance)
     if (graph || triggers || changed('clips')) validate({ ...o, ...next })
     if (next.vars) for (const [k, v] of Object.entries(next.vars)) if (o.vars[k] !== v) this.vars[k] = v
+    if (next.appearance) next.appearance = { ...o.appearance, ...next.appearance }
     Object.assign(o, next)
+    if (appearance && this.owned) this.ragdoll.set({ appearance: o.appearance })
     if (graph) {
       if (!o.graph.states[this.rt.current.state]) this.rt = createRuntime(o.graph)
       else if (this.rt.previous && !o.graph.states[this.rt.previous.state]) this.rt.previous = null
