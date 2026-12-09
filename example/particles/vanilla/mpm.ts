@@ -28,6 +28,7 @@ import {
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
 const { renderer } = await createParticlesRenderer(params, {
+  // Logarithmic, not reversed: FluidSurface's reversed-depth scene read (`sceneZAt`) is known wrong (common 83).
   depthBuffer: 'logarithmic',
   toneMapping: THREE.AgXToneMapping,
   exposure: 0.95

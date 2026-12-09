@@ -81,6 +81,7 @@ const hasWebGPU = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
+  // Logarithmic, not reversed: Ocean/Rivers read scene depth through three's viewportDepthTexture (depth24plus), which cannot copy the RenderPipeline's float pass depth under reversed depth (common 83).
   logarithmicDepthBuffer: planet && hasWebGPU,
   forceWebGL: params.has('webgl') || !hasWebGPU
 })

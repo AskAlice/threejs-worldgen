@@ -249,5 +249,6 @@ function Check() {
 mount(
   params.has('check') ? <Check /> : <Scene />,
   { fov: 45, near: 0.05, far: 350_000 },
+  // Logarithmic, not reversed: MPMLava's reversed-depth composite is known wrong (common 83).
   { toneMapping: THREE.AgXToneMapping, depthBuffer: 'logarithmic' }
 )

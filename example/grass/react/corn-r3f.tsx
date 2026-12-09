@@ -120,4 +120,4 @@ function Scene() {
   )
 }
 
-mount(<Scene />, { position: start.position, fov: 50, near: 0.2, far: 350_000 }, { depthBuffer: 'logarithmic' })
+mount(<Scene />, { position: start.position, fov: 50, near: 0.2, far: 350_000 })

@@ -395,6 +395,11 @@ export class Sky {
     this.state.layer = layerAt(this.state.altitude, this.atmosphere.layers)
     const u = this.uniforms
     applySkyState(u, this.state)
+    // The OrbitalAtmosphere overlay discards every fragment below 0.22 × the atmosphere height (`altBlend` in
+    // atmosphere.ts), yet drawing it still costs a scene-depth copy and a full-screen pass. That copy also fails
+    // under reversed depth inside a RenderPipeline (float pass depth vs three's depth24plus copy), so skip it (common 83).
+    this.dome.children[0].visible =
+      Math.hypot(...this.state.cameraToPlanet) - this.state.planetRadius > 0.22 * u.atmosphereHeight.value
     u.groundMatrix.value.fromArray(this.groundFrame ?? this.state.bodyMatrix)
     u.sunAngularRadius.value *= s.sun.discScale
     u.moonAngularRadius.value *= s.moon.discScale

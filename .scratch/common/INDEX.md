@@ -46,4 +46,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [80: `scripts/photorealism/capture.mjs` returns black frames for the vehicles scene on WebGPU](issues/80-photorealism-capture-returns-black-frames-on-webgpu.md) — resolved
 - [81: threejs-character: retargeting, partial ragdoll, foot IK and effector layers](issues/81-character-retargeting-partial-ragdoll-foot-ik-effectors.md) — needs-triage
 - [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — needs-triage
-- [83: Other WebGPU pages force logarithmic depth and lose early-Z](issues/83-other-webgpu-pages-force-logarithmic-depth-and-lose-early-z.md) — needs-triage
+- [83: Other WebGPU pages force logarithmic depth and lose early-Z](issues/83-other-webgpu-pages-force-logarithmic-depth-and-lose-early-z.md) — resolved
+- [90: Water's scene-depth copy fails under reversed depth inside a RenderPipeline](issues/90-water-scene-depth-copy-fails-under-reversed-depth-in-a-render-pipeline.md) — needs-triage

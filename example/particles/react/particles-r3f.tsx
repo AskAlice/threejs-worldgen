@@ -197,8 +197,4 @@ function Scene() {
   )
 }
 
-mount(
-  <Scene />,
-  { fov: 50, near: 0.1, far: 350_000 },
-  { toneMapping: THREE.AgXToneMapping, depthBuffer: 'logarithmic' }
-)
+mount(<Scene />, { fov: 50, near: 0.1, far: 350_000 }, { toneMapping: THREE.AgXToneMapping })

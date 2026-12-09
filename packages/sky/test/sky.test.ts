@@ -129,6 +129,27 @@ test('Sky constructs in Node, syncs low-step clouds into DayNight.envScene, and 
   sky.dispose()
 })
 
+test('OrbitalAtmosphere draws only above the altitude where its shader stops discarding (common 83)', () => {
+  const sky = new Sky()
+  const overlay = sky.dome.children.find((c) => c.name === 'OrbitalAtmosphere')!
+  const at = (y: number) => {
+    ;(sky as unknown as { camera: { matrixWorld: { elements: number[] }; updateMatrixWorld(): void } }).camera = {
+      matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, y, 0, 1] },
+      updateMatrixWorld() {}
+    }
+    sky.update(0)
+    return overlay.visible
+  }
+  const h = sky.uniforms.atmosphereHeight.value
+  // On the ground every fragment discards, so drawing it only costs a depth copy and a full-screen pass.
+  assert.equal(at(2), false)
+  assert.equal(at(0.2 * h), false)
+  assert.equal(at(0.3 * h), true)
+  assert.equal(at(4e7), true)
+  assert.equal(at(2), false)
+  sky.dispose()
+})
+
 test('Sky ground map: a sphere World in a local frame keeps its own body frame and planet centre', async () => {
   const { DataTexture } = await import('three/webgpu')
   const world = { options: { surface: 'sphere', radius: 120_000, origin: [90, 0] as [number, number] } }
