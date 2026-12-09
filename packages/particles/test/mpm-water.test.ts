@@ -16,6 +16,7 @@ import {
   FLUID_BILATERAL_RANGE_RADII,
   FLUID_MIST_DEPTH_FADE,
   FluidSurface,
+  fluidBilinearDepth,
   fluidBlurSlope,
   fluidCausticAttenuation,
   fluidMistOcclusion,
@@ -417,6 +418,50 @@ test('FluidSurface blur keeps the slope of a strip thinner than its probe from t
   assert.ok(Math.abs(fluidBlurSlope(d0, plane(b), plane(-b), b, radius, dp1, dm1) - (plane(b) - plane(-b)) / (2 * b)) < 1e-12)
   assert.equal(fluidBlurSlope(6, 0, 0, b, radius, 6, 0), 0)
   assert.equal(fluidBlurSlope(6, 0, 0, b, radius, 6, 5), 0)
+})
+
+test('FluidSurface far-silhouette blur slope and depth-aware bilinear upsampling (particles #50)', () => {
+  const radius = 0.2,
+    b = 7,
+    k = 3
+  const plane = (x: number) => 1 / (1 / 12 + 0.00066 * x)
+  const expectedK = (plane(2 * k) - plane(k)) / k
+  // Within b texels of the far silhouette (dm = 0): ±k symmetric probe recovers the macro plane slope.
+  const symK = fluidBlurSlope(plane(0), plane(b), 0, b, radius, plane(1), plane(-1), k, plane(k), plane(-k), plane(2 * k), 0)
+  assert.ok(Math.abs(symK - (plane(k) - plane(-k)) / (2 * k)) < 1e-12, `±k symmetric slope (got ${symK})`)
+  // At the outermost silhouette row (dm = dmk = dm1 = 0): one-sided (+k, +2k) recovers the interior slope without being
+  // biased by a small raw-sphere bump on d0.
+  const bumpyD0 = plane(0) + 0.03
+  const edgePos = fluidBlurSlope(bumpyD0, plane(b), 0, b, radius, plane(1), 0, k, plane(k), 0, plane(2 * k), 0)
+  assert.ok(Math.abs(edgePos - expectedK) < 1e-12, `one-sided +k/+2k ignores d0 bump (got ${edgePos} vs ${expectedK})`)
+  const edgeNeg = fluidBlurSlope(plane(0), 0, plane(-b), b, radius, 0, plane(-1), k, 0, plane(-k), 0, plane(-2 * k))
+  assert.ok(Math.abs(edgeNeg - (plane(-k) - plane(-2 * k)) / k) < 1e-12, `one-sided -k/-2k slope (got ${edgeNeg})`)
+  // A drop in front of a pool still drops the slope to 0 (silhouette stays sharp).
+  assert.equal(fluidBlurSlope(2, 4, 0, b, radius, 4, 0, k, 4, 0, 4, 0), 0)
+
+  // Depth-aware bilinear upsampling: smooth interior, anti-aliased sky silhouette with full-span uvEff, sharp drop-over-pool.
+  const range = radius * FLUID_BILATERAL_RANGE_RADII
+  const interior = fluidBilinearDepth(10.0, 10.1, 10.2, 10.3, 0.25, 0.75, range)
+  assert.equal(interior.occ, 1)
+  assert.ok(Math.abs(interior.depth - (10.0 * 0.75 * 0.25 + 10.1 * 0.25 * 0.25 + 10.2 * 0.75 * 0.75 + 10.3 * 0.25 * 0.75)) < 1e-12)
+  assert.ok(Math.abs(interior.ex - 0.25) < 1e-12 && Math.abs(interior.ey - 0.75) < 1e-12)
+
+  // Top silhouette against empty sky: occ ramps smoothly with fy while ey clamps to the valid row (1) so normal span holds.
+  const skyEdge = fluidBilinearDepth(0, 0, 12.0, 12.1, 0.4, 0.3, range)
+  assert.ok(Math.abs(skyEdge.occ - 0.3) < 1e-12, `smooth edge occupancy (got ${skyEdge.occ})`)
+  assert.ok(Math.abs(skyEdge.depth - 12.04) < 1e-12)
+  assert.ok(Math.abs(skyEdge.ex - 0.4) < 1e-12 && Math.abs(skyEdge.ey - 1) < 1e-12)
+
+  // Drop (2 m) in front of pool (4 m): depth stays strictly on the drop (no smearing), occ stays 1 (no hole in pool).
+  const dropOverPool = fluidBilinearDepth(2.0, 4.0, 2.0, 4.0, 0.3, 0.5, range)
+  assert.equal(dropOverPool.occ, 1)
+  assert.ok(Math.abs(dropOverPool.depth - 2.0) < 1e-12)
+  assert.ok(Math.abs(dropOverPool.ex - 0) < 1e-12)
+
+  // Resolution = 1 (exact texel center fx=0, fy=0): matches nearest sampling identically.
+  const res1 = fluidBilinearDepth(11.5, 0, 0, 0, 0, 0, range)
+  assert.equal(res1.occ, 1)
+  assert.equal(res1.depth, 11.5)
 })
 
 test('FluidSurface refraction bends toward the surface normal and soaks only the bed it touches (particles #48)', () => {
