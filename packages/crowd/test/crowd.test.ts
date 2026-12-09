@@ -156,7 +156,7 @@ test('Crowd: with a road network, agents spawn on the roads and follow them', ()
 test('Crowd: far agents animate at farHz, near ones and ragdolls at physicsHz', () => {
   const crowd = new Crowd({ count: 20, radius: 20, lodDistance: 12, farHz: 15 })
   crowd.focus.set(0, 0, 0)
-  crowd.update(1 / 60)
+  run(crowd, 4 / 60) // an agent changes tier on the tick after its far tick: within 60 / 15 ticks
   for (const a of crowd.agents) {
     const d = Math.hypot(a.character.position.x, a.character.position.z)
     if (d < 11) assert.equal(a.character.ragdoll.options.physicsHz, 60)

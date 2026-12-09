@@ -337,20 +337,36 @@ const matches = (h: HitEvent, bones?: string[], tag?: string) =>
  */
 export function evaluate(cond: Condition, ctx: TriggerContext, key = 0): boolean {
   if ('impact' in cond) {
+    if (ctx.hits.length === 0) return false
     const { minImpulse = 0, minSpeed = 0, bones, tag } = cond.impact
-    return ctx.hits.some((h) => matches(h, bones, tag) && h.impulse >= minImpulse && h.speed >= minSpeed)
+    for (let i = 0; i < ctx.hits.length; i++) {
+      const h = ctx.hits[i]
+      if (matches(h, bones, tag) && h.impulse >= minImpulse && h.speed >= minSpeed) return true
+    }
+    return false
   }
-  if ('contact' in cond) return ctx.hits.some((h) => matches(h, cond.contact.bones, cond.contact.tag))
+  if ('contact' in cond) {
+    if (ctx.hits.length === 0) return false
+    const { bones, tag } = cond.contact
+    for (let i = 0; i < ctx.hits.length; i++) if (matches(ctx.hits[i], bones, tag)) return true
+    return false
+  }
   if ('fall' in cond) return ctx.fallHeight >= cond.fall.minHeight
   if ('slope' in cond) return ctx.slope >= cond.slope.minDeg
   if ('near' in cond) {
+    if (ctx.objects.length === 0) return false
     const { tag, radius } = cond.near
+    const r2 = radius * radius
     const p = ctx.position
-    return ctx.objects.some((o) => {
-      if (o.tag !== tag) return false
-      const [x, y, z] = Array.isArray(o.position) ? o.position : [o.position.x, o.position.y, o.position.z]
-      return (x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 <= radius * radius
-    })
+    for (let i = 0; i < ctx.objects.length; i++) {
+      const o = ctx.objects[i]
+      if (o.tag !== tag) continue
+      const x = Array.isArray(o.position) ? o.position[0] : o.position.x
+      const y = Array.isArray(o.position) ? o.position[1] : o.position.y
+      const z = Array.isArray(o.position) ? o.position[2] : o.position.z
+      if ((x - p.x) ** 2 + (y - p.y) ** 2 + (z - p.z) ** 2 <= r2) return true
+    }
+    return false
   }
   if ('timeInState' in cond) {
     const { min = 0, max = Infinity } = cond.timeInState
@@ -365,8 +381,16 @@ export function evaluate(cond: Condition, ctx: TriggerContext, key = 0): boolean
   }
   if ('var' in cond) return compare(ctx.vars[cond.var.name] ?? 0, cond.var.op, cond.var.value)
   if ('chance' in cond) return chance(ctx.seed, key, ctx.tick) < cond.chance
-  if ('all' in cond) return cond.all.every((c, i) => evaluate(c, ctx, key * 31 + i + 1))
-  if ('any' in cond) return cond.any.some((c, i) => evaluate(c, ctx, key * 31 + i + 1))
+  if ('all' in cond) {
+    const arr = cond.all
+    for (let i = 0; i < arr.length; i++) if (!evaluate(arr[i], ctx, key * 31 + i + 1)) return false
+    return true
+  }
+  if ('any' in cond) {
+    const arr = cond.any
+    for (let i = 0; i < arr.length; i++) if (evaluate(arr[i], ctx, key * 31 + i + 1)) return true
+    return false
+  }
   if ('not' in cond) return !evaluate(cond.not, ctx, key * 31 + 1)
   return false
 }
@@ -389,28 +413,45 @@ export function createMemory(triggers: readonly Trigger[]): TriggerMemory {
  * priority first, and their actions in order. Only the first firing trigger with a state change (`setState`, `ragdoll`,
  * `getUp`) keeps it; the other triggers' variables, strength changes and events still run.
  */
+const ORDER_CACHE = new WeakMap<readonly Trigger[], number[]>()
+const EMPTY_RUN: { fired: string[]; actions: Action[] } = { fired: [], actions: [] }
+
+function triggerOrder(triggers: readonly Trigger[]): number[] {
+  let order = ORDER_CACHE.get(triggers)
+  if (!order || order.length !== triggers.length) {
+    order = triggers.map((_, i) => i).sort((a, b) => (triggers[b].priority ?? 0) - (triggers[a].priority ?? 0))
+    ORDER_CACHE.set(triggers, order)
+  }
+  return order
+}
+
 export function runTriggers(
   triggers: readonly Trigger[],
   ctx: TriggerContext,
   memory: TriggerMemory,
   time: number
 ): { fired: string[]; actions: Action[] } {
-  const order = triggers.map((_, i) => i).sort((a, b) => (triggers[b].priority ?? 0) - (triggers[a].priority ?? 0))
-  const fired: string[] = []
-  const actions: Action[] = []
+  const order = triggerOrder(triggers)
+  let fired: string[] | null = null
+  let actions: Action[] | null = null
   let claimed = false
-  for (const i of order) {
+  for (let idx = 0; idx < order.length; idx++) {
+    const i = order[idx]
     const t = triggers[i]
     if (memory.spent[i] || time - memory.last[i] < (t.cooldown ?? 0)) continue
     if (!evaluate(t.when, ctx, i + 1)) continue
     memory.last[i] = time
     if (t.once) memory.spent[i] = true
+    if (!fired) {
+      fired = []
+      actions = []
+    }
     fired.push(t.name)
     const exclusive = t.do.some((a) => EXCLUSIVE.has(keyOf(a)))
-    for (const a of t.do) if (!(claimed && EXCLUSIVE.has(keyOf(a)))) actions.push(a)
+    for (const a of t.do) if (!(claimed && EXCLUSIVE.has(keyOf(a)))) actions!.push(a)
     claimed ||= exclusive
   }
-  return { fired, actions }
+  return fired ? { fired, actions: actions! } : EMPTY_RUN
 }
 
 /**

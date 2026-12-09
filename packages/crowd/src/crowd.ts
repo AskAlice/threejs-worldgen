@@ -9,8 +9,16 @@ import {
   Vector3
 } from 'three/webgpu'
 import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
-import { Character, DEFAULT_CHARACTER, type CharacterOptions, type Trigger } from 'threejs-character'
+import {
+  CLIPS,
+  Character,
+  DEFAULT_CHARACTER,
+  type CharacterOptions,
+  type Sample,
+  type Trigger
+} from 'threejs-character'
 import { Ragdoll, RagdollWorld, createHumanoid, segmentParam, type ColliderSet } from 'threejs-ragdoll'
+import { BakedCrowd, bakeClips } from './baked.ts'
 import { orcaVelocity, type OrcaAgent, type OrcaObstacle } from './orca.ts'
 import { DEFAULT_CROWD, type CrowdOptions } from './options.ts'
 import { findRoute, nearestNode, roadNode, type RoadNetwork } from './roads.ts'
@@ -47,8 +55,20 @@ export class Agent {
   readonly goal = new Vector3()
   /** Road nodes still ahead, by id (empty without roads). */
   route: number[] = []
-  /** Animating at `farHz` (far from the focus). */
+  /**
+   * Far from the focus: drawn from baked clips on the GPU, its character stepping at `farHz` without posing its body
+   * (no clip sampling on the CPU).
+   */
   far = false
+  /** @internal Skin, shirt, trousers and shoes, sRGB hex. */
+  readonly look: number[] = []
+  /** @internal Crowd time its character's state holds at (the end of its last tick), and its root height then. */
+  t0 = 0
+  y0 = 0
+  /** @internal Vertical speed over its last tick, m/s. */
+  vy = 0
+  /** @internal Tick before which it stays near (after a hit or a ragdoll). */
+  nearUntil = 0
   /** @internal Its own random stream (goals, routes, jitter), so agents don't depend on each other's draws. */
   readonly random: () => number
   /** @internal Seconds spent on the current goal. */
@@ -89,8 +109,11 @@ const WEAR: Record<string, 0 | 1 | 2 | 3> = {
   leftFoot: 3,
   rightFoot: 3
 }
+/** Colour slot (skin, shirt, trousers, shoes) of each body, in ragdoll order. */
+const SLOT = REFERENCE.bodies.map((b) => WEAR[b.name] ?? 0)
 const _m = new Matrix4()
 const _s = new Vector3()
+const _vel = new Vector3()
 const _c = new Color()
 const _p = new Vector3()
 const _a = new Vector3()
@@ -133,8 +156,9 @@ export function capTriggers(triggers: readonly Trigger[]): Trigger[] {
  * triggers; the crowd spawns them from a seed, gives them goals (random points in the area, or routes along the
  * roads), steers them around each other and the props with ORCA, and steps their ragdolls together in one
  * `RagdollWorld`, so a knocked-down agent tumbles into the others and they feel it. At most `maxRagdolls` are
- * physical at once; a settled one gets up and runs on. Drawn in 15 instanced draw calls (one per body part) however
- * many agents there are; agents far from {@link Crowd.focus} animate at a lower rate.
+ * physical at once; a settled one gets up and runs on. Near agents draw in 15 instanced draw calls (one per body
+ * part); agents beyond `lodDistance` from {@link Crowd.focus} draw in one GPU-animated instanced draw call from clips
+ * baked into a float texture, stepping steering and state transitions at `farHz` without posing on the CPU.
  *
  * Deterministic: everything runs on a fixed tick, and the same options, focus and hits give the same crowd.
  *
@@ -171,6 +195,10 @@ export class Crowd {
   private readonly height: HeightFn
   private readonly material = new MeshStandardNodeMaterial({ roughness: 0.75, metalness: 0 })
   private meshes: InstancedMesh[] = []
+  private baked: BakedCrowd | null = null
+  /** Agent drawn in each slot of the near meshes (−1: none yet), so colours are written only when it changes. */
+  private slots: number[] = []
+  private readonly playing: Sample[] = []
   private accumulator = 0
   private active = 0
   /** Far agents tick once every this many ticks. */
@@ -218,7 +246,10 @@ export class Crowd {
     this.every = everyOf(o)
     if (respawn) this.spawn()
     else {
-      if (character) for (const a of this.agents) a.character.reset(this.characterOptions(a.index))
+      if (character) {
+        for (const a of this.agents) a.character.reset(this.characterOptions(a.index))
+        this.buildFar()
+      }
       if (ragdoll) for (const a of this.agents) a.character.ragdoll.reset(this.ragdollOptions(a))
     }
     this.setInteractors()
@@ -266,6 +297,11 @@ export class Crowd {
       if (skip?.has(a)) continue
       const root = a.character.position
       if (Math.abs(root.x - center.x) > reach || Math.abs(root.z - center.z) > reach) continue
+      // A far agent's bodies aren't posed on the CPU: pose them where it stands, for the test only.
+      if (a.far) {
+        a.character.posed = true
+        a.character.posed = false
+      }
       for (const body of a.character.ragdoll.sim.bodies) {
         _p.set(0, body.halfHeight, 0).applyQuaternion(body.quaternion)
         _a.copy(body.position).sub(_p)
@@ -283,6 +319,7 @@ export class Crowd {
         })
         hit.push(a)
         skip?.add(a)
+        a.nearUntil = this.tick + this.options.physicsHz // its reaction plays on the CPU
         break
       }
     }
@@ -309,6 +346,12 @@ export class Crowd {
       m.geometry.dispose()
     }
     this.meshes = []
+    this.slots = []
+    if (this.baked) {
+      this.object.remove(this.baked.mesh)
+      this.baked.dispose()
+      this.baked = null
+    }
     this.active = 0
   }
 
@@ -443,6 +486,12 @@ export class Crowd {
       c.vars.ragdollSlots = Math.max(0, o.maxRagdolls - this.active)
       c.update(a.far ? h * this.every : h)
       if (c.mode !== was) this.active += c.mode === 'ragdoll' ? 1 : -1
+      const t = this.time + h
+      a.vy = t > a.t0 ? (c.position.y - a.y0) / (t - a.t0) : 0
+      a.t0 = t
+      a.y0 = c.position.y
+      // Knocked down (or off a ledge) while far: near at once, so the ragdoll steps in the world.
+      if (a.far) c.mode === 'animated' ? this.writeFar(a) : this.setFar(a, false)
     }
     this.world.step(h)
     this.time += h
@@ -455,19 +504,53 @@ export class Crowd {
   }
 
   /**
-   * Far agents (not ragdolls) animate at `physicsHz / every`, the whole fraction of `physicsHz` nearest `farHz`;
-   * 10% hysteresis so they don't flip at the edge.
+   * Agents beyond `lodDistance` (animated, and not hit or a ragdoll in the last second) go far; 10% hysteresis so they
+   * don't flip at the edge. An agent changes tier only on the tick after its far tick: a far tick steps `every` ticks
+   * at once, so then its clock is the crowd's, and the far instance and the CPU pose show the same moment.
    */
   private lod() {
     const o = this.options
     for (const a of this.agents) {
       const c = a.character
+      // Getting up blends the ragdoll's last pose on the CPU, so it stays near a second after.
+      if (c.mode !== 'animated') a.nearUntil = this.tick + o.physicsHz
+      if ((this.tick + a.index + this.every - 1) % this.every !== 0) continue
       const d = Math.hypot(c.position.x - this.focus.x, c.position.z - this.focus.z)
-      const far = c.mode === 'animated' && (a.far ? d > o.lodDistance * 0.95 : d > o.lodDistance * 1.05)
-      if (far === a.far) continue
-      a.far = far
-      c.ragdoll.set({ physicsHz: far ? o.physicsHz / this.every : o.physicsHz })
+      const far =
+        c.mode === 'animated' &&
+        this.tick >= a.nearUntil &&
+        (a.far ? d > o.lodDistance * 0.95 : d > o.lodDistance * 1.05)
+      if (far !== a.far) this.setFar(a, far)
     }
+  }
+
+  /**
+   * Moves an agent between the tiers. Far, its character steps at `physicsHz / every` (the whole fraction of
+   * `physicsHz` nearest `farHz`) without posing, out of the ragdoll world, drawn by the baked instance from the
+   * graph's clips and phases; near, it poses at once from the same graph, so the phase carries over both ways.
+   */
+  private setFar(a: Agent, far: boolean) {
+    const o = this.options
+    const c = a.character
+    a.far = far
+    c.ragdoll.set({ physicsHz: far ? o.physicsHz / this.every : o.physicsHz })
+    c.posed = !far
+    if (far) {
+      this.world.remove(c.ragdoll.sim)
+      this.writeFar(a)
+    } else {
+      this.world.add(c.ragdoll.sim)
+      this.baked?.hide(a.index)
+    }
+  }
+
+  /** Writes a far agent's instance: its root, motion and clips as of its last tick, for the shader to play on. */
+  private writeFar(a: Agent) {
+    const c = a.character
+    const v = c.vars.velocity ?? 0
+    const turn = (c.vars.turn ?? 0) * (c.options.graph.states[c.state]?.turn ?? 1)
+    _vel.set(Math.sin(c.heading) * v, a.vy, Math.cos(c.heading) * v)
+    this.baked?.write(a.index, c.position, c.heading, _vel, turn, a.t0, a.height / 1.75, c.samples(this.playing))
   }
 
   /** ORCA: each animated agent's velocity toward its goal, clear of its neighbours and the props, as `speed` and `turn`. */
@@ -544,7 +627,7 @@ export class Crowd {
             }
           }
         }
-      if (colliders) this.propObstacles(colliders, self)
+      if (colliders) this.propObstacles(colliders, self, c.position.y)
       orcaVelocity(self, this.neighbors, this.obstacles, o.timeHorizon, h, _out)
       // Turn toward the new velocity; slow down while facing away from it.
       const speed = Math.hypot(_out.x, _out.z)
@@ -556,9 +639,8 @@ export class Crowd {
   }
 
   /** The props near an agent as ORCA obstacles: spheres and trunks as circles, boxes by their closest point. */
-  private propObstacles(colliders: ColliderSet, self: OrcaAgent) {
+  private propObstacles(colliders: ColliderSet, self: OrcaAgent, g: number) {
     const nd = this.options.neighborDistance
-    const g = this.ground(self.x, self.z)
     _min.set(self.x - nd, g, self.z - nd)
     _max.set(self.x + nd, g + 1.9, self.z + nd)
     this.ids.length = 0
@@ -578,48 +660,104 @@ export class Crowd {
     }
   }
 
-  /** The 15 instanced meshes, one per body part, at the reference humanoid's size; each agent scales its own. */
+  /**
+   * The near tier's 15 instanced meshes, one per body part, at the reference humanoid's size (each agent scales its
+   * own), and the far tier's single baked instanced mesh.
+   */
   private buildMeshes() {
     const n = this.agents.length
     this.meshes = REFERENCE.bodies.map((body) => {
       const half = Math.hypot(body.b[0] - body.a[0], body.b[1] - body.a[1], body.b[2] - body.a[2]) / 2
       const mesh = new InstancedMesh(new CapsuleGeometry(body.radius, 2 * half, 3, 10), this.material, Math.max(1, n))
       mesh.name = `Crowd.${body.name}`
-      mesh.count = n
+      mesh.count = 0
+      mesh.setColorAt(0, _c.set(1, 1, 1))
       mesh.castShadow = true
       mesh.receiveShadow = true
       mesh.frustumCulled = false // the agents spread over the area; the instance bounds would go stale as they move
       this.object.add(mesh)
       return mesh
     })
+    this.slots = new Array(n).fill(-1)
     for (const a of this.agents) {
       const r = random(mix(this.options.seed ^ 0x51ed, a.index))
       const wear = [SKIN, SHIRT, PANTS, PANTS].map((palette) => palette[Math.floor(r() * palette.length)])
       wear[3] = r() < 0.5 ? '#1c1c1f' : '#6b4a32'
-      REFERENCE.bodies.forEach((body, k) => {
-        this.meshes[k].setColorAt(a.index, _c.set(wear[WEAR[body.name] ?? 0]))
-      })
+      a.look.length = 0
+      a.look.push(...wear.map((hex) => parseInt(hex.slice(1), 16)))
+    }
+    this.buildFar()
+  }
+
+  /** The far tier's mesh, baked from the agents' clips and blend trees (again when the character options change). */
+  private buildFar() {
+    if (this.baked) {
+      this.object.remove(this.baked.mesh)
+      this.baked.dispose()
+    }
+    const c = this.options.character
+    this.baked = new BakedCrowd(
+      bakeClips(c.clips ?? CLIPS, c.graph ?? DEFAULT_CHARACTER.graph),
+      this.agents.length,
+      REFERENCE.bodies.map((b, k) => ({
+        radius: b.radius,
+        length: Math.hypot(b.b[0] - b.a[0], b.b[1] - b.a[1], b.b[2] - b.a[2]),
+        wear: SLOT[k]
+      }))
+    )
+    this.object.add(this.baked.mesh)
+    for (const a of this.agents) {
+      this.baked.setLook(a.index, a.look)
+      if (a.far) this.writeFar(a)
     }
     this.draw()
   }
 
-  /** Writes every agent's bodies into the instanced meshes, and moves the grass interactors. */
+  /**
+   * Writes the near agents' bodies into the first slots of the body meshes, plays the far instances on to the
+   * current time, and moves the grass interactors.
+   */
   private draw() {
+    let n = 0
+    let recolor = false
     for (const a of this.agents) {
+      if (a.far) continue
       const k = a.height / 1.75
       _s.set(k, k, k)
-      a.character.ragdoll.sim.bodies.forEach((b, i) => {
-        this.meshes[i].setMatrixAt(a.index, _m.compose(b.position, b.quaternion, _s))
-      })
+      const bodies = a.character.ragdoll.sim.bodies
+      const fresh = this.slots[n] !== a.index
+      this.slots[n] = a.index
+      recolor ||= fresh
+      for (let i = 0; i < bodies.length; i++) {
+        this.meshes[i].setMatrixAt(n, _m.compose(bodies[i].position, bodies[i].quaternion, _s))
+        if (fresh) this.meshes[i].setColorAt(n, _c.setHex(a.look[SLOT[i]]))
+      }
+      n++
     }
-    for (const m of this.meshes) m.instanceMatrix.needsUpdate = true
-    if (!this.interactors.length) return
+    for (const m of this.meshes) {
+      m.count = n
+      m.instanceMatrix.needsUpdate = true
+      if (recolor) m.instanceColor!.needsUpdate = true
+    }
+    if (this.baked) {
+      this.baked.time.value = this.time // the near tier shows the last tick too
+      this.baked.commit()
+    }
+    const k = this.interactors.length
+    if (!k) return
     // Interactors: the agents nearest the focus (ties by index), at their root or their pelvis while ragdolls.
     const order = this.order
-    order.length = this.agents.length
-    for (let i = 0; i < order.length; i++) order[i] = i
-    const d = (i: number) => this.agents[i].character.position.distanceToSquared(this.focus)
-    order.sort((i, k) => d(i) - d(k) || i - k)
+    const d = this.distances
+    order.length = d.length = 0
+    for (let i = 0; i < this.agents.length; i++) {
+      const di = this.agents[i].character.position.distanceToSquared(this.focus)
+      let at = order.length
+      while (at > 0 && d[at - 1] > di) at--
+      if (at >= k) continue
+      order.splice(at, 0, i)
+      d.splice(at, 0, di)
+      if (order.length > k) order.length = d.length = k
+    }
     this.interactors.forEach((it, i) => {
       const a = this.agents[order[i]]
       if (!a) {
