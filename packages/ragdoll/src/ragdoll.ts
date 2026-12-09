@@ -1,19 +1,31 @@
 import {
   BatchedMesh,
+  Bone,
   CapsuleGeometry,
   Color,
   Group,
   Matrix4,
   MeshStandardNodeMaterial,
   Quaternion,
+  Skeleton,
+  SkinnedMesh,
   Sphere,
-  Vector3
+  Vector3,
+  type BufferGeometry
 } from 'three/webgpu'
 import { createHeightSampler, type Terrain } from 'threejs-heightfield'
 import type { ColliderSet } from './colliders.ts'
 import type { ContactEvent } from './contacts.ts'
 import { createHumanoid } from './humanoid.ts'
-import { DEFAULT_RAGDOLL, type RagdollOptions, type StrengthCurve, type StrengthPreset } from './options.ts'
+import { createHumanoidMaterial } from './material.ts'
+import {
+  DEFAULT_APPEARANCE,
+  DEFAULT_RAGDOLL,
+  type RagdollOptions,
+  type StrengthCurve,
+  type StrengthPreset
+} from './options.ts'
+import { buildHumanoidGeometry } from './outfits.ts'
 import { RagdollSim, type RagdollPose } from './sim.ts'
 
 /** Inputs of a {@link Ragdoll} that aren't JSON options. */
@@ -22,6 +34,8 @@ export interface RagdollDeps {
   terrain?: Terrain
   /** Static colliders (props, tree trunks) it hits besides the ground; see {@link RagdollSim.colliders}. */
   colliders?: ColliderSet | null
+  /** Skip building render meshes/materials when an outer renderer (such as `threejs-crowd`) draws the ragdoll. */
+  headless?: boolean
 }
 
 // Crash-test dummy colours: torso, head and limbs a shade apart so the joints read.
@@ -60,10 +74,16 @@ export class Ragdoll {
   readonly options: RagdollOptions
   /** The physics. Replaced (keeping position, pose, velocity-free) when `height` or `mass` changes. */
   sim: RagdollSim
-  private readonly material = new MeshStandardNodeMaterial({ roughness: 0.62, metalness: 0 })
+  private readonly capsuleMaterial = new MeshStandardNodeMaterial({ roughness: 0.62, metalness: 0 })
+  private humanMaterial: MeshStandardNodeMaterial | null = null
   private readonly height
   private readonly colliders: ColliderSet | null
-  private mesh: BatchedMesh | null = null
+  private readonly headless: boolean
+  private capsuleMesh: BatchedMesh | null = null
+  private skinnedMesh: SkinnedMesh | null = null
+  private skinnedGeometry: BufferGeometry | null = null
+  private bones: Bone[] = []
+  private skeleton: Skeleton | null = null
   private geometries: CapsuleGeometry[] = []
   /** Per body: the joint to its parent (−1 for the root), and whether it is drawn red now. */
   private jointOf: number[] = []
@@ -77,9 +97,14 @@ export class Ragdoll {
    * @param deps The ground.
    */
   constructor(input: Partial<RagdollOptions> = {}, deps: RagdollDeps = {}) {
-    this.options = { ...DEFAULT_RAGDOLL, ...input }
+    this.options = {
+      ...DEFAULT_RAGDOLL,
+      ...input,
+      appearance: { ...DEFAULT_APPEARANCE, ...input.appearance }
+    }
     this.height = createHeightSampler(deps.terrain)
     this.colliders = deps.colliders ?? null
+    this.headless = deps.headless ?? false
     this.object.name = 'Ragdoll'
     this.sim = this.build()
   }
@@ -88,41 +113,98 @@ export class Ragdoll {
     const { height, mass } = this.options
     const sim = new RagdollSim(createHumanoid({ height, mass }), this.options, this.height)
     sim.colliders = this.colliders
-    this.disposeMesh()
-    this.geometries = sim.bodies.map((b) => new CapsuleGeometry(b.radius, 2 * b.halfHeight, 6, 16))
-    const vertices = this.geometries.reduce((n, g) => n + g.attributes.position.count, 0)
-    const indices = this.geometries.reduce((n, g) => n + (g.index?.count ?? 0), 0)
-    const mesh = new BatchedMesh(sim.bodies.length, vertices, indices, this.material)
-    mesh.castShadow = true
-    mesh.receiveShadow = true
-    mesh.boundingSphere = new Sphere() // moved with the ragdoll in sync()
-    this.geometries.forEach((g, i) => {
-      mesh.addInstance(mesh.addGeometry(g))
-      mesh.setColorAt(i, _c.set(SKIN[sim.bodies[i].name] ?? LIMB))
-    })
-    this.jointOf = sim.bodies.map((_, i) => sim.desc.joints.findIndex((j) => j.child === i))
-    this.red = sim.bodies.map(() => false)
-    this.mesh = mesh
-    this.object.add(mesh)
+    this.buildVisual(sim)
     return sim
   }
 
+  private buildVisual(sim: RagdollSim): void {
+    this.disposeMesh()
+    this.jointOf = sim.bodies.map((_, i) => sim.desc.joints.findIndex((j) => j.child === i))
+    this.red = sim.bodies.map(() => false)
+    if (this.headless) return
+
+    if (this.options.appearance.outfit === 'capsules') {
+      this.geometries = sim.bodies.map((b) => new CapsuleGeometry(b.radius, 2 * b.halfHeight, 6, 16))
+      const vertices = this.geometries.reduce((n, g) => n + g.attributes.position.count, 0)
+      const indices = this.geometries.reduce((n, g) => n + (g.index?.count ?? 0), 0)
+      const mesh = new BatchedMesh(sim.bodies.length, vertices, indices, this.capsuleMaterial)
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      mesh.boundingSphere = new Sphere() // moved with the ragdoll in sync()
+      this.geometries.forEach((g, i) => {
+        mesh.addInstance(mesh.addGeometry(g))
+        mesh.setColorAt(i, _c.set(SKIN[sim.bodies[i].name] ?? LIMB))
+      })
+      this.capsuleMesh = mesh
+      this.object.add(mesh)
+      return
+    }
+
+    this.humanMaterial ??= createHumanoidMaterial()
+    const geometry = buildHumanoidGeometry(this.options.appearance, { height: this.options.height })
+    const bones = sim.bodies.map((b) => {
+      const bone = new Bone()
+      bone.name = b.name
+      bone.matrixAutoUpdate = false
+      bone.matrix.compose(b.restPosition, b.restQuaternion, _s)
+      bone.matrixWorld.copy(bone.matrix)
+      return bone
+    })
+    const inverses = bones.map((bone) => bone.matrixWorld.clone().invert())
+    const skeleton = new Skeleton(bones, inverses)
+    const skinned = new SkinnedMesh(geometry, this.humanMaterial)
+    skinned.name = 'RagdollHumanoid'
+    skinned.castShadow = true
+    skinned.receiveShadow = true
+    skinned.frustumCulled = false
+    skinned.boundingSphere = new Sphere()
+    for (const bone of bones) skinned.add(bone)
+    skinned.bind(skeleton)
+
+    this.skinnedGeometry = geometry
+    this.bones = bones
+    this.skeleton = skeleton
+    this.skinnedMesh = skinned
+    this.object.add(skinned)
+  }
+
   private disposeMesh() {
-    if (!this.mesh) return
-    this.object.remove(this.mesh)
-    this.mesh.dispose()
-    for (const g of this.geometries) g.dispose()
-    this.mesh = null
+    if (this.capsuleMesh) {
+      this.object.remove(this.capsuleMesh)
+      this.capsuleMesh.dispose()
+      for (const g of this.geometries) g.dispose()
+      this.geometries = []
+      this.capsuleMesh = null
+    }
+    if (this.skinnedMesh) {
+      this.object.remove(this.skinnedMesh)
+      this.skeleton?.dispose()
+      this.skinnedGeometry?.dispose()
+      this.skinnedMesh = null
+      this.skinnedGeometry = null
+      this.skeleton = null
+      this.bones = []
+    }
   }
 
   /** Changes some settings. `height` and `mass` rebuild the bodies where the ragdoll is, in its current pose. */
   set(input: Partial<RagdollOptions>): this {
+    const prevAppearance = this.options.appearance
+    const nextAppearance = input.appearance ? { ...prevAppearance, ...input.appearance } : prevAppearance
+    const appearanceChanged =
+      nextAppearance.outfit !== prevAppearance.outfit ||
+      nextAppearance.seed !== prevAppearance.seed ||
+      nextAppearance.hair !== prevAppearance.hair
     const rebuild =
       (input.height !== undefined && input.height !== this.options.height) ||
       (input.mass !== undefined && input.mass !== this.options.mass)
-    Object.assign(this.options, input)
+    Object.assign(this.options, input, { appearance: nextAppearance })
     if (!rebuild) {
-      this.sim.set(input)
+      this.sim.set({ ...input, appearance: { ...nextAppearance } })
+      if (appearanceChanged) {
+        this.buildVisual(this.sim)
+        this.sync()
+      }
       return this
     }
     const old = this.sim
@@ -137,12 +219,17 @@ export class Ragdoll {
     this.sim.time = old.time
     if (this.target) this.sim.setTarget(this.target)
     for (const [curve, bodies] of this.strength) this.sim.setStrength(curve, bodies)
+    this.sync()
     return this
   }
 
   /** Sets every setting: the ones left out go back to {@link DEFAULT_RAGDOLL}. */
   reset(input: Partial<RagdollOptions> = {}): this {
-    return this.set({ ...DEFAULT_RAGDOLL, ...input })
+    return this.set({
+      ...DEFAULT_RAGDOLL,
+      ...input,
+      appearance: { ...DEFAULT_APPEARANCE, ...input.appearance }
+    })
   }
 
   /** The pose the motors chase; see {@link RagdollSim.setTarget}. Kept across rebuilds. */
@@ -199,21 +286,38 @@ export class Ragdoll {
   }
 
   private sync() {
-    const mesh = this.mesh!
+    if (this.headless) return
     const { bodies } = this.sim
-    bodies.forEach((b, i) => {
-      mesh.setMatrixAt(i, _m.compose(b.position, b.quaternion, _s))
-      const red = this.options.debugLimits && this.jointOf[i] >= 0 && this.sim.atLimit(this.jointOf[i])
-      if (red !== this.red[i]) mesh.setColorAt(i, red ? LIMIT : _c.set(SKIN[b.name] ?? LIMB))
-      this.red[i] = red
-    })
-    mesh.boundingSphere!.center.copy(bodies[0].position)
-    mesh.boundingSphere!.radius = this.options.height * 1.2
+    if (this.capsuleMesh) {
+      const mesh = this.capsuleMesh
+      bodies.forEach((b, i) => {
+        mesh.setMatrixAt(i, _m.compose(b.position, b.quaternion, _s))
+        const red = this.options.debugLimits && this.jointOf[i] >= 0 && this.sim.atLimit(this.jointOf[i])
+        if (red !== this.red[i]) mesh.setColorAt(i, red ? LIMIT : _c.set(SKIN[b.name] ?? LIMB))
+        this.red[i] = red
+      })
+      mesh.boundingSphere!.center.copy(bodies[0].position)
+      mesh.boundingSphere!.radius = this.options.height * 1.2
+      return
+    }
+    if (this.skinnedMesh) {
+      for (let i = 0; i < bodies.length; i++) {
+        const b = bodies[i]
+        const bone = this.bones[i]
+        bone.matrix.compose(b.position, b.quaternion, _s)
+        bone.matrixWorld.copy(bone.matrix)
+        bone.matrixWorldNeedsUpdate = true
+      }
+      this.skinnedMesh.boundingSphere!.center.copy(bodies[0].position)
+      this.skinnedMesh.boundingSphere!.radius = this.options.height * 1.4
+    }
   }
 
   /** Frees the GPU resources. */
   dispose(): void {
     this.disposeMesh()
-    this.material.dispose()
+    this.capsuleMaterial.dispose()
+    this.humanMaterial?.dispose()
+    this.humanMaterial = null
   }
 }

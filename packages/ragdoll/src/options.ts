@@ -1,6 +1,42 @@
+/** Fantasy outfit presets, in deterministic order. */
+export const OUTFIT_PRESETS = ['villager', 'ranger', 'knight', 'mage'] as const
+
+/** One of the procedural fantasy outfit presets. */
+export type OutfitPreset = (typeof OUTFIT_PRESETS)[number]
+
+/** Outfit choice: a preset, `'random'` (picked from `seed`), or `'capsules'` (debug capsule look). */
+export type AppearanceOutfit = OutfitPreset | 'random' | 'capsules'
+
+/** Procedural hair shapes. */
+export const HAIR_STYLES = ['cropped', 'long', 'tied', 'bald'] as const
+
+/** One of the procedural hair shapes. */
+export type HairStyle = (typeof HAIR_STYLES)[number]
+
+/** Hair choice: a specific style, or `'random'` (picked from `seed`). */
+export type AppearanceHair = HairStyle | 'random'
+
+/** Visual appearance of a humanoid ragdoll, character or crowd, as plain JSON. */
+export interface AppearanceOptions {
+  /** Fantasy outfit preset, `'random'` (derived from `seed`), or `'capsules'` for the debug capsule view. */
+  outfit: AppearanceOutfit
+  /** Seed for skin tone, hair colour, beard, clothing colours, trim and `'random'` picks. */
+  seed: number
+  /** Hair shape, or `'random'` (derived from `seed`). */
+  hair: AppearanceHair
+}
+
+/** Default {@link AppearanceOptions}: seeded fantasy outfit and hair from seed 1. */
+export const DEFAULT_APPEARANCE: AppearanceOptions = {
+  outfit: 'random',
+  seed: 1,
+  hair: 'random'
+}
+
 /**
- * Every setting of a ragdoll, as plain JSON. `height` and `mass` shape the humanoid {@link Ragdoll} builds; the rest
- * drive the solver ({@link RagdollSim}) and can change at any time through `set()`.
+ * Every setting of a ragdoll, as plain JSON. `height` and `mass` shape the humanoid {@link Ragdoll} builds;
+ * `appearance` controls the procedural human body and fantasy outfit; the rest drive the solver ({@link RagdollSim})
+ * and can change at any time through `set()`.
  */
 export interface RagdollOptions {
   /** Standing height in metres; the bodies scale with it. */
@@ -47,6 +83,8 @@ export interface RagdollOptions {
   maxAngularVelocity: number
   /** Colour each body red while the joint to its parent is on a limit. */
   debugLimits: boolean
+  /** Procedural human body and fantasy clothing settings (or `'capsules'` debug mode). */
+  appearance: AppearanceOptions
 }
 
 /** The default {@link RagdollOptions}: a 1.75 m, 70 kg adult with full-strength motors. */
@@ -67,7 +105,8 @@ export const DEFAULT_RAGDOLL: RagdollOptions = {
   contactThreshold: 2,
   selfCollision: true,
   maxAngularVelocity: 30,
-  debugLimits: false
+  debugLimits: false,
+  appearance: { ...DEFAULT_APPEARANCE }
 }
 
 /** A strength curve: `[seconds since it was set, strength]` keys, linear between keys, the last value held. */

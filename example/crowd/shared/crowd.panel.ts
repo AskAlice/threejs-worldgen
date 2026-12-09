@@ -1,7 +1,9 @@
 import { DEFAULT_CROWD } from 'threejs-crowd'
+import { HAIR_STYLES, OUTFIT_PRESETS } from 'threejs-ragdoll'
 import type { PanelSpec } from '../../shared/panel'
 import { panels as characterPanels } from '../../character/shared/character.panel.ts'
 
+const character = characterPanels['threejs-character'].Character
 const ragdoll = characterPanels['threejs-ragdoll'].Ragdoll
 
 // Panel manifest of the crowd sandboxes (crowd.ts and crowd-r3f.tsx); checked by scripts/options-coverage.mjs. The
@@ -30,10 +32,22 @@ export const panels: PanelSpec = {
         farHz: [5, 60, 1],
         interactors: [0, 16, 1],
         interactorRadius: [0.1, 2, 0.01]
+      },
+      choices: {
+        outfit: ['random', ...OUTFIT_PRESETS, 'capsules'],
+        hair: ['random', ...HAIR_STYLES]
       }
     }
   },
-  'threejs-character': characterPanels['threejs-character'],
+  'threejs-character': {
+    Character: {
+      ...character,
+      skip: {
+        ...character.skip,
+        appearance: 'set on Crowd.appearance'
+      }
+    }
+  },
   'threejs-ragdoll': {
     Ragdoll: {
       ...ragdoll,

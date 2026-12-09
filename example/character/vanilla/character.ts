@@ -65,7 +65,10 @@ const gui = createPanel(
         {
           name: 'Ragdoll',
           target: ragdollOptions,
-          onChange: () => character.ragdoll.set({ ...ragdollOptions }),
+          onChange: () => {
+            const { appearance: _a, ...rest } = ragdollOptions
+            character.ragdoll.set(rest)
+          },
           ...specOptions(panels['threejs-ragdoll'].Ragdoll)
         }
       ]

@@ -17,7 +17,16 @@ import {
   type Sample,
   type Trigger
 } from 'threejs-character'
-import { Ragdoll, RagdollWorld, createHumanoid, segmentParam, type ColliderSet } from 'threejs-ragdoll'
+import {
+  CrowdHumanoidRenderer,
+  DEFAULT_APPEARANCE,
+  Ragdoll,
+  RagdollWorld,
+  createHumanoid,
+  segmentParam,
+  type ColliderSet,
+  type CrowdRenderAgent
+} from 'threejs-ragdoll'
 import { BakedCrowd, bakeClips } from './baked.ts'
 import { orcaVelocity, type OrcaAgent, type OrcaObstacle } from './orca.ts'
 import { DEFAULT_CROWD, type CrowdOptions } from './options.ts'
@@ -199,6 +208,9 @@ export class Crowd {
   /** Agent drawn in each slot of the near meshes (−1: none yet), so colours are written only when it changes. */
   private slots: number[] = []
   private readonly playing: Sample[] = []
+  private humanoids: CrowdHumanoidRenderer | null = null
+  private renderAgents: { index: number; height: number; bodies: CrowdRenderAgent['bodies'] }[] = []
+  private farScratch: { position: Vector3; quaternion: import('three/webgpu').Quaternion }[][] = []
   private accumulator = 0
   private active = 0
   /** Far agents tick once every this many ticks. */
@@ -216,7 +228,11 @@ export class Crowd {
    * @param deps The ground, the props, the roads and where agents may go.
    */
   constructor(input: Partial<CrowdOptions> = {}, deps: CrowdDeps = {}) {
-    this.options = structuredClone({ ...DEFAULT_CROWD, ...input })
+    this.options = structuredClone({
+      ...DEFAULT_CROWD,
+      ...input,
+      appearance: { ...DEFAULT_APPEARANCE, ...input.appearance }
+    })
     this.deps = deps
     this.height = createHeightSampler(deps.terrain)
     this.object.name = 'Crowd'
@@ -240,8 +256,10 @@ export class Crowd {
     const next = structuredClone(input)
     const differs = (k: keyof CrowdOptions) => next[k] !== undefined && JSON.stringify(next[k]) !== JSON.stringify(o[k])
     const respawn = (['seed', 'count', 'center', 'radius', 'heights', 'speeds'] as const).some(differs)
+    const appearance = differs('appearance')
     const character = differs('character')
     const ragdoll = differs('ragdoll') || differs('physicsHz') || differs('farHz')
+    if (next.appearance) next.appearance = { ...o.appearance, ...next.appearance }
     Object.assign(o, next)
     this.every = everyOf(o)
     if (respawn) this.spawn()
@@ -251,6 +269,10 @@ export class Crowd {
         this.buildFar()
       }
       if (ragdoll) for (const a of this.agents) a.character.ragdoll.reset(this.ragdollOptions(a))
+      if (appearance) {
+        this.disposeMeshes()
+        this.buildMeshes()
+      }
     }
     this.setInteractors()
     return this
@@ -340,6 +362,18 @@ export class Crowd {
       a.character.ragdoll.dispose()
     }
     this.agents = []
+    this.renderAgents = []
+    this.disposeMeshes()
+    this.active = 0
+  }
+
+  /** Frees the active instanced meshes (skinned humanoids or debug capsules). */
+  private disposeMeshes() {
+    if (this.humanoids) {
+      this.object.remove(this.humanoids.object)
+      this.humanoids.dispose()
+      this.humanoids = null
+    }
     for (const m of this.meshes) {
       this.object.remove(m)
       m.dispose()
@@ -347,6 +381,7 @@ export class Crowd {
     }
     this.meshes = []
     this.slots = []
+    this.farScratch = []
     if (this.baked) {
       this.object.remove(this.baked.mesh)
       this.baked.dispose()
@@ -394,7 +429,8 @@ export class Crowd {
       placed.push(at)
       const ragdoll = new Ragdoll(this.ragdollOptions({ height, far: false }), {
         terrain: this.deps.terrain,
-        colliders: this.deps.colliders
+        colliders: this.deps.colliders,
+        headless: true
       })
       const character = new Character(this.characterOptions(i), { terrain: this.deps.terrain, ragdoll })
       const agent = new Agent(i, character, height, speed, own)
@@ -661,11 +697,29 @@ export class Crowd {
   }
 
   /**
-   * The near tier's 15 instanced meshes, one per body part, at the reference humanoid's size (each agent scales its
-   * own), and the far tier's single baked instanced mesh.
+   * Builds either GPU-skinned instanced humanoids or the 15 debug capsule InstancedMeshes, plus the far tier's
+   * baked clip store (`BakedCrowd`).
    */
   private buildMeshes() {
     const n = this.agents.length
+    if (this.options.appearance.outfit !== 'capsules') {
+      this.humanoids = new CrowdHumanoidRenderer(n, this.options.seed, this.options.appearance)
+      this.object.add(this.humanoids.object)
+      this.farScratch = this.agents.map((a) =>
+        a.character.ragdoll.sim.bodies.map((b) => ({
+          position: b.position.clone(),
+          quaternion: b.quaternion.clone()
+        }))
+      )
+      this.renderAgents = this.agents.map((a) => ({
+        index: a.index,
+        height: a.height,
+        bodies: a.character.ragdoll.sim.bodies
+      }))
+      this.buildFar()
+      if (this.baked) this.baked.mesh.visible = false
+      return
+    }
     this.meshes = REFERENCE.bodies.map((body) => {
       const half = Math.hypot(body.b[0] - body.a[0], body.b[1] - body.a[1], body.b[2] - body.a[2]) / 2
       const mesh = new InstancedMesh(new CapsuleGeometry(body.radius, 2 * half, 3, 10), this.material, Math.max(1, n))
@@ -705,7 +759,7 @@ export class Crowd {
         wear: SLOT[k]
       }))
     )
-    this.object.add(this.baked.mesh)
+    if (!this.humanoids) this.object.add(this.baked.mesh)
     for (const a of this.agents) {
       this.baked.setLook(a.index, a.look)
       if (a.far) this.writeFar(a)
@@ -714,34 +768,54 @@ export class Crowd {
   }
 
   /**
-   * Writes the near agents' bodies into the first slots of the body meshes, plays the far instances on to the
+   * Writes the near agents' bodies into the active renderer, plays the far instances on to the
    * current time, and moves the grass interactors.
    */
   private draw() {
-    let n = 0
-    let recolor = false
-    for (const a of this.agents) {
-      if (a.far) continue
-      const k = a.height / 1.75
-      _s.set(k, k, k)
-      const bodies = a.character.ragdoll.sim.bodies
-      const fresh = this.slots[n] !== a.index
-      this.slots[n] = a.index
-      recolor ||= fresh
-      for (let i = 0; i < bodies.length; i++) {
-        this.meshes[i].setMatrixAt(n, _m.compose(bodies[i].position, bodies[i].quaternion, _s))
-        if (fresh) this.meshes[i].setColorAt(n, _c.setHex(a.look[SLOT[i]]))
+    if (this.humanoids) {
+      for (let idx = 0; idx < this.agents.length; idx++) {
+        const a = this.agents[idx]
+        if (a.far && this.baked) {
+          const scratch = this.farScratch[idx]
+          for (let b = 0; b < scratch.length; b++) {
+            this.baked.body(a.index, b, this.time, scratch[b].position, scratch[b].quaternion)
+          }
+          this.renderAgents[idx].bodies = scratch
+        } else {
+          this.renderAgents[idx].bodies = a.character.ragdoll.sim.bodies
+        }
       }
-      n++
-    }
-    for (const m of this.meshes) {
-      m.count = n
-      m.instanceMatrix.needsUpdate = true
-      if (recolor) m.instanceColor!.needsUpdate = true
-    }
-    if (this.baked) {
-      this.baked.time.value = this.time // the near tier shows the last tick too
-      this.baked.commit()
+      this.humanoids.update(this.renderAgents)
+      if (this.baked) {
+        this.baked.time.value = this.time
+        this.baked.commit()
+      }
+    } else {
+      let n = 0
+      let recolor = false
+      for (const a of this.agents) {
+        if (a.far) continue
+        const k = a.height / 1.75
+        _s.set(k, k, k)
+        const bodies = a.character.ragdoll.sim.bodies
+        const fresh = this.slots[n] !== a.index
+        this.slots[n] = a.index
+        recolor ||= fresh
+        for (let i = 0; i < bodies.length; i++) {
+          this.meshes[i].setMatrixAt(n, _m.compose(bodies[i].position, bodies[i].quaternion, _s))
+          if (fresh) this.meshes[i].setColorAt(n, _c.setHex(a.look[SLOT[i]]))
+        }
+        n++
+      }
+      for (const m of this.meshes) {
+        m.count = n
+        m.instanceMatrix.needsUpdate = true
+        if (recolor) m.instanceColor!.needsUpdate = true
+      }
+      if (this.baked) {
+        this.baked.time.value = this.time // the near tier shows the last tick too
+        this.baked.commit()
+      }
     }
     const k = this.interactors.length
     if (!k) return

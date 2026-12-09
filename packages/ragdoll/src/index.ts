@@ -7,13 +7,41 @@
  */
 export { clampSwingTwist, jointRotation, swingTwist, type JointLimits } from './joint.ts'
 export {
+  DEFAULT_APPEARANCE,
   DEFAULT_RAGDOLL,
+  HAIR_STYLES,
+  OUTFIT_PRESETS,
   STRENGTH_PRESETS,
   sampleCurve,
+  type AppearanceHair,
+  type AppearanceOptions,
+  type AppearanceOutfit,
+  type HairStyle,
+  type OutfitPreset,
   type RagdollOptions,
   type StrengthCurve,
   type StrengthPreset
 } from './options.ts'
+export {
+  BONE_INDEX,
+  BONE_NEIGHBORS,
+  SURFACE_ZONE,
+  areAdjacentBones,
+  mixSeed,
+  mulberry32,
+  resolveAppearance,
+  validateSkinWeights,
+  type ResolvedAppearance,
+  type Rgb,
+  type SkinValidationResult
+} from './appearance.ts'
+export { buildHumanoidGeometry, type BuildHumanoidOptions } from './outfits.ts'
+export { createHumanoidMaterial, createInstancedHumanoidMaterial } from './material.ts'
+export {
+  CrowdHumanoidRenderer,
+  HUMANOID_REST_INVERSES,
+  type CrowdRenderAgent
+} from './crowd-renderer.ts'
 export {
   ColliderSet,
   colliderDistance,

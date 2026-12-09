@@ -1,10 +1,12 @@
 import type { CharacterOptions } from 'threejs-character'
-import type { RagdollOptions } from 'threejs-ragdoll'
+import { DEFAULT_APPEARANCE, type AppearanceOptions, type RagdollOptions } from 'threejs-ragdoll'
 
 /** Settings of a {@link Crowd}, plain JSON. */
 export interface CrowdOptions {
   /** Seed of the spawning, the goals, the routes and the looks: the same seed and inputs give the same crowd. */
   seed: number
+  /** Procedural human body and fantasy outfit appearance (or `'capsules'` debug mode). */
+  appearance: AppearanceOptions
   /** Number of agents. */
   count: number
   /** Centre `[x, z]` of the area the agents spawn and wander in (without roads). */
@@ -49,6 +51,7 @@ export interface CrowdOptions {
 /** The defaults: 120 runners in a 30 m circle, at most 8 ragdolls at once, full-rate animation within 20 m. */
 export const DEFAULT_CROWD: CrowdOptions = {
   seed: 1,
+  appearance: { ...DEFAULT_APPEARANCE },
   count: 120,
   center: [0, 0],
   radius: 30,

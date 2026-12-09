@@ -339,7 +339,11 @@ export class RagdollSim {
    */
   constructor(desc: RagdollDesc, input: Partial<RagdollOptions> = {}, height?: HeightFn) {
     this.desc = desc
-    this.options = { ...DEFAULT_RAGDOLL, ...input }
+    this.options = {
+      ...DEFAULT_RAGDOLL,
+      ...input,
+      appearance: { ...DEFAULT_RAGDOLL.appearance, ...input.appearance }
+    }
     this.ground = height ?? null
     this.bodies = desc.bodies.map((b) => new RagdollBody(b))
     this.bounds = new Float64Array(this.bodies.length * 6)
