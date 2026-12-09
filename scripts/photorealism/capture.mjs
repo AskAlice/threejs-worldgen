@@ -278,7 +278,12 @@ class ChromeWorker {
           w: c?.width ?? 0,
           h: c?.height ?? 0,
           hud: hud.slice(0, 180),
-          hudLoading: hud.endsWith('…') || hud.endsWith('...') || hud === 'generating trees…',
+          // #demo-loader is hidden by ?clean, so also wait on the flag it keeps on <body> while it is up.
+          hudLoading:
+            hud.endsWith('…') ||
+            hud.endsWith('...') ||
+            hud === 'generating trees…' ||
+            'demoLoading' in document.body.dataset,
           hasErrorText: errEl
         };
       })()`).catch(() => null)
