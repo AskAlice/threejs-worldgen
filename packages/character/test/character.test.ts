@@ -127,6 +127,31 @@ test('the same inputs give bit-identical bodies', () => {
   assert.deepEqual(play(), play())
 })
 
+test('unposed, a character still steps its triggers, root and graph but leaves its bodies alone', () => {
+  const posed = runner({ turn: 0.3 })
+  const bare = runner({ turn: 0.3 })
+  bare.posed = false
+  const before = hips(bare).position.clone()
+  run(posed, 1)
+  run(bare, 1)
+  assert.deepEqual(bare.position.toArray(), posed.position.toArray(), 'the root moves the same')
+  assert.equal(bare.heading, posed.heading)
+  assert.deepEqual(bare.samples(), posed.samples(), 'the graph plays the same clips at the same phases')
+  assert.deepEqual(hips(bare).position.toArray(), before.toArray(), 'no pose, no ragdoll placement')
+  bare.posed = true
+  const body = (c: Character) => c.ragdoll.sim.bodies.map((b) => [...b.position.toArray(), ...b.quaternion.toArray()])
+  assert.deepEqual(body(bare), body(posed), 'posing again puts the body where it would have been, at once')
+  // A hit while unposed still knocks it down, from the pose it would be drawn in.
+  bare.posed = false
+  run(bare, 0.2)
+  bare.hit({ body: 'chest', impulse: new Vector3(0, 2, -14), speed: 14 })
+  bare.update(DT)
+  assert.equal(bare.mode, 'ragdoll')
+  assert.ok(hips(bare).position.distanceTo(bare.position) < 1.2, 'the ragdoll starts where the character stands')
+  posed.dispose()
+  bare.dispose()
+})
+
 test('events, nearby objects and live options', () => {
   const c = new Character({
     triggers: [

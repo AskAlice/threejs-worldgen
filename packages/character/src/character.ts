@@ -96,6 +96,7 @@ export class Character {
   /** Fixed ticks simulated. */
   tick = 0
   private _mode: 'animated' | 'ragdoll' = 'animated'
+  private _posed = true
   private readonly height: HeightFn
   private readonly owned: boolean
   private rt: GraphRuntime
@@ -115,12 +116,15 @@ export class Character {
   private readonly frozenHips = new Vector3()
   /** Current animated pose (model space), its hips offset, the world pose drawn, and scratch. */
   private anim: Pose = new Float32Array(0)
+  private rest: Pose = new Float32Array(0)
   private world: Pose = new Float32Array(0)
   private tmp: Pose = new Float32Array(0)
   private readonly root = { y: 0, pitch: 0 }
   private readonly sampleRoot = { y: 0, pitch: 0 }
   private readonly angles: Record<string, JointAngles> = {}
-  private readonly samples: Sample[] = []
+  private readonly scratch: Sample[] = []
+  private readonly hitEvents: HitEvent[] = []
+  private readonly ctx: TriggerContext
   private readonly listeners = new Map<string, Set<(character: Character) => void>>()
 
   /**
@@ -139,6 +143,24 @@ export class Character {
     this.object.add(this.ragdoll.object)
     this.rt = createRuntime(this.options.graph)
     this.memory = createMemory(this.options.triggers)
+    const self = this
+    this.ctx = {
+      vars: this.vars,
+      state: this.rt.current.state,
+      timeInState: 0,
+      mode: this._mode,
+      ragdollTime: 0,
+      settledFor: 0,
+      fallHeight: 0,
+      get slope() {
+        return Math.atan(slopeAt(self.height, self.position.x, self.position.z)) / DEG
+      },
+      position: this.position,
+      objects: this.objects,
+      hits: this.hitEvents,
+      seed: this.options.seed,
+      tick: 0
+    }
     this.place(new Vector3(), 0)
   }
 
@@ -150,6 +172,31 @@ export class Character {
   /** `animated` (the graph poses the body) or `ragdoll` (physics does). */
   get mode(): 'animated' | 'ragdoll' {
     return this._mode
+  }
+
+  /**
+   * Whether the animated pose is sampled and drawn every tick (default true). Off, the triggers, the root and the
+   * graph still step ({@link Character.samples} stays current) but the clips aren't sampled and the ragdoll's bodies
+   * stay where they were: for a character drawn some other way, such as a crowd's baked far agents. A ragdoll always
+   * poses its motor targets, and turning this back on poses and draws the body at once.
+   */
+  get posed(): boolean {
+    return this._posed
+  }
+
+  set posed(on: boolean) {
+    const was = this._posed
+    this._posed = on
+    if (on && !was && this._mode === 'animated') {
+      this.pose()
+      this.draw()
+    }
+  }
+
+  /** Every clip the graph plays now, with its phase, weight (summing to 1) and phase rate, into `out`. */
+  samples(out: Sample[] = []): Sample[] {
+    const { graph, clips } = this.options
+    return graphSamples(this.rt, graph, clips, this.vars, out)
   }
 
   /**
@@ -241,7 +288,7 @@ export class Character {
       this.step(step)
       this.accumulator -= step
     }
-    if (this._mode === 'animated') this.draw()
+    if (this._mode === 'animated' && this._posed) this.draw()
   }
 
   /** Frees the ragdoll (unless it was passed in) and drops the listeners. */
@@ -285,24 +332,19 @@ export class Character {
   }
 
   private context(): TriggerContext {
-    const self = this
-    return {
-      vars: this.vars,
-      state: this.rt.current.state,
-      timeInState: this.rt.current.time,
-      mode: this._mode,
-      ragdollTime: this._mode === 'ragdoll' ? this.ragdollTime : 0,
-      settledFor: this._mode === 'ragdoll' ? this.settledFor : 0,
-      fallHeight: this.grounded || this._mode === 'ragdoll' ? 0 : this.peak - this.position.y,
-      get slope() {
-        return Math.atan(slopeAt(self.height, self.position.x, self.position.z)) / DEG
-      },
-      position: this.position,
-      objects: this.objects,
-      hits: this.hits.map((x) => x.event),
-      seed: this.options.seed,
-      tick: this.tick
-    }
+    const c = this.ctx
+    c.state = this.rt.current.state
+    c.timeInState = this.rt.current.time
+    c.mode = this._mode
+    c.ragdollTime = this._mode === 'ragdoll' ? this.ragdollTime : 0
+    c.settledFor = this._mode === 'ragdoll' ? this.settledFor : 0
+    c.fallHeight = this.grounded || this._mode === 'ragdoll' ? 0 : this.peak - this.position.y
+    c.objects = this.objects
+    c.seed = this.options.seed
+    c.tick = this.tick
+    this.hitEvents.length = this.hits.length
+    for (let i = 0; i < this.hits.length; i++) this.hitEvents[i] = this.hits[i].event
+    return c
   }
 
   private apply(a: Action) {
@@ -324,6 +366,7 @@ export class Character {
     if (target && graph.states[target] && target !== this.state)
       enterState(this.rt, graph, clips, target, graph.crossfade)
     if (this._mode === 'ragdoll') return
+    if (!this._posed) this.pose()
     this.worldPose(_hips)
     _v.set(Math.sin(this.heading) * this.speed, this.vy, Math.cos(this.heading) * this.speed)
     this.ragdoll.place(_hips, IDENTITY, this.world, _v)
@@ -398,7 +441,7 @@ export class Character {
       ctx.timeInState = cur.time
       return evaluate(cond, ctx)
     })
-    this.pose()
+    if (this._posed || this._mode === 'ragdoll') this.pose()
   }
 
   /** Samples the graph into the animated pose and hips offset. */
@@ -407,15 +450,16 @@ export class Character {
     const desc = this.ragdoll.sim.desc
     const n = desc.bodies.length * 4
     if (this.anim.length !== n) {
+      this.rest = createPose(desc)
       this.anim = createPose(desc)
       this.world = createPose(desc)
       this.tmp = createPose(desc)
     }
-    graphSamples(this.rt, graph, clips, this.vars, this.samples)
-    this.anim.set(createPose(desc))
+    graphSamples(this.rt, graph, clips, this.vars, this.scratch)
+    this.anim.set(this.rest)
     this.root.y = this.root.pitch = 0
     let total = 0
-    for (const s of this.samples) {
+    for (const s of this.scratch) {
       sampleClip(clips[s.clip], s.phase, this.angles, this.sampleRoot)
       poseFromAngles(desc, this.angles, this.tmp)
       total += s.weight

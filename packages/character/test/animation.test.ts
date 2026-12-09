@@ -119,6 +119,23 @@ test('graph: a blend tree plays its clips at a shared phase, at the blended cycl
   assert.ok(out.every((s) => s.phase === rt.current.phase))
 })
 
+test('graph: each sample carries its phase rate, so phase + rate · dt is where stepping dt puts it', () => {
+  const rt = createRuntime(graph)
+  const out: Sample[] = []
+  for (const v of [0, 0.7, 1.4, 3, 4.5, 5]) {
+    vars.velocity = v
+    graphSamples(rt, graph, clips, vars, out)
+    const { phase, rate } = out[0]
+    assert.ok(
+      out.every((s) => s.rate === rate && s.phase === phase),
+      'a blend tree shares one playback'
+    )
+    stepGraph(rt, graph, clips, vars, 0.05, varTest)
+    near(rt.current.phase, (phase + rate * 0.05) % 1, 1e-9, `velocity ${v}`)
+  }
+  vars.velocity = 0
+})
+
 test('graph: transitions fire on their condition and crossfade with weights summing to 1', () => {
   const rt = createRuntime(graph)
   vars.velocity = 1.4

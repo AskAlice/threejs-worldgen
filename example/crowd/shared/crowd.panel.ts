@@ -14,9 +14,9 @@ export const panels: PanelSpec = {
       arrays: true,
       ranges: {
         seed: [1, 1000, 1],
-        count: [0, 400, 1],
+        count: [0, 1000, 1],
         center: [-2000, 2000, 0.1],
-        radius: [2, 80, 0.5],
+        radius: [2, 120, 0.5],
         heights: [1.2, 2.2, 0.01],
         speeds: [0, 7, 0.05],
         maxRagdolls: [0, 40, 1],

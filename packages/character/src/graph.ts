@@ -100,6 +100,8 @@ export interface Sample {
   phase: number
   /** Weight; a graph's samples sum to 1. */
   weight: number
+  /** Phase per second it plays at now (a looping clip wraps past 1; a one-shot holds there). */
+  rate: number
 }
 
 /** A runtime at the start of the graph's initial state. */
@@ -167,7 +169,15 @@ function loops(def: StateDef | undefined, clips: Record<string, ClipTiming>): bo
   return def.loop ?? (def.clip ? (clips[def.clip]?.loop ?? true) : true)
 }
 
-/** Advances one playback by `dt`: a blend tree's cycle is the weighted mean of its clips' lengths. */
+/** Phase per second a state plays at: its rate over its cycle, a blend tree's being the weighted mean of its clips' lengths. */
+function phaseRate(def: StateDef, clips: Record<string, ClipTiming>, vars: Record<string, number>): number {
+  const rate = stateClips(def, vars, _clips)
+  let duration = 0
+  for (const c of _clips) duration += c.weight * (clips[c.clip]?.duration ?? 1)
+  return duration > 0 ? rate / duration : 0
+}
+
+/** Advances one playback by `dt`. */
 function advance(
   p: Playback,
   graph: GraphOptions,
@@ -178,11 +188,7 @@ function advance(
   p.time += dt
   const def = graph.states[p.state]
   if (!def) return
-  const rate = stateClips(def, vars, _clips)
-  let duration = 0
-  for (const c of _clips) duration += c.weight * (clips[c.clip]?.duration ?? 1)
-  if (!(duration > 0)) return
-  p.phase += (dt * rate) / duration
+  p.phase += dt * phaseRate(def, clips, vars)
   if (loops(def, clips)) p.phase -= Math.floor(p.phase)
   else p.phase = Math.min(1, p.phase)
 }
@@ -241,7 +247,7 @@ export function stepGraph(
   return null
 }
 
-/** Every clip the graph plays now with its phase and weight (summing to 1), into `out`. */
+/** Every clip the graph plays now with its phase, weight (summing to 1) and phase rate, into `out`. */
 export function graphSamples(
   rt: GraphRuntime,
   graph: GraphOptions,
@@ -254,8 +260,10 @@ export function graphSamples(
   const add = (p: Playback, share: number) => {
     const def = graph.states[p.state]
     if (!def || share <= 0) return
+    const rate = phaseRate(def, clips, vars)
     stateClips(def, vars, _clips)
-    for (const c of _clips) if (clips[c.clip]) out.push({ clip: c.clip, phase: p.phase, weight: c.weight * share })
+    for (const c of _clips)
+      if (clips[c.clip]) out.push({ clip: c.clip, phase: p.phase, weight: c.weight * share, rate })
   }
   if (rt.previous) add(rt.previous, 1 - w)
   add(rt.current, w)

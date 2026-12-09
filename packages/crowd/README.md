@@ -11,8 +11,9 @@ along a road network. It steers them around each other and around the props with
 in one `threejs-ragdoll` world. A knocked-down agent tumbles into its neighbours, and they feel it.
 
 At most `maxRagdolls` agents are physical at once. Any further hit falls through to a stagger, and settled ragdolls
-get up and run on. Agents far from the camera animate at a lower rate, their ticks spread across frames. The whole
-crowd draws in 15 instanced draw calls, one per body part, however many agents there are.
+get up and run on. Agents near the camera draw in 15 instanced draw calls (one per body part); agents beyond
+`lodDistance` animate on the GPU from clips baked into a float texture in a single instanced draw call, stepping their
+steering and graph at `farHz` without posing on the CPU.
 
 It is deterministic: no `Math.random`. The same seed, focus and hits give the same crowd, step for step.
 
@@ -73,10 +74,15 @@ core never imports them.
 - **The ragdoll cap.** Every trigger with a `ragdoll` action also needs `ragdollSlots > 0`, a variable the crowd
   writes before each agent steps (`capTriggers`). A hit that would make one ragdoll too many fails that trigger, and
   the next one fires instead (the default `stagger`).
-- **LOD.** Agents further than `lodDistance` from `focus` step at `farHz`, taking turns so the work is spread over
-  the frames. Ragdolls always step at `physicsHz`.
-- **Drawing.** One `InstancedMesh` per body part, at the reference humanoid's size. Each agent is scaled to its height
-  and tinted (skin, shirt, trousers, shoes). The agents' own ragdoll meshes are never added to the scene.
+- **LOD.** Agents further than `lodDistance` from `focus` (with 10% hysteresis) step steering and state transitions at
+  `farHz`, taking turns so the work is spread over frames, without sampling clips or posing bodies on the CPU. Their
+  clips and blend trees are baked once into a float texture and played on in the vertex shader; swapping tiers happens
+  on the tick after each agent's far tick so the phase carries over without popping. Ragdolls always stay near and step
+  at `physicsHz`.
+- **Drawing.** Near agents draw in 15 `InstancedMesh`es (one per body part); far agents draw in one instanced mesh
+  (`BakedCrowd`) whose vertex shader reads per-body quaternions and positions from the baked clip texture. Each agent is
+  scaled to its height and tinted (skin, shirt, trousers, shoes). The agents' own ragdoll meshes are never added to the
+  scene.
 
 ## What's in the box
 
@@ -84,6 +90,7 @@ core never imports them.
 |---|---|
 | `Crowd` | The crowd you add to a scene: `set`/`reset`, `update(dt)`, `hitSphere`, `focus`, `interactors`, `agents`, `ragdolls`, `world`, `dispose` |
 | `Agent` | One member: its `character`, `height`, `speed`, `goal`, `route`, `far` |
+| `bakeClips`, `BakedCrowd` | Bakes `threejs-character` clips and blend trees into a float texture and draws far instances in one GPU-animated draw call |
 | `orcaVelocity` | ORCA on its own: an agent's new velocity among neighbours and static obstacles |
 | `findRoute`, `nearestNode`, `roadNode` | Shortest routes (Dijkstra) on a road network |
 | `capTriggers` | Adds the ragdoll cap to a list of `threejs-character` triggers |
@@ -110,7 +117,5 @@ Every option is plain JSON with a default (`DEFAULT_CROWD`), and every one is li
 
 ## Not yet
 
-- Far LOD from baked bone-matrix textures (GPU-animated agents with no CPU pose) for crowds in the thousands. Today
-  every agent poses its 15 bodies on the CPU, at a lower rate when far.
 - Navigation meshes: goals on open terrain go in a straight line (ORCA swerves around agents and props), and routes
   follow road edges.
