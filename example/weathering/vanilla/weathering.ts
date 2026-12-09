@@ -81,6 +81,7 @@ const hasWebGPU = await detectWebGPU(params)
 const renderer = new THREE.WebGPURenderer({
   antialias: true,
   alpha: false,
+  // Logarithmic, not reversed: Ocean/Rivers read scene depth through three's viewportDepthTexture (depth24plus), which cannot copy the RenderPipeline's float pass depth under reversed depth (common 83).
   logarithmicDepthBuffer: planet && hasWebGPU,
   forceWebGL: params.has('webgl') || !hasWebGPU
 })
@@ -926,7 +927,8 @@ renderer.setAnimationLoop(() => {
 
   field.updateFromWeather(weather, clock.time, 1)
   field.update()
-  rain.update(clock.time)
+  // Drops and splashes move in real seconds; at `clock.scale` every splash would respawn each frame (weathering 03).
+  rain.update(clock.time, now / 1000)
   lightning.update(clock.time)
   storms.update(clock.time)
   scatter?.update()

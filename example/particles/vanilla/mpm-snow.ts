@@ -32,7 +32,6 @@ const rendererTask = topLoader.task('renderer', 15, 'Initializing WebGPU / WebGL
 topLoader.task('world', 50, 'Building terrain & sky…')
 const simTask = topLoader.task('sim', 35, 'Setting up MPM snow solver…')
 const { renderer } = await createParticlesRenderer(params, {
-  depthBuffer: 'logarithmic',
   toneMapping: THREE.AgXToneMapping,
   shadowType: THREE.PCFShadowMap
 })

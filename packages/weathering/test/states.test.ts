@@ -179,6 +179,38 @@ test('StateField.node() feathers boundary masks with smoothstep(0, 0.04, ...)', 
   field.dispose()
 })
 
+test('StateField.updateFromWeather checks its budget inside a row (weathering 03)', () => {
+  // Each texel costs >= 0.2 ms, so a 32-texel row costs >= 6.4 ms: a 1 ms budget must stop mid-row.
+  let calls = 0
+  class SlowWeather extends Weather {
+    override surfaceAt(
+      _x: number,
+      _z: number,
+      _time: number,
+      out: SurfaceSample = { wetness: 0, snow: 0, snowDepth: 0, water: 0 }
+    ): SurfaceSample {
+      calls++
+      const until = performance.now() + 0.2
+      while (performance.now() < until);
+      out.wetness = 0.5
+      out.snow = 0.25
+      return out
+    }
+  }
+  const w = new SlowWeather({ seed: 1 })
+  const field = new StateField({ size: 256, resolution: 32 })
+  const perCall: number[] = []
+  let done = false
+  while (!done) {
+    const before = calls
+    done = field.updateFromWeather(w, 0, 1)
+    perCall.push(calls - before)
+  }
+  assert.equal(calls, 32 * 32, 'one full pass samples every texel once')
+  assert.ok(Math.max(...perCall) <= 8, `a 1 ms call sampled ${Math.max(...perCall)} texels (a row is 32)`)
+  assert.equal(field.sample(0, 0).snow, 0.25)
+})
+
 test('StateField.updateFromWeather feathers waterline snow and shoreline wetness across coasts and rivers', () => {
   // Mock Weather subclass with a vertical shoreline (x < 0 is water) and a narrow 1-texel river at x = 60.
   class CoastWeather extends Weather {

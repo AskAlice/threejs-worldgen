@@ -223,5 +223,7 @@ getDemoLoader().task('grass', 15, 'Waiting for world setup…')
 mount(
   <Scene />,
   { position: [-4, globeHeight(-4, 10) + 1.7, 10], fov: 50, near: 0.2, far: 350_000 },
+  // Logarithmic, not reversed: DemoWorld's water reads scene depth through three's viewportDepthTexture (depth24plus),
+  // which cannot copy the bloom pipeline's float pass depth under reversed depth (common 83).
   { depthBuffer: 'logarithmic', toneMappingExposure: 0.6 }
 )

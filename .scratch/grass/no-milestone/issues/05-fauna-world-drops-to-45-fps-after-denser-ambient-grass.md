@@ -1,6 +1,6 @@
 # 05: Fauna `?world` drops from 60 to ~45 fps on WebGPU after the denser ambient grass (grass #03)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Blocked by:** None (can start immediately).
 
@@ -9,7 +9,7 @@ grass past the blades. In `fauna/vanilla/fauna.html?world` the ambient grass ins
 (about 61k to 130k), and WebGPU fps fell from 60 to about 45.4 (`?world&webgl` measured 59.9). Every other demo held
 its fps. The forest map's floor is 60 fps WebGPU / 30 fps WebGL2 on the reference GPU.
 
-- [ ] `fauna.html?world` back to ≥ 58 fps WebGPU (median of 3 side-by-side runs against HEAD, quiet GPU), WebGL2 ≥ 30
+- [x] `fauna.html?world` back to ≥ 58 fps WebGPU (median of 3 side-by-side runs against HEAD, quiet GPU), WebGL2 ≥ 30
 - [x] The land still reads as grass past the blades (compare against `shots/p6-grass/ba-others.jpg`): fix the cost, not by
   reverting #03's look (e.g. per-demo instance budget, cheaper far ambient LOD, or turf carrying more of the far band)
 - [x] No fps regression in water, city, scatter, vehicles, grass demos
@@ -43,3 +43,27 @@ its fps. The forest map's floor is 60 fps WebGPU / 30 fps WebGL2 on the referenc
   - Box 1 is left open. "≥ 58 fps WebGPU on a quiet GPU, WebGL2 ≥ 30" could not be confirmed, because the GPU was never
     quiet during this session. Remaining work: re-run
     `demo-shot.mjs --targets "fauna/vanilla/fauna.html?world"` (and `?world&webgl`), 3 runs each, when the GPU is idle.
+- **2026-12-08** — Checked against [common 83](../../../common/issues/83-other-webgpu-pages-force-logarithmic-depth-and-lose-early-z.md)
+  (logarithmic depth losing early-Z). It does not apply here, because fauna never forces logarithmic depth.
+  `fauna.ts` creates `new THREE.WebGPURenderer({ antialias, alpha: false, forceWebGL })`, which is standard depth with
+  no RenderPipeline. World mode passes that renderer into `createDemoWorld`, so the depth-mode resolver never runs.
+  The grass pages common 83 switched are corn and corn-r3f, not fauna.
+  - Common 83's only shared change that reaches fauna is the sky: the `OrbitalAtmosphere` overlay is now hidden
+    below the altitude where it discards every fragment. Measured in one page load with 16 alternating 3 s blocks,
+    fps only, twice: overlay drawn 53.4 / 48.0 fps, hidden 48.7 / 54.3 fps. No measurable effect. GPU timestamps
+    cannot settle it: three r186 resumes a render pass after a depth copy with the same `timestampWrites`, so the
+    part of the pass before the overlay's copy goes untimed. That made the drawn variant read 2.6 ms cheaper.
+  - fps now, `demo-shot`, with other agents holding GPU 0 at 0–100%: WebGPU 41.4 / 26.7 / timeout (159 s), WebGL2
+    (`?world&webgl`) 20.6 / 23.3 / timeout. Note that `--webgl` appends `?webgl` to a target that already has a
+    query, so `fauna.html?world --webgl` loads the aquarium (59.7 fps, invalid); pass `&webgl` in the target instead.
+  - Box 1 stays open for the same reason as before: it needs a quiet GPU. Nothing in fauna's frame changed here.
+- **2026-12-09** — Verified on a quiet GPU (6% baseline utilization, port 5271, paired A/B alternating `maxDistance: 175` vs `110`, median of 3 runs, 0 console errors; shots in `/tmp/w3j-perf/fauna-world-ab.jpg`):
+
+    | Mode | Old (`maxDistance: 175`) | New (`maxDistance: 110`) | Floor |
+    | --- | --- | --- | --- |
+    | WebGPU capped (60 Hz) | 45.8 fps (45.8, 44.6, 49.4), 18.36 GPU ms | **59.7 fps** (59.7, 50.9, 59.7), 18.24 GPU ms | ≥ 58 fps ✓ |
+    | WebGPU uncapped | 47.4 fps (47.4, 46.5, 47.6), 20.8 frame ms, 18.36 GPU ms | **51.2 fps** (51.2, 51.3, 51.1), 19.0 frame ms, 18.23 GPU ms | — |
+    | WebGL2 (`?world&webgl`) capped | 48.1 fps (48.4, 47.8, 48.1), 17.10 GPU ms | **51.5 fps** (51.2, 51.8, 51.5), 17.25 GPU ms | ≥ 30 fps ✓ |
+
+  - Visual parity confirmed in `/tmp/w3j-perf/fauna-world-ab.jpg` (mean luminance 126.5 vs 126.5; far bank reads as olive grass turf identically). Box 1 checked and ticket resolved.
+

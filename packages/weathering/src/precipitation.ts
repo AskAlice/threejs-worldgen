@@ -314,8 +314,12 @@ export class Precipitation {
     return this
   }
 
-  /** Reads the weather at the camera and animates everything to `time` seconds. */
-  update(time: number): void {
+  /**
+   * Reads the weather at the camera at `time` seconds and animates the drops, flakes and splashes to
+   * `animationTime` seconds (default `time`). Pass real seconds there when `time` is a sped-up clock (a
+   * time-lapse sky): animated by it, drops jump seconds per frame and every splash respawns each frame.
+   */
+  update(time: number, animationTime = time): void {
     const o = this.options
     const u = this.uniforms
     const cam = this.camera.getWorldPosition(_v)
@@ -355,8 +359,8 @@ export class Precipitation {
     }
 
     // Wind drift is integrated (so gusts don't make particles jump) and kept inside the box.
-    const dt = this.lastTime === null ? 0 : Math.max(-1, Math.min(1, time - this.lastTime))
-    this.lastTime = time
+    const dt = this.lastTime === null ? 0 : Math.max(-1, Math.min(1, animationTime - this.lastTime))
+    this.lastTime = animationTime
     this.driftX = mod(this.driftX + s.windX * dt, o.radius * 2)
     this.driftZ = mod(this.driftZ + s.windZ * dt, o.radius * 2)
     u.drift.value.set(this.driftX, 0, this.driftZ)
@@ -374,7 +378,7 @@ export class Precipitation {
       mod(radialAlt, o.height),
       mod(sphere ? Math.asin(Math.max(-1, Math.min(1, fy / (Math.hypot(fx, fy, fz) || 1)))) * R : fz, o.radius * 2)
     )
-    u.cycle.value = mod(time, PERIOD)
+    u.cycle.value = mod(animationTime, PERIOD)
 
     // Fade precipitation out smoothly in orbital/exospheric space unless explicitly overridden.
     let spaceFade = 1
@@ -385,7 +389,7 @@ export class Precipitation {
     const density = Math.min(1, Math.max(0, s.precipitation / o.heavyRate)) ** 0.7 * spaceFade
     this.rainMesh!.geometry.instanceCount = Math.round(o.maxRain * density * (1 - s.snowFraction))
     this.snowMesh!.geometry.instanceCount = Math.round(o.maxSnow * density * s.snowFraction)
-    this.updateSplashes(time, fx, fy, fz, sphere, density * (1 - s.snowFraction))
+    this.updateSplashes(animationTime, fx, fy, fz, sphere, density * (1 - s.snowFraction))
 
     const windFactor = 0.78 + 0.35 * Math.min(1, s.windSpeed / 18)
     const curtainNorm = density > 0.14 ? Math.min(1, ((density - 0.14) / 0.86) * windFactor) : 0

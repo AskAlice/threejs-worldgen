@@ -73,7 +73,7 @@ export class StateField {
   private dirty = true
   private climate: Float32Array | null = null
   private climateVersion = -1
-  private weatherRow = 0
+  private weatherTexel = 0
   private weatherTime = 0
   private readonly surface: SurfaceSample = { wetness: 0, snow: 0, snowDepth: 0, water: 0 }
   private readonly point: ClimatePoint = { temperature: 0, moisture: 0, elevation: 0, water: false }
@@ -118,7 +118,7 @@ export class StateField {
         }
       this.data = data
       this.climate = null
-      this.weatherRow = 0
+      this.weatherTexel = 0
       if (n !== oldN) {
         this.texture.image = { data: new Uint8Array(n * n * 4), width: n, height: n }
         this.texture.dispose() // re-allocate at the new size
@@ -262,7 +262,7 @@ export class StateField {
 
   /**
    * Writes `wetness` and `snow` from {@link Weather.surfaceAt} at `time`. The work is spread over
-   * calls: each call processes rows until `budget` milliseconds have passed, and a full pass uses the
+   * calls: each call processes texels until `budget` milliseconds have passed, and a full pass uses the
    * time it started with, so the whole field is consistent. Returns true when a pass completes.
    */
   updateFromWeather(weather: Weather, time: number, budget = 2): boolean {
@@ -271,35 +271,35 @@ export class StateField {
     if (!this.climate || this.climateVersion !== weatherKey(weather)) {
       this.climate = new Float32Array(n * n * 4).fill(NaN)
       this.climateVersion = weatherKey(weather)
-      this.weatherRow = 0
+      this.weatherTexel = 0
     }
-    if (this.weatherRow === 0) this.weatherTime = time
+    if (this.weatherTexel === 0) this.weatherTime = time
     const start = now()
     const c = this.point
-    while (this.weatherRow < n) {
-      const j = this.weatherRow++
-      for (let r = Math.max(0, j - 2); r <= Math.min(n - 1, j + 2); r++) this.ensureClimateRow(weather, r)
-      for (let i = 0; i < n; i++) {
-        const k = (j * n + i) * 4
-        c.temperature = this.climate[k]
-        c.moisture = this.climate[k + 1]
-        c.elevation = this.climate[k + 2]
-        c.water = this.climate[k + 3] > 0
-        weather.surfaceAt(this.minX + (i + 0.5) * t, this.minZ + (j + 0.5) * t, this.weatherTime, this.surface, c)
-        if (c.water) {
-          this.data[k] = 1
-          this.data[k + 1] = 0
-        } else {
-          const shore = shoreWaterProximity(this.climate, n, i, j)
-          this.data[k] = Math.max(this.surface.wetness, shore)
-          this.data[k + 1] = this.surface.snow * (1 - shore)
-        }
+    // One texel is `surface.samples` weather samples, so a row can cost several budgets: check after each texel.
+    while (this.weatherTexel < n * n) {
+      const j = Math.floor(this.weatherTexel / n),
+        i = this.weatherTexel++ % n
+      if (i === 0) for (let r = Math.max(0, j - 2); r <= Math.min(n - 1, j + 2); r++) this.ensureClimateRow(weather, r)
+      const k = (j * n + i) * 4
+      c.temperature = this.climate[k]
+      c.moisture = this.climate[k + 1]
+      c.elevation = this.climate[k + 2]
+      c.water = this.climate[k + 3] > 0
+      weather.surfaceAt(this.minX + (i + 0.5) * t, this.minZ + (j + 0.5) * t, this.weatherTime, this.surface, c)
+      if (c.water) {
+        this.data[k] = 1
+        this.data[k + 1] = 0
+      } else {
+        const shore = shoreWaterProximity(this.climate, n, i, j)
+        this.data[k] = Math.max(this.surface.wetness, shore)
+        this.data[k + 1] = this.surface.snow * (1 - shore)
       }
       if (now() - start > budget) break
     }
     this.changed()
-    if (this.weatherRow < n) return false
-    this.weatherRow = 0
+    if (this.weatherTexel < n * n) return false
+    this.weatherTexel = 0
     this.updateFar()
     return true
   }

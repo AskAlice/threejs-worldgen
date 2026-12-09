@@ -247,5 +247,5 @@ function Check() {
 mount(
   params.has('check') ? <Check /> : <Scene />,
   { fov: 50, near: 0.05, far: 350_000 },
-  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: spec.exposure, depthBuffer: 'logarithmic' }
+  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: spec.exposure }
 )

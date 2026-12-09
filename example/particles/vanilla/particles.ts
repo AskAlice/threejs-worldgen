@@ -31,15 +31,11 @@ import {
 // system is in the panel (particles.panel.ts lists the few left out, and why), with share-by-URL.
 const hud = document.getElementById('hud')
 const params = new URLSearchParams(location.search)
-const { renderer: initRenderer } = await createParticlesRenderer(params, {
-  depthBuffer: 'logarithmic',
-  toneMapping: THREE.AgXToneMapping
-})
+const { renderer: initRenderer } = await createParticlesRenderer(params, { toneMapping: THREE.AgXToneMapping })
 const env = await createDemoWorld({
   omit: ['water', 'props', 'vehicles'],
   renderer: initRenderer,
   toneMapping: THREE.AgXToneMapping,
-  depthBuffer: 'logarithmic',
   near: 0.1,
   cameraPosition: BONFIRE_VIEW.position,
   target: BONFIRE_VIEW.target,

@@ -31,7 +31,6 @@ const env = await createDemoWorld({
   cameraPosition: start.position,
   target: start.target,
   bloom: true,
-  depthBuffer: 'logarithmic',
   loading: { taskId: 'world', weight: 45 },
   sky: { elevation: SUN[0], azimuth: SUN[1], fogDensity: 0.0011 }
 })
