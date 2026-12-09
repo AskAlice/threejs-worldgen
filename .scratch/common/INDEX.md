@@ -47,9 +47,9 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [81: threejs-character: retargeting, partial ragdoll, foot IK and effector layers](issues/81-character-retargeting-partial-ragdoll-foot-ik-effectors.md) — needs-triage
 - [82: Character landing page and demo thumbnail](issues/82-character-landing-page-and-thumbnail.md) — resolved
 - [83: Other WebGPU pages force logarithmic depth and lose early-Z](issues/83-other-webgpu-pages-force-logarithmic-depth-and-lose-early-z.md) — needs-triage
-- [84: Crowd far LOD from baked bone-matrix textures](issues/84-crowd-far-lod-baked-bone-matrix-textures.md) — needs-triage
+- [84: Crowd far LOD from baked bone-matrix textures](issues/84-crowd-far-lod-baked-bone-matrix-textures.md) — resolved
 - [85: Crowd landing page and demo thumbnail](issues/85-crowd-landing-page-and-thumbnail.md) — resolved
-- [86: Cache the sculpted livestock meshes between world builds](issues/86-cache-sculpted-livestock-meshes.md) — needs-triage
-- [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — needs-triage
+- [86: Cache the sculpted livestock meshes between world builds](issues/86-cache-sculpted-livestock-meshes.md) — resolved
+- [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — resolved
 - [88: Ragdoll, character and crowd R3F demos draw the planet terrain overhead and black ground](issues/88-ragdoll-character-crowd-r3f-demos-render-terrain-overhead.md) — needs-triage
 - [89: Ragdoll human body and fantasy clothing](issues/89-ragdoll-human-body-and-fantasy-clothing.md) — ready-for-agent

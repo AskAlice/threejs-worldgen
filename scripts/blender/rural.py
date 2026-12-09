@@ -75,8 +75,8 @@ def _baked_organic_mat(
 ):
     """Build a 1:1 glTF-exportable Principled BSDF material with optional RGBA alpha MASK, sheen, and transmission.
 
-    `base_lin` may be a callable returning (base_lin, ao, rough, metal, normal) with `size` given: it then only runs
-    when the cached PNGs are missing."""
+    `base_lin` may be a callable returning (base_lin, ao, rough, metal, normal[, alpha]) with `size` given: it then
+    only runs when the cached PNGs are missing (pass `alpha_map=True` when it returns an alpha map)."""
     import hashlib
     import os
     import numpy as np
@@ -105,7 +105,8 @@ def _baked_organic_mat(
 
     if not (os.path.exists(p_base) and os.path.exists(p_orm) and os.path.exists(p_norm)):
         if lazy:
-            base_lin, ao, rough_map, metal_map, normal_xyz = base_lin()
+            base_lin, ao, rough_map, metal_map, normal_xyz, *rest = base_lin()
+            alpha_map = rest[0] if rest else alpha_map
         base_srgb = BAKE._linear_to_srgb(np.clip(base_lin, 0.015, 0.90))
         if has_alpha:
             rgba = np.concatenate([base_srgb, np.clip(alpha_map, 0.0, 1.0)[:, :, None]], axis=-1)
@@ -915,57 +916,178 @@ def _code_key(co):
     return b"".join(parts)
 
 
-def _assemble_animal(sc, body_name, body_target, size, shade, hide_name, hide_kwargs, parts, mats_extra, scale, coll,
-                     name):
+def _deps_key(roots, *params):
+    """Cache key of a build: `params`, the Blender version (OpenVDB, Decimate, Smart UV, numpy and Python live there)
+    and the bytecode, default arguments and closure values of `roots` and of every function, class and constant of
+    this module they reach by name. Editing code the build runs changes the key; editing unrelated code does not."""
+    import hashlib
+
+    def names(co):
+        out = set(co.co_names)
+        for c in co.co_consts:
+            if hasattr(c, "co_code"):
+                out |= names(c)
+        return out
+
+    found, seen, todo = [repr((bpy.app.version_string, params)).encode()], set(), list(roots)
+    while todo:
+        ob = todo.pop()
+        if id(ob) in seen:
+            continue
+        seen.add(id(ob))
+        if isinstance(ob, type):
+            todo += [v for v in vars(ob).values() if hasattr(v, "__code__")]
+            continue
+        found.append(_code_key(ob.__code__) + repr((ob.__defaults__, ob.__kwdefaults__)).encode())
+        for cell in ob.__closure__ or ():
+            v = cell.cell_contents
+            if hasattr(v, "__code__") or isinstance(v, type):
+                todo.append(v)
+            else:
+                found.append(repr(v).encode())
+        for n in sorted(names(ob.__code__)):
+            g = globals().get(n)
+            if hasattr(g, "__code__") or isinstance(g, type):
+                if getattr(g, "__module__", None) == __name__:
+                    todo.append(g)
+            elif isinstance(g, (bool, int, float, str, tuple)):
+                found.append(f"{n}={g!r}".encode())
+    return hashlib.sha1(b"\0".join(sorted(found))).hexdigest()[:12]
+
+
+# Mesh attribute type -> (components, foreach_get/set key, numpy dtype).
+_ATTR_IO = {"FLOAT": (1, "value", "f4"), "INT": (1, "value", "i4"), "INT8": (1, "value", "i4"),
+            "BOOLEAN": (1, "value", "?"), "FLOAT2": (2, "vector", "f4"), "FLOAT_VECTOR": (3, "vector", "f4"),
+            "INT32_2D": (2, "value", "i4"), "INT16_2D": (2, "value", "i4"), "FLOAT_COLOR": (4, "color", "f4"),
+            "BYTE_COLOR": (4, "color", "f4")}
+
+
+def _save_mesh(path, me, **meta):
+    """Write every attribute of `me` (topology, UVs, custom normals, material indices, sharp flags) plus `meta`
+    strings to an .npz that _load_mesh turns back into the identical mesh. Selection state is skipped."""
+    import os
+    import numpy as np
+
+    arrs = {"counts": np.array([len(me.vertices), len(me.edges), len(me.loops), len(me.polygons)], np.int64)}
+    arrs["loop_start"] = np.empty(len(me.polygons), np.int32)
+    me.polygons.foreach_get("loop_start", arrs["loop_start"])
+    for a in me.attributes:
+        if a.name.startswith((".select", ".uv_select")):
+            continue
+        if a.data_type not in _ATTR_IO:
+            return  # an attribute this cache can't carry: never write a lossy entry
+        w, prop, dt = _ATTR_IO[a.data_type]
+        buf = np.empty(len(a.data) * w, dt)
+        a.data.foreach_get(prop, buf)
+        arrs[f"a:{a.domain}:{a.data_type}:{a.name}"] = buf
+    arrs.update({f"m:{k}": np.array(v) for k, v in meta.items()})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        np.savez(f, **arrs)
+    os.replace(tmp, path)
+
+
+def _load_mesh(path, name):
+    """(mesh, meta) rebuilt from a _save_mesh file, or (None, None) when there is none."""
+    import os
+    import numpy as np
+
+    if not os.path.exists(path):
+        return None, None
+    d = np.load(path)
+    nv, ne, nl, npoly = (int(x) for x in d["counts"])
+    me = bpy.data.meshes.new(name)
+    me.vertices.add(nv)
+    me.edges.add(ne)
+    me.loops.add(nl)
+    me.polygons.add(npoly)
+    me.polygons.foreach_set("loop_start", d["loop_start"])
+    meta = {}
+    for k in d.files:
+        kind, _, rest = k.partition(":")
+        if kind == "m":
+            meta[rest] = str(d[k])
+        elif kind == "a":
+            domain, dtype, aname = rest.split(":", 2)
+            a = me.attributes.get(aname) or me.attributes.new(aname, dtype, domain)
+            a.data.foreach_set(_ATTR_IO[dtype][1], d[k])
+    me.update()
+    return me, meta
+
+
+def _assemble_animal(sculpt, body_target, size, hide_name, hide_kwargs, parts, mats_extra, scale, coll, name):
     """Mesh + bake a sculpt, add bmesh detail parts (eyes, ears, hooves...) and return the finished animal object.
 
-    `parts(bm, uv_layer)` adds the detail geometry; its material indices start at 1 (`mats_extra`, in order)."""
+    `sculpt()` returns (sculpt grid, landmarks, shade); `parts(bm, uv_layer, landmarks)` adds the detail geometry, whose
+    material indices start at 1 (`mats_extra`, in order). The finished mesh is cached next to the baked textures
+    (key: _deps_key), so a warm build skips the sculpt, OpenVDB meshing, decimation and unwrap altogether."""
     import hashlib
+    import os
 
     import bmesh
     import numpy as np
+    import bake as BAKE
 
-    me = _sculpt_mesh(sc, body_name, body_target)
-    nb = len(me.vertices)
-    co = np.empty(nb * 3, dtype=np.float32)
-    me.vertices.foreach_get("co", co)
-    vnorm = sc.normals(co.reshape(-1, 3))
-    uv = np.empty(len(me.loops) * 2, dtype=np.float32)
-    me.uv_layers.active.data.foreach_get("uv", uv)
-    # The atlas only fits this exact mesh + UV layout and shading code, so all three key the texture cache.
-    geo = hashlib.sha1(np.round(co, 4).tobytes() + np.round(uv, 5).tobytes()
-                       + _code_key(shade.__code__)).hexdigest()[:10]
-    kw = dict(hide_kwargs, tag=f"{hide_kwargs.get('tag', '')}:{geo}")
+    def body():
+        sc, lm, shade = sculpt()
+        me = _sculpt_mesh(sc, f"{name} body", body_target)
+        co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+        me.vertices.foreach_get("co", co)
+        return sc, lm, shade, me, co, sc.normals(co.reshape(-1, 3))
 
-    hide = _baked_organic_mat(hide_name, lambda: _bake_surface(sc, me, vnorm, size, shade), None, None, None, None,
-                              size=size, **kw)
+    key = _deps_key([sculpt, parts, _assemble_animal], body_target, scale)
+    path = os.path.join(BAKE.BAKED_DIR, f"{BAKE._slug(hide_name)}_{key}_mesh.npz")
+    out, meta = _load_mesh(path, name)
+    built = None
+    if out is None:
+        built = sc, lm, shade, me, co, vnorm = body()
+        nb = len(me.vertices)
+        uv = np.empty(len(me.loops) * 2, dtype=np.float32)
+        me.uv_layers.active.data.foreach_get("uv", uv)
+        # The atlas only fits this exact mesh + UV layout and shading code, so all three key the texture cache.
+        meta = {"geo": hashlib.sha1(np.round(co, 4).tobytes() + np.round(uv, 5).tobytes()
+                                    + _code_key(shade.__code__)).hexdigest()[:10]}
 
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    bpy.data.meshes.remove(me)
-    uv_layer = bm.loops.layers.uv.active
-    for f in bm.faces:
-        f.smooth = True
-        f.material_index = 0
-    parts(bm, uv_layer)
-    bm.normal_update()
-    if scale != 1.0:
-        bmesh.ops.scale(bm, vec=(scale, scale, scale), verts=bm.verts)
-    out = bpy.data.meshes.new(name)
-    bm.to_mesh(out)
-    bm.free()
+        bm = bmesh.new()
+        bm.from_mesh(me)
+        uv_layer = bm.loops.layers.uv.active
+        for f in bm.faces:
+            f.smooth = True
+            f.material_index = 0
+        parts(bm, uv_layer, lm)
+        bm.normal_update()
+        if scale != 1.0:
+            bmesh.ops.scale(bm, vec=(scale, scale, scale), verts=bm.verts)
+        out = bpy.data.meshes.new(name)
+        bm.to_mesh(out)
+        bm.free()
+
+        # Body corners take the SDF gradient (smooth anatomy, no decimation facets); detail parts keep their own normals.
+        loops_v = np.empty(len(out.loops), dtype=np.int32)
+        out.loops.foreach_get("vertex_index", loops_v)
+        cn = np.empty(len(out.loops) * 3, dtype=np.float32)
+        out.corner_normals.foreach_get("vector", cn)
+        cn = cn.reshape(-1, 3)
+        on_body = loops_v < nb
+        cn[on_body] = vnorm[loops_v[on_body]]
+        out.normals_split_custom_set(cn)
+        _save_mesh(path, out, **meta)
+
+    def bake():
+        # A cache hit whose textures are gone re-sculpts; the build is deterministic, so the atlas still fits.
+        sc, lm, shade, me, _, vnorm = built or body()
+        maps = _bake_surface(sc, me, vnorm, size, shade)
+        if not built:
+            bpy.data.meshes.remove(me)
+        return maps
+
+    kw = dict(hide_kwargs, tag=f"{hide_kwargs.get('tag', '')}:{meta['geo']}")
+    hide = _baked_organic_mat(hide_name, bake, None, None, None, None, size=size, **kw)
+    if built:
+        bpy.data.meshes.remove(built[3])
     for m in [hide] + list(mats_extra):
         out.materials.append(m)
-
-    # Body corners take the SDF gradient (smooth anatomy, no decimation facets); detail parts keep their own normals.
-    loops_v = np.empty(len(out.loops), dtype=np.int32)
-    out.loops.foreach_get("vertex_index", loops_v)
-    cn = np.empty(len(out.loops) * 3, dtype=np.float32)
-    out.corner_normals.foreach_get("vector", cn)
-    cn = cn.reshape(-1, 3)
-    body = loops_v < nb
-    cn[body] = vnorm[loops_v[body]]
-    out.normals_split_custom_set(cn)
 
     ob = bpy.data.objects.new(name, out)
     coll.objects.link(ob)
@@ -1864,8 +1986,10 @@ def cow(P, coll, name, holstein, seed):
     """Anatomical cow (Holstein dairy ~1.47 m at the withers, or a red-gold beef cow ~1.40 m): SDF-sculpted skeleton,
     muscles and udder, baked 3D coat (patches, hair, manure, AO, full-res normals), glossy eyes, ears, cloven hooves.
     ~6.5k triangles."""
-    rng = random.Random(seed)
-    sc, lm = _cow_sculpt(holstein, rng)
+    def sculpt():
+        sc, lm = _cow_sculpt(holstein, random.Random(seed))
+        return sc, lm, _cow_shade(holstein, seed, lm)
+
     comm = _animal_common_mats()
     ear_out, ear_in = (_ear_mats("Cow Holstein", (0.022, 0.021, 0.023), (0.075, 0.05, 0.046), (0.42, 0.40, 0.36))
                        if holstein else
@@ -1873,7 +1997,7 @@ def cow(P, coll, name, holstein, seed):
     scale = 1.0 if holstein else 0.95
     m_eye, m_hoof, m_ear_out, m_ear_in, m_horn = 1, 2, 3, 4, 5
 
-    def parts(bm, uv):
+    def parts(bm, uv, lm):
         hl = lm["hl"]
         for i, s in enumerate((-1.0, 1.0)):
             e = lm["eyes"][i]
@@ -1890,7 +2014,7 @@ def cow(P, coll, name, holstein, seed):
 
     tag = "rural36-sdf-v1"
     return _assemble_animal(
-        sc, f"{name} body", 6000, 1024, _cow_shade(holstein, seed, lm),
+        sculpt, 6000, 1024,
         f"Cow Hide {'Holstein' if holstein else 'Brown'} s{seed}",
         dict(sheen=0.18, sheen_rough=0.55, spec_level=0.42, normal_strength=1.0, tag=tag),
         parts, [comm["eye"], comm["hoof"], ear_out, ear_in, comm["horn"]], scale, coll, name)
@@ -2066,16 +2190,19 @@ def sheep(P, coll, name, seed):
     """Sheep in full fleece (~0.78 m at the back, ~1.45 m nose to tail): SDF-sculpted fleece with cauliflower locks over
     a lean frame, bare velvety face and legs (Suffolk-type black on odd seeds, white-faced on even), baked 3D fleece
     (lock creases, weathered tips, dung, AO, full-res normals), eyes, drooping ears and small cloven hooves."""
-    rng = random.Random(seed)
     suffolk = seed % 2 == 1
-    sc, lm = _sheep_sculpt(rng, suffolk)
+
+    def sculpt():
+        sc, lm = _sheep_sculpt(random.Random(seed), suffolk)
+        return sc, lm, _sheep_shade(suffolk, seed, lm)
+
     comm = _animal_common_mats()
     ear_out, ear_in = (_ear_mats("Sheep Suffolk", (0.020, 0.018, 0.017), (0.035, 0.028, 0.027), (0.03, 0.026, 0.025))
                        if suffolk else
                        _ear_mats("Sheep Whiteface", (0.50, 0.47, 0.41), (0.42, 0.27, 0.24), (0.50, 0.47, 0.41)))
     m_eye, m_hoof, m_ear_out, m_ear_in = 1, 2, 3, 4
 
-    def parts(bm, uv):
+    def parts(bm, uv, lm):
         hl = lm["hl"]
         for i, s in enumerate((-1.0, 1.0)):
             _add_uv_ellipsoid(bm, uv, m_eye, lm["eyes"][i], (0.0105, 0.0085, 0.0095),
@@ -2087,7 +2214,7 @@ def sheep(P, coll, name, seed):
             _add_cloven_hoof(bm, uv, m_hoof, hx, hy, size=0.45)
 
     return _assemble_animal(
-        sc, f"{name} body", 4500, 1024, _sheep_shade(suffolk, seed, lm),
+        sculpt, 4500, 1024,
         f"Sheep Fleece {'Suffolk' if suffolk else 'Whiteface'} s{seed}",
         dict(sheen=0.45, sheen_rough=0.5, spec_level=0.3, normal_strength=1.0, tag="rural36-sdf-v1"),
         parts, [comm["eye"], comm["hoof"], ear_out, ear_in], 1.0, coll, name)
@@ -2254,13 +2381,16 @@ def pig(P, coll, name):
     teats and snout disc; baked pink skin (vascular flush, bristles, pores, mud, AO, full-res normals); small hooded
     eyes, erect ears, a curly tail and split trotters."""
     seed = 23
-    rng = random.Random(seed)
-    sc, lm = _pig_sculpt(rng)
+
+    def sculpt():
+        sc, lm = _pig_sculpt(random.Random(seed))
+        return sc, lm, _pig_shade(seed, lm)
+
     comm = _animal_common_mats()
     ear_out, ear_in = _ear_mats("Pig", (0.56, 0.36, 0.30), (0.52, 0.27, 0.23), (0.70, 0.60, 0.52))
     m_eye, m_hoof, m_ear_out, m_ear_in = 1, 2, 3, 4
 
-    def parts(bm, uv):
+    def parts(bm, uv, lm):
         hl, yaw = lm["hl"], lm["yaw"]
         for i, s in enumerate((-1.0, 1.0)):
             _add_uv_ellipsoid(bm, uv, m_eye, lm["eyes"][i], (0.0085, 0.0065, 0.007), rot_euler=(0.0, 0.0, yaw),
@@ -2283,7 +2413,7 @@ def pig(P, coll, name):
         _add_tapered_limb(bm, uv, m_ear_out, joints, seg=8, cap_start=False, cap_end=True)
 
     return _assemble_animal(
-        sc, f"{name} body", 4500, 1024, _pig_shade(seed, lm), "Pig Skin Large White",
+        sculpt, 4500, 1024, "Pig Skin Large White",
         dict(sheen=0.22, sheen_rough=0.5, spec_level=0.45, normal_strength=1.0, tag="rural36-sdf-v1"),
         parts, [comm["eye"], comm["hoof"], ear_out, ear_in], 1.0, coll, name)
 
@@ -2460,12 +2590,15 @@ def chicken(P, coll, name, feather):
     scaly four-toed feet on z = 0."""
     white = sum(feather) > 2.0
     seed = 31 if white else 37
-    rng = random.Random(seed)
-    sc, lm = _chicken_sculpt(rng)
+
+    def sculpt():
+        sc, lm = _chicken_sculpt(random.Random(seed))
+        return sc, lm, _chicken_shade(white, seed, lm)
+
     leg_m, beak_m, eye_m = _chicken_part_mats()
     m_leg, m_beak, m_eye = 1, 2, 3
 
-    def parts(bm, uv):
+    def parts(bm, uv, lm):
         hl = lm["hl"]
         _add_tapered_limb(bm, uv, m_beak, [(hl(0.024, 0.0, 0.0), 0.0075, 0.0065), (hl(0.036, 0.0, -0.003), 0.0045, 0.004),
                                            (hl(0.046, 0.0, -0.009), 0.0012, 0.0012)], seg=8, cap_start=False)
@@ -2484,7 +2617,7 @@ def chicken(P, coll, name, feather):
                                   seg=6, cap_start=True)
 
     return _assemble_animal(
-        sc, f"{name} hen body", 2600, 1024, _chicken_shade(white, seed, lm),
+        sculpt, 2600, 1024,
         f"Chicken Plumage {'White' if white else 'Brown'}",
         dict(sheen=0.35, sheen_rough=0.45, spec_level=0.35, normal_strength=1.0, tag="rural36-sdf-v1"),
         parts, [leg_m, beak_m, eye_m], 1.0, coll, f"Chicken {name}")
@@ -2517,8 +2650,6 @@ def _baked_pbr_mat(name, base_lin, ao, rough_map, metal_map, normal_xyz, tile=(1
     p_norm = os.path.join(BAKE.BAKED_DIR, f"{stem}_normal.png")
 
     if not (os.path.exists(p_base) and os.path.exists(p_orm) and os.path.exists(p_norm)):
-        if lazy:
-            base_lin, ao, rough_map, metal_map, normal_xyz = base_lin()
         base_srgb = BAKE._linear_to_srgb(np.clip(base_lin, 0.015, 0.92))
         BAKE._write_png_rgb(p_base, np.round(base_srgb * 255.0).astype(np.uint8))
         orm = np.stack([
@@ -3909,17 +4040,20 @@ def hay_bale(coll):
 # ---- crop rows node group --------------------------------------------------------------------------------------------
 
 def crop_group():
-    """Geometry Nodes crop field generator (R11/R57/R58): tightened realistic planting density (corn ~0.27 m in-row,
-    wheat ~0.34 m clumps), organic random lean & wheat wind-wave flow, and tilled furrow soil ridges with metric UVs."""
+    """Geometry Nodes crop field generator (R11/R57/R58 + common 87 biome modes): supports dense row crops,
+    broadcast/drilled grains & hay meadows, staggered orchards/olive groves, aligned vineyard/hedgerow bays,
+    and tilled soil furrows with metric UVs."""
     ng = bpy.data.node_groups.get("GD Crop Rows") or bpy.data.node_groups.new("GD Crop Rows", "GeometryNodeTree")
     ng.nodes.clear()
     ng.interface.clear()
     t = G.Tree(ng)
-    F, I = "NodeSocketFloat", "NodeSocketInt"
+    F, I, B = "NodeSocketFloat", "NodeSocketInt", "NodeSocketBool"
     G.add_inputs(ng, [("Size X", F, 60.0, 1.0, 1000.0), ("Size Y", F, 80.0, 1.0, 1000.0),
-                      ("Row Spacing", F, 0.76, 0.1, 10.0), ("Plant Spacing", F, 0.27, 0.05, 10.0),
+                      ("Row Spacing", F, 0.76, 0.1, 20.0), ("Plant Spacing", F, 0.27, 0.05, 20.0),
                       ("Jitter", F, 0.25, 0.0, 1.0), ("Height Min", F, 0.85, 0.1, 2.0), ("Height Max", F, 1.12, 0.1, 2.0),
-                      ("Seed", I, 1, 0, 100000), ("Plants", "NodeSocketCollection"), ("Soil", "NodeSocketMaterial")])
+                      ("Seed", I, 1, 0, 100000), ("Plants", "NodeSocketCollection"), ("Soil", "NodeSocketMaterial"),
+                      ("Align Rows", B, False), ("Row Stagger", F, 0.0, 0.0, 1.0),
+                      ("Furrow Depth", F, -1.0, -1.0, 0.5), ("Wind Lean", F, -1.0, -1.0, 0.5)])
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     g = t.node("NodeGroupInput").outputs
 
@@ -3927,44 +4061,55 @@ def crop_group():
     is_row_crop = t.gt(g["Row Spacing"], 0.65)
     eff_ps = g["Plant Spacing"]
     eff_rs = g["Row Spacing"]
+    align = g["Align Rows"]
+    f_amp = t.mix(t.gt(g["Furrow Depth"], -0.5), g["Furrow Depth"], t.mix(is_row_crop, 0.024, 0.005))
+    w_amp = t.mix(t.gt(g["Wind Lean"], -0.5), g["Wind Lean"], t.mix(is_row_crop, 0.018, 0.085))
+    has_furrow = t.gt(f_amp, 0.008)
 
     nx = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size X"], eff_ps)), 1)
     ny = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size Y"], eff_rs)), 1)
     grid = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": nx, "Vertices Y": ny}).outputs[0]
     pts = t.node("GeometryNodeMeshToPoints", {"Mesh": grid}).outputs[0]
 
-    # Tight cross-row jitter for tilled corn rows, broader organic scatter for seamless golden wheat meadows
-    jx = t.mul(t.sub(t.rand(g["Seed"]), 0.5), t.mul(g["Jitter"], eff_ps))
-    jy_amp = t.mix(is_row_crop, 0.05, 0.24)
+    # Optional odd-row quincunx stagger computed from row Y coordinate (independent of MeshGrid vertex order)
+    _, gy, _ = t.sep(t.pos())
+    row_i = t.math("ROUND", t.div(t.add(gy, t.mul(g["Size Y"], 0.5)), eff_rs))
+    odd_row = t.math("MODULO", row_i, 2.0)
+    stagger_x = t.mul(t.mul(odd_row, g["Row Stagger"]), eff_ps)
+
+    # Tight cross-row jitter for aligned/row crops, broader organic scatter for meadows/grains/rangeland
+    jx = t.add(t.mul(t.sub(t.rand(g["Seed"]), 0.5), t.mul(g["Jitter"], eff_ps)), stagger_x)
+    jy_amp = t.mix(align, 0.02, t.mix(has_furrow, 0.05, t.mul(g["Jitter"], t.mul(eff_rs, 0.65))))
     jy = t.mul(t.sub(t.rand(t.add(g["Seed"], 1)), 0.5), jy_amp)
-    # Plant corn on top of raised tilled furrow hills (+0.04 m)
-    jz = t.mix(is_row_crop, 0.045, 0.015)
+    jz = t.add(0.015, t.mix(has_furrow, t.mul(f_amp, 1.5), 0.0))
     pts = t.node("GeometryNodeSetPosition", {"Geometry": pts, "Offset": t.xyz(jx, jy, jz)}).outputs[0]
 
-    # Subtle natural stalk lean + gentle wind-wave ripple across wheat fields
+    # Subtle natural lean + wind-wave ripple (suppressed for upright trees, trellises and hedgerows)
     px, py, _ = t.sep(t.pos())
     wind_phase = t.add(t.mul(px, 0.28), t.mul(py, 0.19))
-    wind_lean = t.mul(t.math("SINE", wind_phase), t.mix(is_row_crop, 0.018, 0.085))
-    rx = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 5)), 0.5), t.mix(is_row_crop, 0.11, 0.14)), wind_lean)
-    ry = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 6)), 0.5), t.mix(is_row_crop, 0.11, 0.14)), t.mul(wind_lean, 0.5))
-    rz = t.mul(t.rand(t.add(g["Seed"], 4)), math.tau)
+    wind_lean = t.mul(t.math("SINE", wind_phase), w_amp)
+    tilt_amp = t.mix(align, 0.025, t.mix(t.gt(w_amp, 0.001), t.mix(is_row_crop, 0.11, 0.14), 0.04))
+    rx = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 5)), 0.5), tilt_amp), wind_lean)
+    ry = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 6)), 0.5), tilt_amp), t.mul(wind_lean, 0.5))
+    rz_free = t.mul(t.rand(t.add(g["Seed"], 4)), math.tau)
+    rz_aligned = t.mul(t.sub(t.rand(t.add(g["Seed"], 4)), 0.5), 0.04)
+    rz = t.mix(align, rz_aligned, rz_free)
 
     kit = t.node("GeometryNodeCollectionInfo", {"Collection": g["Plants"], "Separate Children": True, "Reset Children": True}).outputs[0]
     h = t.fma(t.rand(t.add(g["Seed"], 2)), t.sub(g["Height Max"], g["Height Min"]), g["Height Min"])
-    girth = t.fma(t.rand(t.add(g["Seed"], 7)), 0.24, 0.88)
+    girth = t.mix(align, 1.0, t.fma(t.rand(t.add(g["Seed"], 7)), 0.24, 0.88))
     plants = t.node("GeometryNodeInstanceOnPoints", {
         "Points": pts, "Instance": kit, "Pick Instance": True,
         "Instance Index": t.rand(t.add(g["Seed"], 3), kind="INT", lo=0, hi=1000),
         "Rotation": t.xyz(rx, ry, rz),
         "Scale": t.xyz(t.mul(t.fma(h, 0.25, 0.75), girth), t.mul(t.fma(h, 0.25, 0.75), girth), h)}).outputs[0]
 
-    # Tilled soil bed with raised cosine furrow ridges under corn rows & metric UVs
-    soil_ny = t.mix(is_row_crop, t.add(t.mul(ny, 2), 1), 6)
+    # Tilled soil bed with optional cosine furrow ridges under row crops & metric UVs
+    soil_ny = t.mix(has_furrow, t.add(t.mul(ny, 2), 1), 6)
     soil = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": 6, "Vertices Y": soil_ny}).outputs[0]
     spx, spy, _ = t.sep(t.pos())
-    # Align furrow crest with plant rows (MeshGrid starts at -Size Y/2 and steps by Size Y/(ny-1))
     furrow_ang = t.mul(t.div(t.add(spy, t.mul(g["Size Y"], 0.5)), eff_rs), math.tau)
-    furrow_h = t.mul(t.add(t.math("COSINE", furrow_ang), 1.0), t.mix(is_row_crop, 0.024, 0.005))
+    furrow_h = t.mul(t.add(t.math("COSINE", furrow_ang), 1.0), f_amp)
     soil = t.node("GeometryNodeSetPosition", {"Geometry": soil, "Offset": t.xyz(z=t.add(0.015, furrow_h))}).outputs[0]
     soil = t.store(soil, "UVMap", t.xyz(spx, spy, 0.0), kind="FLOAT2", domain="CORNER")
     soil = t.node("GeometryNodeSetShadeSmooth", {"Mesh": soil, "Shade Smooth": True}).outputs[0]
@@ -3976,6 +4121,22 @@ def crop_group():
     t.links.new(join.outputs[0], t.node("NodeGroupOutput").inputs["Geometry"])
     G.layout(ng)
     return ng
+
+
+# Re-export biome farmland crop generators & field modes (common 87) so callers can import everything from `rural`.
+from rural_crops import (  # noqa: E402, F401
+    BIOME_CROP_MODES,
+    apple_tree,
+    banana_plant,
+    crop_field,
+    date_palm,
+    hay_meadow_tuft,
+    hedgerow_section,
+    oasis_crop,
+    olive_tree,
+    rangeland_tuft,
+    vineyard_vine,
+)
 
 
 # ---- layout ----------------------------------------------------------------------------------------------------------
