@@ -75,8 +75,8 @@ def _baked_organic_mat(
 ):
     """Build a 1:1 glTF-exportable Principled BSDF material with optional RGBA alpha MASK, sheen, and transmission.
 
-    `base_lin` may be a callable returning (base_lin, ao, rough, metal, normal) with `size` given: it then only runs
-    when the cached PNGs are missing."""
+    `base_lin` may be a callable returning (base_lin, ao, rough, metal, normal[, alpha]) with `size` given: it then
+    only runs when the cached PNGs are missing (pass `alpha_map=True` when it returns an alpha map)."""
     import hashlib
     import os
     import numpy as np
@@ -105,7 +105,8 @@ def _baked_organic_mat(
 
     if not (os.path.exists(p_base) and os.path.exists(p_orm) and os.path.exists(p_norm)):
         if lazy:
-            base_lin, ao, rough_map, metal_map, normal_xyz = base_lin()
+            base_lin, ao, rough_map, metal_map, normal_xyz, *rest = base_lin()
+            alpha_map = rest[0] if rest else alpha_map
         base_srgb = BAKE._linear_to_srgb(np.clip(base_lin, 0.015, 0.90))
         if has_alpha:
             rgba = np.concatenate([base_srgb, np.clip(alpha_map, 0.0, 1.0)[:, :, None]], axis=-1)
@@ -4039,17 +4040,20 @@ def hay_bale(coll):
 # ---- crop rows node group --------------------------------------------------------------------------------------------
 
 def crop_group():
-    """Geometry Nodes crop field generator (R11/R57/R58): tightened realistic planting density (corn ~0.27 m in-row,
-    wheat ~0.34 m clumps), organic random lean & wheat wind-wave flow, and tilled furrow soil ridges with metric UVs."""
+    """Geometry Nodes crop field generator (R11/R57/R58 + common 87 biome modes): supports dense row crops,
+    broadcast/drilled grains & hay meadows, staggered orchards/olive groves, aligned vineyard/hedgerow bays,
+    and tilled soil furrows with metric UVs."""
     ng = bpy.data.node_groups.get("GD Crop Rows") or bpy.data.node_groups.new("GD Crop Rows", "GeometryNodeTree")
     ng.nodes.clear()
     ng.interface.clear()
     t = G.Tree(ng)
-    F, I = "NodeSocketFloat", "NodeSocketInt"
+    F, I, B = "NodeSocketFloat", "NodeSocketInt", "NodeSocketBool"
     G.add_inputs(ng, [("Size X", F, 60.0, 1.0, 1000.0), ("Size Y", F, 80.0, 1.0, 1000.0),
-                      ("Row Spacing", F, 0.76, 0.1, 10.0), ("Plant Spacing", F, 0.27, 0.05, 10.0),
+                      ("Row Spacing", F, 0.76, 0.1, 20.0), ("Plant Spacing", F, 0.27, 0.05, 20.0),
                       ("Jitter", F, 0.25, 0.0, 1.0), ("Height Min", F, 0.85, 0.1, 2.0), ("Height Max", F, 1.12, 0.1, 2.0),
-                      ("Seed", I, 1, 0, 100000), ("Plants", "NodeSocketCollection"), ("Soil", "NodeSocketMaterial")])
+                      ("Seed", I, 1, 0, 100000), ("Plants", "NodeSocketCollection"), ("Soil", "NodeSocketMaterial"),
+                      ("Align Rows", B, False), ("Row Stagger", F, 0.0, 0.0, 1.0),
+                      ("Furrow Depth", F, -1.0, -1.0, 0.5), ("Wind Lean", F, -1.0, -1.0, 0.5)])
     ng.interface.new_socket("Geometry", in_out="OUTPUT", socket_type="NodeSocketGeometry")
     g = t.node("NodeGroupInput").outputs
 
@@ -4057,44 +4061,55 @@ def crop_group():
     is_row_crop = t.gt(g["Row Spacing"], 0.65)
     eff_ps = g["Plant Spacing"]
     eff_rs = g["Row Spacing"]
+    align = g["Align Rows"]
+    f_amp = t.mix(t.gt(g["Furrow Depth"], -0.5), g["Furrow Depth"], t.mix(is_row_crop, 0.024, 0.005))
+    w_amp = t.mix(t.gt(g["Wind Lean"], -0.5), g["Wind Lean"], t.mix(is_row_crop, 0.018, 0.085))
+    has_furrow = t.gt(f_amp, 0.008)
 
     nx = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size X"], eff_ps)), 1)
     ny = t.add(t.math("FLOOR", t.math("DIVIDE", g["Size Y"], eff_rs)), 1)
     grid = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": nx, "Vertices Y": ny}).outputs[0]
     pts = t.node("GeometryNodeMeshToPoints", {"Mesh": grid}).outputs[0]
 
-    # Tight cross-row jitter for tilled corn rows, broader organic scatter for seamless golden wheat meadows
-    jx = t.mul(t.sub(t.rand(g["Seed"]), 0.5), t.mul(g["Jitter"], eff_ps))
-    jy_amp = t.mix(is_row_crop, 0.05, 0.24)
+    # Optional odd-row quincunx stagger computed from row Y coordinate (independent of MeshGrid vertex order)
+    _, gy, _ = t.sep(t.pos())
+    row_i = t.math("ROUND", t.div(t.add(gy, t.mul(g["Size Y"], 0.5)), eff_rs))
+    odd_row = t.math("MODULO", row_i, 2.0)
+    stagger_x = t.mul(t.mul(odd_row, g["Row Stagger"]), eff_ps)
+
+    # Tight cross-row jitter for aligned/row crops, broader organic scatter for meadows/grains/rangeland
+    jx = t.add(t.mul(t.sub(t.rand(g["Seed"]), 0.5), t.mul(g["Jitter"], eff_ps)), stagger_x)
+    jy_amp = t.mix(align, 0.02, t.mix(has_furrow, 0.05, t.mul(g["Jitter"], t.mul(eff_rs, 0.65))))
     jy = t.mul(t.sub(t.rand(t.add(g["Seed"], 1)), 0.5), jy_amp)
-    # Plant corn on top of raised tilled furrow hills (+0.04 m)
-    jz = t.mix(is_row_crop, 0.045, 0.015)
+    jz = t.add(0.015, t.mix(has_furrow, t.mul(f_amp, 1.5), 0.0))
     pts = t.node("GeometryNodeSetPosition", {"Geometry": pts, "Offset": t.xyz(jx, jy, jz)}).outputs[0]
 
-    # Subtle natural stalk lean + gentle wind-wave ripple across wheat fields
+    # Subtle natural lean + wind-wave ripple (suppressed for upright trees, trellises and hedgerows)
     px, py, _ = t.sep(t.pos())
     wind_phase = t.add(t.mul(px, 0.28), t.mul(py, 0.19))
-    wind_lean = t.mul(t.math("SINE", wind_phase), t.mix(is_row_crop, 0.018, 0.085))
-    rx = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 5)), 0.5), t.mix(is_row_crop, 0.11, 0.14)), wind_lean)
-    ry = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 6)), 0.5), t.mix(is_row_crop, 0.11, 0.14)), t.mul(wind_lean, 0.5))
-    rz = t.mul(t.rand(t.add(g["Seed"], 4)), math.tau)
+    wind_lean = t.mul(t.math("SINE", wind_phase), w_amp)
+    tilt_amp = t.mix(align, 0.025, t.mix(t.gt(w_amp, 0.001), t.mix(is_row_crop, 0.11, 0.14), 0.04))
+    rx = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 5)), 0.5), tilt_amp), wind_lean)
+    ry = t.add(t.mul(t.sub(t.rand(t.add(g["Seed"], 6)), 0.5), tilt_amp), t.mul(wind_lean, 0.5))
+    rz_free = t.mul(t.rand(t.add(g["Seed"], 4)), math.tau)
+    rz_aligned = t.mul(t.sub(t.rand(t.add(g["Seed"], 4)), 0.5), 0.04)
+    rz = t.mix(align, rz_aligned, rz_free)
 
     kit = t.node("GeometryNodeCollectionInfo", {"Collection": g["Plants"], "Separate Children": True, "Reset Children": True}).outputs[0]
     h = t.fma(t.rand(t.add(g["Seed"], 2)), t.sub(g["Height Max"], g["Height Min"]), g["Height Min"])
-    girth = t.fma(t.rand(t.add(g["Seed"], 7)), 0.24, 0.88)
+    girth = t.mix(align, 1.0, t.fma(t.rand(t.add(g["Seed"], 7)), 0.24, 0.88))
     plants = t.node("GeometryNodeInstanceOnPoints", {
         "Points": pts, "Instance": kit, "Pick Instance": True,
         "Instance Index": t.rand(t.add(g["Seed"], 3), kind="INT", lo=0, hi=1000),
         "Rotation": t.xyz(rx, ry, rz),
         "Scale": t.xyz(t.mul(t.fma(h, 0.25, 0.75), girth), t.mul(t.fma(h, 0.25, 0.75), girth), h)}).outputs[0]
 
-    # Tilled soil bed with raised cosine furrow ridges under corn rows & metric UVs
-    soil_ny = t.mix(is_row_crop, t.add(t.mul(ny, 2), 1), 6)
+    # Tilled soil bed with optional cosine furrow ridges under row crops & metric UVs
+    soil_ny = t.mix(has_furrow, t.add(t.mul(ny, 2), 1), 6)
     soil = t.node("GeometryNodeMeshGrid", {"Size X": g["Size X"], "Size Y": g["Size Y"], "Vertices X": 6, "Vertices Y": soil_ny}).outputs[0]
     spx, spy, _ = t.sep(t.pos())
-    # Align furrow crest with plant rows (MeshGrid starts at -Size Y/2 and steps by Size Y/(ny-1))
     furrow_ang = t.mul(t.div(t.add(spy, t.mul(g["Size Y"], 0.5)), eff_rs), math.tau)
-    furrow_h = t.mul(t.add(t.math("COSINE", furrow_ang), 1.0), t.mix(is_row_crop, 0.024, 0.005))
+    furrow_h = t.mul(t.add(t.math("COSINE", furrow_ang), 1.0), f_amp)
     soil = t.node("GeometryNodeSetPosition", {"Geometry": soil, "Offset": t.xyz(z=t.add(0.015, furrow_h))}).outputs[0]
     soil = t.store(soil, "UVMap", t.xyz(spx, spy, 0.0), kind="FLOAT2", domain="CORNER")
     soil = t.node("GeometryNodeSetShadeSmooth", {"Mesh": soil, "Shade Smooth": True}).outputs[0]
@@ -4106,6 +4121,22 @@ def crop_group():
     t.links.new(join.outputs[0], t.node("NodeGroupOutput").inputs["Geometry"])
     G.layout(ng)
     return ng
+
+
+# Re-export biome farmland crop generators & field modes (common 87) so callers can import everything from `rural`.
+from rural_crops import (  # noqa: E402, F401
+    BIOME_CROP_MODES,
+    apple_tree,
+    banana_plant,
+    crop_field,
+    date_palm,
+    hay_meadow_tuft,
+    hedgerow_section,
+    oasis_crop,
+    olive_tree,
+    rangeland_tuft,
+    vineyard_vine,
+)
 
 
 # ---- layout ----------------------------------------------------------------------------------------------------------

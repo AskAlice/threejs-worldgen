@@ -50,4 +50,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [84: Crowd far LOD from baked bone-matrix textures](issues/84-crowd-far-lod-baked-bone-matrix-textures.md) — needs-triage
 - [85: Crowd landing page and demo thumbnail](issues/85-crowd-landing-page-and-thumbnail.md) — needs-triage
 - [86: Cache the sculpted livestock meshes between world builds](issues/86-cache-sculpted-livestock-meshes.md) — resolved
-- [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — needs-triage
+- [87: Crop generators for every biome's farmland mix](issues/87-biome-farmland-crop-generators.md) — resolved

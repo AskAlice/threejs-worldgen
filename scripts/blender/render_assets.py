@@ -581,11 +581,33 @@ def render_isolated_assets(out_dir, only_filter, closeup=False):
         add_job(stem, lambda o=ob: [clone_to_stage(o, stage, rot_z=-math.pi / 2)],
                 dict(az_deg=-42.0, el_deg=18.0, lens=55.0, fill=0.74))
 
-    # 9. Crops (2) & Farm structures (4)
+    # 9. Crops (11: corn & wheat + 9 biome farmland generators from common 87) & Farm structures (4)
     add_job("crop-corn-stalk", lambda: [clone_to_stage(corn_ob, stage)],
             dict(az_deg=-30.0, el_deg=18.0, lens=50.0, fill=0.76))
     add_job("crop-wheat-tuft", lambda: [clone_to_stage(wheat_ob, stage)],
             dict(az_deg=-30.0, el_deg=22.0, lens=50.0, fill=0.74))
+    biome_crop_jobs = [
+        ("crop-apple-tree", lambda: rural.apple_tree(misc_coll, "Apple Tree", DEFAULT_SEED + 20),
+         dict(az_deg=-32.0, el_deg=16.0, lens=50.0, fill=0.78)),
+        ("crop-hedgerow", lambda: rural.hedgerow_section(misc_coll, "Hedgerow", DEFAULT_SEED + 30),
+         dict(az_deg=-26.0, el_deg=18.0, lens=50.0, fill=0.80)),
+        ("crop-hay-meadow", lambda: rural.hay_meadow_tuft(misc_coll, "Hay Meadow Tuft", DEFAULT_SEED + 40),
+         dict(az_deg=-30.0, el_deg=22.0, lens=50.0, fill=0.76)),
+        ("crop-olive-tree", lambda: rural.olive_tree(misc_coll, "Olive Tree", DEFAULT_SEED + 50),
+         dict(az_deg=-32.0, el_deg=16.0, lens=50.0, fill=0.78)),
+        ("crop-vineyard-vine", lambda: rural.vineyard_vine(misc_coll, "Vineyard Vine", DEFAULT_SEED + 60),
+         dict(az_deg=-24.0, el_deg=16.0, lens=50.0, fill=0.80)),
+        ("crop-rangeland", lambda: rural.rangeland_tuft(misc_coll, "Rangeland Tuft", DEFAULT_SEED + 70),
+         dict(az_deg=-30.0, el_deg=22.0, lens=50.0, fill=0.76)),
+        ("crop-banana-plant", lambda: rural.banana_plant(misc_coll, "Banana Plant", DEFAULT_SEED + 80),
+         dict(az_deg=-32.0, el_deg=18.0, lens=50.0, fill=0.78)),
+        ("crop-date-palm", lambda: rural.date_palm(misc_coll, "Date Palm", DEFAULT_SEED + 90),
+         dict(az_deg=-32.0, el_deg=14.0, lens=45.0, fill=0.78)),
+        ("crop-oasis-crop", lambda: rural.oasis_crop(misc_coll, "Oasis Crop", DEFAULT_SEED + 100),
+         dict(az_deg=-30.0, el_deg=24.0, lens=50.0, fill=0.76)),
+    ]
+    for stem, maker, cam_kw in biome_crop_jobs:
+        add_job(stem, lambda mk=maker: [clone_to_stage(mk(), stage)], cam_kw)
     for ob in silo_objs:
         stem = f"farm-{slugify(ob.name)}"
         add_job(stem, lambda o=ob: [clone_to_stage(o, stage)],
