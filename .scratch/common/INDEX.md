@@ -57,3 +57,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [91: Grilling: altitude hand-off on the planet (10 km to orbit, cube-face edges, radial up)](issues/91-grilling-altitude-handoff-on-planet.md) — map · HITL
 - [92: Grilling: lighting, haze, snow and night on distant forest tiers](issues/92-grilling-lighting-and-weather-on-distant-forest.md) — map · HITL
 - [93: Grilling: forest verification shot list, perf gates and landing media refresh](issues/93-grilling-forest-verification-shots-and-media.md) — map · HITL
+- [99: Finish consolidating the options deep merge](issues/99-finish-consolidating-the-deep-merge.md) — open
+- [100: Dev dependency security advisories](issues/100-dev-dependency-security-advisories.md) — open
