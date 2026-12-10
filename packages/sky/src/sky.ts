@@ -226,14 +226,16 @@ export class Sky {
     const { renderer, onProgress, ...rest } = options
     if (renderer && !(renderer as any).isWebGPURenderer)
       throw new Error('Sky requires WebGPURenderer from "three/webgpu".')
+    // The cloud noise bakes in workers while the renderer initialises.
+    const cloudVolume =
+      rest.clouds?.enabled !== false
+        ? ensureCloudVolumeAsync(CLOUD_NOISE_SIZE, seedOf(rest.clouds?.seed ?? rest.seed ?? DEFAULT_SKY.seed), {
+            budgetMs: 12,
+            onProgress: (f) => onProgress?.(f, `Baking volumetric cloud noise (${Math.round(f * 100)}%)…`)
+          })
+        : null
     if (renderer && (renderer as any).hasInitialized?.() === false) await renderer.init()
-    if (rest.clouds?.enabled !== false) {
-      const resolvedCloudSeed = seedOf(rest.clouds?.seed ?? rest.seed ?? DEFAULT_SKY.seed)
-      await ensureCloudVolumeAsync(CLOUD_NOISE_SIZE, resolvedCloudSeed, {
-        budgetMs: 12,
-        onProgress: (f) => onProgress?.(f, `Baking volumetric cloud noise (${Math.round(f * 100)}%)…`)
-      })
-    }
+    await cloudVolume
     const sky = new Sky({ ...rest, renderer })
     sky.update(0)
     return sky

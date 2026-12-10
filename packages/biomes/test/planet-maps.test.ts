@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import test from 'node:test'
 import {
+  PLANET_BAKE_VERSION,
   World,
+  bakePlanetMapRows,
   bakePlanetMaps,
   bakePlanetMapsAsync,
   createPlanetTextures,
@@ -127,4 +130,66 @@ test('bakePlanetMapsAsync matches bakePlanetMaps byte-for-byte with progress upd
   assert.deepEqual(asyncRes.surfaceMask, sync.surfaceMask)
   assert.ok(seen.length >= 1)
   assert.equal(seen[seen.length - 1], 1)
+})
+
+/** In-process stand-in for `threejs-biomes/worker`: answers `planetRows` the way the real worker does. */
+function fakePlanetWorker(): Worker {
+  const w = {
+    onmessage: null as ((e: MessageEvent) => void) | null,
+    onerror: null,
+    postMessage(msg: {
+      type: string
+      id: number
+      options: World['options']
+      width: number
+      height: number
+      rows: [number, number]
+    }) {
+      const out = bakePlanetMapRows(new World(msg.options), msg, msg.rows[0], msg.rows[1])
+      setTimeout(() => w.onmessage?.({ data: { type: 'planetRows', id: msg.id, ...out } } as MessageEvent), 0)
+    },
+    terminate() {}
+  }
+  return w as unknown as Worker
+}
+
+test('bakePlanetMapsAsync with createWorker matches bakePlanetMaps byte-for-byte across row bands', async () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const sync = bakePlanetMaps(world, { width: 48, height: 80 })
+  let made = 0
+  const seen: number[] = []
+  const res = await bakePlanetMapsAsync(world, {
+    width: 48,
+    height: 80,
+    workers: 3,
+    createWorker: () => (made++, fakePlanetWorker()),
+    onProgress: (f) => seen.push(f)
+  })
+  assert.equal(made, 3)
+  assert.deepEqual(res.albedo, sync.albedo)
+  assert.deepEqual(res.surfaceMask, sync.surfaceMask)
+  assert.equal(seen[seen.length - 1], 1)
+})
+
+test('bakePlanetMapsAsync falls back to the main thread when the worker fails', async () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const sync = bakePlanetMaps(world, { width: 32, height: 16 })
+  const res = await bakePlanetMapsAsync(world, {
+    width: 32,
+    height: 16,
+    createWorker: () => {
+      throw new Error('no workers here')
+    }
+  })
+  assert.deepEqual(res.albedo, sync.albedo)
+})
+
+test('PLANET_BAKE_VERSION is bumped whenever the baked bytes change', () => {
+  const { albedo, surfaceMask } = bakePlanetMaps(new World(earthLike({ seed: 7, radius: 60_000 })), {
+    width: 64,
+    height: 32
+  })
+  const hash = createHash('sha256').update(albedo).update(surfaceMask).digest('hex').slice(0, 16)
+  // If this fails because you changed the bake on purpose: bump PLANET_BAKE_VERSION and update both values here.
+  assert.deepEqual({ version: PLANET_BAKE_VERSION, hash }, { version: 1, hash: '40b1ab7e76090c06' })
 })

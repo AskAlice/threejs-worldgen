@@ -19,7 +19,7 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
       grass 1155, before 1261). Today only `packages/scatter/src/impostor.ts:226` uses it.
 - [ ] **Progressive first frame:** render after sky and terrain, then stream in water, trees and grass
       (`demo-world.ts:495-1261`; R3F holds frames on purpose at `demo-world-r3f.tsx:106`)
-- [ ] **Planet texture bake off the main thread:** 15.2 s of CPU at `example/biomes/vanilla/terrain.ts:282`, and the
+- [x] **Planet texture bake off the main thread:** 15.2 s of CPU at `example/biomes/vanilla/terrain.ts:282`, and the
       same 2048×1024 bake in `sky.ts:255` and `water.ts:585`. Bake in the terrain workers
       (`packages/biomes/src/terrain.ts:204`), low-res first, and cache it.
 - [ ] **City:** stop waiting for every asset (`example/city/vanilla/city.ts:178`). Confirm and fix the duplicate
@@ -28,7 +28,7 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
 - [ ] **R3F slowdown:** profile it. Candidates are the extra post-processing pass (`r3f-shared.tsx:245`) and
       `shadows="percentage"` (`:176`). Also check for a second three.js copy (195 KB; alias in
       `example/vite.config.ts:241`).
-- [ ] **Cloud noise bake** (1.1 s on every page with a sky, `packages/sky/src/sky.ts:232`): move it to a worker that
+- [x] **Cloud noise bake** (1.1 s on every page with a sky, `packages/sky/src/sky.ts:232`): move it to a worker that
       starts at load, or bake it on the GPU
 - [ ] **Fixed warm-up waits** off the first-frame path: `heightfield.ts:265` (up to 3.5 s), scatter warm-up
       `demo-world.ts:1038` (900 ms)
@@ -81,3 +81,34 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
     harness copy now kills Chrome on SIGTERM. Still to do: before/after time to first frame, request count and MB with
     `measure2.mjs`, and before/after screenshots once headless WebGPU gets an adapter again.
   - Still open in the City item: compress the GLBs that remain (no gltfpack/gltf-transform installed).
+- **2026-12-10** — Planet bake and cloud-noise bake moved off the main thread (worktree branch
+  `worktree-agent-a6bd55ae73e107b0e`).
+  - **Planet maps:** `bakePlanetMapsAsync({ createWorker })` splits the rows into 32-row bands across up to 8 terrain
+    workers (`packages/biomes/src/planet-maps.ts`; `worker.ts` handles a new `planetRows` message). If a worker fails,
+    the bake runs on the main thread instead.
+    - The output is byte-identical to `bakePlanetMaps`. This is tested, and was checked against the code from before
+      the change.
+    - `example/shared/planet-bake.ts` applies a 512×256 preview first, then swaps in the 2048×1024 maps in the
+      background.
+    - Both sizes are cached in IndexedDB (`example/shared/bake-cache.ts`). The key is `PLANET_BAKE_VERSION`, the size
+      and a hash of the world settings. A test pins the bake output to `PLANET_BAKE_VERSION`, so a change to the bake
+      fails it until the version is bumped.
+    - Used by terrain, sky and water. Weathering (`weathering-scene.ts:287`) and worldgen (`world-scene.ts:1072`) still
+      bake on the main thread; they can switch to `bakePlanetTextures`.
+  - **Cloud noise:** `ensureCloudVolumeAsync` bakes z-slabs in up to 4 module workers
+    (`packages/sky/src/cloud-noise-worker.ts`).
+    - In Node, or when a worker fails, it falls back to the time-sliced bake. Calls for the same volume share one bake.
+    - `Sky.create` now starts the bake before `renderer.init()`.
+    - Tested byte-identical with an in-process stand-in for the worker.
+  - **Bake wall time**, measured in Node with `worker_threads` on 48 cores (`earthLike` seed 7):
+
+    | Bake | Main thread (before) | Workers (after) |
+    |---|---|---|
+    | Planet 2048×1024 | 15 182 ms | 2 264 ms (8 workers), now off the first-frame path |
+    | Planet 512×256 preview | 1 138 ms | 368 ms (8 workers), what the first frame now waits for |
+    | Cloud noise 128³ | 1 098 ms | 406 ms (4 workers), overlapping `renderer.init()` |
+  - `vite build` bundles both workers.
+  - **Browser numbers: not measured.** Headless `requestAdapter()` timed out (12 s) under the GPU lock before any page
+    loaded, so browser work stopped there. Still to do:
+    - time to first frame before and after on terrain, sky and water
+    - a visual check of the preview-to-full swap

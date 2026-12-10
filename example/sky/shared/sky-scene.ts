@@ -1,11 +1,12 @@
 import * as THREE from 'three/webgpu'
 import { pass } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
-import { bakePlanetMapsAsync, createPlanetTextures, createSample } from 'threejs-biomes'
+import { createSample, type PlanetTextures } from 'threejs-biomes'
 import { moonPhaseName, skyRadiance, type Sky, type SkyInput, type SolarSystemInput } from 'threejs-sky'
 import { DEMO_GLOBE_ATMOSPHERE, DEMO_GLOBE_CLOUDS, createGlobeWorld, globeDrop } from '../../shared/globe'
 import { warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/shared'
 import type { DemoWorld, DemoWorldOptions } from '../../shared/demo-world'
+import { bakePlanetTextures } from '../../shared/planet-bake'
 
 // Shared by the sky sandboxes (sky.ts and sky-r3f.tsx): day/night, moon phases, stars, meteors, clouds and labelled
 // altitude shells over hills, zoomable from ant scale out past the moon's apogee; plus the same star system from afar.
@@ -294,17 +295,20 @@ export async function prepareSky(sky: Sky, env: DemoWorld, task: LoaderTask, can
   await warmTerrainAsync(terrain, 250, (f, d) => task.update(0.75 + f * 0.15, d))
   // One whole-planet bake feeds both the far terrain (past ~120 m/px) and the sky's ground fallback (past the
   // streamed patch), so zooming out never drops to a flat colour and both show the same continents.
-  const planetMaps = createPlanetTextures(
-    await bakePlanetMapsAsync(world, {
-      width: 2048,
-      height: 1024,
-      budgetMs: 12,
-      onProgress: (f, d) => task.update(0.9 + f * 0.08, d)
-    })
-  )
+  // A 512×256 preview first; the 2048×1024 maps replace it in the background.
+  let maps: PlanetTextures | null = null
+  await bakePlanetTextures(world, {
+    stale: cancelled,
+    onProgress: (f, d) => task.update(0.9 + f * 0.08, d),
+    apply: (tex) => {
+      terrain.setPlanetMaps({ albedoMap: tex.albedoMap, surfaceMaskMap: tex.surfaceMaskMap })
+      sky.setGroundMap(tex.albedoMap)
+      maps?.albedoMap.dispose()
+      maps?.surfaceMaskMap.dispose()
+      maps = tex
+    }
+  })
   if (cancelled()) return
-  terrain.setPlanetMaps({ albedoMap: planetMaps.albedoMap, surfaceMaskMap: planetMaps.surfaceMaskMap })
-  sky.setGroundMap(planetMaps.albedoMap)
   task.done('Sky ready')
 }
 
