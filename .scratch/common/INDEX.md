@@ -29,7 +29,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [63: Forests — distance-LOD forest cover, creeks, corridors and flora diversity](issues/63-forests-distance-lod-forest-cover-creeks-corridors-and-flora-diversity.md) — mapped: [map.md](map.md)
 - [64: Research: how to render forests from ground to orbit](issues/64-research-far-field-forest-representation.md) — map · AFK · resolved
 - [65: Task: forest baseline — reference shots, fps and per-tier cost](issues/65-task-forest-baseline-shots-and-cost.md) — map · AFK · resolved
-- [66: Prototype: far-field forest look](issues/66-prototype-far-field-forest-look.md) — map · HITL
+- [66: Prototype: far-field forest look](issues/66-prototype-far-field-forest-look.md) — map · HITL · resolved
 - [67: Grilling: where forests grow and how dense](issues/67-grilling-forest-cover-rules.md) — map · HITL · resolved
 - [68: Grilling: road and power-line corridors through forest](issues/68-grilling-road-and-power-line-corridors.md) — map · HITL · resolved
 - [69: Research: creek networks in infinite and planet worlds](issues/69-research-creek-networks-in-infinite-worlds.md) — map · AFK · resolved
@@ -54,3 +54,6 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [88: Ragdoll, character and crowd R3F demos draw the planet terrain overhead and black ground](issues/88-ragdoll-character-crowd-r3f-demos-render-terrain-overhead.md) — resolved
 - [89: Ragdoll human body and fantasy clothing](issues/89-ragdoll-human-body-and-fantasy-clothing.md) — resolved
 - [90: Water's scene-depth copy fails under reversed depth inside a RenderPipeline](issues/90-water-scene-depth-copy-fails-under-reversed-depth-in-a-render-pipeline.md) — needs-triage
+- [91: Grilling: altitude hand-off on the planet (10 km to orbit, cube-face edges, radial up)](issues/91-grilling-altitude-handoff-on-planet.md) — map · HITL
+- [92: Grilling: lighting, haze, snow and night on distant forest tiers](issues/92-grilling-lighting-and-weather-on-distant-forest.md) — map · HITL
+- [93: Grilling: forest verification shot list, perf gates and landing media refresh](issues/93-grilling-forest-verification-shots-and-media.md) — map · HITL

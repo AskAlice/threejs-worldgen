@@ -51,22 +51,11 @@ ready for `/to-spec` to turn into implementation tickets for the agent pool.
 - [Grilling: settlement network built in tiles](issues/76-grilling-settlement-network-in-tiles.md) — counts are
   average densities (±25%) with demos starting near a city; one local road plan (proximity graph) everywhere.
 - [Task: forest baseline — reference shots, fps and per-tier cost](issues/65-task-forest-baseline-shots-and-cost.md) — trees stop at 190–360 m and 0 draw from 1 km up; GPU per 10k trees (3070, WebGPU): T0 94 ms, today's T1 28 ms, T2 impostor ≈ 0 (≤ 0.7 ms at 1.5 km); un-culled T1 is today's cost, and the 1.5 km ring costs ~10 s main-thread placement + 2–4 ms refresh per metre, so spend on culling, ≤3k-tri T1 and streaming, not on fewer impostors
+- [Prototype: far-field forest look (stand impostors + canopy shading)](issues/66-prototype-far-field-forest-look.md) — Variant B locked (T2 per-tree impostors ≤1.5 km [≤1 km WebGL2] → rank-thinned T3 ≤6 km [WebGPU] → bumpy Bruneton canopy T4 with stronger ~1.0–1.2× relief, darker floor contact shade under T2, and early 600–1,400 m WebGL2 T4 ramp; `forestDetail` low/medium/high/ultra); 59.8 fps WebGPU / 33.2 fps WebGL2; Q3 camera-centred cover texture beats vertex attrs (78.3 ms strip vs 678.8 ms churn), Q4 sink bases + exact height for slope >0.45, Q5 compute+indirect culled 400k → 35.6k (5.0 ms submit); throwaway archived on `prototype/forest-lod-66` (`5f1df8b`)
 
 ## Not yet specified
 
-- **Altitude hand-off on the planet:** how the far forest tier blends into planet albedo/night maps between ~10 km and
-  orbit, and what "trees read correctly from orbit" means visually — depends on the far-field representation.
-  Also from the creek research (common 69): whether creek tiles join across the planet's cube-face edges, and whether
-  riparian strips need a third, 64 m routing level for views from 1.5–10 km altitude.
-  From the streaming research (common 74): per-tile tangent frames or per-instance radial up for scatter tiles
-  (forest-lod tilts 2.9° at 6 km), and whether scatter tiles and height lattices join across cube-face edges (H3
-  regions avoid the question for the network).
-  From the planet zoom-gap fix (biomes 79): the planet map bake has a free channel for cover (albedo alpha, after the
-  biome recolour step), and the terrain material's far tint already blends into the planet map.
-- **Lighting of distant forest:** canopy self-shadowing/AO, terrain shadow under stands, aerial haze, snow and
-  weather on far tiers (`threejs-weathering`), night.
-- **Verification:** the reference shot list (ground, 1 km, 10 km, 100 km, orbit; per demo; plus the four gallery views
-  from common 75) and landing media refresh.
+<!-- All previously sketched fog graduated to tickets 91–93; remaining fog surfaces as they resolve. -->
 
 ## Out of scope
 
