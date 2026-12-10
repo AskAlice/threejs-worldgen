@@ -12,6 +12,12 @@ import { GROUND_MATERIALS } from './biomes.ts'
 import { clamp, fbm, lerp, seedOf, smoothstep } from './noise.ts'
 import { createSample, hexToRgb, type World } from './world.ts'
 
+/**
+ * Version of the {@link bakePlanetMaps} output. Bump it whenever the baked bytes change, so caches keyed on it
+ * (the demos' IndexedDB cache) miss; `planet-maps.test.ts` pins a fingerprint of the output to this number.
+ */
+export const PLANET_BAKE_VERSION = 1
+
 /** Options for {@link bakePlanetMaps}. */
 export interface PlanetMapOptions {
   /** Equirectangular texture width in pixels (default 1024). */
@@ -92,14 +98,32 @@ interface PlanetBakeContext {
   readonly snowRgb: readonly number[]
   readonly lonStepRad: number
   readonly dyMeters: number
+  /** First output row (`albedo`/`surfaceMask` row 0). */
+  readonly out0: number
+  /** First sampled row (`elev`…`baseB` row 0): one row above `out0` for the slope stencil. */
+  readonly sample0: number
 }
 
-function createPlanetBakeContext(world: World, options: PlanetMapOptions): PlanetBakeContext {
-  const width = Math.max(16, Math.round(options.width ?? 1024))
-  const height = Math.max(8, Math.round(options.height ?? 512))
-  const count = width * height
-  const albedo = new Uint8ClampedArray(count * 4)
-  const surfaceMask = new Uint8ClampedArray(count * 4)
+const planetSize = (options: PlanetMapOptions) => ({
+  width: Math.max(16, Math.round(options.width ?? 1024)),
+  height: Math.max(8, Math.round(options.height ?? 512))
+})
+
+/** Context for output rows `[jStart, jEnd)`; it samples one extra row on each side for the slope stencil. */
+function createPlanetBakeContext(
+  world: World,
+  options: PlanetMapOptions,
+  jStart = 0,
+  jEnd = Number.POSITIVE_INFINITY
+): PlanetBakeContext {
+  const { width, height } = planetSize(options)
+  const out0 = Math.max(0, jStart)
+  const out1 = Math.min(height, jEnd)
+  const sample0 = Math.max(0, out0 - 1)
+  const sample1 = Math.min(height, out1 + 1)
+  const count = width * (sample1 - sample0)
+  const albedo = new Uint8ClampedArray(width * (out1 - out0) * 4)
+  const surfaceMask = new Uint8ClampedArray(width * (out1 - out0) * 4)
 
   const o = world.options
   const R = Math.max(100, o.radius)
@@ -147,7 +171,9 @@ function createPlanetBakeContext(world: World, options: PlanetMapOptions): Plane
     rockRgb,
     snowRgb,
     lonStepRad,
-    dyMeters
+    dyMeters,
+    out0,
+    sample0
   }
 }
 
@@ -167,7 +193,8 @@ function bakePlanetSampleRows(ctx: PlanetBakeContext, jStart: number, jEnd: numb
     river,
     baseR,
     baseG,
-    baseB
+    baseB,
+    sample0
   } = ctx
   for (let j = jStart; j < jEnd; j++) {
     const lat = ((j + 0.5) / height - 0.5) * Math.PI
@@ -179,7 +206,7 @@ function bakePlanetSampleRows(ctx: PlanetBakeContext, jStart: number, jEnd: numb
       const nx = cosLat * Math.sin(lon)
       const ny = sinLat
       const nz = cosLat * Math.cos(lon)
-      const idx = j * width + i
+      const idx = (j - sample0) * width + i
 
       world.sampleAt(nx * R, ny * R, nz * R, sample, minWavelength)
       elev[idx] = sample.elevation
@@ -221,7 +248,9 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
     rockRgb,
     snowRgb,
     lonStepRad,
-    dyMeters
+    dyMeters,
+    out0,
+    sample0
   } = ctx
   const o = world.options
 
@@ -230,15 +259,16 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
     const sinLat = Math.sin(lat)
     const cosLat = Math.cos(lat)
     const dxMeters = Math.max(1, lonStepRad * R * Math.max(0.18, cosLat))
-    const jDown = Math.max(0, j - 1)
-    const jUp = Math.min(height - 1, j + 1)
+    const row = (j - sample0) * width
+    const rowDown = (Math.max(0, j - 1) - sample0) * width
+    const rowUp = (Math.min(height - 1, j + 1) - sample0) * width
 
     for (let i = 0; i < width; i++) {
       const lon = ((i + 0.5) / width - 0.5) * 2 * Math.PI
       const nx = cosLat * Math.sin(lon)
       const ny = sinLat
       const nz = cosLat * Math.cos(lon)
-      const idx = j * width + i
+      const idx = row + i
 
       const iLeft = (i - 1 + width) % width
       const iRight = (i + 1) % width
@@ -247,8 +277,8 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
       const m = moist[idx]
       const rv = river[idx]
 
-      const dhdx = (elev[j * width + iRight] - elev[j * width + iLeft]) / (2 * dxMeters)
-      const dhdy = (elev[jUp * width + i] - elev[jDown * width + i]) / (2 * dyMeters)
+      const dhdx = (elev[row + iRight] - elev[row + iLeft]) / (2 * dxMeters)
+      const dhdy = (elev[rowUp + i] - elev[rowDown + i]) / (2 * dyMeters)
       const rawSlope = Math.hypot(dhdx, dhdy)
       const macroSlope = rawSlope * clamp(dxMeters / 220, 1, 1.7)
 
@@ -357,7 +387,7 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
       const outG = lerp(ocG, lg, landFactor)
       const outB = lerp(ocB, lb, landFactor)
 
-      const p = idx * 4
+      const p = ((j - out0) * width + i) * 4
       albedo[p] = clamp(Math.round(outR * 255), 0, 255)
       albedo[p + 1] = clamp(Math.round(outG * 255), 0, 255)
       albedo[p + 2] = clamp(Math.round(outB * 255), 0, 255)
@@ -394,13 +424,100 @@ export function bakePlanetMaps(world: World, options: PlanetMapOptions = {}): Pl
 }
 
 /**
- * Asynchronous time-sliced variant of {@link bakePlanetMaps} that yields every `budgetMs` (`12 ms`) so
- * the browser main thread remains responsive while baking high-resolution planetary textures.
+ * Bakes only output rows `[jStart, jEnd)` of {@link bakePlanetMaps} (byte-identical to the same rows of the full
+ * bake). This is what `threejs-biomes/worker` runs for each band of a worker bake.
  */
-export async function bakePlanetMapsAsync(
+export function bakePlanetMapRows(
   world: World,
-  options: PlanetMapOptions & { budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+  options: PlanetMapOptions,
+  jStart: number,
+  jEnd: number
+): Pick<PlanetMapData, 'albedo' | 'surfaceMask'> {
+  const ctx = createPlanetBakeContext(world, options, jStart, jEnd)
+  const end = Math.min(ctx.height, jEnd)
+  bakePlanetSampleRows(ctx, ctx.sample0, Math.min(ctx.height, end + 1))
+  bakePlanetShadeRows(ctx, ctx.out0, end)
+  return { albedo: ctx.albedo, surfaceMask: ctx.surfaceMask }
+}
+
+/** Options for {@link bakePlanetMapsAsync}. */
+export interface PlanetMapAsyncOptions extends PlanetMapOptions {
+  /** Main-thread time slice before yielding (default `12` ms). Ignored when workers bake. */
+  budgetMs?: number
+  /** Progress `0..1` with a status line. */
+  onProgress?: (fraction: number, detail: string) => void
+  /**
+   * Bakes row bands in these workers instead of the main thread (same bytes). Pass the terrain worker, e.g.
+   * `() => new TerrainWorker()` from `threejs-biomes/worker?worker`. If a worker fails, the bake falls back to the
+   * main thread.
+   */
+  createWorker?: () => Worker
+  /** Worker count (default `hardwareConcurrency - 1`, at most 8). */
+  workers?: number
+}
+
+/** Rows per worker job: small enough to balance and report progress, large enough to amortise messages. */
+const WORKER_BAND = 32
+
+async function bakePlanetMapsInWorkers(
+  world: World,
+  options: PlanetMapAsyncOptions & { createWorker: () => Worker }
 ): Promise<PlanetMapData> {
+  const { width, height } = planetSize(options)
+  const albedo = new Uint8ClampedArray(width * height * 4)
+  const surfaceMask = new Uint8ClampedArray(width * height * 4)
+  const count = Math.max(
+    1,
+    Math.min(
+      Math.ceil(height / WORKER_BAND),
+      options.workers ?? Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1)
+    )
+  )
+  const pool: Worker[] = []
+  try {
+    for (let i = 0; i < count; i++) pool.push(options.createWorker())
+    let next = 0
+    let done = 0
+    await new Promise<void>((resolve, reject) => {
+      const send = (w: Worker) => {
+        if (next >= height) return
+        const rows: [number, number] = [next, Math.min(height, next + WORKER_BAND)]
+        next = rows[1]
+        w.postMessage({ type: 'planetRows', id: rows[0], options: world.options, width, height, rows })
+      }
+      for (const w of pool) {
+        w.onerror = (e) => reject(e instanceof ErrorEvent ? (e.error ?? new Error(e.message)) : e)
+        w.onmessage = (e: MessageEvent) => {
+          const msg = e.data as { type: string; id: number } & Pick<PlanetMapData, 'albedo' | 'surfaceMask'>
+          if (msg.type !== 'planetRows') return
+          albedo.set(msg.albedo, msg.id * width * 4)
+          surfaceMask.set(msg.surfaceMask, msg.id * width * 4)
+          done += msg.albedo.length / (width * 4)
+          options.onProgress?.(done / height, `Baking planet maps in workers (${Math.round((done / height) * 100)}%)…`)
+          if (done >= height) resolve()
+          else send(w)
+        }
+        send(w)
+      }
+    })
+  } finally {
+    for (const w of pool) w.terminate()
+  }
+  return { width, height, albedo, surfaceMask }
+}
+
+/**
+ * Asynchronous variant of {@link bakePlanetMaps} with the same bytes. With `createWorker` it splits the rows across
+ * workers; otherwise it time-slices the main thread, yielding every `budgetMs` (`12 ms`).
+ */
+export async function bakePlanetMapsAsync(world: World, options: PlanetMapAsyncOptions = {}): Promise<PlanetMapData> {
+  if (options.createWorker) {
+    try {
+      return await bakePlanetMapsInWorkers(world, { ...options, createWorker: options.createWorker })
+    } catch (err) {
+      console.warn('threejs-biomes: worker planet bake failed; baking on the main thread instead.', err)
+    }
+  }
   const ctx = createPlanetBakeContext(world, options)
   const budgetMs = Math.max(4, options.budgetMs ?? 12)
   const H = ctx.height

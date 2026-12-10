@@ -2,8 +2,6 @@ import * as THREE from 'three/webgpu'
 import { dot, float, max, mix, normalize, positionLocal, pow, smoothstep, uniform, vec3 } from 'three/tsl'
 import {
   DEFAULT_TERRAIN,
-  bakePlanetMapsAsync,
-  createPlanetTextures,
   createSample,
   earthLike,
   renderWorldMap,
@@ -24,6 +22,7 @@ import { Grass, presets as grassPresets, type PresetName as GrassPresetName } fr
 import { Lakes, Ocean, Rivers, WaterPrepass, computeHydrology } from 'threejs-water'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { warmGrassAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
+import { bakePlanetTextures } from '../../shared/planet-bake'
 
 // The threejs-biomes sandbox scene, shared by terrain.ts (three.js) and terrain-r3f.tsx (React Three Fiber): every
 // World and terrain option live, flat world or planet, ant to orbit, with baked planet maps, night lights, weather
@@ -644,44 +643,44 @@ export async function createBiomesScene({
   // Spherical planetary textures and global population night lights.
   let planetTex: PlanetTextures | null = null
   let nightLightsTex: THREE.DataTexture | null = null
+  let planetBakes = 0
   const buildPlanetSurfaceMapsAsync = async () => {
     if (!planet) return
-    const oldPlanetTex = planetTex
+    const bake = ++planetBakes
+    const stale = () => disposed || bake !== planetBakes
     const oldNightTex = nightLightsTex
 
-    const baked = await bakePlanetMapsAsync(world, {
-      width: 2048,
-      height: 1024,
-      budgetMs: 12,
-      onProgress: (f, d) => tasks.maps?.update(0.3 + f * 0.4, d)
+    // A 512×256 preview from the terrain workers first; the 2048×1024 maps replace it when they land.
+    await bakePlanetTextures(world, {
+      stale,
+      onProgress: (f, d) => tasks.maps?.update(0.3 + f * 0.4, d),
+      apply: (tex) => {
+        const old = planetTex
+        planetTex = tex
+        terrain.setPlanetMaps({ albedoMap: tex.albedoMap, surfaceMaskMap: tex.surfaceMaskMap })
+        old?.albedoMap.dispose()
+        old?.surfaceMaskMap.dispose()
+      }
     })
-    if (disposed) return
-    planetTex = createPlanetTextures(baked)
+    if (stale()) return
 
     const pop = await generatePlanetPopulationAsync(world, {
       seed: world.options.seed,
       budgetMs: 12,
       onProgress: (f, d) => tasks.maps?.update(0.7 + f * 0.25, d)
     })
-    if (disposed) return
+    if (stale()) return
     const nightPixels = renderPlanetNightLights(pop, { width: 2048, height: 1024 })
     nightLightsTex = createPlanetNightLightsTexture(nightPixels, 2048, 1024)
     tasks.maps?.update(0.98, 'Uploading planet GPU textures…')
 
     terrain.setPlanetMaps({
-      albedoMap: planetTex.albedoMap,
-      surfaceMaskMap: planetTex.surfaceMaskMap,
       nightLightsMap: nightLightsTex,
       cloudMap: clouds?.cloudMap ?? null,
       nightLightsIntensity: 3.4,
       cloudShadowStrength: 0.78,
       cloudAltitude: clouds?.options.altitude ?? 1800
     })
-
-    if (oldPlanetTex) {
-      oldPlanetTex.albedoMap.dispose()
-      oldPlanetTex.surfaceMaskMap.dispose()
-    }
     oldNightTex?.dispose()
     tasks.maps?.done('Planetary textures ready')
   }

@@ -10,11 +10,15 @@
  * @module threejs-biomes/worker
  */
 import { buildChunk, type ChunkKey, type ChunkSettings } from './chunk.ts'
+import { bakePlanetMapRows } from './planet-maps.ts'
 import { World } from './world.ts'
 
 let world: World | null = null
 
-/** Handles `world` (new settings) and `build` (one chunk) messages from `WorldTerrain`. */
+/**
+ * Handles `world` (new settings) and `build` (one chunk) messages from `WorldTerrain`, and `planetRows` (one row band
+ * of the planet maps) from `bakePlanetMapsAsync({ createWorker })`.
+ */
 function handle(msg: {
   type: string
   options?: World['options']
@@ -23,7 +27,18 @@ function handle(msg: {
   worker?: number
   key?: ChunkKey
   settings?: ChunkSettings
+  width?: number
+  height?: number
+  rows?: [number, number]
 }) {
+  if (msg.type === 'planetRows') {
+    const out = bakePlanetMapRows(new World(msg.options), msg, msg.rows![0], msg.rows![1])
+    ;(self as unknown as Worker).postMessage({ type: 'planetRows', id: msg.id, ...out }, [
+      out.albedo.buffer,
+      out.surfaceMask.buffer
+    ])
+    return
+  }
   if (msg.type === 'world') {
     world = new World(msg.options)
     world.version = msg.version ?? 0

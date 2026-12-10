@@ -18,8 +18,6 @@ import {
   SurfaceControls,
   World,
   WorldTerrain,
-  bakePlanetMapsAsync,
-  createPlanetTextures,
   createSample,
   earthLike,
   type LocalFrame,
@@ -54,6 +52,7 @@ import { Grass, presets as grassPresets, type PresetName as GrassPresetName } fr
 import { Scatter, disposeLayers } from 'threejs-scatter'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
+import { bakePlanetTextures } from '../../shared/planet-bake'
 
 // Shared by the water sandboxes (water.ts and water-r3f.tsx): a spherical earthLike globe (default, zoomed on a
 // coastal river mouth with WeatherAtmosphere + WeatherClouds + baked planet bathymetry) or `?surface=plane` (a flat
@@ -627,6 +626,7 @@ export async function createWaterEnvironment({
   let atmosphere: WeatherAtmosphere | null = null
   let clouds: WeatherClouds | null = null
   let planetTex: PlanetTextures | null = null
+  let disposed = false
   let planetSkyEnv: ReturnType<typeof createPlanetSkyEnvironment> | null = null
 
   const focusUp = new THREE.Vector3(0, 1, 0)
@@ -670,19 +670,21 @@ export async function createWaterEnvironment({
     })
     scene.add(atmosphere.object, clouds.object)
 
-    const baked = await bakePlanetMapsAsync(world, {
-      width: 2048,
-      height: 1024,
-      budgetMs: 12,
-      onProgress: (f, d) => onProgress?.(0.45 + f * 0.5, d)
-    })
-    planetTex = createPlanetTextures(baked)
     terrain.setPlanetMaps({
-      albedoMap: planetTex.albedoMap,
-      surfaceMaskMap: planetTex.surfaceMaskMap,
       cloudMap: clouds.cloudMap,
       cloudShadowStrength: 0.78,
       cloudAltitude: clouds.options.altitude
+    })
+    // A 512×256 preview first; the 2048×1024 maps replace it in the background.
+    await bakePlanetTextures(world, {
+      stale: () => disposed,
+      onProgress: (f, d) => onProgress?.(0.45 + f * 0.5, d),
+      apply: (tex) => {
+        terrain.setPlanetMaps({ albedoMap: tex.albedoMap, surfaceMaskMap: tex.surfaceMaskMap })
+        planetTex?.albedoMap.dispose()
+        planetTex?.surfaceMaskMap.dispose()
+        planetTex = tex
+      }
     })
   } else {
     sky = await Sky.create({
@@ -738,7 +740,9 @@ export async function createWaterEnvironment({
     weather,
     atmosphere,
     clouds,
-    planetTex,
+    get planetTex() {
+      return planetTex
+    },
     planetSkyEnv,
     environment: planet ? (planetSkyEnv?.texture ?? null) : (scene.environment ?? null),
     focusUp,
@@ -747,6 +751,9 @@ export async function createWaterEnvironment({
     baseFogDensity: 1 / 6500,
     stormFogBoost: 1,
     dispose() {
+      disposed = true
+      planetTex?.albedoMap.dispose()
+      planetTex?.surfaceMaskMap.dispose()
       lakeShoreField?.texture.dispose()
       planetSkyEnv?.dispose()
       scene.remove(sun, hemi)
