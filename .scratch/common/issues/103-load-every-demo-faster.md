@@ -44,3 +44,15 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
 - **2026-12-10** — Filed from the user's request to load every demo faster. `particles/react/mpm-water-r3f.html` hit the
   90 s cap, and its GPU process kept running after the browser was killed. Afterwards, headless `requestAdapter()`
   never resolved, although `nvidia-smi` and the kernel log stayed clean. Measure that page last, with a hard kill.
+- **2026-12-10** — Staged compile, progressive first frame and the fixed warm-up waits are implemented on branch
+  `worktree-agent-a83a6b7f2bd074114` (commit f06b128). Boxes are left unticked because nothing has been measured or
+  checked in a browser yet. Headless `navigator.gpu.requestAdapter()` timed out twice (12 s and 30 s; load average
+  about 90; no Chrome processes stuck in D state). A SwiftShader WebGL smoke run of heightfield showed no exceptions,
+  but it stopped responding to evaluate after 7 s, so it proves nothing. No before/after numbers yet. What changed:
+  `createDemoWorld` runs `renderer.compileAsync(scene, camera)` after each stage (skipped with bloom, where the pass
+  target differs). It applies the real sun after terrain and then draws throttled (~15 fps) preview frames: on its own
+  loop with an owned renderer, or via the new `onPreview` option, which the R3F `HoldRender` now uses. Objects from a
+  stage stay hidden (`example/shared/stage-gate.ts`) until that stage is compiled. The heightfield 3.5 s stream loop
+  now runs after `setAnimationLoop`. The 900 ms scatter warm-up now runs after the first frame. To do: measure
+  heightfield, `grass/react/r3f` and a vanilla world page before and after once headless WebGPU works again, and
+  compare captures.
