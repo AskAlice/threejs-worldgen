@@ -19,7 +19,8 @@ import {
   WFC_STAGE_Y,
   WFC_TERRAIN_CONFIG,
   WFC_TREES_CONFIG,
-  buildCourtyardPerimeterProps
+  buildCourtyardPerimeterProps,
+  trimWfcWorld
 } from '../shared/site-scenery'
 import { createGlobePatchGeometry } from '../../shared/globe'
 import { createPlazaGroundMaterial, getDemoLoader } from '../../shared/shared'
@@ -215,6 +216,7 @@ function Scene() {
         sunElevation={34}
         sunAzimuth={220}
         terrainWarmupMs={1200}
+        onReady={trimWfcWorld}
       />
       <View position={initialCamPos} target={initialCamTarget} />
       <mesh geometry={plazaGeo} material={plazaMat} receiveShadow />

@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { PerspectiveCamera } from 'three/webgpu'
-import { SurfaceControls, pivotBlend, surfaceLift } from '../src/controls.ts'
+import { SurfaceControls, globeStep, pivotBlend, surfaceLift } from '../src/controls.ts'
 import { World, earthLike } from '../src/world.ts'
 
 const R = 60_000
@@ -76,4 +76,11 @@ test('SurfaceControls accepts azimuth and elevation in constructor, setAngles, a
     if (prevAdd === undefined) delete g.addEventListener
     if (prevRem === undefined) delete g.removeEventListener
   }
+})
+
+test('globeStep travels the great circle on a sphere and adds on flat worlds', () => {
+  const p = globeStep([0, R, 0], [(Math.PI / 2) * R, 0, 0], true)
+  assert.ok(Math.abs(p[0] - R) < 1e-6 && Math.abs(p[1]) < 1e-6, `quarter turn lands on the equator: ${p}`)
+  assert.ok(Math.abs(Math.hypot(...p) - R) < 1e-6, 'stays on the sphere')
+  assert.deepEqual(globeStep([1, 2, 3], [1, 0, -1], false), [2, 2, 2])
 })

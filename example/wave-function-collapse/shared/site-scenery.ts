@@ -84,6 +84,18 @@ export const WFC_TERRAIN_CONFIG = {
 } as TerrainInput
 
 /**
+ * Trims per-frame cost of the shared world around a WFC building (common 102). The globe ocean's default FFT waves cost
+ * ~17-23% of the main thread (CPU synthesis plus per-frame texture uploads) on every WFC page, while the nearest sea
+ * is ~1.1 km out at the horizon, where FFT and Gerstner waves look the same.
+ * ponytail: page-level switch; gate the FFT on ocean visibility in threejs-water if other demos need the same win.
+ */
+export function trimWfcWorld(
+  env: { readonly ocean: { set(input: { waveModel: 'gerstner' }): unknown } | null } | null
+) {
+  env?.ocean?.set({ waveModel: 'gerstner' })
+}
+
+/**
  * Builds dressed stone perimeter curbs and four corner planted stone beds anchoring an architectural courtyard.
  */
 export function buildCourtyardPerimeterProps(stageY: number, halfSpan = 18, planterOffset = 16.2): THREE.Group {
