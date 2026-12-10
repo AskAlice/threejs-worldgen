@@ -39,7 +39,7 @@ import { pointInPolygon } from './polygon.ts'
 import { createRoadMaterial, roadSurfaceLook } from './road-material.ts'
 import { roadGeometry } from './road-mesh.ts'
 import { Site } from './site.ts'
-import { loadBlenderAssets, loadBlenderCatalog } from './blender-assets.ts'
+import { holdThreeCache, loadBlenderAssets, loadBlenderCatalog } from './blender-assets.ts'
 import { CityBlenderView, planCityBlenderAssets, type CityBlenderPlan } from './blender-city.ts'
 import { cityModifiers, modifierPoint, resettleBuilding } from './terrain.ts'
 import {
@@ -779,6 +779,8 @@ export class City {
       this.applyModularViews(plan, null, null, null, null, null, null)
 
       this.modularPromise = (async () => {
+        // Keep THREE.Cache on across the overlapping configset, tileset and catalog loads (shared textures dedupe).
+        const releaseCache = holdThreeCache()
         try {
           const yieldTick = () =>
             typeof setTimeout === 'function'
@@ -787,7 +789,7 @@ export class City {
           const [volBundle, socketRecord, catalog] = await Promise.all([
             loadCityWfcBundle(o.wfc),
             o.wfc.socketWfc ? loadCitySocketWfcManifest(o.wfc) : Promise.resolve(null),
-            o.wfc.blenderCatalog ? loadBlenderCatalog(o.wfc.catalogUrl) : Promise.resolve(null)
+            o.wfc.blenderCatalog ? loadBlenderCatalog(o.wfc.catalogUrl, o.wfc.assetBase) : Promise.resolve(null)
           ])
           if (seq !== this.wfcLoadSeq || this.plan !== plan) return
           const opts = this.options
@@ -810,6 +812,7 @@ export class City {
               blenderTemplates = await loadBlenderAssets(neededIds, {
                 catalogUrl: opts.wfc.catalogUrl,
                 baseUrl: catalog.baseUrl,
+                buildings: opts.wfc.blenderBuildings,
                 fallback: false
               })
               await yieldTick()
@@ -901,6 +904,7 @@ export class City {
             blenderTemplates
           )
         } finally {
+          releaseCache()
           if (seq === this.wfcLoadSeq && this.plan === plan) this.stats.modularReady = true
         }
       })()

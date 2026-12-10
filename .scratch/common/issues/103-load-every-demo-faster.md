@@ -32,7 +32,7 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
       starts at load, or bake it on the GPU
 - [ ] **Fixed warm-up waits** off the first-frame path: `heightfield.ts:265` (up to 3.5 s), scatter warm-up
       `demo-world.ts:1038` (900 ms)
-- [ ] **Bug: the production build drops the Blender assets.** `example/vite.config.ts:207` copies them into
+- [x] **Bug: the production build drops the Blender assets.** `example/vite.config.ts:207` copies them into
       `example/dist`, not the build output, so `site/demo` never gets them. City also requests root-absolute
       `/assets/...` URLs that 404 under `/demo/` (`blender-assets.ts:272`), and gd-building fails outright.
 - [ ] All 49 pages re-measured one at a time (harness: `~/.cache/threejs-worldgen-coord/load-time/measure.mjs` and
@@ -44,3 +44,28 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
 - **2026-12-10** — Filed from the user's request to load every demo faster. `particles/react/mpm-water-r3f.html` hit the
   90 s cap, and its GPU process kept running after the browser was killed. Afterwards, headless `requestAdapter()`
   never resolved, although `nvidia-smi` and the kernel log stayed clean. Measure that page last, with a hard kill.
+- **2026-12-10** — City part (worktree branch `worktree-agent-a09c374589134962a`):
+  - **No wait:** `example/city/vanilla/city.ts` no longer awaits `city.whenModularReady()`. The procedural buildings
+    stand in on every lot and the WFC/Blender buildings swap in as they arrive; the HUD ends in
+    `Streaming modular & Blender buildings…` until then, so `capture.mjs`/`measure.mjs` "ready" still means complete.
+  - **Duplicate fetches, confirmed by reading the GLBs:** the catalog GLBs reference 2378 images (696 unique files),
+    cfg 3375 (161 unique), wfc 2334 (207 unique). Shared WebP textures dedupe across GLBs only through `THREE.Cache`.
+    `blender-assets.ts` and the WFC loader each saved/restored `Cache.enabled` per load, so with 6–8 concurrent loads
+    one finished load switched the cache off under the others and their textures were fetched again. Fix:
+    `holdThreeCache()` (refcounted) in `blender-assets.ts`, held per template load and around the whole city modular
+    load in `city.ts`, so the WFC package's own save/restore now always restores `true`. Template promises are now also
+    shared when a custom `loader` is passed (`:397/:428`). Test: `packages/city/test/blender-asset-loading.test.ts`.
+  - **Root-absolute URLs:** `candidateBlenderAssetUrls()` tries `../../assets/` from the page first (right for every
+    demo page under `/demo/` and on the built site), then `assets/`, then `/assets/` last; a new `wfc.assetBase` option
+    pins the root. Used for catalog, configset and tileset. gd-building (vanilla + R3F) now uses page-relative
+    `../../assets/glb/` and fails with "Building module GLBs not found … run scripts/blender/export_glb.py".
+  - **Bytes (static count, not a browser measurement):** the default no longer fetches the 22 catalog building GLBs plus
+    464 textures only they use: **104.7 MB** off the city load (common 104 step 0). Remaining catalog props/livestock
+    use 6.2 MB GLB + ≤2.8 MB textures.
+  - **Browser numbers: not measured.** One cold run of `city/vanilla/city.html` on the dev server (before state, under
+    the GPU lock) never got a frame in 80 s: no `requestAnimationFrame` fired and `navigator.gpu.requestAdapter()` did not
+    resolve within 8 s, while the main thread was idle (longest task 61 ms). Per the GPU rule browser work stopped there.
+    Two of my earlier runs were killed by `timeout` and left their detached Chrome running (killed by hand). The
+    harness copy now kills Chrome on SIGTERM. Still to do: before/after time to first frame, request count and MB with
+    `measure2.mjs`, and before/after screenshots once headless WebGPU gets an adapter again.
+  - Still open in the City item: compress the GLBs that remain (no gltfpack/gltf-transform installed).
