@@ -5,7 +5,8 @@
 /** One demo: its package, a short name and the page of each variant, relative to example/. */
 export type Demo = { pkg: string; name: string; vanilla?: string; react?: string }
 export type Variant = 'vanilla' | 'react'
-export const VARIANTS: Variant[] = ['vanilla', 'react']
+/** React Three Fiber first: it's the primary variant of every demo, plain three.js the secondary one. */
+export const VARIANTS: Variant[] = ['react', 'vanilla']
 
 // Pages under example/ that are not demos: the index, the viewer itself and redirect stubs.
 const NOT_DEMOS = new Set(['index.html', 'demos.html', 'viewer.html', 'population.html', 'population-r3f.html'])

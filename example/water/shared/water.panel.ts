@@ -1,7 +1,7 @@
 import { DEFAULT_LAKES, DEFAULT_OCEAN, DEFAULT_RIVERS } from 'threejs-water'
 import type { PanelSpec } from '../../shared/panel'
 
-// Panel manifest of the water sandbox (water.ts); checked by scripts/options-coverage.mjs.
+// Panel manifest of the water sandboxes (water.ts and water-r3f.tsx); checked by scripts/options-coverage.mjs.
 const unit: [number, number, number] = [0, 1, 0.01]
 const absorption: [number, number, number] = [0, 2, 0.01]
 const speed: [number, number, number] = [0, 8, 0.1]
@@ -120,3 +120,6 @@ export const panels: PanelSpec = {
     }
   }
 }
+
+/** The classes water-r3f.tsx shows (with `useSpec`, from this manifest); checked the same way. */
+export const r3f = { 'water/react/water-r3f.tsx': ['Ocean', 'Rivers', 'Lakes'] }

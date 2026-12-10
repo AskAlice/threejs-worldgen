@@ -7,7 +7,8 @@ import {
   WFC_PAD_OFFSET,
   WFC_STAGE_Y,
   WFC_TERRAIN_CONFIG,
-  WFC_TREES_CONFIG
+  WFC_TREES_CONFIG,
+  trimWfcWorld
 } from '../shared/site-scenery'
 import {
   DEFAULT_SPOT_SIZE,
@@ -44,7 +45,9 @@ const env = await createDemoWorld({
   cameraPosition: [36, 28 + STAGE_Y, 38],
   target: [0, 7.5 + STAGE_Y, 0],
   exposure: 1.04,
-  bloom: true,
+  // No bloom: with water, bloom makes createDemoWorld pick logarithmic depth on WebGPU, which writes frag_depth and
+  // kills early-Z for every material (common 79/83/102). Its 3.2 HDR threshold only ever lit the sun disc here.
+  bloom: false,
   loading: { taskId: 'world', weight: 50, autoDone: false },
   terrainWarmupMs: 250,
   flatPad: { radius: 52, falloff: 120, elevation: STAGE_Y + WFC_PAD_OFFSET },
@@ -56,6 +59,7 @@ const env = await createDemoWorld({
   sky: { elevation: 34, azimuth: 220, shadowRange: 42, shadowDistance: 120 }
 })
 const { renderer, scene, camera } = env
+trimWfcWorld(env)
 const controls = env.controls!
 
 // Architectural stone paver plaza tapering below `WorldTerrain` cleanly outside the interactive volume bounds; grid hidden unless `?grid`.
