@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { hasRealAsset } from './real-asset.ts'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -41,7 +42,7 @@ function buildLShapeFootprint(nx: number, ny: number, nz: number) {
 
 describe('Ticket 58: Socket-tile facade coherence (WaveFunctionCollapseSolver)', () => {
   it('enforces single wall material, floor window alignment, vertical stacking, and no windowless bands across 10 seeds on real tileset.json', (t) => {
-    if (!existsSync(REAL_WFC_PATH)) {
+    if (!hasRealAsset(REAL_WFC_PATH)) {
       t.skip(`Real ticket 41 tileset not present at ${REAL_WFC_PATH}`)
       return
     }
@@ -420,7 +421,7 @@ describe('Ticket 58: KHR_materials_variants extraction, deduplication & per-buil
   })
 
   it('verifies real exported WFC and CFG manifests declare all 4 KHR_materials_variants when present', (t) => {
-    if (!existsSync(REAL_WFC_PATH) || !existsSync(REAL_CFG_PATH)) {
+    if (!hasRealAsset(REAL_WFC_PATH) || !hasRealAsset(REAL_CFG_PATH)) {
       t.skip('Real Blender tilesets not present on disk')
       return
     }

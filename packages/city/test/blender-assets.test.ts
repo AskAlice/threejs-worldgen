@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
+import { hasRealAsset } from '../../wave-function-collapse/test/real-asset.ts'
 import { dirname, resolve } from 'node:path'
 import test, { type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -17,10 +18,10 @@ import {
 import { validateTileset, type TilesetManifest } from 'threejs-wave-function-collapse'
 import { AssetRegistry, blenderAssets } from 'threejs-worldgen'
 
-// scripts/blender/assets/ is gitignored Blender pipeline output: the real-asset checks skip in a fresh clone.
+// scripts/blender/assets/ is Git LFS Blender pipeline output: the real-asset checks skip without the LFS objects.
 const skipWithoutBlenderOutput = (t: TestContext, path: string): boolean => {
-  if (existsSync(path)) return false
-  t.skip(`gitignored Blender output missing (${path}); run the Blender pipeline`)
+  if (hasRealAsset(path)) return false
+  t.skip(`Blender output missing (Git LFS not pulled?) (${path}); run the Blender pipeline`)
   return true
 }
 

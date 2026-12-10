@@ -148,10 +148,12 @@ function CityScenery({
       demoWorld.terrain?.update(12)
       riverStepsRef.current++
       const pending = demoWorld.rivers.stats.pending
-      loader.task('city-scenery', 10).update(
-        pending === 0 ? 1 : Math.min(0.95, riverStepsRef.current * 0.1),
-        pending > 0 ? `Streaming river & city terrain (${pending} tiles left)…` : 'City scenery ready…'
-      )
+      loader
+        .task('city-scenery', 10)
+        .update(
+          pending === 0 ? 1 : Math.min(0.95, riverStepsRef.current * 0.1),
+          pending > 0 ? `Streaming river & city terrain (${pending} tiles left)…` : 'City scenery ready…'
+        )
       if (pending === 0 || riverStepsRef.current >= 10) {
         warmedRiverKey.current = riverKey
         loader.task('city-scenery', 10).done('City scenery ready')

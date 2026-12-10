@@ -1109,7 +1109,7 @@ function binBody(): MeshData {
     const hw = 0.368 + t * (0.456 - 0.368)
     const zFront = 0.355 + t * (0.456 - 0.355)
     // Rear wall tucks inward near bottom (y < 0.26) so rear wheels nest cleanly under the bin's silhouette.
-    const wheelRecess = (1 - sstep(0.14, 0.30, y)) * 0.048
+    const wheelRecess = (1 - sstep(0.14, 0.3, y)) * 0.048
     const zBack = -(0.328 + t * (0.452 - 0.328)) + wheelRecess
     const r = 0.144 - t * 0.008
     return { y, hw, zBack, zFront, r, sculpt: sculptBody(y) }
@@ -1121,8 +1121,8 @@ function binBody(): MeshData {
     bodyRing(0.06),
     bodyRing(0.14),
     bodyRing(0.22),
-    bodyRing(0.30),
-    bodyRing(0.40),
+    bodyRing(0.3),
+    bodyRing(0.4),
     bodyRing(0.48),
     bodyRing(0.56),
     bodyRing(0.64),
@@ -1149,16 +1149,15 @@ function binLid(): MeshData {
     const u = d / w
     return Math.exp(-u * u)
   }
-  const crownMod = (strength: number): BinRingSpec['yMod'] => (x, z) => {
-    // Gentle forward runoff slope (rear slightly higher than front) + two subtle shallow rain flutes.
-    const slope = -z * 0.055 * strength
-    const flute =
-      (gauss(x - 0.19, 0.065) + gauss(x + 0.19, 0.065)) *
-      (1 - sstep(0.3, 0.42, Math.abs(z))) *
-      0.045 *
-      strength
-    return slope + flute
-  }
+  const crownMod =
+    (strength: number): BinRingSpec['yMod'] =>
+    (x, z) => {
+      // Gentle forward runoff slope (rear slightly higher than front) + two subtle shallow rain flutes.
+      const slope = -z * 0.055 * strength
+      const flute =
+        (gauss(x - 0.19, 0.065) + gauss(x + 0.19, 0.065)) * (1 - sstep(0.3, 0.42, Math.abs(z))) * 0.045 * strength
+      return slope + flute
+    }
 
   const rings: BinRingSpec[] = [
     // Thin skirt bottom lip & outer wrap-around rim (sits flush over the body collar with small overhang).

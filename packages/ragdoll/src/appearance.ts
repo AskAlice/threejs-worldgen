@@ -186,7 +186,9 @@ export function resolveAppearance(input: Partial<AppearanceOptions> = {}): Resol
 
   // Mages slightly favour silver/grey hair in addition to natural shades.
   const hairColor =
-    outfit === 'mage' && rand() < 0.25 ? pickColor(['#b8bcc2', '#9ea2aa', '#d2d4d8'], rand, 0.06) : pickColor(HAIR_PALETTE, rand, 0.1)
+    outfit === 'mage' && rand() < 0.25
+      ? pickColor(['#b8bcc2', '#9ea2aa', '#d2d4d8'], rand, 0.06)
+      : pickColor(HAIR_PALETTE, rand, 0.1)
   const eyeColor = pickColor(EYE_PALETTE, rand, 0.08)
 
   const preset: OutfitPreset = outfit === 'capsules' ? 'villager' : outfit
@@ -291,14 +293,7 @@ export function validateSkinWeights(geometry: BufferGeometry, eps = 1e-4): SkinV
       w2 = wgt.getZ(i),
       w3 = wgt.getW(i)
     const sum = w0 + w1 + w2 + w3
-    if (
-      !Number.isFinite(sum) ||
-      w0 < -1e-6 ||
-      w1 < -1e-6 ||
-      w2 < -1e-6 ||
-      w3 < -1e-6 ||
-      Math.abs(sum - 1) > eps
-    ) {
+    if (!Number.isFinite(sum) || w0 < -1e-6 || w1 < -1e-6 || w2 < -1e-6 || w3 < -1e-6 || Math.abs(sum - 1) > eps) {
       badSumCount++
       firstError ??= `vertex ${i}: weights [${w0}, ${w1}, ${w2}, ${w3}] sum to ${sum}`
     }

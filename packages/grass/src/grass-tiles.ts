@@ -86,7 +86,16 @@ interface TileFieldGrid {
   readonly flags: Uint8Array
 }
 
-function bilerpCorner(arr: ArrayLike<number>, stride: number, cols: number, i0: number, j0: number, tx: number, tz: number, ch = 0): number {
+function bilerpCorner(
+  arr: ArrayLike<number>,
+  stride: number,
+  cols: number,
+  i0: number,
+  j0: number,
+  tx: number,
+  tz: number,
+  ch = 0
+): number {
   const idx00 = (j0 * cols + i0) * stride + ch
   const idx10 = idx00 + stride
   const idx01 = idx00 + cols * stride
@@ -650,9 +659,7 @@ export class TileStream {
 
       if (densityFn) {
         const d =
-          flag & 2
-            ? bilerpCorner(fieldGrid!.densities!, 1, fieldGrid!.cCols, gi, gj, tx, tz)
-            : densityFn(wx, wz)
+          flag & 2 ? bilerpCorner(fieldGrid!.densities!, 1, fieldGrid!.cCols, gi, gj, tx, tz) : densityFn(wx, wz)
         if (!(d > 0)) continue
         if (d < 1 && hash2((seed * 4294967296) | 0, i) / 4294967296 >= d) continue
       }
@@ -668,9 +675,7 @@ export class TileStream {
       if (checkMaxAlt && y > s.maxAltitude) continue
       if (checkSlope) {
         const slope =
-          flag & 1
-            ? bilerpCorner(fieldGrid!.slopes, 1, fieldGrid!.cCols, gi, gj, tx, tz)
-            : slopeAt(height, wx, wz)
+          flag & 1 ? bilerpCorner(fieldGrid!.slopes, 1, fieldGrid!.cCols, gi, gj, tx, tz) : slopeAt(height, wx, wz)
         if (slope > s.maxSlope) continue
       }
       const o = cell.count * 4

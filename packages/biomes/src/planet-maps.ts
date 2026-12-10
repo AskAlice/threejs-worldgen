@@ -152,7 +152,23 @@ function createPlanetBakeContext(world: World, options: PlanetMapOptions): Plane
 }
 
 function bakePlanetSampleRows(ctx: PlanetBakeContext, jStart: number, jEnd: number): void {
-  const { world, width, height, R, sample, weights, groundRgb, lonStepRad, elev, temp, moist, river, baseR, baseG, baseB } = ctx
+  const {
+    world,
+    width,
+    height,
+    R,
+    sample,
+    weights,
+    groundRgb,
+    lonStepRad,
+    elev,
+    temp,
+    moist,
+    river,
+    baseR,
+    baseG,
+    baseB
+  } = ctx
   for (let j = jStart; j < jEnd; j++) {
     const lat = ((j + 0.5) / height - 0.5) * Math.PI
     const sinLat = Math.sin(lat)

@@ -217,8 +217,7 @@ export class Character {
       next[k] !== undefined && JSON.stringify(next[k]) !== JSON.stringify(o[k])
     const graph = changed('graph')
     const triggers = changed('triggers')
-    const appearance =
-      next.appearance !== undefined && JSON.stringify(next.appearance) !== JSON.stringify(o.appearance)
+    const appearance = next.appearance !== undefined && JSON.stringify(next.appearance) !== JSON.stringify(o.appearance)
     if (graph || triggers || changed('clips')) validate({ ...o, ...next })
     if (next.vars) for (const [k, v] of Object.entries(next.vars)) if (o.vars[k] !== v) this.vars[k] = v
     if (next.appearance) next.appearance = { ...o.appearance, ...next.appearance }

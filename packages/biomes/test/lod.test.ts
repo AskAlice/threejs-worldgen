@@ -83,7 +83,13 @@ test('flat-world LOD still draws the ground from above viewDistance (biomes #92)
   const roots = new Set(sel.show.map((k) => `${Math.floor(k.x / 2 ** k.level)},${Math.floor(k.y / 2 ** k.level)}`))
   // Ground under the camera and out to twice viewDistance along it is drawn.
   const reach = Math.floor((2 * lod.viewDistance) / lod.rootSize)
-  for (const [x, z] of [[0, 0], [reach, 0], [-reach - 1, 0], [0, reach], [0, -reach - 1]])
+  for (const [x, z] of [
+    [0, 0],
+    [reach, 0],
+    [-reach - 1, 0],
+    [0, reach],
+    [0, -reach - 1]
+  ])
     assert.ok(roots.has(`${x},${z}`), `root ${x},${z} drawn from 50 km up (${roots.size} roots)`)
   // Near the ground nothing changes: the ring of roots still ends near viewDistance.
   const low = converge(world, [0, 10, 0])

@@ -781,7 +781,9 @@ export class City {
       this.modularPromise = (async () => {
         try {
           const yieldTick = () =>
-            typeof setTimeout === 'function' ? new Promise<void>((resolve) => setTimeout(resolve, 0)) : Promise.resolve()
+            typeof setTimeout === 'function'
+              ? new Promise<void>((resolve) => setTimeout(resolve, 0))
+              : Promise.resolve()
           const [volBundle, socketRecord, catalog] = await Promise.all([
             loadCityWfcBundle(o.wfc),
             o.wfc.socketWfc ? loadCitySocketWfcManifest(o.wfc) : Promise.resolve(null),

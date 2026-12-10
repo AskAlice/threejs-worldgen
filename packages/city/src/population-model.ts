@@ -506,11 +506,7 @@ function computeCentralPlacesLevel(
     sum.set(p, (sum.get(p) ?? 0) + hab[i])
     count.set(p, (count.get(p) ?? 0) + 1)
     const bi = best.get(p)
-    if (
-      !taken.has(i) &&
-      hab[i] > 0 &&
-      (bi === undefined || pick(seed, ids[i], hab[i]) > pick(seed, ids[bi], hab[bi]))
-    )
+    if (!taken.has(i) && hab[i] > 0 && (bi === undefined || pick(seed, ids[i], hab[i]) > pick(seed, ids[bi], hab[bi])))
       best.set(p, i)
   }
   // Market areas of every higher-tier place are closed to this tier.
@@ -596,7 +592,15 @@ function spreadUrbanPeople(ctx: PopulationBuildContext, hab: Float64Array, sites
     }
     for (let m = 0; m < js.length; m++) people[js[m]] += (P * ws[m]) / wsum
   })
-  return { total, urbanBudget, perKm2, settlements, people, ruralBudget: total - urbanBudget, rural: new Float64Array(n) }
+  return {
+    total,
+    urbanBudget,
+    perKm2,
+    settlements,
+    people,
+    ruralBudget: total - urbanBudget,
+    rural: new Float64Array(n)
+  }
 }
 
 function computeRuralRange(

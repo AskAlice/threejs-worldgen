@@ -254,7 +254,6 @@ function assembleCityTreeSystem(
   treeProtos: Map<SpeciesName, TreeProto>,
   parent?: THREE.Object3D
 ): CityTreeSystem {
-
   const group = new THREE.Group()
   group.name = 'CityTrees'
   parent?.add(group)

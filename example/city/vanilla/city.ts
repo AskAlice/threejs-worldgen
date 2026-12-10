@@ -189,7 +189,20 @@ async function place(showOverlay = false) {
     sTask.update(0.95, 'Drawing regional settlement map…')
     await drawPlannerMapAsync(mapCanvas, world, planner, mapOptions, [site.x, site.z])
     sTask.done('City scenery ready')
-    Object.assign(globalThis, { city, scene, renderer, camera, controls, world, sky, terrain, ocean, rivers, traffic, disposeScene })
+    Object.assign(globalThis, {
+      city,
+      scene,
+      renderer,
+      camera,
+      controls,
+      world,
+      sky,
+      terrain,
+      ocean,
+      rivers,
+      traffic,
+      disposeScene
+    })
   } catch (err) {
     loader.fail(err)
     throw err

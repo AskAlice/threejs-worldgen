@@ -4,7 +4,9 @@ import { Object3D } from 'three/webgpu'
 import { subscribeScene } from '../src/index.ts'
 
 // A second instance of the module, as when two package versions each bundle their own copy (common #71).
-const { subscribeScene: subscribeSceneCopy } = (await import(new URL('../src/scene.ts?copy', import.meta.url).href)) as {
+const { subscribeScene: subscribeSceneCopy } = (await import(
+  new URL('../src/scene.ts?copy', import.meta.url).href
+)) as {
   subscribeScene: typeof subscribeScene
 }
 

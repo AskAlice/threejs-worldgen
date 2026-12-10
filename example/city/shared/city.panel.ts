@@ -83,10 +83,14 @@ export async function plannerPopulationAsync(
         undefined,
         { budgetMs: 12, onProgress: (f, d) => onProgress?.(f * 0.85, d) }
       )
-      const network = await generateNetworksAsync(data, {}, {
-        budgetMs: 12,
-        onProgress: (f, d) => onProgress?.(0.85 + f * 0.15, d)
-      })
+      const network = await generateNetworksAsync(
+        data,
+        {},
+        {
+          budgetMs: 12,
+          onProgress: (f, d) => onProgress?.(0.85 + f * 0.15, d)
+        }
+      )
       const entry = { data, network }
       populations.set(world, entry)
       onProgress?.(1, 'Regional population ready…')

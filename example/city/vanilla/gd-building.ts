@@ -486,7 +486,10 @@ async function selectType(slug: string, initialOverrides: GdBuildingInput = {}, 
       anisotropy: 16,
       onProgress: (done, total, detail) => {
         if (token === loadToken) {
-          assetsTask.update(0.15 + 0.85 * (total > 0 ? done / total : 1), detail ?? `Loading ${typeName} (${done}/${total})…`)
+          assetsTask.update(
+            0.15 + 0.85 * (total > 0 ? done / total : 1),
+            detail ?? `Loading ${typeName} (${done}/${total})…`
+          )
         }
       }
     })

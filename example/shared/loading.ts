@@ -592,11 +592,7 @@ export async function warmRiversAsync(
     const pending = rivers.stats.pending
     if (initialPending < 0) initialPending = pending
     const frac =
-      pending === 0
-        ? 1
-        : initialPending > 0
-          ? Math.max(spent / budget, 1 - pending / initialPending)
-          : spent / budget
+      pending === 0 ? 1 : initialPending > 0 ? Math.max(spent / budget, 1 - pending / initialPending) : spent / budget
     onProgress?.(Math.min(1, frac), pending > 0 ? `Streaming river channels (${pending} tiles left)…` : 'Rivers ready…')
     if (pending === 0) break
     await yieldToMain()
@@ -641,11 +637,7 @@ export interface ShaderWarmupDismiss {
  * WebGPU's `device.queue.onSubmittedWorkDone()` (or a 15 s failsafe timeout) so Frame 1-2 shader
  * pipeline compilation completes behind the loading overlay rather than stalling the first live frame.
  */
-export function createShaderWarmupDismiss(
-  loader: DemoLoader,
-  renderer?: unknown,
-  minFrames = 4
-): ShaderWarmupDismiss {
+export function createShaderWarmupDismiss(loader: DemoLoader, renderer?: unknown, minFrames = 4): ShaderWarmupDismiss {
   let frames = 0
   let gpuWaitStarted = false
   let gpuSettled = false

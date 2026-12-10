@@ -668,7 +668,9 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         forceWebGL: params.has('webgl') || !hasGpu
       })
       const pixelBudgetDpr = Math.max(1, Math.min(1.5, Math.sqrt(2_200_000 / Math.max(1, innerWidth * innerHeight))))
-      const targetDpr = search.includes('shot=') ? Math.min(devicePixelRatio, 1.5) : Math.min(devicePixelRatio, pixelBudgetDpr)
+      const targetDpr = search.includes('shot=')
+        ? Math.min(devicePixelRatio, 1.5)
+        : Math.min(devicePixelRatio, pixelBudgetDpr)
       renderer.setPixelRatio(embed ? 1 : targetDpr)
       renderer.setSize(innerWidth, innerHeight)
       renderer.toneMapping = options.toneMapping ?? THREE.ACESFilmicToneMapping
@@ -807,76 +809,79 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       Object.assign(sun.shadow.camera, {
         left: -shadowHalf,
         right: shadowHalf,
-      top: shadowHalf,
-      bottom: -shadowHalf,
-      near: 1,
-      far: Math.max(600, shadowHalf * 6)
-    })
-    sun.shadow.camera.updateProjectionMatrix()
+        top: shadowHalf,
+        bottom: -shadowHalf,
+        near: 1,
+        far: Math.max(600, shadowHalf * 6)
+      })
+      sun.shadow.camera.updateProjectionMatrix()
 
-    const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => THREE.Node<'float'>
-    ;(sun.shadow as THREE.DirectionalLightShadow & { filterNode?: unknown }).filterNode = (inputs: {
-      depthTexture: THREE.DepthTexture
-      shadowCoord: THREE.Node
-      shadow: THREE.DirectionalLightShadow
-      depthLayer: number
-    }) => {
-      const pcf = pcfFilter(inputs)
-      const coord = inputs.shadowCoord as unknown as {
-        x: THREE.Node<'float'>
-        y: THREE.Node<'float'>
+      const pcfFilter = PCFShadowFilter as unknown as (inputs: Record<string, unknown>) => THREE.Node<'float'>
+      ;(sun.shadow as THREE.DirectionalLightShadow & { filterNode?: unknown }).filterNode = (inputs: {
+        depthTexture: THREE.DepthTexture
+        shadowCoord: THREE.Node
+        shadow: THREE.DirectionalLightShadow
+        depthLayer: number
+      }) => {
+        const pcf = pcfFilter(inputs)
+        const coord = inputs.shadowCoord as unknown as {
+          x: THREE.Node<'float'>
+          y: THREE.Node<'float'>
+        }
+        const edgeX = min(coord.x, float(1).sub(coord.x))
+        const edgeY = min(coord.y, float(1).sub(coord.y))
+        const edgeFade = smoothstep(0.0, 0.12, min(edgeX, edgeY))
+        return mix(float(1), pcf, edgeFade)
       }
-      const edgeX = min(coord.x, float(1).sub(coord.x))
-      const edgeY = min(coord.y, float(1).sub(coord.y))
-      const edgeFade = smoothstep(0.0, 0.12, min(edgeX, edgeY))
-      return mix(float(1), pcf, edgeFade)
+
+      if (!useSkyFog) {
+        sceneFog = new THREE.FogExp2(HAZE, skyOpts.fogDensity ?? 0.0014)
+        scene.fog = sceneFog
+        const fogDensity = uniform(sceneFog.density)
+          .setGroup(renderGroup)
+          .onRenderUpdate(() => sceneFog!.density)
+        const toFrag = positionWorld.sub(cameraPosition)
+        const dist = length(toFrag)
+        const viewDir = toFrag.div(max(dist, 1e-4))
+        const mu = dot(viewDir, uSunDir)
+
+        const scaleHeight = 200
+        const camAlt = sphere
+          ? max(
+              float(0),
+              length(cameraPosition.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius)
+            )
+          : max(float(0), cameraPosition.y)
+        const fragAlt = sphere
+          ? length(positionWorld.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius)
+          : positionWorld.y
+        const camY = clamp(camAlt, -40, 2000)
+        const dy = fragAlt.sub(camAlt).div(scaleHeight)
+        const startDens = exp(camY.div(scaleHeight).negate())
+        const heightFactor = select(
+          abs(dy).lessThan(1e-3),
+          float(1).sub(dy.mul(0.5)),
+          float(1).sub(exp(dy.negate())).div(dy)
+        )
+        const opticalDepth = fogDensity.mul(dist).mul(startDens).mul(heightFactor)
+        const orbitFade = float(1).sub(smoothstep(1800, 9500, camAlt))
+        const fogFactor = float(1)
+          .sub(exp(opticalDepth.mul(opticalDepth).negate()))
+          .mul(orbitFade)
+
+        const sunElev = clamp(uSunDir.y, 0, 1)
+        const lowSun = float(1).sub(smoothstep(0.03, 0.35, sunElev))
+        const daylight = smoothstep(-0.08, 0.22, uSunDir.y)
+        const rayleighCool = mix(vec3(0.3, 0.44, 0.72), vec3(0.22, 0.3, 0.52), lowSun)
+        const mieWarm = mix(vec3(0.76, 0.6, 0.4), vec3(0.88, 0.5, 0.24), lowSun)
+        const forwardBroad = pow(clamp(mu.mul(0.5).add(0.5), 0, 1), 2.4).mul(0.42)
+        const forwardAureole = pow(max(mu, 0), 6).mul(0.58)
+        const mieWeight = clamp(forwardBroad.add(forwardAureole), 0, 1)
+        const horizonLift = smoothstep(-0.35, 0.15, viewDir.y).mul(0.22).add(0.84)
+        const aerialColor = mix(rayleighCool, mieWarm, mieWeight).mul(horizonLift).mul(daylight)
+        ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = fog(aerialColor, fogFactor)
+      }
     }
-
-    if (!useSkyFog) {
-      sceneFog = new THREE.FogExp2(HAZE, skyOpts.fogDensity ?? 0.0014)
-      scene.fog = sceneFog
-      const fogDensity = uniform(sceneFog.density)
-        .setGroup(renderGroup)
-        .onRenderUpdate(() => sceneFog!.density)
-      const toFrag = positionWorld.sub(cameraPosition)
-      const dist = length(toFrag)
-      const viewDir = toFrag.div(max(dist, 1e-4))
-      const mu = dot(viewDir, uSunDir)
-
-      const scaleHeight = 200
-      const camAlt = sphere
-        ? max(float(0), length(cameraPosition.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius))
-        : max(float(0), cameraPosition.y)
-      const fragAlt = sphere
-        ? length(positionWorld.sub(vec3(planetCenter[0], planetCenter[1], planetCenter[2]))).sub(radius)
-        : positionWorld.y
-      const camY = clamp(camAlt, -40, 2000)
-      const dy = fragAlt.sub(camAlt).div(scaleHeight)
-      const startDens = exp(camY.div(scaleHeight).negate())
-      const heightFactor = select(
-        abs(dy).lessThan(1e-3),
-        float(1).sub(dy.mul(0.5)),
-        float(1).sub(exp(dy.negate())).div(dy)
-      )
-      const opticalDepth = fogDensity.mul(dist).mul(startDens).mul(heightFactor)
-      const orbitFade = float(1).sub(smoothstep(1800, 9500, camAlt))
-      const fogFactor = float(1)
-        .sub(exp(opticalDepth.mul(opticalDepth).negate()))
-        .mul(orbitFade)
-
-      const sunElev = clamp(uSunDir.y, 0, 1)
-      const lowSun = float(1).sub(smoothstep(0.03, 0.35, sunElev))
-      const daylight = smoothstep(-0.08, 0.22, uSunDir.y)
-      const rayleighCool = mix(vec3(0.3, 0.44, 0.72), vec3(0.22, 0.3, 0.52), lowSun)
-      const mieWarm = mix(vec3(0.76, 0.6, 0.4), vec3(0.88, 0.5, 0.24), lowSun)
-      const forwardBroad = pow(clamp(mu.mul(0.5).add(0.5), 0, 1), 2.4).mul(0.42)
-      const forwardAureole = pow(max(mu, 0), 6).mul(0.58)
-      const mieWeight = clamp(forwardBroad.add(forwardAureole), 0, 1)
-      const horizonLift = smoothstep(-0.35, 0.15, viewDir.y).mul(0.22).add(0.84)
-      const aerialColor = mix(rayleighCool, mieWarm, mieWeight).mul(horizonLift).mul(daylight)
-      ;(scene as THREE.Scene & { fogNode?: THREE.Node | null }).fogNode = fog(aerialColor, fogFactor)
-    }
-  }
 
     report(0.45, 'Preparing terrain stream…')
     await yieldToMain()
@@ -948,14 +953,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       }
     }
 
-  syncWaterClearMasks()
-  const isExcluded = createExclusionPredicate({
-    clearCenter,
-    clearRadius,
-    exclude: options.exclude,
-    cameraPos: camera.position.toArray(),
-    cameraClearance: 12
-  })
+    syncWaterClearMasks()
+    const isExcluded = createExclusionPredicate({
+      clearCenter,
+      clearRadius,
+      exclude: options.exclude,
+      cameraPos: camera.position.toArray(),
+      cameraClearance: 12
+    })
 
     report(0.72, 'Growing vegetation & trees…')
     await yieldToMain()
@@ -965,48 +970,50 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     if (enabled.trees && enabled.scatter && world) {
       const activeWorld = world
       const treesOpts = options.trees ?? {}
-    const speciesList = treesOpts.species ?? DEFAULT_BG_SPECIES
-    const bestSpecies: Record<string, number> = {}
-    for (const b of activeWorld.options.biomes) {
-      for (const entry of b.scatter) {
-        bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
+      const speciesList = treesOpts.species ?? DEFAULT_BG_SPECIES
+      const bestSpecies: Record<string, number> = {}
+      for (const b of activeWorld.options.biomes) {
+        for (const entry of b.scatter) {
+          bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
+        }
       }
-    }
-    const vegSample = createSample(8)
-    let lastVegX = NaN
-    let lastVegZ = NaN
-    const sampleVegAt = (x: number, z: number) => {
-      if (x !== lastVegX || z !== lastVegZ) {
-        lastVegX = x
-        lastVegZ = z
-        activeWorld.sample(x, z, vegSample)
+      const vegSample = createSample(8)
+      let lastVegX = NaN
+      let lastVegZ = NaN
+      const sampleVegAt = (x: number, z: number) => {
+        if (x !== lastVegX || z !== lastVegZ) {
+          lastVegX = x
+          lastVegZ = z
+          activeWorld.sample(x, z, vegSample)
+        }
+        return vegSample
       }
-      return vegSample
-    }
-    const density = (name: string, x: number, z: number): number => {
-      const isTall = !TALL_TREE_REGEX.test(name)
-      if (isExcluded(x, z, isTall)) return 0
-      sampleVegAt(x, z)
-      const isAquatic = name === 'reed' || name === 'mangrove' || name === 'lilyPad'
-      if (!isAquatic) {
-        if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.35) return 0
-        const localSea = sphere ? activeWorld.options.seaLevel - globeDrop(x, z, radius) : activeWorld.options.seaLevel
-        if (vegSample.elevation < localSea + 0.6) return 0
+      const density = (name: string, x: number, z: number): number => {
+        const isTall = !TALL_TREE_REGEX.test(name)
+        if (isExcluded(x, z, isTall)) return 0
+        sampleVegAt(x, z)
+        const isAquatic = name === 'reed' || name === 'mangrove' || name === 'lilyPad'
+        if (!isAquatic) {
+          if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.35) return 0
+          const localSea = sphere
+            ? activeWorld.options.seaLevel - globeDrop(x, z, radius)
+            : activeWorld.options.seaLevel
+          if (vegSample.elevation < localSea + 0.6) return 0
+        }
+        let d = 0
+        for (let k = 0; k < vegSample.count; k++) {
+          const entry = activeWorld.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
+          if (entry) d += vegSample.weights[k] * entry.probability
+        }
+        if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
+        // Fallback only for caller-supplied species absent from the world's biome scatter tables.
+        if (!(name in bestSpecies)) {
+          const topBiome = activeWorld.options.biomes[vegSample.biomes[0]]
+          if (topBiome && topBiome.scatter.length > 0) return isTall ? 0.14 : 0.22
+        }
+        return 0
       }
-      let d = 0
-      for (let k = 0; k < vegSample.count; k++) {
-        const entry = activeWorld.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
-        if (entry) d += vegSample.weights[k] * entry.probability
-      }
-      if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
-      // Fallback only for caller-supplied species absent from the world's biome scatter tables.
-      if (!(name in bestSpecies)) {
-        const topBiome = activeWorld.options.biomes[vegSample.biomes[0]]
-        if (topBiome && topBiome.scatter.length > 0) return isTall ? 0.14 : 0.22
-      }
-      return 0
-    }
-    const numSeed = typeof options.seed === 'number' ? Math.max(1, Math.round(options.seed)) : 11
+      const numSeed = typeof options.seed === 'number' ? Math.max(1, Math.round(options.seed)) : 11
       scatterLayers = await createVegetationLayers({
         species: speciesList,
         variants: treesOpts.variants ?? 1,
@@ -1096,9 +1103,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       const grassDensity = (x: number, z: number): number => {
         if (isExcluded(x, z, false)) return 0
         const s = sampleGrassAt(x, z)
-        const localSea = sphere
-          ? activeWorld.options.seaLevel - globeDrop(x, z, radius)
-          : activeWorld.options.seaLevel
+        const localSea = sphere ? activeWorld.options.seaLevel - globeDrop(x, z, radius) : activeWorld.options.seaLevel
         if (s.elevation <= localSea + 0.4) return 0
         if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.38) return 0
         let cov = 0
@@ -1176,66 +1181,66 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
     // ---- 8. Contextual Horizon Props ----
     if (enabled.props && world) {
-    const propsOpts = options.props ?? {}
-    const [pcx, pcz] = propsOpts.center ?? clearCenter
-    const off = propsOpts.offset ?? Math.max(240, clearRadius + 160)
-    const placements = planPowerLine(
-      [
-        [pcx - 480, pcz - off],
-        [pcx + 480, pcz - off - 90]
-      ],
-      world,
-      {
-        seed: options.seed ?? 11,
-        spacing: propsOpts.spacing ?? 260,
-        kind: propsOpts.kind ?? 'pylon'
+      const propsOpts = options.props ?? {}
+      const [pcx, pcz] = propsOpts.center ?? clearCenter
+      const off = propsOpts.offset ?? Math.max(240, clearRadius + 160)
+      const placements = planPowerLine(
+        [
+          [pcx - 480, pcz - off],
+          [pcx + 480, pcz - off - 90]
+        ],
+        world,
+        {
+          seed: options.seed ?? 11,
+          spacing: propsOpts.spacing ?? 260,
+          kind: propsOpts.kind ?? 'pylon'
+        }
+      ).filter((p) => !isExcluded(p.x, p.z, false))
+      if (placements.length >= 2) {
+        props = new Props({
+          placements,
+          states: weatherState,
+          night: currentNight,
+          cables: { thickness: off > 380 ? 0 : 0.085, segments: 24, color: '#242628' },
+          look: weatherLook ?? undefined,
+          scene
+        })
       }
-    ).filter((p) => !isExcluded(p.x, p.z, false))
-    if (placements.length >= 2) {
-      props = new Props({
-        placements,
-        states: weatherState,
-        night: currentNight,
-        cables: { thickness: off > 380 ? 0 : 0.085, segments: 24, color: '#242628' },
-        look: weatherLook ?? undefined,
-        scene
-      })
     }
-  }
     await yieldToMain()
     checkAborted()
 
     // ---- 9. Contextual Overhead Vehicles ----
     if (enabled.vehicles) {
-    const vehOpts = options.vehicles ?? {}
-    const [vcx, vcz] = vehOpts.center ?? clearCenter
-    const vRad = vehOpts.radius ?? Math.max(480, clearRadius + 300)
-    const vAlt = (world ? Math.max(0, world.height(vcx, vcz)) : 0) + (vehOpts.altitude ?? 220)
-    const vSpeed = vehOpts.speed ?? 48
-    vehicles = new Fleet(
-      {
-        seed: options.seed ?? 11,
-        wakes: false,
-        lights: currentNight,
-        states: weatherState,
-        groups: [
-          {
-            type: vehOpts.type ?? 'airplane',
-            count: 1,
-            speed: [vSpeed, vSpeed + 4],
-            route: {
-              kind: 'path',
-              points: circlePoints([vcx, vAlt, vcz], vRad, 16),
-              closed: true,
-              smooth: 4
+      const vehOpts = options.vehicles ?? {}
+      const [vcx, vcz] = vehOpts.center ?? clearCenter
+      const vRad = vehOpts.radius ?? Math.max(480, clearRadius + 300)
+      const vAlt = (world ? Math.max(0, world.height(vcx, vcz)) : 0) + (vehOpts.altitude ?? 220)
+      const vSpeed = vehOpts.speed ?? 48
+      vehicles = new Fleet(
+        {
+          seed: options.seed ?? 11,
+          wakes: false,
+          lights: currentNight,
+          states: weatherState,
+          groups: [
+            {
+              type: vehOpts.type ?? 'airplane',
+              count: 1,
+              speed: [vSpeed, vSpeed + 4],
+              route: {
+                kind: 'path',
+                points: circlePoints([vcx, vAlt, vcz], vRad, 16),
+                closed: true,
+                smooth: 4
+              }
             }
-          }
-        ]
-      },
-      { look: weatherLook ?? undefined }
-    )
-    scene.add(vehicles.object)
-  }
+          ]
+        },
+        { look: weatherLook ?? undefined }
+      )
+      scene.add(vehicles.object)
+    }
 
     // ---- Optional Bloom Pipeline ----
     if (hasBloom) {
@@ -1350,8 +1355,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       ? sunDir.set(sunDirection[0], sunDirection[1], sunDirection[2]).normalize()
       : sunDir.copy(sunDirection as THREE.Vector3).normalize()
     uSunDir.value.copy(dirVec)
-    const dirChanged =
-      !Number.isFinite(lastSyncedSunDir.x) || dirVec.distanceToSquared(lastSyncedSunDir) > 1e-8
+    const dirChanged = !Number.isFinite(lastSyncedSunDir.x) || dirVec.distanceToSquared(lastSyncedSunDir) > 1e-8
     if (dirChanged) {
       lastSyncedSunDir.copy(dirVec)
       if (terrain && world && sphere) syncGlobeTerrain(terrain, world, dirVec)

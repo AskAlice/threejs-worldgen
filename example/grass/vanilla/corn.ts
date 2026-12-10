@@ -75,8 +75,7 @@ const corns = await Promise.all(
       fields: [field],
       ...input,
       interactors: i === 0 ? [{ object: tractor, radius: TRACTOR_RADIUS }] : [],
-      onProgress: (f, d) =>
-        cornTask.update((cornDone + f) / Math.max(1, FIELDS.length), `${name}: ${d}`)
+      onProgress: (f, d) => cornTask.update((cornDone + f) / Math.max(1, FIELDS.length), `${name}: ${d}`)
     }).then((res) => {
       cornDone++
       return res

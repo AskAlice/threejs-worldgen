@@ -213,7 +213,15 @@ export class Rivers {
   }
 
   /** Prefer {@link Rivers.create}. */
-  constructor({ camera, world, scene, renderer: _renderer, prepass = null, onProgress: _onProgress, ...input }: RiversOptions) {
+  constructor({
+    camera,
+    world,
+    scene,
+    renderer: _renderer,
+    prepass = null,
+    onProgress: _onProgress,
+    ...input
+  }: RiversOptions) {
     this.camera = camera
     this.world = world
     this.frame = world.frame
@@ -247,12 +255,7 @@ export class Rivers {
     ])
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
       const envNode = this.material?.userData?.environmentNode as { value?: unknown } | null | undefined
-      if (
-        this.prepass === this.materialPrepass &&
-        this.environment &&
-        s.environment &&
-        envNode
-      ) {
+      if (this.prepass === this.materialPrepass && this.environment && s.environment && envNode) {
         this.environment = s.environment
         envNode.value = s.environment
       } else {

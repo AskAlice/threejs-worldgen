@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { hasRealAsset } from './real-asset.ts'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -32,7 +33,7 @@ const REAL_CONFIGSET_PATH = fileURLToPath(
 )
 
 function loadRealConfigSetIfPresent(): ConfigSetManifest | null {
-  if (!existsSync(REAL_CONFIGSET_PATH)) return null
+  if (!hasRealAsset(REAL_CONFIGSET_PATH)) return null
   return JSON.parse(readFileSync(REAL_CONFIGSET_PATH, 'utf8')) as ConfigSetManifest
 }
 

@@ -281,7 +281,13 @@ export function bakeCloudMap(
 export async function bakeCloudMapAsync(
   weather: Weather,
   time = 0,
-  options: { width?: number; height?: number; coverage?: number; budgetMs?: number; onProgress?: (fraction: number, detail: string) => void } = {}
+  options: {
+    width?: number
+    height?: number
+    coverage?: number
+    budgetMs?: number
+    onProgress?: (fraction: number, detail: string) => void
+  } = {}
 ): Promise<Uint8ClampedArray<ArrayBuffer>> {
   const ctx = createCloudBakeContext(weather, time, options)
   const budgetMs = Math.max(4, options.budgetMs ?? 12)
@@ -372,7 +378,13 @@ export class WeatherClouds {
     const h = Math.max(16, Math.round(resolved.mapHeight))
     const cloudData =
       input.cloudData ??
-      (await bakeCloudMapAsync(weather, time, { width: w, height: h, coverage: resolved.coverage, budgetMs, onProgress }))
+      (await bakeCloudMapAsync(weather, time, {
+        width: w,
+        height: h,
+        coverage: resolved.coverage,
+        budgetMs,
+        onProgress
+      }))
     return new WeatherClouds({ ...input, weather, camera: config.camera, time, cloudData })
   }
 

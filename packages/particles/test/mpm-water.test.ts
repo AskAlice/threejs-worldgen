@@ -415,7 +415,9 @@ test('FluidSurface blur keeps the slope of a strip thinner than its probe from t
   const s = fluidBlurSlope(d0, 0, 0, b, radius, dp1, dm1)
   assert.ok(Math.abs(s - (dp1 - dm1) / 2) < 1e-12, `thin strip keeps its slope (got ${s})`)
   // The ±b pair wins when it is on the plane; an empty or off-plane ±1 pair still gives 0.
-  assert.ok(Math.abs(fluidBlurSlope(d0, plane(b), plane(-b), b, radius, dp1, dm1) - (plane(b) - plane(-b)) / (2 * b)) < 1e-12)
+  assert.ok(
+    Math.abs(fluidBlurSlope(d0, plane(b), plane(-b), b, radius, dp1, dm1) - (plane(b) - plane(-b)) / (2 * b)) < 1e-12
+  )
   assert.equal(fluidBlurSlope(6, 0, 0, b, radius, 6, 0), 0)
   assert.equal(fluidBlurSlope(6, 0, 0, b, radius, 6, 5), 0)
 })
@@ -427,7 +429,20 @@ test('FluidSurface far-silhouette blur slope and depth-aware bilinear upsampling
   const plane = (x: number) => 1 / (1 / 12 + 0.00066 * x)
   const expectedK = (plane(2 * k) - plane(k)) / k
   // Within b texels of the far silhouette (dm = 0): ±k symmetric probe recovers the macro plane slope.
-  const symK = fluidBlurSlope(plane(0), plane(b), 0, b, radius, plane(1), plane(-1), k, plane(k), plane(-k), plane(2 * k), 0)
+  const symK = fluidBlurSlope(
+    plane(0),
+    plane(b),
+    0,
+    b,
+    radius,
+    plane(1),
+    plane(-1),
+    k,
+    plane(k),
+    plane(-k),
+    plane(2 * k),
+    0
+  )
   assert.ok(Math.abs(symK - (plane(k) - plane(-k)) / (2 * k)) < 1e-12, `±k symmetric slope (got ${symK})`)
   // At the outermost silhouette row (dm = dmk = dm1 = 0): one-sided (+k, +2k) recovers the interior slope without being
   // biased by a small raw-sphere bump on d0.
@@ -443,7 +458,10 @@ test('FluidSurface far-silhouette blur slope and depth-aware bilinear upsampling
   const range = radius * FLUID_BILATERAL_RANGE_RADII
   const interior = fluidBilinearDepth(10.0, 10.1, 10.2, 10.3, 0.25, 0.75, range)
   assert.equal(interior.occ, 1)
-  assert.ok(Math.abs(interior.depth - (10.0 * 0.75 * 0.25 + 10.1 * 0.25 * 0.25 + 10.2 * 0.75 * 0.75 + 10.3 * 0.25 * 0.75)) < 1e-12)
+  assert.ok(
+    Math.abs(interior.depth - (10.0 * 0.75 * 0.25 + 10.1 * 0.25 * 0.25 + 10.2 * 0.75 * 0.75 + 10.3 * 0.25 * 0.75)) <
+      1e-12
+  )
   assert.ok(Math.abs(interior.ex - 0.25) < 1e-12 && Math.abs(interior.ey - 0.75) < 1e-12)
 
   // Top silhouette against empty sky: occ ramps smoothly with fy while ey clamps to the valid row (1) so normal span holds.

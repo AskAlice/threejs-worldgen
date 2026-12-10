@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { hasRealAsset } from '../../wave-function-collapse/test/real-asset.ts'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { World } from 'threejs-biomes'
@@ -56,9 +57,9 @@ test('wfc: mode off builds procedural buildings only, mode synthetic builds non-
 
 test('wfc: planCityWfcBuildings synthesizes multiple archetypes deterministically against real Blender configset.json', async (t) => {
   const cfgPath = fileURLToPath(new URL('../../../scripts/blender/assets/cfg/configset.json', import.meta.url))
-  // scripts/blender/assets/ is gitignored Blender pipeline output: skip in a fresh clone.
-  if (!existsSync(cfgPath)) {
-    t.skip(`gitignored Blender output missing (${cfgPath}); run the Blender pipeline`)
+  // scripts/blender/assets/ is Git LFS Blender pipeline output: skip in a clone without the LFS objects.
+  if (!hasRealAsset(cfgPath)) {
+    t.skip(`Blender output missing (Git LFS not pulled?) (${cfgPath}); run the Blender pipeline`)
     return
   }
   const raw = JSON.parse(readFileSync(cfgPath, 'utf8')) as ConfigSetManifest

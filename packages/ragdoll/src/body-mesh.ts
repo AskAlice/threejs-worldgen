@@ -65,9 +65,7 @@ export class SkinnedMeshBuilder {
         zone === SURFACE_ZONE.secondary ||
         zone === SURFACE_ZONE.trim
       ) {
-        return tint
-          ? [shade * tint[0], shade * tint[1], shade * tint[2]]
-          : [shade, shade, shade]
+        return tint ? [shade * tint[0], shade * tint[1], shade * tint[2]] : [shade, shade, shade]
       }
     }
     const base: Rgb =
@@ -363,8 +361,8 @@ export function spineWeights(y: number): SkinEntry[] {
     ]
   }
   if (y < 1.54) return [[B.neck, 1]]
-  if (y < 1.60) {
-    const t = smoothstep(1.54, 1.60, y)
+  if (y < 1.6) {
+    const t = smoothstep(1.54, 1.6, y)
     return [
       [B.neck, 1 - t],
       [B.head, t]
@@ -447,47 +445,50 @@ const TORSO_RINGS: readonly TorsoRingSpec[] = [
   // r = 1: iliac crest / hips
   { y: 0.995, rx: 0.146, rzFront: 0.095, rzBack: 0.104, zOff: 0.002, kind: 'pelvis' },
   // r = 2: lower waist
-  { y: 1.055, rx: 0.132, rzFront: 0.090, rzBack: 0.092, zOff: 0.004, kind: 'waist' },
+  { y: 1.055, rx: 0.132, rzFront: 0.09, rzBack: 0.092, zOff: 0.004, kind: 'waist' },
   // r = 3: narrow waist
-  { y: 1.115, rx: 0.128, rzFront: 0.090, rzBack: 0.090, zOff: 0.005, kind: 'waist' },
+  { y: 1.115, rx: 0.128, rzFront: 0.09, rzBack: 0.09, zOff: 0.005, kind: 'waist' },
   // r = 4: lower ribcage
   { y: 1.185, rx: 0.144, rzFront: 0.098, rzBack: 0.096, zOff: 0.005, kind: 'chest' },
   // r = 5: mid chest
-  { y: 1.255, rx: 0.160, rzFront: 0.105, rzBack: 0.102, zOff: 0.005, kind: 'chest' },
+  { y: 1.255, rx: 0.16, rzFront: 0.105, rzBack: 0.102, zOff: 0.005, kind: 'chest' },
   // r = 6: underarm / axilla (bottom of armhole)
-  { y: 1.310, rx: 0.172, rzFront: 0.106, rzBack: 0.102, zOff: 0.004, kind: 'chest' },
+  { y: 1.31, rx: 0.172, rzFront: 0.106, rzBack: 0.102, zOff: 0.004, kind: 'chest' },
   // r = 7: mid shoulder (middle of armhole)
-  { y: 1.365, rx: 0.186, rzFront: 0.104, rzBack: 0.100, zOff: 0.003, kind: 'shoulder' },
+  { y: 1.365, rx: 0.186, rzFront: 0.104, rzBack: 0.1, zOff: 0.003, kind: 'shoulder' },
   // r = 8: shoulder top / clavicle (top of armhole)
-  { y: 1.430, rx: 0.176, rzFront: 0.092, rzBack: 0.092, zOff: 0.002, kind: 'shoulder' },
+  { y: 1.43, rx: 0.176, rzFront: 0.092, rzBack: 0.092, zOff: 0.002, kind: 'shoulder' },
   // r = 9: trapezius / neck root (natural broad shoulders into cylindrical neck)
   { y: 1.472, rx: 0.092, rzFront: 0.068, rzBack: 0.072, zOff: 0.003, kind: 'neck' },
   // r = 10: lower neck
-  { y: 1.498, rx: 0.058, rzFront: 0.058, rzBack: 0.060, zOff: 0.005, kind: 'neck' },
+  { y: 1.498, rx: 0.058, rzFront: 0.058, rzBack: 0.06, zOff: 0.005, kind: 'neck' },
   // r = 11: mid neck (natural cylindrical proportion)
   { y: 1.528, rx: 0.055, rzFront: 0.055, rzBack: 0.058, zOff: 0.007, kind: 'neck' },
   // r = 12: upper neck / under-jaw
-  { y: 1.552, rx: 0.058, rzFront: 0.064, rzBack: 0.060, zOff: 0.010, kind: 'jaw' },
+  { y: 1.552, rx: 0.058, rzFront: 0.064, rzBack: 0.06, zOff: 0.01, kind: 'jaw' },
   // r = 13: chin / defined jawline
-  { y: 1.576, rx: 0.070, rzFront: 0.094, rzBack: 0.076, zOff: 0.012, kind: 'jaw' },
+  { y: 1.576, rx: 0.07, rzFront: 0.094, rzBack: 0.076, zOff: 0.012, kind: 'jaw' },
   // r = 14: mouth / lower cheeks
   { y: 1.606, rx: 0.078, rzFront: 0.096, rzBack: 0.086, zOff: 0.012, kind: 'mouth' },
   // r = 15: nose tip / cheekbones
   { y: 1.636, rx: 0.083, rzFront: 0.098, rzBack: 0.092, zOff: 0.011, kind: 'nose' },
   // r = 16: eye sockets / nose bridge
-  { y: 1.662, rx: 0.084, rzFront: 0.095, rzBack: 0.096, zOff: 0.010, kind: 'eyes' },
+  { y: 1.662, rx: 0.084, rzFront: 0.095, rzBack: 0.096, zOff: 0.01, kind: 'eyes' },
   // r = 17: brow ridge / temples
   { y: 1.684, rx: 0.085, rzFront: 0.098, rzBack: 0.097, zOff: 0.009, kind: 'brow' },
   // r = 18: forehead / upper cranium
-  { y: 1.710, rx: 0.080, rzFront: 0.091, rzBack: 0.093, zOff: 0.006, kind: 'crown' },
+  { y: 1.71, rx: 0.08, rzFront: 0.091, rzBack: 0.093, zOff: 0.006, kind: 'crown' },
   // r = 19: upper skull dome
   { y: 1.734, rx: 0.062, rzFront: 0.071, rzBack: 0.074, zOff: 0.004, kind: 'crown' },
   // r = 20: crown ring
-  { y: 1.748, rx: 0.032, rzFront: 0.038, rzBack: 0.040, zOff: 0.003, kind: 'crown' }
+  { y: 1.748, rx: 0.032, rzFront: 0.038, rzBack: 0.04, zOff: 0.003, kind: 'crown' }
 ]
 
 /** Computes a sculpted torso/neck/head point and subtle skin shading value at ring `spec` and angle `phi`. */
-function sampleTorsoPoint(spec: TorsoRingSpec, phi: number): { x: number; y: number; z: number; shade: number; isLip: boolean } {
+function sampleTorsoPoint(
+  spec: TorsoRingSpec,
+  phi: number
+): { x: number; y: number; z: number; shade: number; isLip: boolean } {
   const sp = Math.sin(phi)
   const cp = Math.cos(phi)
   let x = spec.rx * sp
@@ -512,31 +513,31 @@ function sampleTorsoPoint(spec: TorsoRingSpec, phi: number): { x: number; y: num
   } else if (spec.kind === 'pelvis') {
     if (cp < -0.3) {
       const cheek = Math.sin(Math.min(1, Math.abs(sp) * 1.6) * Math.PI)
-      z -= 0.010 * cheek * (-cp)
+      z -= 0.01 * cheek * -cp
     }
   } else if (spec.kind === 'neck') {
-    shade = spec.y > 1.51 ? 0.90 : 0.95
+    shade = spec.y > 1.51 ? 0.9 : 0.95
   } else if (spec.kind === 'jaw') {
     // Defined chin projection and angular mandible jaw corners.
     if (cp > 0.65) {
       const chin = Math.pow((cp - 0.65) / 0.35, 1.8)
-      z += 0.010 * chin
+      z += 0.01 * chin
       y -= 0.008 * chin
     } else if (cp > -0.1 && Math.abs(sp) > 0.65) {
       x *= 1.06 // sculpted jaw angle
     } else if (cp < -0.2) {
-      y += 0.005 * (-cp)
+      y += 0.005 * -cp
       shade *= 0.92
     }
   } else if (spec.kind === 'mouth') {
-    if (cp > 0.80 && Math.abs(sp) < 0.38) {
+    if (cp > 0.8 && Math.abs(sp) < 0.38) {
       const mouth = Math.cos((Math.abs(sp) / 0.38) * Math.PI * 0.5)
       z += 0.009 * mouth
       isLip = Math.abs(sp) < 0.28
     }
     if (cp > 0.2 && Math.abs(sp) > 0.45 && Math.abs(sp) < 0.85) shade *= 0.97
   } else if (spec.kind === 'nose') {
-    if (cp > 0.80 && Math.abs(sp) < 0.28) {
+    if (cp > 0.8 && Math.abs(sp) < 0.28) {
       const nose = Math.pow(Math.cos((Math.abs(sp) / 0.28) * Math.PI * 0.5), 1.4)
       z += 0.025 * nose
       y -= 0.004 * nose
@@ -557,7 +558,7 @@ function sampleTorsoPoint(spec: TorsoRingSpec, phi: number): { x: number; y: num
   } else if (spec.kind === 'brow') {
     if (cp > 0.55 && Math.abs(sp) < 0.65) {
       const brow = Math.cos((Math.abs(sp) / 0.65) * Math.PI * 0.5)
-      z += 0.010 * brow * cp
+      z += 0.01 * brow * cp
     }
   }
 
@@ -599,9 +600,7 @@ export function buildHumanBody(b: SkinnedMeshBuilder, options: { bareSkinFeet?: 
       const rgb = pt.isLip
         ? b.colorFor(SURFACE_ZONE.detail, 1.0, b.appearance.lips)
         : b.colorFor(SURFACE_ZONE.skin, pt.shade)
-      const surf = pt.isLip
-        ? { roughness: 0.48, metalness: 0, zone: SURFACE_ZONE.detail, detail: 0.1 }
-        : SKIN_SURF
+      const surf = pt.isLip ? { roughness: 0.48, metalness: 0, zone: SURFACE_ZONE.detail, detail: 0.1 } : SKIN_SURF
       ring.push(b.addVertex(pt.x, pt.y, pt.z, i / N, (spec.y - 0.93) / 0.82, rgb, weights, surf))
     }
     torsoRings.push(ring)
@@ -619,16 +618,7 @@ export function buildHumanBody(b: SkinnedMeshBuilder, options: { bareSkinFeet?: 
   }
 
   // Cap top of head cleanly at y = 1.752.
-  const crown = b.addVertex(
-    0,
-    1.752,
-    0.004,
-    0.5,
-    1,
-    b.colorFor(SURFACE_ZONE.skin, 1.0),
-    [[B.head, 1]],
-    SKIN_SURF
-  )
+  const crown = b.addVertex(0, 1.752, 0.004, 0.5, 1, b.colorFor(SURFACE_ZONE.skin, 1.0), [[B.head, 1]], SKIN_SURF)
   b.capRing(torsoRings[torsoRings.length - 1], crown, false)
 
   // Sculpted facial features (eyes, pupils/irises, eyebrows, ears) — all skinned 100% to `head`.
@@ -727,15 +717,15 @@ function buildFaceDetails(b: SkinnedMeshBuilder): void {
   const noseCol = b.colorFor(SURFACE_ZONE.skin, 0.98)
 
   // Sculpted nasal bridge & rounded nose tip sitting cleanly between the eyes.
-  b.addEllipsoid(0, 1.648, 0.108, 0.010, 0.016, 0.012, 8, 5, noseCol, headW, SKIN_SURF)
+  b.addEllipsoid(0, 1.648, 0.108, 0.01, 0.016, 0.012, 8, 5, noseCol, headW, SKIN_SURF)
   b.addEllipsoid(0, 1.635, 0.114, 0.012, 0.009, 0.011, 8, 5, noseCol, headW, SKIN_SURF)
 
   for (const side of [1, -1] as const) {
     // Grounded sclera nestled inside the recessed eye orbit.
     const ex = side * 0.031
-    const ey = 1.660
+    const ey = 1.66
     const ez = 0.088
-    b.addEllipsoid(ex, ey, ez, 0.0125, 0.0075, 0.0080, 8, 5, sclera, headW, EYE_SURF)
+    b.addEllipsoid(ex, ey, ez, 0.0125, 0.0075, 0.008, 8, 5, sclera, headW, EYE_SURF)
     // Larger natural iris & pupil.
     b.addEllipsoid(ex, ey, ez + 0.0046, 0.0072, 0.0066, 0.0042, 8, 4, iris, headW, EYE_SURF)
     b.addEllipsoid(ex, ey, ez + 0.0074, 0.0036, 0.0036, 0.0022, 6, 3, pupil, headW, EYE_SURF)
@@ -744,11 +734,11 @@ function buildFaceDetails(b: SkinnedMeshBuilder): void {
 
     // Sculpted arched eyebrow along the brow ridge.
     const bx = side * 0.032
-    b.addEllipsoid(bx, 1.680, 0.097, 0.019, 0.0042, 0.0055, 8, 4, browCol, headW, BROW_SURF)
+    b.addEllipsoid(bx, 1.68, 0.097, 0.019, 0.0042, 0.0055, 8, 4, browCol, headW, BROW_SURF)
 
     // Sculpted ear (outer helix + lobe) sitting neatly on the side of the head.
     b.addEllipsoid(side * 0.085, 1.646, 0.004, 0.011, 0.023, 0.015, 8, 6, earCol, headW, SKIN_SURF)
-    b.addEllipsoid(side * 0.087, 1.630, 0.007, 0.008, 0.009, 0.009, 6, 4, earCol, headW, SKIN_SURF)
+    b.addEllipsoid(side * 0.087, 1.63, 0.007, 0.008, 0.009, 0.009, 6, 4, earCol, headW, SKIN_SURF)
   }
 }
 
@@ -758,28 +748,28 @@ function buildArm(b: SkinnedMeshBuilder, side: 1 | -1, armholeRing: readonly num
   // Cross-sections from shoulder cap down to wrist, aligned with HUMANOID_BODIES upperArm/lowerArm centres.
   const sections: readonly { x: number; y: number; z: number; rx: number; rz: number; dist: number }[] = [
     // Deltoid shoulder cap curving outward and downward from armhole
-    { x: side * 0.200, y: 1.370, z: 0.002, rx: 0.056, rz: 0.058, dist: 0.045 },
-    { x: side * 0.206, y: 1.310, z: 0.000, rx: 0.049, rz: 0.052, dist: 0.095 },
+    { x: side * 0.2, y: 1.37, z: 0.002, rx: 0.056, rz: 0.058, dist: 0.045 },
+    { x: side * 0.206, y: 1.31, z: 0.0, rx: 0.049, rz: 0.052, dist: 0.095 },
     // Mid upper arm (bicep/tricep)
-    { x: side * 0.210, y: 1.240, z: 0.000, rx: 0.045, rz: 0.048, dist: 0.16 },
+    { x: side * 0.21, y: 1.24, z: 0.0, rx: 0.045, rz: 0.048, dist: 0.16 },
     // Upper elbow
-    { x: side * 0.214, y: 1.170, z: 0.000, rx: 0.042, rz: 0.043, dist: 0.23 },
+    { x: side * 0.214, y: 1.17, z: 0.0, rx: 0.042, rz: 0.043, dist: 0.23 },
     // Elbow crease (at joint anchor y = 1.125)
     { x: side * 0.216, y: 1.125, z: -0.003, rx: 0.041, rz: 0.042, dist: 0.28 },
     // Lower elbow / upper forearm
-    { x: side * 0.220, y: 1.075, z: 0.002, rx: 0.043, rz: 0.044, dist: 0.33 },
+    { x: side * 0.22, y: 1.075, z: 0.002, rx: 0.043, rz: 0.044, dist: 0.33 },
     // Mid forearm
-    { x: side * 0.225, y: 0.990, z: 0.004, rx: 0.037, rz: 0.039, dist: 0.42 },
+    { x: side * 0.225, y: 0.99, z: 0.004, rx: 0.037, rz: 0.039, dist: 0.42 },
     // Tapered wrist
-    { x: side * 0.231, y: 0.900, z: 0.005, rx: 0.027, rz: 0.034, dist: 0.51 },
+    { x: side * 0.231, y: 0.9, z: 0.005, rx: 0.027, rz: 0.034, dist: 0.51 },
     // Hand heel / palm base (palms facing inward along -side*X, thumb on +Z)
     { x: side * 0.233, y: 0.865, z: 0.007, rx: 0.019, rz: 0.043, dist: 0.55 },
     // Mid palm / knuckles
-    { x: side * 0.234, y: 0.818, z: 0.008, rx: 0.016, rz: 0.044, dist: 0.60 },
+    { x: side * 0.234, y: 0.818, z: 0.008, rx: 0.016, rz: 0.044, dist: 0.6 },
     // Proximal fingers (slight natural inward curl)
     { x: side * 0.229, y: 0.778, z: 0.008, rx: 0.013, rz: 0.039, dist: 0.64 },
     // Distal fingertips (tapered rounded mitten with subtle finger ridges)
-    { x: side * 0.222, y: 0.746, z: 0.007, rx: 0.009, rz: 0.030, dist: 0.67 }
+    { x: side * 0.222, y: 0.746, z: 0.007, rx: 0.009, rz: 0.03, dist: 0.67 }
   ]
 
   let prev = armholeRing
@@ -795,7 +785,7 @@ function buildArm(b: SkinnedMeshBuilder, side: 1 | -1, armholeRing: readonly num
       let rx = sec.rx
       let rz = sec.rz
       let shade = 1.0
-      if (isHand && sec.y < 0.80) {
+      if (isHand && sec.y < 0.8) {
         // Subtle 4-finger longitudinal ridge sculpting on the finger block.
         const fingerWave = 1 + 0.1 * Math.cos(cp * Math.PI * 3.5)
         rx *= fingerWave
@@ -823,16 +813,7 @@ function buildArm(b: SkinnedMeshBuilder, side: 1 | -1, armholeRing: readonly num
 
   // Cap fingertips cleanly.
   const lowerW: SkinEntry[] = [[side > 0 ? B.leftLowerArm : B.rightLowerArm, 1]]
-  const tip = b.addVertex(
-    side * 0.219,
-    0.736,
-    0.007,
-    0.5,
-    1,
-    b.colorFor(SURFACE_ZONE.skin, 0.95),
-    lowerW,
-    SKIN_SURF
-  )
+  const tip = b.addVertex(side * 0.219, 0.736, 0.007, 0.5, 1, b.colorFor(SURFACE_ZONE.skin, 0.95), lowerW, SKIN_SURF)
   b.capRing(prev, tip, true)
 
   // Sculpted thumb branching cleanly from the radial (+Z) edge of the palm (100% lowerArm bone).
@@ -840,7 +821,7 @@ function buildArm(b: SkinnedMeshBuilder, side: 1 | -1, armholeRing: readonly num
   const thumbRings: number[][] = []
   const thumbSteps = [
     { x: side * 0.228, y: 0.858, z: 0.038, rx: 0.011, rz: 0.012 },
-    { x: side * 0.221, y: 0.834, z: 0.056, rx: 0.010, rz: 0.011 },
+    { x: side * 0.221, y: 0.834, z: 0.056, rx: 0.01, rz: 0.011 },
     { x: side * 0.215, y: 0.808, z: 0.064, rx: 0.009, rz: 0.0095 },
     { x: side * 0.212, y: 0.788, z: 0.062, rx: 0.007, rz: 0.0075 }
   ]
@@ -879,7 +860,7 @@ function buildArm(b: SkinnedMeshBuilder, side: 1 | -1, armholeRing: readonly num
   const thumbTip = b.addVertex(
     side * 0.211,
     0.781,
-    0.060,
+    0.06,
     0.5,
     1,
     b.colorFor(SURFACE_ZONE.skin, 0.96),
@@ -893,12 +874,7 @@ function buildArm(b: SkinnedMeshBuilder, side: 1 | -1, armholeRing: readonly num
  * Builds one continuous leg extruded from its 14-vertex pelvis loop down through sculpted thigh,
  * knee, gastrocnemius calf, tapered ankle, and flat-soled shoe/foot resting at y = 0.
  */
-function buildLegAndFoot(
-  b: SkinnedMeshBuilder,
-  side: 1 | -1,
-  hipLoop: readonly number[],
-  bareSkinFeet: boolean
-): void {
+function buildLegAndFoot(b: SkinnedMeshBuilder, side: 1 | -1, hipLoop: readonly number[], bareSkinFeet: boolean): void {
   const SEG = 14
   // Compute consistent azimuth angle for each index k=0..13 matching the pelvis loop's orientation around the hip!
   // Left loop: k=0 front (+Z), k=5 outer (+X), k=10 back (-Z), k=12 inner (-X).
@@ -914,21 +890,21 @@ function buildLegAndFoot(
 
   const legSections: readonly { y: number; rx: number; rzFront: number; rzBack: number; zOff: number }[] = [
     // Upper thigh
-    { y: 0.815, rx: 0.082, rzFront: 0.086, rzBack: 0.090, zOff: -0.002 },
+    { y: 0.815, rx: 0.082, rzFront: 0.086, rzBack: 0.09, zOff: -0.002 },
     // Mid thigh
-    { y: 0.680, rx: 0.071, rzFront: 0.074, rzBack: 0.076, zOff: 0.000 },
+    { y: 0.68, rx: 0.071, rzFront: 0.074, rzBack: 0.076, zOff: 0.0 },
     // Above knee
-    { y: 0.555, rx: 0.058, rzFront: 0.060, rzBack: 0.058, zOff: 0.002 },
+    { y: 0.555, rx: 0.058, rzFront: 0.06, rzBack: 0.058, zOff: 0.002 },
     // Knee joint (y = 0.50) — kneecap front
-    { y: 0.500, rx: 0.055, rzFront: 0.060, rzBack: 0.054, zOff: 0.004 },
+    { y: 0.5, rx: 0.055, rzFront: 0.06, rzBack: 0.054, zOff: 0.004 },
     // Below knee
-    { y: 0.445, rx: 0.053, rzFront: 0.054, rzBack: 0.056, zOff: 0.000 },
+    { y: 0.445, rx: 0.053, rzFront: 0.054, rzBack: 0.056, zOff: 0.0 },
     // Sculpted calf muscle (fuller posteriorly)
-    { y: 0.340, rx: 0.056, rzFront: 0.050, rzBack: 0.066, zOff: -0.006 },
+    { y: 0.34, rx: 0.056, rzFront: 0.05, rzBack: 0.066, zOff: -0.006 },
     // Lower shin
     { y: 0.215, rx: 0.043, rzFront: 0.042, rzBack: 0.047, zOff: -0.004 },
     // Tapered ankle (just above ankle joint y = 0.09)
-    { y: 0.115, rx: 0.039, rzFront: 0.044, rzBack: 0.046, zOff: 0.000 }
+    { y: 0.115, rx: 0.039, rzFront: 0.044, rzBack: 0.046, zOff: 0.0 }
   ]
 
   let prev = hipLoop
@@ -1004,16 +980,7 @@ function buildLegAndFoot(
     const zPos = cp >= 0 ? 0.02 + 0.115 * Math.pow(cp, 0.72) : -0.072 * Math.pow(-cp, 0.8)
     const yPos = cp >= 0 ? 0.048 + 0.018 * (1 - cp) : 0.042
     midFootRing.push(
-      b.addVertex(
-        hipX + 0.048 * sp,
-        yPos,
-        zPos,
-        k / SEG,
-        0.5,
-        b.colorFor(shoeSurf.zone, 0.92),
-        footW,
-        shoeSurf
-      )
+      b.addVertex(hipX + 0.048 * sp, yPos, zPos, k / SEG, 0.5, b.colorFor(shoeSurf.zone, 0.92), footW, shoeSurf)
     )
   }
   b.stitchRings(collarRing, midFootRing, true)
@@ -1024,34 +991,16 @@ function buildLegAndFoot(
     const phi = angles[k]
     const sp = Math.sin(phi)
     const cp = Math.cos(phi)
-    const zPos = cp >= 0 ? 0.025 + 0.160 * Math.pow(cp, 0.65) : -0.074 * Math.pow(-cp, 0.75)
+    const zPos = cp >= 0 ? 0.025 + 0.16 * Math.pow(cp, 0.65) : -0.074 * Math.pow(-cp, 0.75)
     // Slight anatomical toe taper at front, snugger at heel.
-    const width = cp >= 0 ? 0.050 - 0.012 * cp * cp : 0.042
+    const width = cp >= 0 ? 0.05 - 0.012 * cp * cp : 0.042
     soleRing.push(
-      b.addVertex(
-        hipX + width * sp,
-        0.003,
-        zPos,
-        k / SEG,
-        0.95,
-        b.colorFor(soleSurf.zone, 0.55),
-        footW,
-        soleSurf
-      )
+      b.addVertex(hipX + width * sp, 0.003, zPos, k / SEG, 0.95, b.colorFor(soleSurf.zone, 0.55), footW, soleSurf)
     )
   }
   b.stitchRings(midFootRing, soleRing, true)
 
   // Flat sole centre at y = 0.000 closing the bottom watertightly.
-  const soleCenter = b.addVertex(
-    hipX,
-    0.000,
-    0.045,
-    0.5,
-    1,
-    b.colorFor(soleSurf.zone, 0.45),
-    footW,
-    soleSurf
-  )
+  const soleCenter = b.addVertex(hipX, 0.0, 0.045, 0.5, 1, b.colorFor(soleSurf.zone, 0.45), footW, soleSurf)
   b.capRing(soleRing, soleCenter, true)
 }

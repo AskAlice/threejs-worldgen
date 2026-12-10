@@ -238,7 +238,12 @@ export function waterStage(renderer: THREE.WebGPURenderer, scene: THREE.Scene, c
 export function addEnvironmentTreeline(sky: Sky | null): void {
   if (!sky || sky.dayNight.envScene.getObjectByName('treeline')) return
   const env = sky.dayNight.envScene
-  const m = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, transparent: true, depthTest: false, depthWrite: false })
+  const m = new THREE.MeshBasicNodeMaterial({
+    side: THREE.BackSide,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false
+  })
   m.blending = THREE.CustomBlending
   m.blendSrc = THREE.DstColorFactor // result = sky × colour
   m.blendDst = THREE.ZeroFactor
@@ -246,7 +251,15 @@ export function addEnvironmentTreeline(sky: Sky | null): void {
   const dir = normalize(positionLocal)
   const h = dir.xz.div(max(length(dir.xz), 1e-4)) // azimuth on the unit circle: seamless
   const spires = (scale: number, seed: number, p: number) =>
-    pow(max(mx_noise_float(vec3(h.mul(scale), seed)).mul(0.5).add(0.5), 1e-4), p)
+    pow(
+      max(
+        mx_noise_float(vec3(h.mul(scale), seed))
+          .mul(0.5)
+          .add(0.5),
+        1e-4
+      ),
+      p
+    )
   const farLine = float(0.075)
     .add(mx_fractal_noise_float(vec3(h.mul(2.8), 1.4), 3, 2, 0.5).mul(0.04))
     .add(pow(max(abs(mx_noise_float(vec3(h.mul(36), 5.2))), 1e-4), 0.7).mul(0.018))
@@ -255,7 +268,9 @@ export function addEnvironmentTreeline(sky: Sky | null): void {
     .add(spires(38, 11.3, 1.5).mul(0.05))
     .add(spires(86, 19.1, 1.8).mul(0.03))
   const aa = max(fwidth(dir.y), 0.0025)
-  const farCov = float(1).sub(smoothstep(farLine.sub(aa), farLine.add(aa), dir.y)).mul(0.85)
+  const farCov = float(1)
+    .sub(smoothstep(farLine.sub(aa), farLine.add(aa), dir.y))
+    .mul(0.85)
   const nearCov = float(1).sub(smoothstep(nearLine.sub(aa), nearLine.add(aa), dir.y))
   const trees = mix(mix(vec3(1), vec3(0.55, 0.62, 0.64), farCov), vec3(0.13, 0.17, 0.13), nearCov)
   m.colorNode = mix(trees, vec3(1), smoothstep(-0.04, -0.15, dir.y))

@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { World, bakePlanetMaps, bakePlanetMapsAsync, createPlanetTextures, createSample, earthLike } from '../src/index.ts'
+import {
+  World,
+  bakePlanetMaps,
+  bakePlanetMapsAsync,
+  createPlanetTextures,
+  createSample,
+  earthLike
+} from '../src/index.ts'
 
 test('earthLike creates balanced ocean/land ratios, Hadley climate belts, and symmetric polar cold', () => {
   const world = new World(earthLike({ seed: 7, radius: 60_000 }))

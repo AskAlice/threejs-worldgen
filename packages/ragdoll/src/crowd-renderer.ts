@@ -11,11 +11,7 @@ import {
   type MeshStandardNodeMaterial,
   type Quaternion
 } from 'three/webgpu'
-import {
-  mixSeed,
-  resolveAppearance,
-  type ResolvedAppearance
-} from './appearance.ts'
+import { mixSeed, resolveAppearance, type ResolvedAppearance } from './appearance.ts'
 import type { AppearanceOptions, HairStyle, OutfitPreset } from './options.ts'
 import { HUMANOID_BODIES, createHumanoid } from './humanoid.ts'
 import { createInstancedHumanoidMaterial } from './material.ts'
@@ -54,27 +50,54 @@ interface BucketSpec {
  * Picks a compact silhouette bucket key for an agent so a 120-agent crowd renders in at most 8 GPU-skinned
  * instanced draw calls while every agent keeps its own seeded skin, hair, outfit and trim colours.
  */
-function bucketOf(resolved: ResolvedAppearance, forcedHair: AppearanceOptions['hair']): { key: string; hair: HairStyle; beard: boolean; skirt: boolean; pointedHat: boolean } {
+function bucketOf(
+  resolved: ResolvedAppearance,
+  forcedHair: AppearanceOptions['hair']
+): { key: string; hair: HairStyle; beard: boolean; skirt: boolean; pointedHat: boolean } {
   const outfit: OutfitPreset = resolved.outfit === 'capsules' ? 'villager' : resolved.outfit
   if (outfit === 'villager') {
     const skirt = resolved.skirt
     const hair: HairStyle = forcedHair !== 'random' ? forcedHair : skirt ? 'long' : 'cropped'
     const beard = !skirt && resolved.beard
-    return { key: `villager:${skirt ? 'skirt' : 'trousers'}:${hair}:${beard ? 1 : 0}`, hair, beard, skirt, pointedHat: false }
+    return {
+      key: `villager:${skirt ? 'skirt' : 'trousers'}:${hair}:${beard ? 1 : 0}`,
+      hair,
+      beard,
+      skirt,
+      pointedHat: false
+    }
   }
   if (outfit === 'ranger') {
     const hair: HairStyle = forcedHair !== 'random' ? forcedHair : resolved.beard ? 'cropped' : 'long'
-    return { key: `ranger:${resolved.beard ? 'beard' : 'clean'}:${hair}`, hair, beard: resolved.beard, skirt: false, pointedHat: false }
+    return {
+      key: `ranger:${resolved.beard ? 'beard' : 'clean'}:${hair}`,
+      hair,
+      beard: resolved.beard,
+      skirt: false,
+      pointedHat: false
+    }
   }
   if (outfit === 'knight') {
     const hair: HairStyle = forcedHair !== 'random' ? forcedHair : resolved.beard ? 'cropped' : 'tied'
-    return { key: `knight:${resolved.beard ? 'beard' : 'clean'}:${hair}`, hair, beard: resolved.beard, skirt: false, pointedHat: false }
+    return {
+      key: `knight:${resolved.beard ? 'beard' : 'clean'}:${hair}`,
+      hair,
+      beard: resolved.beard,
+      skirt: false,
+      pointedHat: false
+    }
   }
   // mage
   const pointedHat = resolved.pointedHat
   const hair: HairStyle = forcedHair !== 'random' ? forcedHair : pointedHat ? 'long' : 'cropped'
   const beard = pointedHat && resolved.beard
-  return { key: `mage:${pointedHat ? 'pointed' : 'cap'}:${beard ? 1 : 0}:${hair}`, hair, beard, skirt: false, pointedHat }
+  return {
+    key: `mage:${pointedHat ? 'pointed' : 'cap'}:${beard ? 1 : 0}:${hair}`,
+    hair,
+    beard,
+    skirt: false,
+    pointedHat
+  }
 }
 
 /**
