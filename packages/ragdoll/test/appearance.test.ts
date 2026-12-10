@@ -233,7 +233,12 @@ test('joint continuity and lower cloth clearance through walk, sit, tuck and sta
       // 2. For lower cloth vertices on the mage robe / villager skirt weighted to a leg bone,
       // verify every cloth vertex stays radially outside the skinned body skin in the same angular sector!
       if (tc.label === 'mage' || tc.label === 'villager-skirt') {
-        const legBones = [BONE_INDEX.leftUpperLeg, BONE_INDEX.leftLowerLeg, BONE_INDEX.rightUpperLeg, BONE_INDEX.rightLowerLeg]
+        const legBones = [
+          BONE_INDEX.leftUpperLeg,
+          BONE_INDEX.leftLowerLeg,
+          BONE_INDEX.rightUpperLeg,
+          BONE_INDEX.rightLowerLeg
+        ]
         const bodyAxes = legBones.map((bi) => new Vector3(0, 1, 0).applyQuaternion(sim.bodies[bi].quaternion))
         const bodyRight = legBones.map((bi) => new Vector3(1, 0, 0).applyQuaternion(sim.bodies[bi].quaternion))
         const bodyFwd = legBones.map((bi) => new Vector3(0, 0, 1).applyQuaternion(sim.bodies[bi].quaternion))
@@ -268,7 +273,7 @@ test('joint continuity and lower cloth clearance through walk, sit, tuck and sta
           const zone = surf.getZ(i)
           if (zone !== SURFACE_ZONE.primary && zone !== SURFACE_ZONE.secondary) continue
           const ry = restPos.getY(i)
-          if (ry > 0.68 || ry < 0.20) continue
+          if (ry > 0.68 || ry < 0.2) continue
           const b0 = si.getX(i)
           const lb = legBones.indexOf(b0)
           if (lb < 0 || sw.getX(i) < 0.5) continue
@@ -288,7 +293,10 @@ test('joint continuity and lower cloth clearance through walk, sit, tuck and sta
 })
 
 test('Ragdoll renders as 1 SkinnedMesh by default, switches cleanly to capsules debug mode without resetting physics', () => {
-  const ragdoll = new Ragdoll({ appearance: { ...DEFAULT_APPEARANCE, outfit: 'knight', seed: 5 } }, { terrain: () => 0 })
+  const ragdoll = new Ragdoll(
+    { appearance: { ...DEFAULT_APPEARANCE, outfit: 'knight', seed: 5 } },
+    { terrain: () => 0 }
+  )
   assert.equal(ragdoll.object.children.length, 1, 'single draw call SkinnedMesh')
   assert.ok(ragdoll.object.children[0] instanceof SkinnedMesh)
   const skinned = ragdoll.object.children[0] as SkinnedMesh

@@ -89,7 +89,7 @@ test('lod density: densityNode exposes the shader curve to terrain materials (gr
   // by the same thinning can never drift from the blades.
   const squash = (s: string) => s.replace(/\s+/g, '')
   const material = squash(readFileSync(new URL('../src/material.ts', import.meta.url), 'utf8'))
-  assert.ok(material.includes(squash('export function lodDensityNode(u: GrassUniforms, dist: Node<\'float\'>)')))
+  assert.ok(material.includes(squash("export function lodDensityNode(u: GrassUniforms, dist: Node<'float'>)")))
   assert.ok(material.includes(squash('const density = lodDensityNode(u, dist)')), 'blades use the shared curve')
   const grass = field()
   assert.equal(typeof grass.densityNode, 'function')

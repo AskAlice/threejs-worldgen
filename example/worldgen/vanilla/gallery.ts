@@ -371,7 +371,10 @@ async function spawn(): Promise<void> {
     addEntry(plan, object, asset)
     added++
     if (demoLoader.visible) {
-      exhibitsTask.update(Math.min(0.95, added / Math.max(1, targetAdd)), `Placing ${asset.id} (${added}/${targetAdd})…`)
+      exhibitsTask.update(
+        Math.min(0.95, added / Math.max(1, targetAdd)),
+        `Placing ${asset.id} (${added}/${targetAdd})…`
+      )
     }
     if (performance.now() - sliceStart >= 12) {
       await yieldToMain()

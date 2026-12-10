@@ -372,8 +372,20 @@ function appendCityWfcBuilding(
   cand: WfcBuildingCandidate
 ): void {
   const { building: b, box } = cand
-  const { resolvedCompiled, plinthBuilder, buildingIds, archetypes, placements, cellX, cellY, cellZ, ox, oz, nightScale, litRatio } =
-    prep
+  const {
+    resolvedCompiled,
+    plinthBuilder,
+    buildingIds,
+    archetypes,
+    placements,
+    cellX,
+    cellY,
+    cellZ,
+    ox,
+    oz,
+    nightScale,
+    litRatio
+  } = prep
   if (!resolvedCompiled) return
   const lotL = box.halfLength * 2
   const lotW = box.halfWidth * 2
@@ -427,11 +439,7 @@ function appendCityWfcBuilding(
   const tintR = clamp(_color.r * k, 0.08, 1.0)
   const tintG = clamp(_color.g * k, 0.08, 1.0)
   const tintB = clamp(_color.b * k, 0.08, 1.0)
-  const wearBase = clamp(
-    Math.max(weather.walls.damage, weather.walls.burn * 0.65) + hash01(b.id, 3, 9, 4) * 0.14,
-    0,
-    1
-  )
+  const wearBase = clamp(Math.max(weather.walls.damage, weather.walls.burn * 0.65) + hash01(b.id, 3, 9, 4) * 0.14, 0, 1)
 
   for (let i = 0; i < rawPlacements.length; i++) {
     const p = rawPlacements[i]
@@ -1005,9 +1013,7 @@ export class CityWfcView {
         const mesh = obj as Mesh
         if (!mesh.isMesh) return
         const mat = mesh.material
-        const isTransparent = Array.isArray(mat)
-          ? mat.some((m) => Boolean(m?.transparent))
-          : Boolean(mat?.transparent)
+        const isTransparent = Array.isArray(mat) ? mat.some((m) => Boolean(m?.transparent)) : Boolean(mat?.transparent)
         const matName = Array.isArray(mat) ? mat.map((m) => m?.name ?? '').join(' ') : (mat?.name ?? '')
         const g = mesh.geometry
         const tris = g?.index ? g.index.count / 3 : (g?.attributes?.position?.count ?? 0) / 3

@@ -171,7 +171,10 @@ test('ground.grassCover leans grassy soil towards its turf so land reads as gras
   assert.ok(Math.abs(covered.weights[2] - 0.3 * (1 - 0.54)) < 1e-6, `dirt shrinks: ${covered.weights[2]}`)
   assert.ok(Math.abs(covered.weights[1] - (0.7 * (1 - 0.54) + 0.54)) < 1e-6, `dry grass grows: ${covered.weights[1]}`)
   // A green biome stays green; a biome without grass keeps its soil.
-  assert.ok(groundOf(0.6, 'grassland').weights[0] > groundOf(0, 'grassland').weights[0], 'grassland turf is green grass')
+  assert.ok(
+    groundOf(0.6, 'grassland').weights[0] > groundOf(0, 'grassland').weights[0],
+    'grassland turf is green grass'
+  )
   assert.deepEqual(groundOf(0.6, 'desert').weights, groundOf(0, 'desert').weights, 'no grass, no turf')
   // A grassy biome whose soil has no grass material (badlands) gets dry-grass turf.
   assert.ok(groundOf(0.6, 'badlands').weights[1] > 0, 'badlands turf falls back to dry grass')
@@ -317,7 +320,10 @@ test('Sphere height is smooth at millimetre scale around the pole origin (biomes
   const far = Math.max(ringJump(100), ringJump(50), ringJump(20))
   for (const r of [0.03, 0.1, 0.5, 1, 2, 5]) {
     const jump = ringJump(r)
-    assert.ok(jump <= far * 1.5, `${r} m from the pole: ${(jump * 1000).toFixed(2)} mm per 2 mm (far: ${(far * 1000).toFixed(2)} mm)`)
+    assert.ok(
+      jump <= far * 1.5,
+      `${r} m from the pole: ${(jump * 1000).toFixed(2)} mm per 2 mm (far: ${(far * 1000).toFixed(2)} mm)`
+    )
   }
   // A 5 mm grid over the 10 cm square around the origin: neighbours never differ by more than a millimetre.
   let worst = 0

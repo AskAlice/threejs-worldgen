@@ -1,10 +1,5 @@
 import type { BufferGeometry } from 'three/webgpu'
-import {
-  BONE_INDEX,
-  SURFACE_ZONE,
-  resolveAppearance,
-  type ResolvedAppearance
-} from './appearance.ts'
+import { BONE_INDEX, SURFACE_ZONE, resolveAppearance, type ResolvedAppearance } from './appearance.ts'
 import type { AppearanceOptions, OutfitPreset } from './options.ts'
 import {
   SkinnedMeshBuilder,
@@ -66,7 +61,7 @@ function cloakWeights(x: number, y: number): SkinEntry[] {
     ]
   }
   if (y >= 1.03) {
-    const t = smoothstep(1.03, 1.20, y)
+    const t = smoothstep(1.03, 1.2, y)
     return [
       [B.hips, 1 - t],
       [B.spine, t]
@@ -135,7 +130,16 @@ function addGarmentTube(
       const shade = (spec.shade ?? 1) * pleatShade * shadeMul
       const w = spec.weightsFn ? spec.weightsFn(x, spec.y, z) : lowerGarmentWeights(x, spec.y)
       ring.push(
-        b.addVertex(x, spec.y, z, i / segs, rIdx / Math.max(1, ringsSpec.length - 1), b.colorFor(surf.zone, shade), w, surf)
+        b.addVertex(
+          x,
+          spec.y,
+          z,
+          i / segs,
+          rIdx / Math.max(1, ringsSpec.length - 1),
+          b.colorFor(surf.zone, shade),
+          w,
+          surf
+        )
       )
     }
     return ring
@@ -196,7 +200,7 @@ function addGarmentTube(
     const inner = emitRing(
       {
         ...top,
-        y: top.y - 0.010,
+        y: top.y - 0.01,
         rx: Math.max(0.04, top.rx - inset),
         rzFront: Math.max(0.04, top.rzFront - inset),
         rzBack: Math.max(0.04, top.rzBack - inset),
@@ -217,7 +221,16 @@ function addGarmentTube(
  */
 function addSplitSkirtPanels(
   b: SkinnedMeshBuilder,
-  rows: readonly { y: number; rx: number; rzFront: number; rzBack: number; zOff?: number; surf?: SurfaceProps; shade?: number; pleat?: number }[],
+  rows: readonly {
+    y: number
+    rx: number
+    rzFront: number
+    rzBack: number
+    zOff?: number
+    surf?: SurfaceProps
+    shade?: number
+    pleat?: number
+  }[],
   defaultSurf: SurfaceProps,
   trimSurf: SurfaceProps,
   panelSegs = 10
@@ -248,7 +261,9 @@ function addSplitSkirtPanels(
         const isEdge = i === 0 || i === panelSegs
         const surf = isEdge ? trimSurf : (row.surf ?? defaultSurf)
         const fShade = (row.shade ?? 1) * (row.pleat ? 0.94 + 0.06 * Math.cos(u * Math.PI * 5) : 1)
-        outer.push(b.addVertex(x, row.y, z, u, r / Math.max(1, rows.length - 1), b.colorFor(surf.zone, fShade), w, surf))
+        outer.push(
+          b.addVertex(x, row.y, z, u, r / Math.max(1, rows.length - 1), b.colorFor(surf.zone, fShade), w, surf)
+        )
         inner.push(
           b.addVertex(
             (rx - thickness) * sp,
@@ -256,7 +271,7 @@ function addSplitSkirtPanels(
             (row.zOff ?? 0) + (rz - thickness) * cp,
             u,
             r / Math.max(1, rows.length - 1),
-            b.colorFor(surf.zone, fShade * 0.60),
+            b.colorFor(surf.zone, fShade * 0.6),
             w,
             surf
           )
@@ -284,8 +299,30 @@ function addSplitSkirtPanels(
           const rx = row.rx * pleat
           const rz = (cp >= 0 ? row.rzFront : row.rzBack) * pleat
           const surf = i === 0 || i === panelSegs ? trimSurf : s0
-          dupOut.push(b.addVertex(rx * sp, row.y, (row.zOff ?? 0) + rz * cp, u, (r + 1) / Math.max(1, rows.length - 1), b.colorFor(surf.zone, row.shade ?? 1), w, surf))
-          dupIn.push(b.addVertex((rx - thickness) * sp, row.y, (row.zOff ?? 0) + (rz - thickness) * cp, u, (r + 1) / Math.max(1, rows.length - 1), b.colorFor(surf.zone, 0.6), w, surf))
+          dupOut.push(
+            b.addVertex(
+              rx * sp,
+              row.y,
+              (row.zOff ?? 0) + rz * cp,
+              u,
+              (r + 1) / Math.max(1, rows.length - 1),
+              b.colorFor(surf.zone, row.shade ?? 1),
+              w,
+              surf
+            )
+          )
+          dupIn.push(
+            b.addVertex(
+              (rx - thickness) * sp,
+              row.y,
+              (row.zOff ?? 0) + (rz - thickness) * cp,
+              u,
+              (r + 1) / Math.max(1, rows.length - 1),
+              b.colorFor(surf.zone, 0.6),
+              w,
+              surf
+            )
+          )
         }
         b.stitchOpen(outerStrips[r], dupOut, false)
         b.stitchOpen(innerStrips[r], dupIn, true)
@@ -329,14 +366,14 @@ function addSleeve(
   sections: readonly SleeveSection[],
   defaultSurf: SurfaceProps,
   segs = 12,
-  hemInset = 0.010
+  hemInset = 0.01
 ): void {
   const first = sections[0]
   const capSurf = first.surf ?? defaultSurf
   // Prepend 2 tailored shoulder-cap rings tucking deeply into the upper torso (zero shoulder/armpit pinhole!).
   const all: SleeveSection[] = [
     { x: side * 0.128, y: 1.444, z: 0.002, rx: 0.064, rz: 0.082, dist: 0.0, surf: capSurf, shade: 0.96 },
-    { x: side * 0.172, y: 1.422, z: 0.002, rx: 0.074, rz: 0.084, dist: 0.020, surf: capSurf, shade: 1.02 },
+    { x: side * 0.172, y: 1.422, z: 0.002, rx: 0.074, rz: 0.084, dist: 0.02, surf: capSurf, shade: 1.02 },
     ...sections
   ]
 
@@ -379,7 +416,11 @@ function addSleeve(
   for (let s = 1; s < all.length; s++) {
     const sec = all[s]
     const surf = sec.surf ?? defaultSurf
-    if (surf.zone !== prevSurf.zone || Math.abs(surf.metalness - prevSurf.metalness) > 0.2 || Math.abs((surf.detail ?? 0) - (prevSurf.detail ?? 0)) > 0.4) {
+    if (
+      surf.zone !== prevSurf.zone ||
+      Math.abs(surf.metalness - prevSurf.metalness) > 0.2 ||
+      Math.abs((surf.detail ?? 0) - (prevSurf.detail ?? 0)) > 0.4
+    ) {
       const endPrev = emit(sec, prevSurf, s)
       b.stitchRings(prev, endPrev, true)
       prev = emit(sec, surf, s)
@@ -404,7 +445,7 @@ function addSleeve(
       },
       surf,
       all.length - 1,
-      0.60
+      0.6
     )
     b.stitchRings(prev, inner, true)
   }
@@ -488,10 +529,10 @@ function addBelt(
   const wMid = spineWeights(yCenter)
   const rings: number[][] = []
   const profile = [
-    { y: yBot, dr: 0.000, shade: 0.78 },
+    { y: yBot, dr: 0.0, shade: 0.78 },
     { y: yBot + 0.005, dr: 0.013, shade: 0.96 },
     { y: yTop - 0.005, dr: 0.013, shade: 1.03 },
-    { y: yTop, dr: 0.000, shade: 0.80 }
+    { y: yTop, dr: 0.0, shade: 0.8 }
   ]
   for (let p = 0; p < profile.length; p++) {
     const ring: number[] = []
@@ -514,22 +555,63 @@ function addBelt(
   }
   for (let p = 0; p < rings.length - 1; p++) b.stitchRings(rings[p], rings[p + 1], false)
 
-  b.addEllipsoid(0, yCenter, rz + 0.020, 0.032, halfH * 1.15, 0.011, 10, 5, b.colorFor(buckleSurf.zone, 1.06), wMid, buckleSurf)
+  b.addEllipsoid(
+    0,
+    yCenter,
+    rz + 0.02,
+    0.032,
+    halfH * 1.15,
+    0.011,
+    10,
+    5,
+    b.colorFor(buckleSurf.zone, 1.06),
+    wMid,
+    buckleSurf
+  )
   if (options.pouch) {
     const pouchW: SkinEntry[] = [[B.hips, 1]]
-    b.addEllipsoid(-rx - 0.024, yCenter - 0.055, 0.038, 0.026, 0.050, 0.040, 8, 6, b.colorFor(LEATHER_SURF.zone, 0.88), pouchW, LEATHER_SURF)
-    b.addEllipsoid(-rx - 0.034, yCenter - 0.038, 0.055, 0.008, 0.008, 0.008, 6, 4, b.colorFor(buckleSurf.zone, 1.0), pouchW, buckleSurf)
+    b.addEllipsoid(
+      -rx - 0.024,
+      yCenter - 0.055,
+      0.038,
+      0.026,
+      0.05,
+      0.04,
+      8,
+      6,
+      b.colorFor(LEATHER_SURF.zone, 0.88),
+      pouchW,
+      LEATHER_SURF
+    )
+    b.addEllipsoid(
+      -rx - 0.034,
+      yCenter - 0.038,
+      0.055,
+      0.008,
+      0.008,
+      0.008,
+      6,
+      4,
+      b.colorFor(buckleSurf.zone, 1.0),
+      pouchW,
+      buckleSurf
+    )
   }
 }
 
 /** Adds cuffed leather boots over the lower shins with turned-down cuff lip. */
-function addBootCuffs(b: SkinnedMeshBuilder, topY: number, surf: SurfaceProps = LEATHER_SURF, trimSurf?: SurfaceProps): void {
+function addBootCuffs(
+  b: SkinnedMeshBuilder,
+  topY: number,
+  surf: SurfaceProps = LEATHER_SURF,
+  trimSurf?: SurfaceProps
+): void {
   for (const side of [1, -1] as const) {
     const sections: LegSection[] = [
       { y: topY + 0.018, rx: 0.068, rzFront: 0.064, rzBack: 0.073, zOff: -0.004, surf: trimSurf ?? surf, shade: 1.06 },
       { y: topY - 0.016, rx: 0.066, rzFront: 0.062, rzBack: 0.071, zOff: -0.004, surf: trimSurf ?? surf, shade: 0.94 },
       { y: topY - 0.024, rx: 0.058, rzFront: 0.056, rzBack: 0.065, zOff: -0.004, surf, shade: 0.92 },
-      { y: 0.190, rx: 0.052, rzFront: 0.051, rzBack: 0.056, zOff: -0.003, surf, shade: 0.98 },
+      { y: 0.19, rx: 0.052, rzFront: 0.051, rzBack: 0.056, zOff: -0.003, surf, shade: 0.98 },
       { y: 0.095, rx: 0.049, rzFront: 0.057, rzBack: 0.055, zOff: 0.002, surf, shade: 0.92 }
     ]
     addLegLayer(b, side, sections, surf, 12)
@@ -560,10 +642,28 @@ function buildHairAndBeard(b: SkinnedMeshBuilder, headgear: 'none' | 'hood' | 'h
           const cp = Math.cos(phi)
           const wave = 0.005 * Math.sin(u * Math.PI * 5)
           topRow.push(
-            b.addVertex(0.088 * sp, 1.716, 0.010 + 0.096 * cp, u, 1, b.colorFor(SURFACE_ZONE.hair, 1.04), headW, HAIR_SURF)
+            b.addVertex(
+              0.088 * sp,
+              1.716,
+              0.01 + 0.096 * cp,
+              u,
+              1,
+              b.colorFor(SURFACE_ZONE.hair, 1.04),
+              headW,
+              HAIR_SURF
+            )
           )
           botRow.push(
-            b.addVertex(0.089 * sp, 1.690 + wave, 0.012 + 0.098 * cp, u, 0, b.colorFor(SURFACE_ZONE.hair, 0.92), headW, HAIR_SURF)
+            b.addVertex(
+              0.089 * sp,
+              1.69 + wave,
+              0.012 + 0.098 * cp,
+              u,
+              0,
+              b.colorFor(SURFACE_ZONE.hair, 0.92),
+              headW,
+              HAIR_SURF
+            )
           )
         }
         b.stitchOpen(botRow, topRow, false)
@@ -571,18 +671,36 @@ function buildHairAndBeard(b: SkinnedMeshBuilder, headgear: 'none' | 'hood' | 'h
         buildLongHairCurtain(b, false)
       } else if (hair === 'tied') {
         // Snug hair tie + tapered ponytail hugging the nape of the neck (zero floating gap!).
-        b.addEllipsoid(0, 1.644, -0.090, 0.022, 0.018, 0.016, 8, 5, b.colorFor(SURFACE_ZONE.trim, 0.95), headW, TRIM_CLOTH)
+        b.addEllipsoid(
+          0,
+          1.644,
+          -0.09,
+          0.022,
+          0.018,
+          0.016,
+          8,
+          5,
+          b.colorFor(SURFACE_ZONE.trim, 0.95),
+          headW,
+          TRIM_CLOTH
+        )
         const tailRings: number[][] = []
         const tailSteps = [
-          { y: 1.644, z: -0.094, rx: 0.024, rz: 0.020, neckW: 0.0 },
-          { y: 1.608, z: -0.106, rx: 0.030, rz: 0.024, neckW: 0.18 },
-          { y: 1.560, z: -0.108, rx: 0.026, rz: 0.020, neckW: 0.48 },
-          { y: 1.510, z: -0.100, rx: 0.017, rz: 0.014, neckW: 0.76 },
+          { y: 1.644, z: -0.094, rx: 0.024, rz: 0.02, neckW: 0.0 },
+          { y: 1.608, z: -0.106, rx: 0.03, rz: 0.024, neckW: 0.18 },
+          { y: 1.56, z: -0.108, rx: 0.026, rz: 0.02, neckW: 0.48 },
+          { y: 1.51, z: -0.1, rx: 0.017, rz: 0.014, neckW: 0.76 },
           { y: 1.472, z: -0.092, rx: 0.008, rz: 0.008, neckW: 0.88 }
         ]
         for (let s = 0; s < tailSteps.length; s++) {
           const st = tailSteps[s]
-          const w: SkinEntry[] = st.neckW > 0 ? [[B.head, 1 - st.neckW], [B.neck, st.neckW]] : [[B.head, 1]]
+          const w: SkinEntry[] =
+            st.neckW > 0
+              ? [
+                  [B.head, 1 - st.neckW],
+                  [B.neck, st.neckW]
+                ]
+              : [[B.head, 1]]
           const ring: number[] = []
           for (let k = 0; k < 10; k++) {
             const phi = (k / 10) * Math.PI * 2
@@ -631,10 +749,19 @@ function buildHairAndBeard(b: SkinnedMeshBuilder, headgear: 'none' | 'hood' | 'h
         const sp = Math.sin(phi)
         const cp = Math.cos(phi)
         topRow.push(
-          b.addVertex(0.082 * sp, 1.712, 0.010 + 0.092 * cp, u, 1, b.colorFor(SURFACE_ZONE.hair, 0.88), headW, HAIR_SURF)
+          b.addVertex(0.082 * sp, 1.712, 0.01 + 0.092 * cp, u, 1, b.colorFor(SURFACE_ZONE.hair, 0.88), headW, HAIR_SURF)
         )
         botRow.push(
-          b.addVertex(0.084 * sp, 1.692, 0.012 + 0.094 * cp, u, 0, b.colorFor(SURFACE_ZONE.hair, 0.84), headW, HAIR_SURF)
+          b.addVertex(
+            0.084 * sp,
+            1.692,
+            0.012 + 0.094 * cp,
+            u,
+            0,
+            b.colorFor(SURFACE_ZONE.hair, 0.84),
+            headW,
+            HAIR_SURF
+          )
         )
       }
       b.stitchOpen(botRow, topRow, false)
@@ -654,17 +781,17 @@ function buildSculptedBeard(b: SkinnedMeshBuilder, longWizard: boolean): void {
   const maxPhi = (84 * Math.PI) / 180 // cheek sideburns -> chin -> opposite sideburns
   const rows = longWizard
     ? [
-        { yCenter: 1.630, yDip: 0.020, rx: 0.082, rz: 0.104, shade: 0.96 },
-        { yCenter: 1.606, yDip: 0.022, rx: 0.084, rz: 0.108, shade: 1.00 },
+        { yCenter: 1.63, yDip: 0.02, rx: 0.082, rz: 0.104, shade: 0.96 },
+        { yCenter: 1.606, yDip: 0.022, rx: 0.084, rz: 0.108, shade: 1.0 },
         { yCenter: 1.576, yDip: 0.036, rx: 0.074, rz: 0.108, shade: 0.98 },
-        { yCenter: 1.545, yDip: 0.056, rx: 0.050, rz: 0.106, shade: 0.92 },
+        { yCenter: 1.545, yDip: 0.056, rx: 0.05, rz: 0.106, shade: 0.92 },
         { yCenter: 1.515, yDip: 0.068, rx: 0.024, rz: 0.102, shade: 0.85 }
       ]
     : [
         { yCenter: 1.632, yDip: 0.018, rx: 0.082, rz: 0.103, shade: 0.95 },
-        { yCenter: 1.608, yDip: 0.020, rx: 0.083, rz: 0.106, shade: 1.00 },
+        { yCenter: 1.608, yDip: 0.02, rx: 0.083, rz: 0.106, shade: 1.0 },
         { yCenter: 1.582, yDip: 0.026, rx: 0.072, rz: 0.105, shade: 0.96 },
-        { yCenter: 1.564, yDip: 0.024, rx: 0.050, rz: 0.094, shade: 0.86 }
+        { yCenter: 1.564, yDip: 0.024, rx: 0.05, rz: 0.094, shade: 0.86 }
       ]
 
   const strips: number[][] = []
@@ -681,7 +808,7 @@ function buildSculptedBeard(b: SkinnedMeshBuilder, longWizard: boolean): void {
       // Tuck outer cheek edges snugly into the face skin so there are zero hard floating flaps.
       const edgeTuck = 1 - 0.08 * Math.pow(Math.abs(u * 2 - 1), 3)
       const x = row.rx * sp * edgeTuck
-      const z = 0.010 + row.rz * cp * edgeTuck
+      const z = 0.01 + row.rz * cp * edgeTuck
       strip.push(
         b.addVertex(x, y, z, u, 1 - r / (rows.length - 1), b.colorFor(SURFACE_ZONE.hair, row.shade), headW, HAIR_SURF)
       )
@@ -714,7 +841,9 @@ function buildSculptedBeard(b: SkinnedMeshBuilder, longWizard: boolean): void {
     const x = 0.036 * s
     const z = 0.098 + 0.012 * arch
     mTop.push(b.addVertex(x, 1.622 + 0.004 * arch, z, u, 1, b.colorFor(SURFACE_ZONE.hair, 0.98), headW, HAIR_SURF))
-    mBot.push(b.addVertex(x, 1.610 + 0.002 * arch, z + 0.003, u, 0, b.colorFor(SURFACE_ZONE.hair, 0.90), headW, HAIR_SURF))
+    mBot.push(
+      b.addVertex(x, 1.61 + 0.002 * arch, z + 0.003, u, 0, b.colorFor(SURFACE_ZONE.hair, 0.9), headW, HAIR_SURF)
+    )
   }
   b.stitchOpen(mBot, mTop, false)
 }
@@ -726,9 +855,9 @@ function buildHairCap(b: SkinnedMeshBuilder, puff = 1.02): void {
   const layers = [
     // Lower back nape (`yBase = 1.588` at -Z) rising cleanly to hairline (`1.696` at +Z) so rear view looks natural!
     { t: 0.0, yBase: 1.588, yFrontLift: 0.106, rx: 0.094 * puff, rzF: 0.098 * puff, rzB: 0.108 * puff, shade: 0.85 },
-    { t: 0.35, yBase: 1.654, yFrontLift: 0.050, rx: 0.098 * puff, rzF: 0.103 * puff, rzB: 0.112 * puff, shade: 0.96 },
-    { t: 0.72, yBase: 1.716, yFrontLift: 0.014, rx: 0.090 * puff, rzF: 0.098 * puff, rzB: 0.104 * puff, shade: 1.04 },
-    { t: 0.94, yBase: 1.752, yFrontLift: 0.002, rx: 0.054 * puff, rzF: 0.060 * puff, rzB: 0.064 * puff, shade: 1.08 }
+    { t: 0.35, yBase: 1.654, yFrontLift: 0.05, rx: 0.098 * puff, rzF: 0.103 * puff, rzB: 0.112 * puff, shade: 0.96 },
+    { t: 0.72, yBase: 1.716, yFrontLift: 0.014, rx: 0.09 * puff, rzF: 0.098 * puff, rzB: 0.104 * puff, shade: 1.04 },
+    { t: 0.94, yBase: 1.752, yFrontLift: 0.002, rx: 0.054 * puff, rzF: 0.06 * puff, rzB: 0.064 * puff, shade: 1.08 }
   ]
   const rings: number[][] = []
   for (let r = 0; r < layers.length; r++) {
@@ -768,20 +897,26 @@ function buildLongHairCurtain(b: SkinnedMeshBuilder, shortUnderHat: boolean): vo
   const segs = 12
   const rows = shortUnderHat
     ? [
-        { y: 1.682, rx: 0.090, rz: 0.100, neckW: 0.0, arcDeg: 108, shade: 0.96 },
+        { y: 1.682, rx: 0.09, rz: 0.1, neckW: 0.0, arcDeg: 108, shade: 0.96 },
         { y: 1.622, rx: 0.092, rz: 0.104, neckW: 0.15, arcDeg: 118, shade: 0.94 },
-        { y: 1.560, rx: 0.082, rz: 0.096, neckW: 0.55, arcDeg: 132, shade: 0.86 }
+        { y: 1.56, rx: 0.082, rz: 0.096, neckW: 0.55, arcDeg: 132, shade: 0.86 }
       ]
     : [
-        { y: 1.672, rx: 0.094, rz: 0.105, neckW: 0.0, arcDeg: 95, shade: 1.00 },
-        { y: 1.610, rx: 0.098, rz: 0.110, neckW: 0.22, arcDeg: 102, shade: 0.96 },
+        { y: 1.672, rx: 0.094, rz: 0.105, neckW: 0.0, arcDeg: 95, shade: 1.0 },
+        { y: 1.61, rx: 0.098, rz: 0.11, neckW: 0.22, arcDeg: 102, shade: 0.96 },
         { y: 1.545, rx: 0.096, rz: 0.112, neckW: 0.56, arcDeg: 112, shade: 0.92 },
         { y: 1.488, rx: 0.084, rz: 0.104, neckW: 0.86, arcDeg: 126, shade: 0.84 }
       ]
   const strips: number[][] = []
   for (let r = 0; r < rows.length; r++) {
     const row = rows[r]
-    const w: SkinEntry[] = row.neckW > 0 ? [[B.head, 1 - row.neckW], [B.neck, row.neckW]] : [[B.head, 1]]
+    const w: SkinEntry[] =
+      row.neckW > 0
+        ? [
+            [B.head, 1 - row.neckW],
+            [B.neck, row.neckW]
+          ]
+        : [[B.head, 1]]
     const startPhi = (row.arcDeg * Math.PI) / 180
     const endPhi = ((360 - row.arcDeg) * Math.PI) / 180
     const strip: number[] = []
@@ -821,20 +956,38 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 0.725, rx: 0.214, rzFront: 0.154, rzBack: 0.160, zOff: 0.0, surface: TRIM_CLOTH, shade: 0.98, pleat: 0.020 },
-      { y: 0.760, rx: 0.208, rzFront: 0.148, rzBack: 0.154, zOff: 0.0, surface: CLOTH_PRIMARY, shade: 0.96, pleat: 0.018 },
-      { y: 0.875, rx: 0.194, rzFront: 0.136, rzBack: 0.144, zOff: 0.0, surface: CLOTH_PRIMARY, shade: 0.99, pleat: 0.012 },
+      { y: 0.725, rx: 0.214, rzFront: 0.154, rzBack: 0.16, zOff: 0.0, surface: TRIM_CLOTH, shade: 0.98, pleat: 0.02 },
+      {
+        y: 0.76,
+        rx: 0.208,
+        rzFront: 0.148,
+        rzBack: 0.154,
+        zOff: 0.0,
+        surface: CLOTH_PRIMARY,
+        shade: 0.96,
+        pleat: 0.018
+      },
+      {
+        y: 0.875,
+        rx: 0.194,
+        rzFront: 0.136,
+        rzBack: 0.144,
+        zOff: 0.0,
+        surface: CLOTH_PRIMARY,
+        shade: 0.99,
+        pleat: 0.012
+      },
       { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.122, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.95 },
-      { y: 1.095, rx: 0.152, rzFront: 0.114, rzBack: 0.112, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.00 },
+      { y: 1.095, rx: 0.152, rzFront: 0.114, rzBack: 0.112, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.0 },
       { y: 1.215, rx: 0.172, rzFront: 0.128, rzBack: 0.122, zOff: 0.005, surface: CLOTH_PRIMARY, shade: 1.02 },
-      { y: 1.330, rx: 0.196, rzFront: 0.136, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.04 },
-      { y: 1.430, rx: 0.186, rzFront: 0.116, rzBack: 0.112, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.01 },
-      { y: 1.466, rx: 0.098, rzFront: 0.084, rzBack: 0.088, zOff: 0.003, surface: TRIM_CLOTH, shade: 1.00 },
+      { y: 1.33, rx: 0.196, rzFront: 0.136, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.04 },
+      { y: 1.43, rx: 0.186, rzFront: 0.116, rzBack: 0.112, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.01 },
+      { y: 1.466, rx: 0.098, rzFront: 0.084, rzBack: 0.088, zOff: 0.003, surface: TRIM_CLOTH, shade: 1.0 },
       { y: 1.484, rx: 0.074, rzFront: 0.072, rzBack: 0.075, zOff: 0.004, surface: TRIM_CLOTH, shade: 1.04 }
     ],
     CLOTH_PRIMARY,
     20,
-    { halfOffset: true, hemThick: 0.014, collarThick: 0.010 }
+    { halfOffset: true, hemThick: 0.014, collarThick: 0.01 }
   )
 
   // Tailored set-in rolled linen sleeves down to mid-forearm.
@@ -843,11 +996,11 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
       b,
       side,
       [
-        { x: side * 0.200, y: 1.375, z: 0.002, rx: 0.068, rz: 0.070, dist: 0.045, shade: 1.02 },
-        { x: side * 0.207, y: 1.295, z: 0.000, rx: 0.060, rz: 0.063, dist: 0.11, shade: 1.00 },
-        { x: side * 0.213, y: 1.205, z: 0.000, rx: 0.058, rz: 0.060, dist: 0.20, shade: 0.98 },
+        { x: side * 0.2, y: 1.375, z: 0.002, rx: 0.068, rz: 0.07, dist: 0.045, shade: 1.02 },
+        { x: side * 0.207, y: 1.295, z: 0.0, rx: 0.06, rz: 0.063, dist: 0.11, shade: 1.0 },
+        { x: side * 0.213, y: 1.205, z: 0.0, rx: 0.058, rz: 0.06, dist: 0.2, shade: 0.98 },
         { x: side * 0.216, y: 1.125, z: -0.002, rx: 0.056, rz: 0.058, dist: 0.28, shade: 0.96 },
-        { x: side * 0.222, y: 1.025, z: 0.003, rx: 0.050, rz: 0.052, dist: 0.38, shade: 0.95 },
+        { x: side * 0.222, y: 1.025, z: 0.003, rx: 0.05, rz: 0.052, dist: 0.38, shade: 0.95 },
         { x: side * 0.225, y: 0.992, z: 0.004, rx: 0.055, rz: 0.057, dist: 0.41, surf: TRIM_CLOTH, shade: 1.02 }
       ],
       CLOTH_PRIMARY,
@@ -856,7 +1009,7 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
     )
   }
 
-  addBelt(b, 1.015, 0.160, 0.116, { width: 0.056, pouch: true })
+  addBelt(b, 1.015, 0.16, 0.116, { width: 0.056, pouch: true })
 
   // Fitted trousers (or dark under-hose beneath the skirt).
   for (const side of [1, -1] as const) {
@@ -865,12 +1018,12 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
       side,
       [
         { y: 0.855, rx: 0.094, rzFront: 0.098, rzBack: 0.102, zOff: -0.002, shade: skirt ? 0.72 : 0.98 },
-        { y: 0.700, rx: 0.083, rzFront: 0.086, rzBack: 0.088, zOff: 0.0, shade: skirt ? 0.74 : 1.00 },
-        { y: 0.545, rx: 0.070, rzFront: 0.072, rzBack: 0.070, zOff: 0.002, shade: skirt ? 0.72 : 0.98 },
-        { y: 0.495, rx: 0.067, rzFront: 0.072, rzBack: 0.066, zOff: 0.003, shade: skirt ? 0.70 : 0.96 },
+        { y: 0.7, rx: 0.083, rzFront: 0.086, rzBack: 0.088, zOff: 0.0, shade: skirt ? 0.74 : 1.0 },
+        { y: 0.545, rx: 0.07, rzFront: 0.072, rzBack: 0.07, zOff: 0.002, shade: skirt ? 0.72 : 0.98 },
+        { y: 0.495, rx: 0.067, rzFront: 0.072, rzBack: 0.066, zOff: 0.003, shade: skirt ? 0.7 : 0.96 },
         { y: 0.435, rx: 0.065, rzFront: 0.066, rzBack: 0.068, zOff: 0.0, shade: skirt ? 0.72 : 0.98 },
-        { y: 0.340, rx: 0.066, rzFront: 0.061, rzBack: 0.074, zOff: -0.005, shade: skirt ? 0.70 : 0.96 },
-        { y: 0.255, rx: 0.056, rzFront: 0.055, rzBack: 0.060, zOff: -0.004, shade: skirt ? 0.68 : 0.92 }
+        { y: 0.34, rx: 0.066, rzFront: 0.061, rzBack: 0.074, zOff: -0.005, shade: skirt ? 0.7 : 0.96 },
+        { y: 0.255, rx: 0.056, rzFront: 0.055, rzBack: 0.06, zOff: -0.004, shade: skirt ? 0.68 : 0.92 }
       ],
       CLOTH_SECONDARY,
       12
@@ -882,11 +1035,56 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
     addSplitSkirtPanels(
       b,
       [
-        { y: 0.285, rx: 0.232, rzFront: 0.184, rzBack: 0.190, zOff: -0.004, surf: TRIM_CLOTH, shade: 0.98, pleat: 0.032 },
-        { y: 0.320, rx: 0.226, rzFront: 0.178, rzBack: 0.184, zOff: -0.004, surf: CLOTH_SECONDARY, shade: 0.95, pleat: 0.028 },
-        { y: 0.460, rx: 0.212, rzFront: 0.162, rzBack: 0.168, zOff: -0.002, surf: CLOTH_SECONDARY, shade: 0.98, pleat: 0.022 },
-        { y: 0.600, rx: 0.198, rzFront: 0.146, rzBack: 0.152, zOff: 0.0, surf: CLOTH_SECONDARY, shade: 0.99, pleat: 0.016 },
-        { y: 0.740, rx: 0.186, rzFront: 0.132, rzBack: 0.138, zOff: 0.0, surf: CLOTH_SECONDARY, shade: 0.96, pleat: 0.010 }
+        {
+          y: 0.285,
+          rx: 0.232,
+          rzFront: 0.184,
+          rzBack: 0.19,
+          zOff: -0.004,
+          surf: TRIM_CLOTH,
+          shade: 0.98,
+          pleat: 0.032
+        },
+        {
+          y: 0.32,
+          rx: 0.226,
+          rzFront: 0.178,
+          rzBack: 0.184,
+          zOff: -0.004,
+          surf: CLOTH_SECONDARY,
+          shade: 0.95,
+          pleat: 0.028
+        },
+        {
+          y: 0.46,
+          rx: 0.212,
+          rzFront: 0.162,
+          rzBack: 0.168,
+          zOff: -0.002,
+          surf: CLOTH_SECONDARY,
+          shade: 0.98,
+          pleat: 0.022
+        },
+        {
+          y: 0.6,
+          rx: 0.198,
+          rzFront: 0.146,
+          rzBack: 0.152,
+          zOff: 0.0,
+          surf: CLOTH_SECONDARY,
+          shade: 0.99,
+          pleat: 0.016
+        },
+        {
+          y: 0.74,
+          rx: 0.186,
+          rzFront: 0.132,
+          rzBack: 0.138,
+          zOff: 0.0,
+          surf: CLOTH_SECONDARY,
+          shade: 0.96,
+          pleat: 0.01
+        }
       ],
       CLOTH_SECONDARY,
       TRIM_CLOTH
@@ -906,18 +1104,18 @@ function buildRangerOutfit(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 0.775, rx: 0.196, rzFront: 0.134, rzBack: 0.140, zOff: 0.0, surface: LEATHER_SURF, shade: 0.94 },
+      { y: 0.775, rx: 0.196, rzFront: 0.134, rzBack: 0.14, zOff: 0.0, surface: LEATHER_SURF, shade: 0.94 },
       { y: 0.895, rx: 0.182, rzFront: 0.124, rzBack: 0.132, zOff: 0.0, surface: CLOTH_PRIMARY, shade: 0.97 },
-      { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.120, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.98 },
+      { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.12, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.98 },
       { y: 1.095, rx: 0.154, rzFront: 0.114, rzBack: 0.114, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.02 },
-      { y: 1.215, rx: 0.174, rzFront: 0.130, rzBack: 0.124, zOff: 0.005, surface: CLOTH_PRIMARY, shade: 1.04 },
+      { y: 1.215, rx: 0.174, rzFront: 0.13, rzBack: 0.124, zOff: 0.005, surface: CLOTH_PRIMARY, shade: 1.04 },
       { y: 1.335, rx: 0.196, rzFront: 0.138, rzBack: 0.128, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.04 },
-      { y: 1.430, rx: 0.186, rzFront: 0.118, rzBack: 0.114, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.00 },
+      { y: 1.43, rx: 0.186, rzFront: 0.118, rzBack: 0.114, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.0 },
       { y: 1.474, rx: 0.088, rzFront: 0.078, rzBack: 0.082, zOff: 0.003, surface: LEATHER_SURF, shade: 0.95 }
     ],
     CLOTH_PRIMARY,
     20,
-    { halfOffset: true, hemThick: 0.012, collarThick: 0.010 }
+    { halfOffset: true, hemThick: 0.012, collarThick: 0.01 }
   )
 
   // Tailored set-in forest sleeves + crisp leather archery bracers with gold wrist bands.
@@ -926,13 +1124,13 @@ function buildRangerOutfit(b: SkinnedMeshBuilder): void {
       b,
       side,
       [
-        { x: side * 0.200, y: 1.375, z: 0.002, rx: 0.068, rz: 0.070, dist: 0.045, surf: CLOTH_SECONDARY, shade: 0.98 },
-        { x: side * 0.207, y: 1.295, z: 0.000, rx: 0.060, rz: 0.062, dist: 0.11, surf: CLOTH_SECONDARY, shade: 1.00 },
-        { x: side * 0.213, y: 1.200, z: 0.000, rx: 0.055, rz: 0.057, dist: 0.20, surf: CLOTH_SECONDARY, shade: 0.98 },
+        { x: side * 0.2, y: 1.375, z: 0.002, rx: 0.068, rz: 0.07, dist: 0.045, surf: CLOTH_SECONDARY, shade: 0.98 },
+        { x: side * 0.207, y: 1.295, z: 0.0, rx: 0.06, rz: 0.062, dist: 0.11, surf: CLOTH_SECONDARY, shade: 1.0 },
+        { x: side * 0.213, y: 1.2, z: 0.0, rx: 0.055, rz: 0.057, dist: 0.2, surf: CLOTH_SECONDARY, shade: 0.98 },
         { x: side * 0.216, y: 1.125, z: -0.002, rx: 0.052, rz: 0.053, dist: 0.28, surf: CLOTH_SECONDARY, shade: 0.95 },
-        { x: side * 0.220, y: 1.065, z: 0.002, rx: 0.054, rz: 0.056, dist: 0.34, surf: LEATHER_SURF, shade: 1.02 },
-        { x: side * 0.224, y: 0.995, z: 0.004, rx: 0.050, rz: 0.052, dist: 0.41, surf: LEATHER_SURF, shade: 1.05 },
-        { x: side * 0.229, y: 0.915, z: 0.005, rx: 0.043, rz: 0.047, dist: 0.49, surf: TRIM_GOLD, shade: 1.00 }
+        { x: side * 0.22, y: 1.065, z: 0.002, rx: 0.054, rz: 0.056, dist: 0.34, surf: LEATHER_SURF, shade: 1.02 },
+        { x: side * 0.224, y: 0.995, z: 0.004, rx: 0.05, rz: 0.052, dist: 0.41, surf: LEATHER_SURF, shade: 1.05 },
+        { x: side * 0.229, y: 0.915, z: 0.005, rx: 0.043, rz: 0.047, dist: 0.49, surf: TRIM_GOLD, shade: 1.0 }
       ],
       CLOTH_SECONDARY,
       12,
@@ -946,9 +1144,36 @@ function buildRangerOutfit(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 1.285, rx: 0.236, rzFront: 0.158, rzBack: 0.160, zOff: -0.004, surface: TRIM_CLOTH, shade: 0.96, weightsFn: () => [[B.chest, 1]] },
-      { y: 1.318, rx: 0.232, rzFront: 0.154, rzBack: 0.156, zOff: -0.004, surface: CLOTH_SECONDARY, shade: 0.98, weightsFn: () => [[B.chest, 1]] },
-      { y: 1.410, rx: 0.216, rzFront: 0.136, rzBack: 0.140, zOff: -0.002, surface: CLOTH_SECONDARY, shade: 1.04, weightsFn: () => [[B.chest, 1]] },
+      {
+        y: 1.285,
+        rx: 0.236,
+        rzFront: 0.158,
+        rzBack: 0.16,
+        zOff: -0.004,
+        surface: TRIM_CLOTH,
+        shade: 0.96,
+        weightsFn: () => [[B.chest, 1]]
+      },
+      {
+        y: 1.318,
+        rx: 0.232,
+        rzFront: 0.154,
+        rzBack: 0.156,
+        zOff: -0.004,
+        surface: CLOTH_SECONDARY,
+        shade: 0.98,
+        weightsFn: () => [[B.chest, 1]]
+      },
+      {
+        y: 1.41,
+        rx: 0.216,
+        rzFront: 0.136,
+        rzBack: 0.14,
+        zOff: -0.002,
+        surface: CLOTH_SECONDARY,
+        shade: 1.04,
+        weightsFn: () => [[B.chest, 1]]
+      },
       {
         y: 1.482,
         rx: 0.106,
@@ -956,7 +1181,7 @@ function buildRangerOutfit(b: SkinnedMeshBuilder): void {
         rzBack: 0.104,
         zOff: -0.002,
         surface: CLOTH_SECONDARY,
-        shade: 1.00,
+        shade: 1.0,
         weightsFn: () => [
           [B.chest, 0.5],
           [B.neck, 0.5]
@@ -968,7 +1193,19 @@ function buildRangerOutfit(b: SkinnedMeshBuilder): void {
     { halfOffset: true, hemThick: 0.012 }
   )
   // Metallic cloak brooch at upper chest.
-  b.addEllipsoid(0, 1.392, 0.152, 0.025, 0.022, 0.014, 10, 5, b.colorFor(TRIM_GOLD.zone, 1.08), [[B.chest, 1]], TRIM_GOLD)
+  b.addEllipsoid(
+    0,
+    1.392,
+    0.152,
+    0.025,
+    0.022,
+    0.014,
+    10,
+    5,
+    b.colorFor(TRIM_GOLD.zone, 1.08),
+    [[B.chest, 1]],
+    TRIM_GOLD
+  )
 
   // Snug, continuous ranger hood anchored directly into the neck cowl (ZERO floating sky gap!).
   buildRangerHood(b)
@@ -983,11 +1220,11 @@ function buildRangerOutfit(b: SkinnedMeshBuilder): void {
       side,
       [
         { y: 0.855, rx: 0.093, rzFront: 0.097, rzBack: 0.101, zOff: -0.002, shade: 0.96 },
-        { y: 0.700, rx: 0.082, rzFront: 0.085, rzBack: 0.087, zOff: 0.0, shade: 1.00 },
+        { y: 0.7, rx: 0.082, rzFront: 0.085, rzBack: 0.087, zOff: 0.0, shade: 1.0 },
         { y: 0.545, rx: 0.069, rzFront: 0.071, rzBack: 0.069, zOff: 0.002, shade: 0.98 },
         { y: 0.495, rx: 0.066, rzFront: 0.071, rzBack: 0.065, zOff: 0.003, shade: 0.95 },
         { y: 0.435, rx: 0.064, rzFront: 0.065, rzBack: 0.067, zOff: 0.0, shade: 0.96 },
-        { y: 0.365, rx: 0.064, rzFront: 0.060, rzBack: 0.072, zOff: -0.005, shade: 0.92 }
+        { y: 0.365, rx: 0.064, rzFront: 0.06, rzBack: 0.072, zOff: -0.005, shade: 0.92 }
       ],
       CLOTH_PRIMARY,
       12
@@ -1005,9 +1242,31 @@ function buildRangerHood(b: SkinnedMeshBuilder): void {
   // Lofted upward from the neck cowl ring (`y = 1.475`) into a sculpted hood hugging the skull,
   // opening cleanly across the front face (`|phi| < 52°` above the chin!).
   const cowlRings = [
-    { y: 1.475, rx: 0.106, rzF: 0.094, rzB: 0.105, zOff: -0.002, w: [[B.chest, 0.45], [B.neck, 0.55]] as SkinEntry[], shade: 0.96 },
-    { y: 1.525, rx: 0.098, rzF: 0.090, rzB: 0.104, zOff: -0.001, w: [[B.neck, 1]] as SkinEntry[], shade: 0.98 },
-    { y: 1.568, rx: 0.098, rzF: 0.096, rzB: 0.108, zOff: 0.002, w: [[B.neck, 0.45], [B.head, 0.55]] as SkinEntry[], shade: 1.00 }
+    {
+      y: 1.475,
+      rx: 0.106,
+      rzF: 0.094,
+      rzB: 0.105,
+      zOff: -0.002,
+      w: [
+        [B.chest, 0.45],
+        [B.neck, 0.55]
+      ] as SkinEntry[],
+      shade: 0.96
+    },
+    { y: 1.525, rx: 0.098, rzF: 0.09, rzB: 0.104, zOff: -0.001, w: [[B.neck, 1]] as SkinEntry[], shade: 0.98 },
+    {
+      y: 1.568,
+      rx: 0.098,
+      rzF: 0.096,
+      rzB: 0.108,
+      zOff: 0.002,
+      w: [
+        [B.neck, 0.45],
+        [B.head, 0.55]
+      ] as SkinEntry[],
+      shade: 1.0
+    }
   ]
   const baseRings: number[][] = []
   for (let r = 0; r < cowlRings.length; r++) {
@@ -1042,11 +1301,59 @@ function buildRangerHood(b: SkinnedMeshBuilder): void {
   const startPhi = (54 * Math.PI) / 180
   const endPhi = (306 * Math.PI) / 180
   const layers = [
-    { y: 1.568, yFrontDrop: 0.0, rx: 0.098, rzF: 0.098, rzB: 0.112, zOff: 0.002, w: [[B.neck, 0.4], [B.head, 0.6]] as SkinEntry[], shade: 0.98 },
-    { y: 1.620, yFrontDrop: 0.0, rx: 0.102, rzF: 0.102, rzB: 0.120, zOff: 0.002, w: [[B.head, 1]] as SkinEntry[], shade: 1.02 },
-    { y: 1.682, yFrontDrop: 0.0, rx: 0.100, rzF: 0.108, rzB: 0.124, zOff: 0.002, w: [[B.head, 1]] as SkinEntry[], shade: 1.04 },
-    { y: 1.732, yFrontDrop: -0.004, rx: 0.088, rzF: 0.108, rzB: 0.118, zOff: 0.002, w: [[B.head, 1]] as SkinEntry[], shade: 1.04 },
-    { y: 1.762, yFrontDrop: -0.008, rx: 0.052, rzF: 0.092, rzB: 0.102, zOff: -0.002, w: [[B.head, 1]] as SkinEntry[], shade: 1.02 }
+    {
+      y: 1.568,
+      yFrontDrop: 0.0,
+      rx: 0.098,
+      rzF: 0.098,
+      rzB: 0.112,
+      zOff: 0.002,
+      w: [
+        [B.neck, 0.4],
+        [B.head, 0.6]
+      ] as SkinEntry[],
+      shade: 0.98
+    },
+    {
+      y: 1.62,
+      yFrontDrop: 0.0,
+      rx: 0.102,
+      rzF: 0.102,
+      rzB: 0.12,
+      zOff: 0.002,
+      w: [[B.head, 1]] as SkinEntry[],
+      shade: 1.02
+    },
+    {
+      y: 1.682,
+      yFrontDrop: 0.0,
+      rx: 0.1,
+      rzF: 0.108,
+      rzB: 0.124,
+      zOff: 0.002,
+      w: [[B.head, 1]] as SkinEntry[],
+      shade: 1.04
+    },
+    {
+      y: 1.732,
+      yFrontDrop: -0.004,
+      rx: 0.088,
+      rzF: 0.108,
+      rzB: 0.118,
+      zOff: 0.002,
+      w: [[B.head, 1]] as SkinEntry[],
+      shade: 1.04
+    },
+    {
+      y: 1.762,
+      yFrontDrop: -0.008,
+      rx: 0.052,
+      rzF: 0.092,
+      rzB: 0.102,
+      zOff: -0.002,
+      w: [[B.head, 1]] as SkinEntry[],
+      shade: 1.02
+    }
   ]
   const outStrips: number[][] = []
   const inStrips: number[][] = []
@@ -1070,7 +1377,7 @@ function buildRangerHood(b: SkinnedMeshBuilder): void {
       oStrip.push(b.addVertex(x, y, z, u, r / (layers.length - 1), b.colorFor(surf.zone, l.shade), l.w, surf))
       iStrip.push(
         b.addVertex(
-          x * 0.90,
+          x * 0.9,
           y - 0.006,
           l.zOff + (rz - 0.012) * cp - tailPull * 0.7,
           u,
@@ -1092,11 +1399,20 @@ function buildRangerHood(b: SkinnedMeshBuilder): void {
     b.addQuad(outStrips[r][hoodSegs], inStrips[r][hoodSegs], inStrips[r + 1][hoodSegs], outStrips[r + 1][hoodSegs])
   }
   // Close top crown of the hood seamlessly over the forehead brow!
-  const browTop = b.addVertex(0, 1.766, 0.020, 0.5, 1, b.colorFor(CLOTH_SECONDARY.zone, 1.02), [[B.head, 1]], CLOTH_SECONDARY)
+  const browTop = b.addVertex(
+    0,
+    1.766,
+    0.02,
+    0.5,
+    1,
+    b.colorFor(CLOTH_SECONDARY.zone, 1.02),
+    [[B.head, 1]],
+    CLOTH_SECONDARY
+  )
   const topOut = outStrips[outStrips.length - 1]
   for (let i = 0; i < hoodSegs; i++) b.addTri(topOut[i], topOut[i + 1], browTop)
   // Front brow visor lip joining left and right cheek rims cleanly across the forehead.
-  const visorCenter = b.addVertex(0, 1.734, 0.114, 0.5, 0, b.colorFor(TRIM_CLOTH.zone, 1.00), [[B.head, 1]], TRIM_CLOTH)
+  const visorCenter = b.addVertex(0, 1.734, 0.114, 0.5, 0, b.colorFor(TRIM_CLOTH.zone, 1.0), [[B.head, 1]], TRIM_CLOTH)
   b.addTri(topOut[0], browTop, visorCenter)
   b.addTri(browTop, topOut[hoodSegs], visorCenter)
   b.addTri(outStrips[3][0], topOut[0], visorCenter)
@@ -1107,13 +1423,13 @@ function buildRangerHood(b: SkinnedMeshBuilder): void {
 function buildBackCloak(b: SkinnedMeshBuilder, mainSurf: SurfaceProps, hemSurf: SurfaceProps): void {
   const segs = 12
   const rows = [
-    { y: 1.430, halfW: 0.200, zMid: -0.132, zEdge: -0.068, surf: mainSurf, shade: 1.00 },
-    { y: 1.290, halfW: 0.232, zMid: -0.152, zEdge: -0.100, surf: mainSurf, shade: 0.98 },
-    { y: 1.120, halfW: 0.250, zMid: -0.160, zEdge: -0.115, surf: mainSurf, shade: 0.96 },
-    { y: 0.940, halfW: 0.270, zMid: -0.175, zEdge: -0.130, surf: mainSurf, shade: 0.95 },
-    { y: 0.720, halfW: 0.296, zMid: -0.198, zEdge: -0.152, surf: mainSurf, shade: 0.93 },
-    { y: 0.480, halfW: 0.322, zMid: -0.225, zEdge: -0.176, surf: mainSurf, shade: 0.90 },
-    { y: 0.420, halfW: 0.330, zMid: -0.232, zEdge: -0.184, surf: hemSurf, shade: 0.95 }
+    { y: 1.43, halfW: 0.2, zMid: -0.132, zEdge: -0.068, surf: mainSurf, shade: 1.0 },
+    { y: 1.29, halfW: 0.232, zMid: -0.152, zEdge: -0.1, surf: mainSurf, shade: 0.98 },
+    { y: 1.12, halfW: 0.25, zMid: -0.16, zEdge: -0.115, surf: mainSurf, shade: 0.96 },
+    { y: 0.94, halfW: 0.27, zMid: -0.175, zEdge: -0.13, surf: mainSurf, shade: 0.95 },
+    { y: 0.72, halfW: 0.296, zMid: -0.198, zEdge: -0.152, surf: mainSurf, shade: 0.93 },
+    { y: 0.48, halfW: 0.322, zMid: -0.225, zEdge: -0.176, surf: mainSurf, shade: 0.9 },
+    { y: 0.42, halfW: 0.33, zMid: -0.232, zEdge: -0.184, surf: hemSurf, shade: 0.95 }
   ]
 
   const outerStrips: number[][] = []
@@ -1133,7 +1449,18 @@ function buildBackCloak(b: SkinnedMeshBuilder, mainSurf: SurfaceProps, hemSurf: 
       const w = cloakWeights(x, row.y)
       const fShade = row.shade * (0.95 + 0.05 * Math.cos(s * Math.PI * 3))
       outer.push(b.addVertex(x, row.y, z, u, r / (rows.length - 1), b.colorFor(row.surf.zone, fShade), w, row.surf))
-      inner.push(b.addVertex(x * 0.985, row.y, z + 0.011, u, r / (rows.length - 1), b.colorFor(row.surf.zone, fShade * 0.62), w, row.surf))
+      inner.push(
+        b.addVertex(
+          x * 0.985,
+          row.y,
+          z + 0.011,
+          u,
+          r / (rows.length - 1),
+          b.colorFor(row.surf.zone, fShade * 0.62),
+          w,
+          row.surf
+        )
+      )
     }
     outerStrips.push(outer)
     innerStrips.push(inner)
@@ -1157,17 +1484,17 @@ function buildKnightOutfit(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 0.770, rx: 0.184, rzFront: 0.124, rzBack: 0.130, zOff: 0.0, surface: METAL_MAIL, shade: 0.90 },
-      { y: 0.900, rx: 0.170, rzFront: 0.114, rzBack: 0.122, zOff: 0.0, surface: CLOTH_SECONDARY, shade: 0.94 },
+      { y: 0.77, rx: 0.184, rzFront: 0.124, rzBack: 0.13, zOff: 0.0, surface: METAL_MAIL, shade: 0.9 },
+      { y: 0.9, rx: 0.17, rzFront: 0.114, rzBack: 0.122, zOff: 0.0, surface: CLOTH_SECONDARY, shade: 0.94 },
       { y: 1.015, rx: 0.156, rzFront: 0.108, rzBack: 0.112, zOff: 0.002, surface: CLOTH_SECONDARY, shade: 0.96 },
-      { y: 1.150, rx: 0.164, rzFront: 0.118, rzBack: 0.114, zOff: 0.005, surface: CLOTH_SECONDARY, shade: 0.98 },
-      { y: 1.320, rx: 0.190, rzFront: 0.130, rzBack: 0.120, zOff: 0.004, surface: CLOTH_SECONDARY, shade: 1.00 },
-      { y: 1.430, rx: 0.184, rzFront: 0.112, rzBack: 0.108, zOff: 0.003, surface: METAL_PLATE, shade: 1.06 },
+      { y: 1.15, rx: 0.164, rzFront: 0.118, rzBack: 0.114, zOff: 0.005, surface: CLOTH_SECONDARY, shade: 0.98 },
+      { y: 1.32, rx: 0.19, rzFront: 0.13, rzBack: 0.12, zOff: 0.004, surface: CLOTH_SECONDARY, shade: 1.0 },
+      { y: 1.43, rx: 0.184, rzFront: 0.112, rzBack: 0.108, zOff: 0.003, surface: METAL_PLATE, shade: 1.06 },
       { y: 1.475, rx: 0.088, rzFront: 0.078, rzBack: 0.082, zOff: 0.003, surface: METAL_PLATE, shade: 1.08 }
     ],
     CLOTH_SECONDARY,
     20,
-    { halfOffset: true, collarThick: 0.010 }
+    { halfOffset: true, collarThick: 0.01 }
   )
 
   // Heraldic surcoat / tabard strictly outside the gambeson (+15 mm clearance -> zero side clipping!).
@@ -1179,13 +1506,13 @@ function buildKnightOutfit(b: SkinnedMeshBuilder): void {
       b,
       side,
       [
-        { x: side * 0.200, y: 1.375, z: 0.002, rx: 0.068, rz: 0.070, dist: 0.045, surf: METAL_MAIL, shade: 0.96 },
-        { x: side * 0.207, y: 1.290, z: 0.000, rx: 0.060, rz: 0.062, dist: 0.11, surf: METAL_MAIL, shade: 0.98 },
-        { x: side * 0.213, y: 1.190, z: 0.000, rx: 0.055, rz: 0.056, dist: 0.21, surf: METAL_MAIL, shade: 0.94 },
+        { x: side * 0.2, y: 1.375, z: 0.002, rx: 0.068, rz: 0.07, dist: 0.045, surf: METAL_MAIL, shade: 0.96 },
+        { x: side * 0.207, y: 1.29, z: 0.0, rx: 0.06, rz: 0.062, dist: 0.11, surf: METAL_MAIL, shade: 0.98 },
+        { x: side * 0.213, y: 1.19, z: 0.0, rx: 0.055, rz: 0.056, dist: 0.21, surf: METAL_MAIL, shade: 0.94 },
         { x: side * 0.216, y: 1.125, z: -0.002, rx: 0.055, rz: 0.056, dist: 0.28, surf: METAL_PLATE, shade: 1.04 },
-        { x: side * 0.220, y: 1.065, z: 0.002, rx: 0.055, rz: 0.056, dist: 0.34, surf: METAL_PLATE, shade: 1.06 },
-        { x: side * 0.225, y: 0.985, z: 0.004, rx: 0.050, rz: 0.051, dist: 0.42, surf: METAL_PLATE, shade: 1.02 },
-        { x: side * 0.230, y: 0.905, z: 0.005, rx: 0.043, rz: 0.047, dist: 0.50, surf: TRIM_GOLD, shade: 1.04 }
+        { x: side * 0.22, y: 1.065, z: 0.002, rx: 0.055, rz: 0.056, dist: 0.34, surf: METAL_PLATE, shade: 1.06 },
+        { x: side * 0.225, y: 0.985, z: 0.004, rx: 0.05, rz: 0.051, dist: 0.42, surf: METAL_PLATE, shade: 1.02 },
+        { x: side * 0.23, y: 0.905, z: 0.005, rx: 0.043, rz: 0.047, dist: 0.5, surf: TRIM_GOLD, shade: 1.04 }
       ],
       METAL_MAIL,
       12,
@@ -1204,14 +1531,14 @@ function buildKnightOutfit(b: SkinnedMeshBuilder): void {
       b,
       side,
       [
-        { y: 0.855, rx: 0.092, rzFront: 0.096, rzBack: 0.100, zOff: -0.002, surf: CLOTH_SECONDARY, shade: 0.94 },
+        { y: 0.855, rx: 0.092, rzFront: 0.096, rzBack: 0.1, zOff: -0.002, surf: CLOTH_SECONDARY, shade: 0.94 },
         { y: 0.695, rx: 0.082, rzFront: 0.085, rzBack: 0.086, zOff: 0.0, surf: CLOTH_SECONDARY, shade: 0.96 },
-        { y: 0.548, rx: 0.072, rzFront: 0.076, rzBack: 0.070, zOff: 0.004, surf: METAL_PLATE, shade: 1.05 },
-        { y: 0.500, rx: 0.074, rzFront: 0.082, rzBack: 0.068, zOff: 0.008, surf: TRIM_GOLD, shade: 1.04 },
-        { y: 0.440, rx: 0.069, rzFront: 0.072, rzBack: 0.070, zOff: 0.002, surf: METAL_PLATE, shade: 1.02 },
-        { y: 0.340, rx: 0.069, rzFront: 0.066, rzBack: 0.076, zOff: -0.004, surf: METAL_PLATE, shade: 1.04 },
-        { y: 0.215, rx: 0.056, rzFront: 0.056, rzBack: 0.059, zOff: -0.002, surf: METAL_PLATE, shade: 1.00 },
-        { y: 0.100, rx: 0.050, rzFront: 0.060, rzBack: 0.056, zOff: 0.003, surf: METAL_PLATE, shade: 0.96 }
+        { y: 0.548, rx: 0.072, rzFront: 0.076, rzBack: 0.07, zOff: 0.004, surf: METAL_PLATE, shade: 1.05 },
+        { y: 0.5, rx: 0.074, rzFront: 0.082, rzBack: 0.068, zOff: 0.008, surf: TRIM_GOLD, shade: 1.04 },
+        { y: 0.44, rx: 0.069, rzFront: 0.072, rzBack: 0.07, zOff: 0.002, surf: METAL_PLATE, shade: 1.02 },
+        { y: 0.34, rx: 0.069, rzFront: 0.066, rzBack: 0.076, zOff: -0.004, surf: METAL_PLATE, shade: 1.04 },
+        { y: 0.215, rx: 0.056, rzFront: 0.056, rzBack: 0.059, zOff: -0.002, surf: METAL_PLATE, shade: 1.0 },
+        { y: 0.1, rx: 0.05, rzFront: 0.06, rzBack: 0.056, zOff: 0.003, surf: METAL_PLATE, shade: 0.96 }
       ],
       METAL_PLATE,
       12
@@ -1241,11 +1568,11 @@ function buildKnightTabard(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 0.985, rx: 0.174, rzFront: 0.128, rzBack: 0.130, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.98 },
-      { y: 1.115, rx: 0.168, rzFront: 0.128, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.00 },
+      { y: 0.985, rx: 0.174, rzFront: 0.128, rzBack: 0.13, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.98 },
+      { y: 1.115, rx: 0.168, rzFront: 0.128, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.0 },
       { y: 1.245, rx: 0.188, rzFront: 0.142, rzBack: 0.134, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.02 },
       { y: 1.365, rx: 0.204, rzFront: 0.146, rzBack: 0.136, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.03 },
-      { y: 1.434, rx: 0.184, rzFront: 0.126, rzBack: 0.120, zOff: 0.002, surface: TRIM_GOLD, shade: 1.06 }
+      { y: 1.434, rx: 0.184, rzFront: 0.126, rzBack: 0.12, zOff: 0.002, surface: TRIM_GOLD, shade: 1.06 }
     ],
     CLOTH_PRIMARY,
     20,
@@ -1289,14 +1616,20 @@ function buildKnightTabard(b: SkinnedMeshBuilder): void {
   // Front and back hanging tabard panels in crisp solid primary cloth + separate sharp gold bottom border strip.
   for (const dir of [1, -1] as const) {
     const pRows = [
-      { y: 0.990, halfW: 0.132, z: dir * 0.132 },
-      { y: 0.870, halfW: 0.142, z: dir * 0.144 },
-      { y: 0.730, halfW: 0.152, z: dir * 0.152 },
+      { y: 0.99, halfW: 0.132, z: dir * 0.132 },
+      { y: 0.87, halfW: 0.142, z: dir * 0.144 },
+      { y: 0.73, halfW: 0.152, z: dir * 0.152 },
       { y: 0.618, halfW: 0.156, z: dir * 0.157 },
       { y: 0.585, halfW: 0.158, z: dir * 0.158 }
     ]
     const cols = 6
-    const emitRow = (row: (typeof pRows)[number], rIdx: number, surf: SurfaceProps, outArr: number[][], inArr: number[][]) => {
+    const emitRow = (
+      row: (typeof pRows)[number],
+      rIdx: number,
+      surf: SurfaceProps,
+      outArr: number[][],
+      inArr: number[][]
+    ) => {
       const outer: number[] = []
       const inner: number[] = []
       for (let i = 0; i <= cols; i++) {
@@ -1307,7 +1640,9 @@ function buildKnightTabard(b: SkinnedMeshBuilder): void {
         const z = row.z * curve
         const w = lowerGarmentWeights(x, Math.max(0.66, row.y))
         outer.push(b.addVertex(x, row.y, z, u, rIdx / (pRows.length - 1), b.colorFor(surf.zone, 1.02), w, surf))
-        inner.push(b.addVertex(x, row.y, z - dir * 0.010, u, rIdx / (pRows.length - 1), b.colorFor(surf.zone, 0.65), w, surf))
+        inner.push(
+          b.addVertex(x, row.y, z - dir * 0.01, u, rIdx / (pRows.length - 1), b.colorFor(surf.zone, 0.65), w, surf)
+        )
       }
       outArr.push(outer)
       inArr.push(inner)
@@ -1365,7 +1700,7 @@ function buildPauldron(b: SkinnedMeshBuilder, side: 1 | -1): void {
       const z = (0.088 + 0.012 * arch) * sa
       oRow.push(b.addVertex(x, y, z, tu, tv, b.colorFor(surf.zone, 0.96 + 0.12 * ca), w, surf))
       iRow.push(
-        b.addVertex(x - side * 0.012, y - 0.010, z * 0.88, tu, tv, b.colorFor(METAL_PLATE.zone, 0.55), w, METAL_PLATE)
+        b.addVertex(x - side * 0.012, y - 0.01, z * 0.88, tu, tv, b.colorFor(METAL_PLATE.zone, 0.55), w, METAL_PLATE)
       )
     }
     outerGrid.push(oRow)
@@ -1392,11 +1727,11 @@ function buildMageOutfit(b: SkinnedMeshBuilder): void {
       side,
       [
         { y: 0.855, rx: 0.091, rzFront: 0.095, rzBack: 0.099, zOff: -0.002, surf: CLOTH_SECONDARY, shade: 0.65 },
-        { y: 0.700, rx: 0.080, rzFront: 0.083, rzBack: 0.085, zOff: 0.0, surf: CLOTH_SECONDARY, shade: 0.68 },
+        { y: 0.7, rx: 0.08, rzFront: 0.083, rzBack: 0.085, zOff: 0.0, surf: CLOTH_SECONDARY, shade: 0.68 },
         { y: 0.545, rx: 0.067, rzFront: 0.069, rzBack: 0.067, zOff: 0.002, surf: CLOTH_SECONDARY, shade: 0.66 },
         { y: 0.495, rx: 0.064, rzFront: 0.069, rzBack: 0.063, zOff: 0.003, surf: CLOTH_SECONDARY, shade: 0.64 },
-        { y: 0.340, rx: 0.064, rzFront: 0.059, rzBack: 0.072, zOff: -0.005, surf: CLOTH_SECONDARY, shade: 0.64 },
-        { y: 0.145, rx: 0.048, rzFront: 0.050, rzBack: 0.052, zOff: -0.002, surf: LEATHER_SURF, shade: 0.90 }
+        { y: 0.34, rx: 0.064, rzFront: 0.059, rzBack: 0.072, zOff: -0.005, surf: CLOTH_SECONDARY, shade: 0.64 },
+        { y: 0.145, rx: 0.048, rzFront: 0.05, rzBack: 0.052, zOff: -0.002, surf: LEATHER_SURF, shade: 0.9 }
       ],
       CLOTH_SECONDARY,
       12
@@ -1407,29 +1742,65 @@ function buildMageOutfit(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 0.675, rx: 0.204, rzFront: 0.148, rzBack: 0.155, zOff: 0.0, surface: CLOTH_PRIMARY, shade: 1.00, pleat: 0.018 },
-      { y: 0.840, rx: 0.186, rzFront: 0.130, rzBack: 0.138, zOff: 0.0, surface: CLOTH_PRIMARY, shade: 0.98, pleat: 0.012 },
-      { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.120, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.96 },
-      { y: 1.115, rx: 0.156, rzFront: 0.114, rzBack: 0.114, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.00 },
+      {
+        y: 0.675,
+        rx: 0.204,
+        rzFront: 0.148,
+        rzBack: 0.155,
+        zOff: 0.0,
+        surface: CLOTH_PRIMARY,
+        shade: 1.0,
+        pleat: 0.018
+      },
+      {
+        y: 0.84,
+        rx: 0.186,
+        rzFront: 0.13,
+        rzBack: 0.138,
+        zOff: 0.0,
+        surface: CLOTH_PRIMARY,
+        shade: 0.98,
+        pleat: 0.012
+      },
+      { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.12, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.96 },
+      { y: 1.115, rx: 0.156, rzFront: 0.114, rzBack: 0.114, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.0 },
       { y: 1.245, rx: 0.178, rzFront: 0.132, rzBack: 0.124, zOff: 0.005, surface: CLOTH_PRIMARY, shade: 1.03 },
       { y: 1.365, rx: 0.198, rzFront: 0.136, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.03 },
-      { y: 1.438, rx: 0.184, rzFront: 0.114, rzBack: 0.110, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.00 },
+      { y: 1.438, rx: 0.184, rzFront: 0.114, rzBack: 0.11, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.0 },
       { y: 1.478, rx: 0.088, rzFront: 0.078, rzBack: 0.082, zOff: 0.003, surface: TRIM_GOLD, shade: 1.06 }
     ],
     CLOTH_PRIMARY,
     20,
-    { halfOffset: true, collarThick: 0.010 }
+    { halfOffset: true, collarThick: 0.01 }
   )
 
   // Sweeping lower mage robe panels with narrow pleated vents edged in gold trim.
   addSplitSkirtPanels(
     b,
     [
-      { y: 0.165, rx: 0.254, rzFront: 0.200, rzBack: 0.206, zOff: -0.004, surf: TRIM_GOLD, shade: 1.04, pleat: 0.032 },
-      { y: 0.205, rx: 0.248, rzFront: 0.194, rzBack: 0.200, zOff: -0.004, surf: CLOTH_PRIMARY, shade: 0.95, pleat: 0.030 },
-      { y: 0.355, rx: 0.233, rzFront: 0.176, rzBack: 0.184, zOff: -0.003, surf: CLOTH_PRIMARY, shade: 0.97, pleat: 0.024 },
-      { y: 0.505, rx: 0.218, rzFront: 0.162, rzBack: 0.168, zOff: -0.002, surf: CLOTH_PRIMARY, shade: 0.99, pleat: 0.020 },
-      { y: 0.695, rx: 0.201, rzFront: 0.145, rzBack: 0.152, zOff: 0.0, surf: CLOTH_PRIMARY, shade: 1.00, pleat: 0.014 }
+      { y: 0.165, rx: 0.254, rzFront: 0.2, rzBack: 0.206, zOff: -0.004, surf: TRIM_GOLD, shade: 1.04, pleat: 0.032 },
+      { y: 0.205, rx: 0.248, rzFront: 0.194, rzBack: 0.2, zOff: -0.004, surf: CLOTH_PRIMARY, shade: 0.95, pleat: 0.03 },
+      {
+        y: 0.355,
+        rx: 0.233,
+        rzFront: 0.176,
+        rzBack: 0.184,
+        zOff: -0.003,
+        surf: CLOTH_PRIMARY,
+        shade: 0.97,
+        pleat: 0.024
+      },
+      {
+        y: 0.505,
+        rx: 0.218,
+        rzFront: 0.162,
+        rzBack: 0.168,
+        zOff: -0.002,
+        surf: CLOTH_PRIMARY,
+        shade: 0.99,
+        pleat: 0.02
+      },
+      { y: 0.695, rx: 0.201, rzFront: 0.145, rzBack: 0.152, zOff: 0.0, surf: CLOTH_PRIMARY, shade: 1.0, pleat: 0.014 }
     ],
     CLOTH_PRIMARY,
     TRIM_GOLD
@@ -1439,13 +1810,40 @@ function buildMageOutfit(b: SkinnedMeshBuilder): void {
   addGarmentTube(
     b,
     [
-      { y: 1.260, rx: 0.240, rzFront: 0.158, rzBack: 0.160, zOff: -0.002, surface: TRIM_GOLD, shade: 1.04, weightsFn: () => [[B.chest, 1]] },
-      { y: 1.292, rx: 0.236, rzFront: 0.154, rzBack: 0.156, zOff: -0.002, surface: CLOTH_SECONDARY, shade: 0.99, weightsFn: () => [[B.chest, 1]] },
-      { y: 1.400, rx: 0.218, rzFront: 0.136, rzBack: 0.138, zOff: 0.0, surface: CLOTH_SECONDARY, shade: 1.05, weightsFn: () => [[B.chest, 1]] },
+      {
+        y: 1.26,
+        rx: 0.24,
+        rzFront: 0.158,
+        rzBack: 0.16,
+        zOff: -0.002,
+        surface: TRIM_GOLD,
+        shade: 1.04,
+        weightsFn: () => [[B.chest, 1]]
+      },
+      {
+        y: 1.292,
+        rx: 0.236,
+        rzFront: 0.154,
+        rzBack: 0.156,
+        zOff: -0.002,
+        surface: CLOTH_SECONDARY,
+        shade: 0.99,
+        weightsFn: () => [[B.chest, 1]]
+      },
+      {
+        y: 1.4,
+        rx: 0.218,
+        rzFront: 0.136,
+        rzBack: 0.138,
+        zOff: 0.0,
+        surface: CLOTH_SECONDARY,
+        shade: 1.05,
+        weightsFn: () => [[B.chest, 1]]
+      },
       {
         y: 1.474,
         rx: 0.104,
-        rzFront: 0.090,
+        rzFront: 0.09,
         rzBack: 0.094,
         zOff: 0.001,
         surface: CLOTH_SECONDARY,
@@ -1460,7 +1858,19 @@ function buildMageOutfit(b: SkinnedMeshBuilder): void {
     20,
     { halfOffset: true, hemThick: 0.012 }
   )
-  b.addEllipsoid(0, 1.412, 0.146, 0.024, 0.022, 0.014, 10, 5, b.colorFor(TRIM_GOLD.zone, 1.08), [[B.chest, 1]], TRIM_GOLD)
+  b.addEllipsoid(
+    0,
+    1.412,
+    0.146,
+    0.024,
+    0.022,
+    0.014,
+    10,
+    5,
+    b.colorFor(TRIM_GOLD.zone, 1.08),
+    [[B.chest, 1]],
+    TRIM_GOLD
+  )
 
   // Tailored set-in wide bell wizard sleeves with crisp embroidered cuffs.
   for (const side of [1, -1] as const) {
@@ -1468,13 +1878,13 @@ function buildMageOutfit(b: SkinnedMeshBuilder): void {
       b,
       side,
       [
-        { x: side * 0.200, y: 1.375, z: 0.002, rx: 0.068, rz: 0.070, dist: 0.045, surf: CLOTH_PRIMARY, shade: 1.00 },
-        { x: side * 0.207, y: 1.290, z: 0.000, rx: 0.063, rz: 0.066, dist: 0.11, surf: CLOTH_PRIMARY, shade: 0.98 },
-        { x: side * 0.213, y: 1.195, z: 0.000, rx: 0.063, rz: 0.067, dist: 0.20, surf: CLOTH_PRIMARY, shade: 0.97 },
+        { x: side * 0.2, y: 1.375, z: 0.002, rx: 0.068, rz: 0.07, dist: 0.045, surf: CLOTH_PRIMARY, shade: 1.0 },
+        { x: side * 0.207, y: 1.29, z: 0.0, rx: 0.063, rz: 0.066, dist: 0.11, surf: CLOTH_PRIMARY, shade: 0.98 },
+        { x: side * 0.213, y: 1.195, z: 0.0, rx: 0.063, rz: 0.067, dist: 0.2, surf: CLOTH_PRIMARY, shade: 0.97 },
         { x: side * 0.216, y: 1.125, z: -0.002, rx: 0.067, rz: 0.071, dist: 0.28, surf: CLOTH_PRIMARY, shade: 0.96 },
-        { x: side * 0.223, y: 1.020, z: 0.002, rx: 0.077, rz: 0.083, dist: 0.39, surf: CLOTH_PRIMARY, shade: 0.95 },
+        { x: side * 0.223, y: 1.02, z: 0.002, rx: 0.077, rz: 0.083, dist: 0.39, surf: CLOTH_PRIMARY, shade: 0.95 },
         { x: side * 0.229, y: 0.945, z: 0.004, rx: 0.086, rz: 0.094, dist: 0.46, surf: CLOTH_SECONDARY, shade: 0.98 },
-        { x: side * 0.231, y: 0.915, z: 0.004, rx: 0.090, rz: 0.098, dist: 0.49, surf: TRIM_GOLD, shade: 1.06 }
+        { x: side * 0.231, y: 0.915, z: 0.004, rx: 0.09, rz: 0.098, dist: 0.49, surf: TRIM_GOLD, shade: 1.06 }
       ],
       CLOTH_PRIMARY,
       12,
@@ -1492,16 +1902,22 @@ function buildMageOutfit(b: SkinnedMeshBuilder): void {
 /** Draped cloth sash tails hanging naturally over the front-left hip with crisp gold fringe tips. */
 function buildMageSashTails(b: SkinnedMeshBuilder): void {
   for (const offset of [0, 1]) {
-    const xBase = 0.068 + offset * 0.040
+    const xBase = 0.068 + offset * 0.04
     const yEnd = 0.585 - offset * 0.045
     const rows = [
       { y: 0.975, w: 0.022, z: 0.132 },
-      { y: 0.840, w: 0.027, z: 0.148 },
-      { y: 0.700, w: 0.031, z: 0.164 },
-      { y: yEnd + 0.032, w: 0.033, z: 0.170 },
+      { y: 0.84, w: 0.027, z: 0.148 },
+      { y: 0.7, w: 0.031, z: 0.164 },
+      { y: yEnd + 0.032, w: 0.033, z: 0.17 },
       { y: yEnd, w: 0.034, z: 0.172 }
     ]
-    const emit = (row: (typeof rows)[number], rIdx: number, surf: SurfaceProps, outArr: number[][], inArr: number[][]) => {
+    const emit = (
+      row: (typeof rows)[number],
+      rIdx: number,
+      surf: SurfaceProps,
+      outArr: number[][],
+      inArr: number[][]
+    ) => {
       const weight = lowerGarmentWeights(xBase, Math.max(0.66, row.y))
       const oRow: number[] = []
       const iRow: number[] = []
@@ -1510,7 +1926,9 @@ function buildMageSashTails(b: SkinnedMeshBuilder): void {
         const x = xBase + s * row.w
         const curve = 1 - 0.12 * s * s
         oRow.push(b.addVertex(x, row.y, row.z * curve, i / 2, rIdx / 4, b.colorFor(surf.zone, 1.02), weight, surf))
-        iRow.push(b.addVertex(x, row.y, row.z * curve - 0.008, i / 2, rIdx / 4, b.colorFor(surf.zone, 0.65), weight, surf))
+        iRow.push(
+          b.addVertex(x, row.y, row.z * curve - 0.008, i / 2, rIdx / 4, b.colorFor(surf.zone, 0.65), weight, surf)
+        )
       }
       outArr.push(oRow)
       inArr.push(iRow)
@@ -1538,13 +1956,13 @@ function buildPointedWizardHat(b: SkinnedMeshBuilder): void {
   const segs = 18
   const profile = [
     { y: 1.696, r: 0.092, xOff: 0.0, zOff: 0.006, surf: CLOTH_PRIMARY, shade: 0.58, wave: 0.0 },
-    { y: 1.688, r: 0.236, xOff: 0.0, zOff: 0.010, surf: TRIM_GOLD, shade: 0.98, wave: 0.015 },
-    { y: 1.696, r: 0.232, xOff: 0.0, zOff: 0.010, surf: CLOTH_PRIMARY, shade: 1.00, wave: 0.015 },
+    { y: 1.688, r: 0.236, xOff: 0.0, zOff: 0.01, surf: TRIM_GOLD, shade: 0.98, wave: 0.015 },
+    { y: 1.696, r: 0.232, xOff: 0.0, zOff: 0.01, surf: CLOTH_PRIMARY, shade: 1.0, wave: 0.015 },
     { y: 1.714, r: 0.104, xOff: 0.0, zOff: 0.004, surf: CLOTH_SECONDARY, shade: 1.02, wave: 0.0 },
     { y: 1.746, r: 0.096, xOff: 0.0, zOff: 0.002, surf: TRIM_GOLD, shade: 1.08, wave: 0.0 },
-    { y: 1.812, r: 0.080, xOff: 0.006, zOff: -0.010, surf: CLOTH_PRIMARY, shade: 1.02, wave: 0.0 },
+    { y: 1.812, r: 0.08, xOff: 0.006, zOff: -0.01, surf: CLOTH_PRIMARY, shade: 1.02, wave: 0.0 },
     { y: 1.898, r: 0.054, xOff: 0.022, zOff: -0.036, surf: CLOTH_PRIMARY, shade: 0.98, wave: 0.0 },
-    { y: 1.972, r: 0.024, xOff: 0.050, zOff: -0.076, surf: CLOTH_PRIMARY, shade: 0.94, wave: 0.0 }
+    { y: 1.972, r: 0.024, xOff: 0.05, zOff: -0.076, surf: CLOTH_PRIMARY, shade: 0.94, wave: 0.0 }
   ]
   const rings: number[][] = []
   for (let p = 0; p < profile.length; p++) {
@@ -1571,7 +1989,7 @@ function buildPointedWizardHat(b: SkinnedMeshBuilder): void {
     rings.push(ring)
   }
   for (let p = 0; p < rings.length - 1; p++) b.stitchRings(rings[p], rings[p + 1], false)
-  const tip = b.addVertex(0.068, 2.004, -0.100, 0.5, 1, b.colorFor(CLOTH_PRIMARY.zone, 0.92), headW, CLOTH_PRIMARY)
+  const tip = b.addVertex(0.068, 2.004, -0.1, 0.5, 1, b.colorFor(CLOTH_PRIMARY.zone, 0.92), headW, CLOTH_PRIMARY)
   b.capRing(rings[rings.length - 1], tip, false)
 }
 
@@ -1581,10 +1999,10 @@ function buildSoftMageCap(b: SkinnedMeshBuilder): void {
   const segs = 16
   const profile = [
     { y: 1.692, r: 0.094, zOff: 0.008, surf: TRIM_GOLD, shade: 0.98 },
-    { y: 1.720, r: 0.114, zOff: 0.004, surf: CLOTH_SECONDARY, shade: 1.02 },
+    { y: 1.72, r: 0.114, zOff: 0.004, surf: CLOTH_SECONDARY, shade: 1.02 },
     { y: 1.758, r: 0.144, zOff: -0.006, surf: CLOTH_PRIMARY, shade: 1.04 },
-    { y: 1.792, r: 0.132, zOff: -0.012, surf: CLOTH_PRIMARY, shade: 1.00 },
-    { y: 1.812, r: 0.075, zOff: -0.010, surf: CLOTH_PRIMARY, shade: 0.96 }
+    { y: 1.792, r: 0.132, zOff: -0.012, surf: CLOTH_PRIMARY, shade: 1.0 },
+    { y: 1.812, r: 0.075, zOff: -0.01, surf: CLOTH_PRIMARY, shade: 0.96 }
   ]
   const rings: number[][] = []
   for (let p = 0; p < profile.length; p++) {
@@ -1608,7 +2026,7 @@ function buildSoftMageCap(b: SkinnedMeshBuilder): void {
     rings.push(ring)
   }
   for (let p = 0; p < rings.length - 1; p++) b.stitchRings(rings[p], rings[p + 1], false)
-  const capTop = b.addVertex(0, 1.820, -0.008, 0.5, 1, b.colorFor(TRIM_GOLD.zone, 1.08), headW, TRIM_GOLD)
+  const capTop = b.addVertex(0, 1.82, -0.008, 0.5, 1, b.colorFor(TRIM_GOLD.zone, 1.08), headW, TRIM_GOLD)
   b.capRing(rings[rings.length - 1], capTop, false)
 }
 
@@ -1633,9 +2051,7 @@ export function buildHumanoidGeometry(
   options: BuildHumanoidOptions = {}
 ): BufferGeometry {
   const resolved: ResolvedAppearance =
-    'skin' in appearance && Array.isArray(appearance.skin)
-      ? appearance
-      : resolveAppearance(appearance)
+    'skin' in appearance && Array.isArray(appearance.skin) ? appearance : resolveAppearance(appearance)
 
   const builder = new SkinnedMeshBuilder(resolved, options.forInstancing ?? false)
   buildHumanBody(builder)

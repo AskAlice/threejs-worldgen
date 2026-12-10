@@ -198,13 +198,7 @@ export class Lakes {
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
       const lakeEnvNode = this.lakeMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
       const riverEnvNode = this.riverMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
-      if (
-        this.prepass === this.materialPrepass &&
-        this.environment &&
-        s.environment &&
-        lakeEnvNode &&
-        riverEnvNode
-      ) {
+      if (this.prepass === this.materialPrepass && this.environment && s.environment && lakeEnvNode && riverEnvNode) {
         this.environment = s.environment
         lakeEnvNode.value = s.environment
         riverEnvNode.value = s.environment

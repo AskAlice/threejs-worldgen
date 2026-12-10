@@ -5,13 +5,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { bakePlanetMapsAsync, createPlanetTextures, createSample } from 'threejs-biomes'
 import { Sky, SolarSystem, Stars, moonPhaseName, skyRadiance } from 'threejs-sky'
 import { classOf, createPanel } from '../../shared/panel'
-import {
-  createDemoWorld,
-  getDemoLoader,
-  warmTerrainAsync,
-  yieldToMain,
-  yieldToPaint
-} from '../../shared/shared'
+import { createDemoWorld, getDemoLoader, warmTerrainAsync, yieldToMain, yieldToPaint } from '../../shared/shared'
 import { DEMO_GLOBE_ATMOSPHERE, DEMO_GLOBE_CLOUDS, createGlobeWorld, globeDrop } from '../../shared/globe'
 
 // threejs-sky sandbox: day/night, moon phases, stars, meteors, clouds and labelled altitude shells over

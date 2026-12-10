@@ -1,8 +1,4 @@
-import {
-  DataTexture,
-  MeshStandardNodeMaterial,
-  type Node
-} from 'three/webgpu'
+import { DataTexture, MeshStandardNodeMaterial, type Node } from 'three/webgpu'
 import {
   Fn,
   abs,

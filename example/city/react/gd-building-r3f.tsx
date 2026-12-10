@@ -427,12 +427,14 @@ function Scene() {
           c.y * 0.92 + Math.sin(el) * dist,
           c.z + Math.cos(az) * Math.cos(el) * dist
         ])
-      if (sunRef.current) {
-        fitSunShadow(sunRef.current, box)
+        if (sunRef.current) {
+          fitSunShadow(sunRef.current, box)
+        }
       }
-    }
-    initialLoadRef.current = false
-  }, [controls.type, uGroundMode])
+      initialLoadRef.current = false
+    },
+    [controls.type, uGroundMode]
+  )
 
   useEffect(() => {
     if (!impl) return

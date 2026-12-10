@@ -229,7 +229,9 @@ export function DemoWorld({
       shadowRange: snap.extent,
       clouds: parsedClouds ? { ...snap.sky?.clouds, ...parsedClouds } : snap.sky?.clouds
     }
-    const task = loading ? (worldTaskRef.current ?? getDemoLoader().task('world', 60, 'Building procedural world…')) : null
+    const task = loading
+      ? (worldTaskRef.current ?? getDemoLoader().task('world', 60, 'Building procedural world…'))
+      : null
 
     void createDemoWorld({
       renderer: gl,
@@ -292,7 +294,21 @@ export function DemoWorld({
         })
       }
     }
-  }, [gl, scene, camera, world, seed, planetScale, clearRadius, omitKey, padKey, clearCenterKey, cloudsKey, bloomKey, loading])
+  }, [
+    gl,
+    scene,
+    camera,
+    world,
+    seed,
+    planetScale,
+    clearRadius,
+    omitKey,
+    padKey,
+    clearCenterKey,
+    cloudsKey,
+    bloomKey,
+    loading
+  ])
 
   useEffect(() => {
     if (!handle) return

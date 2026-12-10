@@ -548,11 +548,22 @@ export function cloudColorNode(
     // the clear gaps. Evaluated per ray, not per sample; it changes over tens of kilometres.
     const hasSystems = u.system.greaterThan(0)
     const weatherAt = Fn(([pos]: [any]) => {
-      const x = u.rotation.mul(vec3(pos)).div(max(u.system, float(1))).mod(4).add(u.offset).add(u.systemWind)
+      const x = u.rotation
+        .mul(vec3(pos))
+        .div(max(u.system, float(1)))
+        .mod(4)
+        .add(u.offset)
+        .add(u.systemWind)
       const a = texture3D(noiseTex, fract(x.mul(0.25).add(vec3(0.13, 0.71, 0.37))), float(0))
-      const bq = x.mul(0.5).add(a.rgb.sub(0.5).mul(0.24)).add(vec3(0.41, 0.07, 0.83))
+      const bq = x
+        .mul(0.5)
+        .add(a.rgb.sub(0.5).mul(0.24))
+        .add(vec3(0.41, 0.07, 0.83))
       const bw = texture3D(noiseTex, fract(bq), float(0))
-      const cq = x.mul(0.25).add(bw.rgb.sub(0.5).mul(0.2)).add(vec3(0.29, 0.61, 0.17))
+      const cq = x
+        .mul(0.25)
+        .add(bw.rgb.sub(0.5).mul(0.2))
+        .add(vec3(0.29, 0.61, 0.17))
       const c = texture3D(noiseTex, fract(cq), float(0))
       return c.r.mul(0.6).add(a.r.mul(0.4)).sub(WEATHER_MEAN).mul(WEATHER_GAIN)
     })
@@ -916,7 +927,9 @@ export class Clouds {
     const [wx, wz] = time === undefined ? this.wind : [o.wind[0] * time, -o.wind[1] * time]
     const p = this.fieldPoint(tx - wx, tz - wz)
     const systems = this.settings.systemSize > 0 ? Math.max(200, this.settings.systemSize * this.scale) : 0
-    const weather = systems ? cloudWeather(getCachedCloudVolume(CLOUD_NOISE_SIZE, this.seed), p, systems, this.offset) : 0
+    const weather = systems
+      ? cloudWeather(getCachedCloudVolume(CLOUD_NOISE_SIZE, this.seed), p, systems, this.offset)
+      : 0
     return cloudCover(this.scaled(), this.seed, p, 0, weather)
   }
 

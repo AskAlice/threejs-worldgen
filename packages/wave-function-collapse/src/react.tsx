@@ -83,17 +83,15 @@ function LegacyWFCBuilding({
       setModel(active)
       onReadyRef.current?.(active)
     } else if (manifestUrl) {
-      void WFCModelImpl.create(manifestUrl, latestOptionsRef.current, loaderOptions).then(
-        (created) => {
-          if (cancelled) {
-            created.dispose()
-            return
-          }
-          active = created
-          setModel(created)
-          onReadyRef.current?.(created)
+      void WFCModelImpl.create(manifestUrl, latestOptionsRef.current, loaderOptions).then((created) => {
+        if (cancelled) {
+          created.dispose()
+          return
         }
-      )
+        active = created
+        setModel(created)
+        onReadyRef.current?.(created)
+      })
     }
 
     return () => {

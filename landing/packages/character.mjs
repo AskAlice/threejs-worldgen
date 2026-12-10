@@ -8,7 +8,8 @@ export default {
   title: 'threejs-character · Animation states, triggers and ragdoll blending for three.js and React Three Fiber',
   description:
     'Animated characters for three.js and React Three Fiber: a state machine with crossfades and a speed blend tree, JSON triggers, and powered-ragdoll knock-downs that get up again.',
-  pitch: 'Animated characters: a state machine and blend tree, JSON triggers, and ragdoll knock-downs that get up again.',
+  pitch:
+    'Animated characters: a state machine and blend tree, JSON triggers, and ragdoll knock-downs that get up again.',
   label: 'WebGPU · three.js · React Three Fiber',
   headline: 'Knock it down, <em>it gets up.</em>',
   lede: 'Clips are the states of a graph that crossfade when their conditions hold, and a blend tree mixes idle, walk and run by ground speed. JSON triggers change state or hand the body to a <a href="../ragdoll/">threejs-ragdoll</a> powered ragdoll, which keeps the momentum of the run and gets up again from the pose it lies in.',
@@ -114,7 +115,7 @@ function Runner({ heightFn }) {
       {
         title: 'Deterministic, one draw call',
         sub: 'Seeded chance, bit-identical bodies.',
-        body: 'No <code>Math.random</code>: <code>chance</code> draws come from the seed, the trigger and the step, so the same inputs give bit-identical bodies. The ragdoll\'s 15 capsules draw the character in both modes, in one draw call.',
+        body: "No <code>Math.random</code>: <code>chance</code> draws come from the seed, the trigger and the step, so the same inputs give bit-identical bodies. The ragdoll's 15 capsules draw the character in both modes, in one draw call.",
         media: {
           img: 'character/hero.jpg',
           alt: 'A character striding across a grassy plain'

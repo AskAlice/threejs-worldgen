@@ -15,11 +15,7 @@ import {
   Vector3
 } from 'three/webgpu'
 import { hash01 } from 'threejs-biomes'
-import {
-  BLENDER_ASSET_CATALOG,
-  type BlenderAssetPlacement,
-  type BlenderCatalogEntry
-} from './blender-assets.ts'
+import { BLENDER_ASSET_CATALOG, type BlenderAssetPlacement, type BlenderCatalogEntry } from './blender-assets.ts'
 import type { Building } from './buildings.ts'
 import { MeshBuilder, type MeshData } from './mesh-builder.ts'
 import type { WfcBuildingsOptions } from './options.ts'

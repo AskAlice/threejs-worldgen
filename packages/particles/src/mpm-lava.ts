@@ -1644,7 +1644,11 @@ export class MPMLava {
         const NdV = clamp(dot(N, Vw), 0, 1)
         const rough: any = mix(u.roughness, float(0.3), smoothstep(1150, 1350, Te)).toVar()
         // Schlick with a roughness cap (rough rock never turns mirror-bright at grazing angles).
-        const F = float(0.04).add(max(float(1).sub(rough), 0.04).sub(0.04).mul(pow(float(1).sub(NdV), 5)))
+        const F = float(0.04).add(
+          max(float(1).sub(rough), 0.04)
+            .sub(0.04)
+            .mul(pow(float(1).sub(NdV), 5))
+        )
         const Ls = L.sunDirection
         const H = normalize(Ls.add(Vw))
         const a2 = rough.mul(rough).mul(rough).mul(rough)
