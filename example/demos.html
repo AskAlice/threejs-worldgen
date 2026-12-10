@@ -27,7 +27,7 @@
   <body>
     <main>
       <h1>threejs-worldgen demos</h1>
-      <p class="lead">Live sandboxes for every package. One card per demo: the thumbnail opens the three.js version, and a React Three Fiber button appears where that version exists. Packages still being built show as dimmed until their demo page lands.</p>
+      <p class="lead">Live sandboxes for every package. One card per demo: the thumbnail opens it in the viewer beside its source, and the buttons open the three.js and React Three Fiber pages on their own. Packages still being built show as dimmed until their demo page lands.</p>
       <div class="grid" id="grid"></div>
     </main>
     <script type="module">
@@ -107,7 +107,7 @@
       const checks = demos.map((d) => {
         const card = el('div', 'card')
         const thumb = el('a', 'thumb')
-        thumb.href = d.page
+        thumb.href = `viewer.html?demo=${d.page}`
         if (d.thumb) {
           const img = el('img')
           img.loading = 'lazy'
@@ -124,6 +124,9 @@
           actions.append(a)
           return a
         })
+        const source = el('a', 'btn', 'Viewer + source')
+        source.href = thumb.href
+        actions.append(source)
         card.append(thumb, title, el('span', 'desc', d.text), actions)
         grid.append(card)
         // Dim a version whose page doesn't exist yet; a demo with no page at all is dimmed and tagged in progress.

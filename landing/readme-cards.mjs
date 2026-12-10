@@ -182,7 +182,7 @@ export function workspacePackages(root) {
     }))
 }
 
-/** The demo pages under example/, recursively, as posix paths relative to example/ (demos.html and build output excluded). */
+/** The demo pages under example/, recursively, as posix paths relative to example/ (demos.html, viewer.html and build output excluded). */
 const SKIP_DIRS = new Set(['dist', 'public', 'node_modules', '.git'])
 export const demoPages = (root) => {
   const walk = (dir) =>
@@ -191,7 +191,7 @@ export const demoPages = (root) => {
         ? SKIP_DIRS.has(e.name)
           ? []
           : walk(join(dir, e.name))
-        : e.name.endsWith('.html') && e.name !== 'demos.html'
+        : e.name.endsWith('.html') && e.name !== 'demos.html' && e.name !== 'viewer.html'
           ? [relative(join(root, 'example'), join(dir, e.name)).split(sep).join('/')]
           : []
     )
