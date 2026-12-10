@@ -77,3 +77,7 @@ come from about 26 material types baked once per colour. One neutral atlas tinte
   which left procedural boxes on those lots. It now falls back to the tracked catalog GLB. Step 0 saves the ~104 MB only
   where the module GLBs are served, so common 102 (shipping the modules) is what makes the saving real in production.
 
+- **2026-12-10** — The maintainer asked to port all the Blender-modelled models to three.js/TypeScript (steps 1–6) and
+  chose to plan it with /wayfinder first, since it's more than one session. Open question for that plan: livestock.
+  The research says keep them as GLBs (SDF sculpt, OpenVDB, baked hide). "All" may mean a procedural TS livestock
+  (SDF to mesh in TS, or a low-poly sculpt-like build in fauna) is wanted too.
