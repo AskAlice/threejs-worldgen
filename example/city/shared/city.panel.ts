@@ -227,7 +227,8 @@ export const panels: PanelSpec = {
           'auto-resolved URL to Blender `configset.json`; blank auto-detects `/assets/cfg/configset.json`',
         'wfc.tilesetUrl': 'auto-resolved URL to Blender `tileset.json`; blank auto-detects `/assets/wfc/tileset.json`',
         'wfc.catalogUrl':
-          'auto-resolved URL to Blender `catalog.json`; blank auto-detects `/assets/catalog/catalog.json`'
+          'auto-resolved URL to Blender `catalog.json`; blank auto-detects `/assets/catalog/catalog.json`',
+        'wfc.assetBase': 'root URL of the Blender asset folders; blank auto-detects `../../assets/` from the page'
       },
       choices: {
         size: [...SETTLEMENT_SIZES],
@@ -236,6 +237,7 @@ export const panels: PanelSpec = {
         style: ['auto', 'grid', 'radial', 'organic'],
         architecture: ['auto', ...Object.keys(ARCHITECTURES)],
         mode: ['off', 'auto', 'blender', 'synthetic'],
+        blenderBuildings: ['modules', 'glb'],
         primary: surfaces,
         secondary: surfaces,
         minor: surfaces

@@ -49,6 +49,28 @@ export function pivotBlend(distance: number, radius: number): number {
   return radius > 0 ? smoothstep(radius * 0.2, radius * 1.5, distance) : 0
 }
 
+/**
+ * Moves point `p` by the tangent displacement `d` (metres). On a sphere it travels the great circle, so a long drag
+ * from orbit rotates `p` about the centre instead of stepping off the planet; on flat worlds it just adds `d`.
+ */
+export function globeStep(p: Vec3, d: Vec3, sphere: boolean): Vec3 {
+  const len = Math.hypot(...d)
+  const r = Math.hypot(...p)
+  if (!sphere || len === 0 || r === 0) {
+    p[0] += d[0]
+    p[1] += d[1]
+    p[2] += d[2]
+    return p
+  }
+  const a = len / r
+  const c = Math.cos(a),
+    k = (Math.sin(a) * r) / len
+  p[0] = p[0] * c + d[0] * k
+  p[1] = p[1] * c + d[1] * k
+  p[2] = p[2] * c + d[2] * k
+  return p
+}
+
 /** How far to lift a camera along the local up so it clears the ground by `clearance`, metres. */
 export function surfaceLift(height: number, ground: number, clearance: number): number {
   return Math.max(0, ground + clearance - height)
@@ -274,9 +296,7 @@ export class SurfaceControls {
       ry = -(east[1] * -sa + north[1] * ca),
       rz = -(east[2] * -sa + north[2] * ca)
     const f = this.target.focus
-    f[0] += fx * dz - rx * dx
-    f[1] += fy * dz - ry * dx
-    f[2] += fz * dz - rz * dx
+    globeStep(f, [fx * dz - rx * dx, fy * dz - ry * dx, fz * dz - rz * dx], this.world.options.surface === 'sphere')
     this.snapFocus(f)
   }
 
@@ -297,11 +317,15 @@ export class SurfaceControls {
         dy = e.clientY - ly
       lx = e.clientX
       ly = e.clientY
+      const s = (this.distance / dom.clientHeight) * 1.2
       if (button === 0 && !e.shiftKey) {
-        this.target.azimuth += dx * 0.005 * this.options.rotateSpeed
-        this.target.elevation += dy * 0.005 * this.options.rotateSpeed
+        // Google Earth style: close up, dragging orbits the focus on the ground; far out, it grabs the globe and
+        // spins it about the planet centre (the focus slides over the sphere), blending between the two.
+        const t = this.world.options.surface === 'sphere' ? pivotBlend(this.distance, this.world.options.radius) : 0
+        this.target.azimuth += dx * 0.005 * this.options.rotateSpeed * (1 - t)
+        this.target.elevation += dy * 0.005 * this.options.rotateSpeed * (1 - t)
+        if (t > 0) this.pan(-dx * s * t, dy * s * t)
       } else {
-        const s = (this.distance / dom.clientHeight) * 1.2
         this.pan(-dx * s, dy * s)
       }
     }

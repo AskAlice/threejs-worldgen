@@ -69,6 +69,7 @@ import {
 } from './globe'
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
 import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from './demo-shot'
+import { globePivot } from './globe-pivot'
 import {
   createShaderWarmupDismiss,
   getDemoLoader,
@@ -283,6 +284,8 @@ export interface DemoWorld {
   readonly scene: THREE.Scene
   readonly camera: THREE.Camera
   readonly controls: OrbitControls | null
+  /** The planet's centre (render space) and radius, or `null` on a flat world. */
+  readonly planet: { readonly center: readonly [number, number, number]; readonly radius: number } | null
   readonly isWebGPU: boolean
   readonly world: World | null
   readonly terrain: WorldTerrain | null
@@ -1449,7 +1452,11 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   }
 
   function update(dt = 0.016, target?: THREE.Vector3, updateOpts?: { updatePrepass?: boolean }) {
-    if (ownedControls && controls) controls.update()
+    if (ownedControls && controls) {
+      controls.update()
+      // Far out, orbit the planet centre rather than a spot on the ground (see globe-pivot.ts).
+      if (sphere) globePivot(controls.target, camera.position, planetCenter, radius)
+    }
     if (options.groundClearance !== undefined && world) {
       keepAboveGround(camera, height, options.groundClearance)
     }
@@ -1524,6 +1531,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     scene,
     camera,
     controls,
+    planet: sphere ? { center: planetCenter, radius } : null,
     isWebGPU,
     world,
     terrain,

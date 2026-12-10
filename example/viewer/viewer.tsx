@@ -1,10 +1,11 @@
 // The demo viewer (example/viewer.html): pick a package and demo, switch its three.js / React Three Fiber variant in
-// the tabs above the live page, and read its source in a Sandpack editor beside a VS Code style file tree. Sources are
+// the tabs above the live page, and read its source in a Sandpack editor below a VS Code style file tree. Sources are
 // the demo's whole local import graph (demo files, example/shared/ and the packages' src/), so ctrl/cmd+click on a
-// name imported from a package opens its definition. The page itself runs in an iframe from this same server, since
+// name imported from a package opens its definition. The tree also lists every other demo's files under example/;
+// opening one loads its graph, and a play button in the editor's tab bar runs the demo it belongs to. The page itself runs in an iframe from this same server, since
 // the demos need WebGPU, workers and Vite's aliases (example/vite.config.ts) that Sandpack's bundler can't provide.
 // The address bar tracks the shown demo as ?demo=<page>.
-import { StrictMode, useEffect, useMemo, useRef, useState } from 'react'
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { SandpackCodeEditor, SandpackProvider, useSandpack, type CodeEditorRef } from '@codesandbox/sandpack-react'
 import { EditorView } from '@codemirror/view'
@@ -37,20 +38,35 @@ const demos = listDemos([...loaders.keys()].filter((p) => p.endsWith('.html')).m
 const packages = [...new Set(demos.map((d) => d.pkg))]
 const LABEL: Record<Variant, string> = { vanilla: 'three.js', react: 'React Three Fiber' }
 const demoOf = (page: string) => demos.find((d) => d.vanilla === page || d.react === page)
+// Every file under example/ the viewer can show, so the tree lists all demos, not just the running one.
+const exampleFiles = [...loaders.keys()].filter((p) => p.startsWith('/example/'))
+const demoPages = demos.flatMap((d) => VARIANTS.map((v) => d[v]).filter((p): p is string => !!p))
+/** Which demo pages each example/ file is part of (packages' src/ left out), loaded once in the background. */
+const ownersOf: Promise<Map<string, string[]>> = Promise.all(
+  demoPages.map((page) => loadGraph(`/example/${page}`, (p) => p.startsWith('/example/') && has(p), load))
+).then((graphs) => {
+  const owners = new Map<string, string[]>()
+  graphs.forEach((graph, i) => {
+    for (const path of graph.keys()) owners.set(path, [...(owners.get(path) ?? []), demoPages[i]])
+  })
+  return owners
+})
 const pageFromUrl = () => {
   const page = new URLSearchParams(location.search).get('demo') ?? ''
-  return demoOf(page) ? page : (demos.find((d) => d.pkg === 'grass')?.vanilla ?? demos[0]?.vanilla ?? '')
+  const grass = demos.find((d) => d.pkg === 'grass') ?? demos[0]
+  return demoOf(page) ? page : (grass?.react ?? grass?.vanilla ?? '')
 }
 
-// Pane widths as fractions: the sources' share of the window, and the file tree's share of the sources (half, so it
-// starts as wide as the editor). Dragging a divider changes them; they persist per browser.
-type Layout = { src: number; tree: number }
+// Pane sizes as fractions: the sources' share of the window's width, and the file tree's share of the sources' height
+// (a fifth, above the editor). Dragging a divider changes them; they persist per browser.
+type Layout = { src: number; treeHeight: number }
 const LAYOUT_KEY = 'threejs-worldgen.viewer.layout'
+const DEFAULT_LAYOUT: Layout = { src: 0.5, treeHeight: 0.2 }
 const loadLayout = (): Layout => {
   try {
-    return { src: 0.5, tree: 0.5, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') }
+    return { ...DEFAULT_LAYOUT, ...JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? '{}') }
   } catch {
-    return { src: 0.5, tree: 0.5 }
+    return DEFAULT_LAYOUT
   }
 }
 
@@ -66,6 +82,12 @@ function App() {
       return next
     })
   const [files, setFiles] = useState<Map<string, string>>()
+  // Sandpack resets its open tabs whenever this object changes, so it must only change with the demo.
+  const sandpackFiles = useMemo(() => files && Object.fromEntries(files), [files])
+  const [owners, setOwners] = useState<Map<string, string[]>>()
+  useEffect(() => {
+    ownersOf.then(setOwners)
+  }, [])
   const demo = demoOf(page)
   // The demo's viewport size, shown in the tab bar while resizing.
   const frame = useRef<HTMLIFrameElement>(null)
@@ -78,11 +100,11 @@ function App() {
     return () => ro.disconnect()
   }, [page])
   const variant: Variant = demo?.react === page ? 'react' : 'vanilla'
-  const show = (next: string | undefined) => {
-    if (!next || next === page) return
+  const show = useCallback((next: string | undefined) => {
+    if (!next || next === new URLSearchParams(location.search).get('demo')) return
     setPage(next)
     history.pushState(null, '', `?demo=${next}`)
-  }
+  }, [])
 
   useEffect(() => {
     const onPop = () => setPage(pageFromUrl())
@@ -111,46 +133,41 @@ function App() {
   }
 
   const pkgDemos = demos.filter((d) => d.pkg === demo?.pkg)
-  const pick = (d = demo) => d?.[variant] ?? d?.vanilla ?? d?.react
+  const pick = (d = demo) => d?.[variant] ?? d?.react ?? d?.vanilla
+  // The header shares main's columns, so the package picker sits over the demo and follows the divider.
   return (
-    <div className="viewer">
+    <div
+      className="viewer"
+      style={{ '--src': `${layout.src * 100}%`, '--tree': `${layout.treeHeight * 100}%` } as React.CSSProperties}
+    >
       <header>
         <b>threejs-worldgen</b>
-        <label>
-          Package{' '}
-          <select value={demo?.pkg} onChange={(e) => show(pick(demos.find((d) => d.pkg === e.target.value)))}>
-            {packages.map((p) => (
-              <option key={p} value={p}>{`threejs-${p}`}</option>
-            ))}
-          </select>
-        </label>
-        {pkgDemos.length > 1 && (
+        <span />
+        <div className="bar">
           <label>
-            Demo{' '}
-            <select value={demo?.name} onChange={(e) => show(pick(pkgDemos.find((d) => d.name === e.target.value)))}>
-              {pkgDemos.map((d) => (
-                <option key={d.name} value={d.name}>
-                  {d.name}
-                </option>
+            Package{' '}
+            <select value={demo?.pkg} onChange={(e) => show(pick(demos.find((d) => d.pkg === e.target.value)))}>
+              {packages.map((p) => (
+                <option key={p} value={p}>{`threejs-${p}`}</option>
               ))}
             </select>
           </label>
-        )}
-        <span className="spacer" />
-        <a href="demos.html">All demos</a>
+          <span className="spacer" />
+          <a href="demos.html">All demos</a>
+        </div>
       </header>
-      <main style={{ '--src': `${layout.src * 100}%`, '--tree': `${layout.tree * 100}%` } as React.CSSProperties}>
+      <main>
         {files ? (
           <SandpackProvider
             key={page}
             className="sources"
             theme="dark"
-            files={Object.fromEntries(files)}
+            files={sandpackFiles}
             options={{ activeFile: entryOf(page, files), visibleFiles: [`/example/${page}`, entryOf(page, files)] }}
           >
-            <Explorer files={files} pkg={demo?.pkg} />
-            <Splitter label="Resize file tree" value={layout.tree} onChange={resize('tree')} />
-            <Editor files={files} />
+            <Explorer pkg={demo?.pkg} />
+            <Splitter label="Resize file tree" value={layout.treeHeight} onChange={resize('treeHeight')} vertical />
+            <Editor running={files} owners={owners} variant={variant} onRun={show} />
           </SandpackProvider>
         ) : (
           <div className="loading">Loading sources…</div>
@@ -158,19 +175,26 @@ function App() {
         <Splitter label="Resize demo" value={layout.src} onChange={resize('src')} />
         <section className="preview">
           <nav className="tabs">
-            {VARIANTS.map((v) => (
+            {pkgDemos.map((d) => (
               <button
-                key={v}
+                key={d.name}
                 type="button"
-                className={v === variant ? 'on' : ''}
-                disabled={!demo?.[v]}
-                onClick={() => show(demo?.[v])}
+                className={d === demo ? 'on' : ''}
+                aria-current={d === demo ? 'page' : undefined}
+                onClick={() => show(pick(d))}
               >
-                {LABEL[v]}
+                {d.name}
               </button>
             ))}
             <span className="spacer" />
             <span className="size">{size}</span>
+            <select aria-label="Flavor" value={variant} onChange={(e) => show(demo?.[e.target.value as Variant])}>
+              {VARIANTS.map((v) => (
+                <option key={v} value={v} disabled={!demo?.[v]}>
+                  {demo?.[v] ? LABEL[v] : `${LABEL[v]} (not yet)`}
+                </option>
+              ))}
+            </select>
             <a href={page} target="_blank" rel="noreferrer">
               Open ↗
             </a>
@@ -190,30 +214,45 @@ function App() {
 }
 
 /**
- * A vertical divider that sets the width of the pane before it as a fraction of its parent: drag it, or focus it and
- * use the arrow keys. The iframe ignores the pointer while dragging so it can't swallow the moves.
+ * A divider that sets the width of the pane before it (its height when `vertical`, for stacked panes) as a fraction
+ * of its parent: drag it, or focus it and use the arrow keys. The iframe ignores the pointer while dragging so it
+ * can't swallow the moves.
  */
-function Splitter({ label, value, onChange }: { label: string; value: number; onChange: (f: number) => void }) {
-  const clamp = (f: number) => Math.min(0.85, Math.max(0.15, f))
+function Splitter({
+  label,
+  value,
+  onChange,
+  vertical = false
+}: {
+  label: string
+  value: number
+  onChange: (f: number) => void
+  vertical?: boolean
+}) {
+  const clamp = (f: number) => Math.min(0.85, Math.max(0.1, f))
   const drag = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = e.currentTarget
     const box = el.parentElement?.getBoundingClientRect()
     if (!box || e.button !== 0) return
     el.setPointerCapture(e.pointerId)
-    document.body.classList.add('dragging')
-    const move = (m: PointerEvent) => onChange(clamp((m.clientX - box.left) / box.width))
+    document.body.classList.add('dragging', vertical ? 'rows' : 'cols')
+    const move = (m: PointerEvent) =>
+      onChange(clamp(vertical ? (m.clientY - box.top) / box.height : (m.clientX - box.left) / box.width))
     const up = () => {
       el.removeEventListener('pointermove', move)
       el.removeEventListener('pointerup', up)
       el.removeEventListener('pointercancel', up)
-      document.body.classList.remove('dragging')
+      document.body.classList.remove('dragging', 'rows', 'cols')
     }
     el.addEventListener('pointermove', move)
     el.addEventListener('pointerup', up)
     el.addEventListener('pointercancel', up)
   }
   const key = (e: React.KeyboardEvent) => {
-    const step = { ArrowLeft: -0.02, ArrowRight: 0.02 }[e.key]
+    const steps: Record<string, number> = vertical
+      ? { ArrowUp: -0.02, ArrowDown: 0.02 }
+      : { ArrowLeft: -0.02, ArrowRight: 0.02 }
+    const step = steps[e.key]
     if (!step) return
     e.preventDefault()
     onChange(clamp(value + step))
@@ -223,10 +262,10 @@ function Splitter({ label, value, onChange }: { label: string; value: number; on
     <div
       className="splitter"
       role="separator"
-      aria-orientation="vertical"
+      aria-orientation={vertical ? 'horizontal' : 'vertical'}
       aria-label={label}
       aria-valuenow={Math.round(value * 100)}
-      aria-valuemin={15}
+      aria-valuemin={10}
       aria-valuemax={85}
       tabIndex={0}
       onPointerDown={drag}
@@ -241,9 +280,49 @@ const entryOf = (page: string, files: Map<string, string>) => {
   return localDeps(html, files.get(html) ?? '', (p) => files.has(p))[0] ?? html
 }
 
-/** The Sandpack editor, read-only, with ctrl/cmd+click go-to-definition across `files`. */
-function Editor({ files }: { files: Map<string, string> }) {
+/** Sandpack's files as path -> code: the running demo's graph plus whatever other demos' files were opened. */
+function useCode() {
   const { sandpack } = useSandpack()
+  return useMemo(
+    () => new Map(Object.entries(sandpack.files).map(([path, file]) => [path, file.code])),
+    [sandpack.files]
+  )
+}
+
+/** Opens `path` in the editor, first loading its import graph into Sandpack when it's another demo's file. */
+function useOpen() {
+  const { sandpack } = useSandpack()
+  const { files, updateFile, openFile } = sandpack
+  return (path: string) => {
+    if (files[path]) return openFile(path)
+    loadGraph(path, has, load).then((graph) => {
+      updateFile(Object.fromEntries([...graph].filter(([p]) => !files[p])), undefined, false)
+      openFile(path)
+    })
+  }
+}
+
+/**
+ * The Sandpack editor, read-only, with ctrl/cmd+click go-to-definition across the loaded files. When the open file
+ * isn't part of the running demo, a play button in the tab bar runs a demo it belongs to (`owners`), in the same
+ * variant when it has one.
+ */
+function Editor({
+  running,
+  owners,
+  variant,
+  onRun
+}: {
+  running: Map<string, string>
+  owners?: Map<string, string[]>
+  variant: Variant
+  onRun: (page: string) => void
+}) {
+  const { sandpack } = useSandpack()
+  const files = useCode()
+  const pages = running.has(sandpack.activeFile) ? [] : (owners?.get(sandpack.activeFile) ?? [])
+  const run = pages.find((p) => demoOf(p)?.[variant] === p) ?? pages.find((p) => demoOf(p)?.react === p) ?? pages[0]
+  const runDemo = run ? demoOf(run) : undefined
   const editor = useRef<CodeEditorRef>(null)
   const [ctrl, setCtrl] = useState(false)
   const [jump, setJump] = useState<Location>()
@@ -310,7 +389,15 @@ function Editor({ files }: { files: Map<string, string> }) {
   }, [])
 
   return (
-    <div className={`editor${ctrl ? ' ctrl' : ''}`} title="Ctrl/Cmd+click a name to open its definition">
+    <div
+      className={`editor${ctrl ? ' ctrl' : ''}${run ? ' runnable' : ''}`}
+      title="Ctrl/Cmd+click a name to open its definition"
+    >
+      {run && (
+        <button type="button" className="run" title={`Run this demo (${run})`} onClick={() => onRun(run)}>
+          ▶ {runDemo ? `${runDemo.name} (${LABEL[runDemo.react === run ? 'react' : 'vanilla']})` : 'Run'}
+        </button>
+      )}
       <SandpackCodeEditor
         ref={editor}
         showTabs
@@ -319,6 +406,11 @@ function Editor({ files }: { files: Map<string, string> }) {
         initMode="immediate"
         extensions={extensions}
       />
+      {/* The open file's repo-relative path, like VS Code's breadcrumb. */}
+      <div className="path" title={sandpack.activeFile.slice(1)}>
+        {/* rtl box so a long path loses its start, not its file name; bdo keeps the text itself ltr. */}
+        <bdo dir="ltr">{sandpack.activeFile.slice(1)}</bdo>
+      </div>
     </div>
   )
 }
@@ -354,10 +446,14 @@ const ancestors = (path: string) =>
     .map((_, i, a) => `/${a.slice(0, i + 1).join('/')}`)
 
 /** VS Code style explorer: chevrons, folder and file-type icons, the open file highlighted and revealed. */
-function Explorer({ files, pkg }: { files: Map<string, string>; pkg?: string }) {
+function Explorer({ pkg }: { pkg?: string }) {
   const { sandpack } = useSandpack()
+  const openPath = useOpen()
   const active = sandpack.activeFile
-  const tree = useMemo(() => buildTree([...files.keys()]), [files])
+  const tree = useMemo(
+    () => buildTree([...new Set([...Object.keys(sandpack.files).filter(has), ...exampleFiles])]),
+    [sandpack.files]
+  )
   // Open on the active file and the demoed package's src/.
   const [open, setOpen] = useState(
     () => new Set([...ancestors(active), ...(pkg ? ancestors(`/packages/${pkg}/src/index.ts`) : [])])
@@ -397,7 +493,7 @@ function Explorer({ files, pkg }: { files: Map<string, string>; pkg?: string }) 
             className={`row${n.path === active ? ' active' : ''}`}
             style={pad}
             aria-current={n.path === active ? 'true' : undefined}
-            onClick={() => sandpack.openFile(n.path)}
+            onClick={() => openPath(n.path)}
           >
             <span className="chevron" />
             <FileIcon name={n.name} />

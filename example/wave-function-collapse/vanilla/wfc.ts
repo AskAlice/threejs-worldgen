@@ -15,7 +15,8 @@ import {
   WFC_STAGE_Y,
   WFC_TERRAIN_CONFIG,
   WFC_TREES_CONFIG,
-  buildCourtyardPerimeterProps
+  buildCourtyardPerimeterProps,
+  trimWfcWorld
 } from '../shared/site-scenery'
 
 // threejs-wave-function-collapse sandbox: synthesizes a multi-storey building from ticket 41's real
@@ -32,7 +33,9 @@ const env = await createDemoWorld({
   cameraPosition: [28, 22 + STAGE_Y, 30],
   target: [0, 6 + STAGE_Y, 0],
   exposure: 1,
-  bloom: true,
+  // No bloom: with water, bloom makes createDemoWorld pick logarithmic depth on WebGPU, which writes frag_depth and
+  // kills early-Z for every material (common 79/83/102). Its 3.2 HDR threshold only ever lit the sun disc here.
+  bloom: false,
   loading: { taskId: 'world', weight: 50, autoDone: false },
   terrainWarmupMs: 1200,
   flatPad: { radius: 56, falloff: 120, elevation: STAGE_Y + WFC_PAD_OFFSET },
@@ -44,6 +47,7 @@ const env = await createDemoWorld({
   sky: { elevation: 34, azimuth: 220, shadowRange: 45, shadowDistance: 120 }
 })
 const { renderer, scene } = env
+trimWfcWorld(env)
 
 // Stone-paver architectural courtyard transitioning cleanly into surrounding terrain; grid stays hidden unless `?grid`.
 const groundMat = createPlazaGroundMaterial({ tileScale: 1.25 })

@@ -24,7 +24,8 @@ import {
   WFC_PAD_OFFSET,
   WFC_STAGE_Y,
   WFC_TERRAIN_CONFIG,
-  WFC_TREES_CONFIG
+  WFC_TREES_CONFIG,
+  trimWfcWorld
 } from '../shared/site-scenery'
 
 const STAGE_Y = WFC_STAGE_Y
@@ -163,6 +164,7 @@ function Scene() {
         sunElevation={34}
         sunAzimuth={220}
         terrainWarmupMs={250}
+        onReady={trimWfcWorld}
       />
       <View position={[38, 28 + STAGE_Y, 42]} target={[6, 7.5 + STAGE_Y, 0]} />
 

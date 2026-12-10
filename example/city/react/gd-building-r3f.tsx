@@ -46,6 +46,9 @@ import { GdBuilding, type GdBuildingImpl } from '../../../packages/city/src/gd-b
 import { getDemoLoader } from '../../shared/loading'
 import { mount, useHud, View } from '../../shared/r3f-shared'
 
+// Page-relative: root-absolute /assets/ 404s under the /demo/ base (common 103).
+const GLB_BASE = new URL('../../assets/glb/', location.href).href
+
 const BUILDING_TYPES = [
   'brownstone',
   'diner',
@@ -354,7 +357,7 @@ function Scene() {
     let cancelled = false
     const loader = getDemoLoader()
     const assetsTask = loader.task('assets', 75, 'Fetching GD asset manifest…')
-    void loadGdAssetManifest('/assets/glb/manifest.json')
+    void loadGdAssetManifest(`${GLB_BASE}manifest.json`)
       .then((m) => {
         if (!cancelled) {
           assetsTask.update(0.15, 'Catalog loaded')
@@ -362,7 +365,13 @@ function Scene() {
         }
       })
       .catch((err) => {
-        if (!cancelled) loader.fail(err)
+        if (!cancelled) {
+          loader.fail(
+            new Error(
+              `Building module GLBs not found under ${GLB_BASE} (local Blender export: run scripts/blender/export_glb.py). ${err}`
+            )
+          )
+        }
       })
     return () => {
       cancelled = true
@@ -380,7 +389,7 @@ function Scene() {
     const assetsTask = loader.task('assets', 75, `Loading ${typeName} assets…`)
     const buildTask = loader.task('build', 10, `Waiting for ${typeName} meshes…`)
     void loadGdBuildingAssets(manifest, controls.type, {
-      baseUrl: '/assets/glb/',
+      baseUrl: GLB_BASE,
       cache,
       anisotropy: gl,
       onProgress: (done, total, detail) => {

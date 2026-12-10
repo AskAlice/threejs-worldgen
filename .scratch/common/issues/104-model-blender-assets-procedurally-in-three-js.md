@@ -30,7 +30,7 @@ come from about 26 material types baked once per colour. One neutral atlas tinte
 
 ## Acceptance
 
-- [ ] Step 0: catalog buildings come from the TS solver + modules at runtime, not the 22 catalog GLBs
+- [x] Step 0: catalog buildings come from the TS solver + modules at runtime, not the 22 catalog GLBs
 - [ ] Step 1: shared material atlas (about 26 types, neutral, tinted in TSL) plus a pure-TSL fallback
 - [ ] Step 2: shared TS primitive kit (box grid with openings, bevel, extrude), piloted on the 4 rooftop clutter items;
       generation time per building type measured (target under 50 ms, in a worker)
@@ -50,3 +50,26 @@ come from about 26 material types baked once per colour. One neutral atlas tinte
 - **2026-12-10** — Filed from the user's suggestion that models built by the Blender Python scripts could be modelled in
   three.js without GLBs. The generation-time figures are estimates; the clutter pilot must measure them. Meshopt
   compression was not measured, because no gltfpack or gltf-transform is installed.
+- **2026-12-10** — Step 0 done (worktree branch `worktree-agent-a09c374589134962a`):
+  - `packages/city/src/gd-building-types.ts` holds the 22 `buildingTypes` and the 196 module/clutter entries they use
+    (ids, files, bounds, cell offsets, material names), generated from the GLB manifest by
+    `packages/city/scripts/gen-gd-building-types.mjs`. No 834 KB manifest fetch.
+  - `packages/city/src/gd-catalog-buildings.ts`: `loadGdCatalogBuildingTemplate(id)` loads the type's module GLBs from
+    `glb/` (one HEAD probe per base URL first), runs `GdBuilding` at the representative seed and size, and flattens it
+    into one mesh per material (`gdBuildingTemplate`), grounded and centred like the catalog export.
+    `fetchFallbackRoofMaterials` is off, so no flattened building GLB is fetched for roof materials.
+  - `loadBlenderAssetTemplate` uses it for `category: 'building'` by default (`buildings: 'modules'`); `'glb'` keeps the
+    flattened catalog GLBs for parity. City option: `wfc.blenderBuildings` (`'modules' | 'glb'`, panel choice).
+    Props, livestock, RVs, farm, clutter and crops still load from the catalog unchanged.
+  - Fallback: when the module GLBs aren't served (worktrees, CI, the built site: `assets/glb/` is still untracked), the
+    template is `null` and the city re-plans without that building, so the lot keeps its procedural building
+    (`building-mesh.ts`). So the deployed demo shows procedural buildings on those lots until common 102 ships modules
+    or step 3 ports them.
+  - Parity test (bounding boxes only): `packages/city/test/gd-catalog-buildings.test.ts` builds each type with
+    box stand-ins spanning every module's exported bounds and compares the AABB with the catalog GLB's (read from the
+    GLB JSON, no textures). 21 of 22 match within 0.15 m. cape-cod is +0.29 m high, because a box overshoots a sloped
+    module. Tolerance 0.3 m. Skips without the LFS GLBs.
+  - Solver plus roof cost per type, in Node: 0.1–12 ms (bakery 12.1, library 11.4), 88 ms for all 22.
+  - Not done: area per material, opening positions and surface-distance checks; the side-by-side capture page; a
+    browser look comparison (the headless GPU had no adapter; see common 103). Meshes are merged per material on the
+    main thread. Move that into a worker if it shows up in a profile.

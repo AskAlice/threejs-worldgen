@@ -276,6 +276,46 @@ export const DEMOS = {
     'wave-function-collapse',
     'threejs-wave-function-collapse graph grammar · Grid-free Merrell procedural buildings',
     'Example-based grid-free Merrell graph grammar synthesis in three.js: half-edge rule extraction, null-space constraint solver, angled walls and 3D building extrusion.'
+  ],
+  'biomes/react/terrain-r3f.html': [
+    'biomes',
+    'threejs-biomes React Three Fiber demo · Procedural terrain and planets in R3F',
+    'The threejs-biomes <WorldTerrain> component in React Three Fiber: seeded climate, blended biomes, rivers and streaming LOD terrain from the ground to a planet.'
+  ],
+  'scatter/react/scatter-r3f.html': [
+    'scatter',
+    'Procedural forest React Three Fiber demo · threejs-scatter and threejs-trees',
+    'Stream a procedural forest over terrain in React Three Fiber: blue-noise placement of trees, rocks and plants with LODs, impostors and a live control panel.'
+  ],
+  'sky/react/sky-r3f.html': [
+    'sky',
+    'threejs-sky React Three Fiber demo · Physical sky, clouds and solar system in R3F',
+    'The threejs-sky <Sky>, <SolarSystem> and <Stars> components in React Three Fiber: atmosphere and clouds from the ground to orbit, with a time-of-day slider.'
+  ],
+  'water/react/water-r3f.html': [
+    'water',
+    'threejs-water React Three Fiber demo · Ocean, rivers and lakes in R3F',
+    'The threejs-water <Ocean>, <Rivers> and <Lakes> components in React Three Fiber: waves, weather presets and hydrology on a procedural coast.'
+  ],
+  'weathering/react/weathering-r3f.html': [
+    'weathering',
+    'threejs-weathering React Three Fiber demo · Rain, snow, lightning and wildfire in R3F',
+    'The threejs-weathering components in React Three Fiber: rain, snow, lightning and spreading wildfire over a procedural planet, with weather presets.'
+  ],
+  'wave-function-collapse/react/grammar-r3f.html': [
+    'wave-function-collapse',
+    'threejs-wave-function-collapse graph grammar React Three Fiber demo',
+    'Grid-free graph grammar buildings in React Three Fiber: example-based procedural architecture with chamfered and hexagonal plans, morphing and live presets.'
+  ],
+  'worldgen/react/world-r3f.html': [
+    'worldgen',
+    'threejs-worldgen React Three Fiber demo · A whole procedural world in R3F',
+    'Every threejs-worldgen package in one React Three Fiber world on one seed: terrain, water, forests, grass, wildlife, weather and sky, from the ground to orbit.'
+  ],
+  'worldgen/react/gallery-r3f.html': [
+    'worldgen',
+    'threejs-worldgen asset gallery React Three Fiber demo',
+    'Browse, place and tune every threejs-worldgen asset in React Three Fiber: a searchable registry of procedural props, plants and buildings on live terrain.'
   ]
 }
 

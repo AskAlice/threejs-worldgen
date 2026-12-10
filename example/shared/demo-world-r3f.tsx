@@ -18,6 +18,7 @@ import {
   type DemoWaterOptions,
   type DemoWorld as DemoWorldHandle
 } from './demo-world'
+import { globePivot } from './globe-pivot'
 
 /** React context providing the active {@link DemoWorldHandle} once initialized. */
 export const DemoWorldContext = createContext<DemoWorldHandle | null>(null)
@@ -348,6 +349,10 @@ export function DemoWorld({
   const followVec = useMemo(() => new THREE.Vector3(), [])
   useFrame((_, dt) => {
     if (!handle) return
+    // Far out, orbit the planet centre rather than a spot on the ground (see globe-pivot.ts).
+    if (handle.planet && controls?.target) {
+      globePivot(controls.target, camera.position, handle.planet.center, handle.planet.radius)
+    }
     const tgt = target
       ? followVec.set(target[0], target[1], target[2])
       : controls?.target

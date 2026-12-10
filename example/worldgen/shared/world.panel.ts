@@ -14,7 +14,7 @@ import {
 } from 'threejs-weathering'
 import type { PanelSpec } from '../../shared/panel'
 
-// Panel manifest of the combined world demo (world.ts); checked by scripts/options-coverage.mjs.
+// Panel manifest of the combined world demo (world.ts and world-r3f.tsx); checked by scripts/options-coverage.mjs.
 // The panel edits scalars only (no `arrays`), so tuples and colour lists are listed here; their own sandboxes edit them.
 const tuple = 'a tuple: this panel edits scalars only (its package sandbox edits it)'
 const tuples = (...paths: string[]) => Object.fromEntries(paths.map((p) => [p, tuple]))
@@ -172,4 +172,23 @@ export const panels: PanelSpec = {
     FishSchools: { defaults: DEFAULT_FISH_SCHOOLS, skip: fauna },
     BirdFlocks: { defaults: DEFAULT_BIRD_FLOCKS, skip: fauna }
   }
+}
+
+/** The classes world-r3f.tsx shows (with `useSpec`, from this manifest); checked the same way. */
+export const r3f = {
+  'worldgen/react/world-r3f.tsx': [
+    'WorldTerrain',
+    'Sky',
+    'Weather',
+    'WeatherClouds',
+    'Precipitation',
+    'Lightning',
+    'StateLook',
+    'Ocean',
+    'Rivers',
+    'Grass',
+    'Scatter',
+    'FishSchools',
+    'BirdFlocks'
+  ]
 }

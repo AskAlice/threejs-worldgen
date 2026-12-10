@@ -174,8 +174,7 @@ async function place(showOverlay = false) {
       onProgress: (f, d) => cTask.update(f * 0.85, d),
       ...mergeOptions(siteInput(site), { lod: { simple: 240 }, wfc: { maxBuildings: 14 } }, input)
     })
-    cTask.update(0.88, 'Loading modular & Blender buildings…')
-    await city.whenModularReady()
+    // Procedural buildings stand in on every lot; the WFC and Blender buildings swap in as they arrive (common 103).
     cTask.done('City geometry ready')
     const r = city.plan?.radius ?? 500
     const y = world.height(site.x, site.z)
@@ -414,7 +413,9 @@ ${
         .join(' · ')} · tractor ${farm?.vehicleSpots[0]?.working ? 'working' : 'parked'}\n`
     : ''
 }${s.detailed} at full detail · ${traffic.count} vehicles · generated in ${s.generationMs.toFixed(0)} ms
-1–6 class · R seed · G layout · N night · W wet · S snow · B burn · D damage`
+1–6 class · R seed · G layout · N night · W wet · S snow · B burn · D damage${
+      s.modularReady ? '' : '\nStreaming modular & Blender buildings…'
+    }`
   }
 
   loaderDismiss.beforeRender()
