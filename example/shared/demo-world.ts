@@ -1434,9 +1434,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
   setNight(currentNight)
 
+  // Re-sync at least once a second even with a still sun: buildings streamed in after the first frame (city WFC,
+  // Blender templates) start at uEmissionGain = 1. ponytail: periodic traverse; mark-dirty on add if it shows in profiles.
+  let lastEmissionSync = 0
   function syncWindowEmissionGain(sunY: number) {
-    if (Math.abs(sunY - lastEmissionSunY) < 0.002) return
+    const now = performance.now()
+    if (Math.abs(sunY - lastEmissionSunY) < 0.002 && now - lastEmissionSync < 1000) return
     lastEmissionSunY = sunY
+    lastEmissionSync = now
     const t = Math.max(0, Math.min(1, (-sunY + 0.22) / 0.3))
     const smooth = t * t * (3 - 2 * t)
     const gain = 0.06 + 0.94 * smooth

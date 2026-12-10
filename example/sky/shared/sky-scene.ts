@@ -297,7 +297,7 @@ export async function prepareSky(sky: Sky, env: DemoWorld, task: LoaderTask, can
   // streamed patch), so zooming out never drops to a flat colour and both show the same continents.
   // A 512×256 preview first; the 2048×1024 maps replace it in the background.
   let maps: PlanetTextures | null = null
-  await bakePlanetTextures(world, {
+  const { final: fullMaps } = await bakePlanetTextures(world, {
     stale: cancelled,
     onProgress: (f, d) => task.update(0.9 + f * 0.08, d),
     apply: (tex) => {
@@ -308,7 +308,13 @@ export async function prepareSky(sky: Sky, env: DemoWorld, task: LoaderTask, can
       maps = tex
     }
   })
-  if (cancelled()) return
+  await fullMaps
+  if (cancelled()) {
+    const last = maps as PlanetTextures | null // assigned inside `apply`, which TS can't see
+    last?.albedoMap.dispose()
+    last?.surfaceMaskMap.dispose()
+    return
+  }
   task.done('Sky ready')
 }
 

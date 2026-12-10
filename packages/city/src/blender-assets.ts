@@ -67,7 +67,8 @@ export interface LoadBlenderCatalogOptions {
   readonly assetBase?: string
   /**
    * Where the 22 catalog buildings come from: `'modules'` (default) assembles them with the TS GD solver from the
-   * building module GLBs in `glb/` (no flattened building GLB is fetched; `null` when the modules are not served),
+   * building module GLBs in `glb/` (no flattened building GLB is fetched while the modules are served; falls back to
+   * the catalog GLB when they are not),
    * `'glb'` loads the flattened catalog GLBs (~104 MB, kept for parity).
    */
   readonly buildings?: 'modules' | 'glb'
@@ -479,7 +480,9 @@ export function loadBlenderAssetTemplate(
       if (entry.category === 'building' && buildings === 'modules') {
         const href = typeof location !== 'undefined' ? location.href : undefined
         const modulesBaseUrl = options.modulesBaseUrl ?? new URL('../glb/', new URL(dir, href)).href
-        return await loadGdCatalogBuildingTemplate(id, { baseUrl: modulesBaseUrl })
+        const built = await loadGdCatalogBuildingTemplate(id, { baseUrl: modulesBaseUrl }).catch(() => null)
+        if (built) return built
+        // Module GLBs (assets/glb) aren't served everywhere; the catalog GLB is, so use it rather than a box.
       }
       const gltf = await loader.loadAsync(`${dir}${entry.mesh}`)
       deduplicateObjectMaterials(gltf.scene)

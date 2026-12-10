@@ -249,7 +249,14 @@ export function Post({ output }: { output: (color: any) => any }) {
     p.outputNode = output(pass(scene, camera).getTextureNode('output'))
     return p
   }, [gl, scene, camera])
-  useEffect(() => () => pipeline.dispose(), [pipeline])
+  useEffect(() => {
+    // Tells DemoWorld's HoldRender that this pipeline already draws every frame, so it skips its own preview render.
+    scene.userData.postPipeline = (scene.userData.postPipeline ?? 0) + 1
+    return () => {
+      scene.userData.postPipeline -= 1
+      pipeline.dispose()
+    }
+  }, [pipeline, scene])
   useFrame(() => pipeline.render(), 1)
   return null
 }

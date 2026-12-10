@@ -291,8 +291,9 @@ export interface CloudVolumeAsyncOptions {
   /** Progress `0..1`. */
   onProgress?: (fraction: number) => void
   /**
-   * Worker factory. Defaults to the package's `cloud-noise-worker.ts` wherever `Worker` exists (browsers);
-   * Node and failed workers bake time-sliced on the main thread instead, with the same bytes.
+   * Worker factory. Defaults to the package's `cloud-noise-worker.ts` wherever `Worker` exists, which resolves when the
+   * source is bundled (Vite). From the published `dist`, pass one built from the `threejs-sky/cloud-noise-worker`
+   * export (e.g. Vite's `?worker`). Node and failed workers bake time-sliced on the main thread instead, same bytes.
    */
   createWorker?: () => Worker
   /** Worker count (default `hardwareConcurrency - 1`, at most 4). */

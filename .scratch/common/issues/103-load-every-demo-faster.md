@@ -112,3 +112,31 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
     loaded, so browser work stopped there. Still to do:
     - time to first frame before and after on terrain, sky and water
     - a visual check of the preview-to-full swap
+- **2026-12-10** — R3F item: blocked. Headless WebGPU `requestAdapter()` hung (the GPU had reset at about 12:30), so nothing was
+  profiled. Ruled out by reading the code: `Post` (none of the 5 slow R3F pages mounts it), `shadows="percentage"` (fiber
+  maps it to the same PCF type as vanilla), and StrictMode (only with `?strict`). The duplicate three.js is real (the
+  WebGLRenderer layer, about 195 KB, parse cost only). A global `three` → `three/webgpu` alias breaks the build with 55
+  MISSING_EXPORT errors in drei, three-stdlib and gainmap-js, so it is not the fix. Hypothesis: the measuring harness's
+  `toDataURL` probe forces a synchronous readback, which exposes the driver's pipeline compile time. Re-profile with the
+  pipeline-counting harness in `~/.cache/threejs-worldgen-coord/r3f103/` (outside the repo).
+- **2026-12-10** — Merged the three agent branches (city b9c498e, bakes 14e8cd7, first frame f06b128) and fixed what code review
+  found:
+  - Pages with `<Post>` rendered twice per frame while loading. `HoldRender` now skips its preview while a `<Post>`
+    pipeline is mounted (`scene.userData.postPipeline`).
+  - Streamed-in buildings kept full window glow in daylight, because the emission sync only ran when the sun moved. It
+    now re-syncs at least once a second.
+  - Terrain and sky reported ready on the 512×256 preview maps. They now wait for the full-size maps, and a full-size
+    bake failure only warns. The sky scene disposes its maps when cancelled.
+  - The cloud worker wasn't in the sky package build. It is now a tsup entry and the `threejs-sky/cloud-noise-worker`
+    export. Consumers of `dist` pass `createWorker` as they do for biomes; otherwise it warns and bakes on the main
+    thread.
+- **2026-12-10** — Still open from the review:
+  - `compileStage` skips bloom pages, and `compileAsync` doesn't compile shadow pipelines.
+  - The 900 ms scatter warm-up still delays vanilla's ready state.
+  - The planet bake starts its own worker pools rather than reusing the terrain's workers.
+  - The cloud bake starts in `Sky.create`, not at page load.
+  - `THREE.Cache` can still be switched off by the WFC loader's own cache toggle
+    (`packages/wave-function-collapse/src/three/assets.ts:1436`).
+  - The IndexedDB key depends on `PLANET_BAKE_VERSION` being bumped whenever `sampleAt` changes.
+  - Nothing has been measured in a browser yet.
+

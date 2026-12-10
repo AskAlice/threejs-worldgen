@@ -651,7 +651,7 @@ export async function createBiomesScene({
     const oldNightTex = nightLightsTex
 
     // A 512×256 preview from the terrain workers first; the 2048×1024 maps replace it when they land.
-    await bakePlanetTextures(world, {
+    const { final: fullMaps } = await bakePlanetTextures(world, {
       stale,
       onProgress: (f, d) => tasks.maps?.update(0.3 + f * 0.4, d),
       apply: (tex) => {
@@ -682,6 +682,8 @@ export async function createBiomesScene({
       cloudAltitude: clouds?.options.altitude ?? 1800
     })
     oldNightTex?.dispose()
+    await fullMaps
+    if (stale()) return
     tasks.maps?.done('Planetary textures ready')
   }
 

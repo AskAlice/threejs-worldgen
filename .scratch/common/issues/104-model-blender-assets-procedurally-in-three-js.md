@@ -73,3 +73,7 @@ come from about 26 material types baked once per colour. One neutral atlas tinte
   - Not done: area per material, opening positions and surface-distance checks; the side-by-side capture page; a
     browser look comparison (the headless GPU had no adapter; see common 103). Meshes are merged per material on the
     main thread. Move that into a worker if it shows up in a profile.
+- **2026-12-10** — Review fix: `buildings: 'modules'` returned null wherever `assets/glb/` isn't served (CI, the Pages site),
+  which left procedural boxes on those lots. It now falls back to the tracked catalog GLB. Step 0 saves the ~104 MB only
+  where the module GLBs are served, so common 102 (shipping the modules) is what makes the saving real in production.
+

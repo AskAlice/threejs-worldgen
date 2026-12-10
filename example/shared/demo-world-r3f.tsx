@@ -105,10 +105,15 @@ type PreviewFrame = (dt: number, target?: THREE.Vector3) => void
  * While `createDemoWorld` is still building, a positive-priority `useFrame` so R3F skips its own render: until sky and
  * terrain are lit (`preview` is null) it draws nothing, so the canvas never shows the half-built world (equinox
  * twilight sky dome, unlit terrain); after that it draws `createDemoWorld`'s progressive preview, which applies the
- * real sun first and shows each later stage once its pipelines are compiled. Other `useFrame`s keep running.
+ * real sun first and shows each later stage once its pipelines are compiled. Pages with `<Post>` keep Post's render
+ * instead. Other `useFrame`s keep running.
  */
 function HoldRender({ preview, target }: { preview: PreviewFrame | null; target: () => THREE.Vector3 | undefined }) {
-  useFrame((_, dt) => preview?.(dt, target()), 1)
+  const scene = useThree((s) => s.scene)
+  // A mounted <Post> renders the scene itself each frame; drawing the preview too would render twice.
+  useFrame((_, dt) => {
+    if (!scene.userData.postPipeline) preview?.(dt, target())
+  }, 1)
   return null
 }
 

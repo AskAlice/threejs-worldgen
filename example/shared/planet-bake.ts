@@ -25,7 +25,8 @@ const bakeCached = (world: World, size: Size, onProgress?: (f: number, d: string
  * Planet maps without holding the first frame for the 2048×1024 bake: bakes 512×256 in the terrain workers and
  * hands it to `apply`, then bakes 2048×1024 in the background and hands that to `apply` too. Both sizes are cached
  * in IndexedDB by the world settings, so a repeat visit applies the full maps at once. Resolves after the first
- * `apply`; `final` resolves after the full-size one. Results are dropped once `stale()` is true. `apply` owns the
+ * `apply`; `final` resolves after the full-size one (never rejects). Await `final` before reporting the page ready, so
+ * captures never record the preview maps. Results are dropped once `stale()` is true. `apply` owns the
  * textures it is given, so dispose the previous ones there.
  */
 export async function bakePlanetTextures(
@@ -49,5 +50,10 @@ export async function bakePlanetTextures(
     return { final: Promise.resolve() }
   }
   deliver(await bakeCached(world, PREVIEW, onProgress), false)
-  return { final: stale() ? Promise.resolve() : bakeCached(world, FULL).then((d) => deliver(d, true)) }
+  const final = stale()
+    ? Promise.resolve()
+    : bakeCached(world, FULL)
+        .then((d) => deliver(d, true))
+        .catch((e) => console.warn('Full-size planet bake failed; keeping the preview maps.', e))
+  return { final }
 }
