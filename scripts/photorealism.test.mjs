@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
@@ -86,7 +86,9 @@ describe('photorealism toolkit', () => {
     assert.equal(legacy.totalScoreOutOf60, 48)
   })
 
-  it('persists dual-model reviews and multi-round pairs as review-<ts>.json beside review-<ts>-photo.jpg per package', () => {
+  it('persists dual-model reviews and multi-round pairs as review-<ts>.json beside review-<ts>-photo.jpg per package', (t) => {
+    // The store converts PNG captures to JPEG through Pillow, which CI runners do not have.
+    if (spawnSync('python3', ['-c', 'import PIL']).status !== 0) return t.skip('python3 with Pillow not available')
     const dir = mkdtempSync(join(tmpdir(), 'wg-store-test-'))
     try {
       const png1 = join(dir, 'tmp1.png')

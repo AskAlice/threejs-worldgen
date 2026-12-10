@@ -1,4 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { hasRealAsset } from './real-asset.ts'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -168,7 +169,7 @@ describe('Ticket 43b: Architectural plausibility constraints & weight balance', 
   })
 
   it('enforces plausibility and balanced plain-roof dominance across 10 seeds on real Blender configset.json', (t) => {
-    if (!existsSync(REAL_CFG_PATH)) {
+    if (!hasRealAsset(REAL_CFG_PATH)) {
       t.skip(`Real Blender configset not present at ${REAL_CFG_PATH}`)
       return
     }
@@ -226,7 +227,7 @@ describe('Ticket 43b: Architectural plausibility constraints & weight balance', 
   })
 
   it('solves real ticket 41 Blender socket tileset.json plausibly across 10 seeds', (t) => {
-    if (!existsSync(REAL_WFC_PATH)) {
+    if (!hasRealAsset(REAL_WFC_PATH)) {
       t.skip(`Real ticket 41 tileset not present at ${REAL_WFC_PATH}`)
       return
     }
