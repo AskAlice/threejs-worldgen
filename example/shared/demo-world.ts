@@ -70,6 +70,7 @@ import {
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
 import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from './demo-shot'
 import { globePivot } from './globe-pivot'
+import { createStageGate } from './stage-gate'
 import {
   createShaderWarmupDismiss,
   getDemoLoader,
@@ -263,7 +264,17 @@ export interface DemoWorldOptions {
   onProgress?: (fraction: number, detail: string) => void
   /** Optional abort signal to cancel initialization cleanly across React remounts. */
   signal?: AbortSignal
+  /**
+   * Called once sky and terrain are built, while the rest of the world is still streaming in. `frame` updates the
+   * world and draws a preview (at most ~15 fps), hiding the objects of stages that are still building. Use it when
+   * passing your own `renderer` (`<DemoWorld>` does); with an owned renderer the preview loop runs by itself until
+   * `createDemoWorld` resolves.
+   */
+  onPreview?: (frame: (dt: number, target?: THREE.Vector3) => void) => void
 }
+
+/** Minimum time between progressive preview frames while the world builds (they share the main thread with it). */
+const PREVIEW_FRAME_MS = 66
 
 /** Configuration for `#demo-loader` integration inside {@link createDemoWorld}. */
 export interface DemoWorldLoadingOptions {
@@ -546,7 +557,9 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let sky: Sky | null = null
   let resizeHandler: (() => void) | null = null
 
+  let previewStopped = false
   const cleanupPartial = () => {
+    previewStopped = true
     if (ownedRenderer && resizeHandler) {
       removeEventListener('resize', resizeHandler)
       resizeHandler = null
@@ -650,6 +663,44 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         if (child instanceof THREE.Mesh) applyWaterClearMask(child.material as THREE.Material)
       })
     }
+  }
+
+  // State read by follow()/update(), which progressive preview frames call before the build finishes.
+  let lastEnv: THREE.Texture | null = scene.environment ?? null
+  let lastSyncedSunObj: THREE.DirectionalLight | null = null
+  const lastSyncedSunDir = new THREE.Vector3(NaN, NaN, NaN)
+  let lastFollowNight = -1
+  let lastEmissionSunY = NaN
+
+  // Progressive first frame: preview frames start after sky + terrain; each later stage is compiled
+  // (renderer.compileAsync) and only then shown, so no single first render compiles every pipeline at once.
+  const gate = createStageGate(scene)
+  let lastPreviewMs = 0
+  const previewFrame = (dt: number, target?: THREE.Vector3) => {
+    const now = performance.now()
+    if (previewStopped || now - lastPreviewMs < PREVIEW_FRAME_MS) return
+    lastPreviewMs = now
+    update(Math.min(0.1, dt), target)
+    gate.hide()
+    try {
+      if (pipeline) pipeline.render()
+      else activeRenderer.render(scene, camera)
+    } finally {
+      gate.restore()
+    }
+  }
+  const compileStage = async () => {
+    // With bloom the scene renders into the pipeline's pass target, whose pipelines differ from the canvas ones.
+    if (!hasBloom) {
+      try {
+        await activeRenderer.compileAsync(scene, camera)
+      } catch (err) {
+        console.warn('createDemoWorld: compileAsync failed; pipelines will compile at first render', err)
+      }
+    }
+    await yieldToMain()
+    checkAborted()
+    gate.commit()
   }
 
   try {
@@ -887,8 +938,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
 
     report(0.45, 'Preparing terrain stream…')
-    await yieldToMain()
-    checkAborted()
+    await compileStage()
 
     // ---- 4. Streaming Spherical Terrain ----
     terrain = enabled.terrain && world ? await createGlobeTerrain(world, camera, scene, options.terrain) : null
@@ -908,9 +958,28 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         })
       }
     }
+    // ---- Optional Bloom Pipeline ----
+    if (hasBloom) {
+      const bloomCfg = typeof options.bloom === 'object' ? options.bloom : {}
+      pipeline = new THREE.RenderPipeline(renderer)
+      const color = pass(scene, camera).getTextureNode('output')
+      bloomPass = bloom(color, bloomCfg.strength ?? 0.08, bloomCfg.radius ?? 0.25, bloomCfg.threshold ?? 3.2)
+      pipeline.outputNode = color.add(bloomPass)
+    }
+
+    // Light the sky and terrain for real (not the equinox twilight Sky.create starts at) before any frame shows.
+    setNight(currentNight)
     report(0.56, 'Creating ocean & rivers…')
-    await yieldToMain()
-    checkAborted()
+    await compileStage()
+    if (ownedRenderer) {
+      let last = performance.now()
+      activeRenderer.setAnimationLoop(() => {
+        const now = performance.now()
+        previewFrame((now - last) / 1000)
+        last = now
+      })
+    }
+    options.onPreview?.(previewFrame)
 
     // ---- 5. Water (Ocean + Rivers + Optional Prepass) ----
     const waterOpts = options.water ?? {}
@@ -966,8 +1035,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     })
 
     report(0.72, 'Growing vegetation & trees…')
-    await yieldToMain()
-    checkAborted()
+    await compileStage()
 
     // ---- 6. Trees & Scatter ----
     if (enabled.trees && enabled.scatter && world) {
@@ -1045,8 +1113,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       checkAborted()
     }
     report(0.86, 'Growing ground grass…')
-    await yieldToMain()
-    checkAborted()
+    await compileStage()
 
     // ---- 7. Background Grass ----
     if (enabled.grass && world) {
@@ -1179,8 +1246,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       checkAborted()
     }
     report(0.95, 'Placing horizon details…')
-    await yieldToMain()
-    checkAborted()
+    await compileStage()
 
     // ---- 8. Contextual Horizon Props ----
     if (enabled.props && world) {
@@ -1244,15 +1310,9 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       )
       scene.add(vehicles.object)
     }
-
-    // ---- Optional Bloom Pipeline ----
-    if (hasBloom) {
-      const bloomCfg = typeof options.bloom === 'object' ? options.bloom : {}
-      pipeline = new THREE.RenderPipeline(renderer)
-      const color = pass(scene, camera).getTextureNode('output')
-      bloomPass = bloom(color, bloomCfg.strength ?? 0.08, bloomCfg.radius ?? 0.25, bloomCfg.threshold ?? 3.2)
-      pipeline.outputNode = color.add(bloomPass)
-    }
+    await compileStage()
+    // The page starts its own loop once this resolves; until then the canvas keeps the last preview frame.
+    if (ownedRenderer) activeRenderer.setAnimationLoop(null)
   } catch (err) {
     cleanupPartial()
     if (!(err instanceof DOMException && err.name === 'AbortError')) {
@@ -1266,7 +1326,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   await yieldToPaint()
 
   // ---- Synchronization Helpers ----
-  let lastEnv: THREE.Texture | null = scene.environment ?? null
 
   function placeSun(target: THREE.Vector3) {
     if (!sun) return
@@ -1344,11 +1403,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     props?.set({ states: weatherState })
     vehicles?.set({ states: weatherState })
   }
-
-  let lastSyncedSunObj: THREE.DirectionalLight | null = null
-  const lastSyncedSunDir = new THREE.Vector3(NaN, NaN, NaN)
-  let lastFollowNight = -1
-  let lastEmissionSunY = NaN
 
   function syncLighting(
     sunLight: THREE.DirectionalLight | null = sky?.sun ?? sun,

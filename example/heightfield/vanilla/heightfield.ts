@@ -260,6 +260,18 @@ createPanel(
   { title: 'threejs-heightfield' }
 )
 build()
+
+let lastTick = performance.now()
+renderer.setAnimationLoop(() => {
+  const now = performance.now()
+  const dt = Math.min(0.1, (now - lastTick) / 1000)
+  lastTick = now
+  env.update(dt)
+  flora.update(env.sun)
+  env.render()
+})
+
+// Stream the valley terrain after the first frame (up to 3.5 s) rather than before it; the HUD says so meanwhile.
 hud.textContent = 'streaming valley terrain…'
 {
   const deadline = performance.now() + 3500
@@ -274,16 +286,6 @@ flora.grass.update(14)
 env.grass?.update(14)
 env.scatter?.update(14)
 showHud()
-
-let lastTick = performance.now()
-renderer.setAnimationLoop(() => {
-  const now = performance.now()
-  const dt = Math.min(0.1, (now - lastTick) / 1000)
-  lastTick = now
-  env.update(dt)
-  flora.update(env.sun)
-  env.render()
-})
 
 const dispose = () => {
   renderer.setAnimationLoop(null)
