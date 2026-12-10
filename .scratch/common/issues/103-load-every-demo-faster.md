@@ -1,0 +1,46 @@
+# 103: Load every demo faster
+
+**Status:** ready-for-agent
+**Blocked by:** None (can start immediately). Item 8 overlaps common 102 (asset distribution).
+
+Research: `.scratch/common/research/demo-load-time.md` (2026-12-10). 22 of 49 pages were measured on a production build
+(`vite build` + `vite preview`, cold cache, ±30 % because the machine was busy). The other 27 were covered by code
+reading only, because headless WebGPU stopped getting an adapter partway through the run.
+
+**Finding:** the page itself loads in 0.1–0.3 s. Building the world takes 6–17 s on every `createDemoWorld` page, and
+one long main-thread task (0.9–22.6 s) always ends just before the first frame. That task is most likely every shader
+compiling at the first render. Slowest time to first frame: `biomes/vanilla/terrain` 66.8 s, `city/vanilla/city` 59.7 s
+(about 101 MB in about 1000 requests), `mpm-snow-r3f` 32.4 s, `mpm-lava-r3f` 21.9 s, `grass/react/r3f` 20.2 s,
+`heightfield-r3f` 15.6 s. R3F pages are 1.3–2.4× slower than their vanilla versions.
+
+## Acceptance
+
+- [ ] **Staged shader compile:** `renderer.compileAsync` after each stage of `example/shared/demo-world.ts` (sky 772 …
+      grass 1155, before 1261). Today only `packages/scatter/src/impostor.ts:226` uses it.
+- [ ] **Progressive first frame:** render after sky and terrain, then stream in water, trees and grass
+      (`demo-world.ts:495-1261`; R3F holds frames on purpose at `demo-world-r3f.tsx:106`)
+- [ ] **Planet texture bake off the main thread:** 15.2 s of CPU at `example/biomes/vanilla/terrain.ts:282`, and the
+      same 2048×1024 bake in `sky.ts:255` and `water.ts:585`. Bake in the terrain workers
+      (`packages/biomes/src/terrain.ts:204`), low-res first, and cache it.
+- [ ] **City:** stop waiting for every asset (`example/city/vanilla/city.ts:178`). Confirm and fix the duplicate
+      fetches: about 970 requests for at most about 580 files (`packages/city/src/blender-assets.ts:397/415/428`).
+      Compress whatever GLBs remain; see common 104, which removes most of them.
+- [ ] **R3F slowdown:** profile it. Candidates are the extra post-processing pass (`r3f-shared.tsx:245`) and
+      `shadows="percentage"` (`:176`). Also check for a second three.js copy (195 KB; alias in
+      `example/vite.config.ts:241`).
+- [ ] **Cloud noise bake** (1.1 s on every page with a sky, `packages/sky/src/sky.ts:232`): move it to a worker that
+      starts at load, or bake it on the GPU
+- [ ] **Fixed warm-up waits** off the first-frame path: `heightfield.ts:265` (up to 3.5 s), scatter warm-up
+      `demo-world.ts:1038` (900 ms)
+- [ ] **Bug: the production build drops the Blender assets.** `example/vite.config.ts:207` copies them into
+      `example/dist`, not the build output, so `site/demo` never gets them. City also requests root-absolute
+      `/assets/...` URLs that 404 under `/demo/` (`blender-assets.ts:272`), and gd-building fails outright.
+- [ ] All 49 pages re-measured one at a time (harness: `~/.cache/threejs-worldgen-coord/load-time/measure.mjs` and
+      `measure2.mjs`, outside the repo), before/after table added to the research doc, with `mpm-water*` run last
+- [ ] No visual regressions: the photorealism captures of the affected demos match before/after
+
+## Comments
+
+- **2026-12-10** — Filed from the user's request to load every demo faster. `particles/react/mpm-water-r3f.html` hit the
+  90 s cap, and its GPU process kept running after the browser was killed. Afterwards, headless `requestAdapter()`
+  never resolved, although `nvidia-smi` and the kernel log stayed clean. Measure that page last, with a hard kill.

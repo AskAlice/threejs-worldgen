@@ -197,18 +197,25 @@ const devBlenderAssets = (): Plugin => ({
     }
   }
 })
-const copyBlenderAssets = (): Plugin => ({
-  name: 'copy-blender-assets',
-  apply: 'build',
-  closeBundle() {
-    for (const key of ['cfg', 'wfc', 'catalog', 'glb']) {
-      const srcDir = BLENDER_ASSETS[`/assets/${key}`]
-      if (srcDir && existsSync(srcDir)) {
-        cpSync(srcDir, join(root, 'dist', 'assets', key), { recursive: true })
+// Copies into the resolved build output (`--outDir ../site/demo` for build:site), not a hard-coded example/dist.
+const copyBlenderAssets = (): Plugin => {
+  let outDir = join(root, 'dist')
+  return {
+    name: 'copy-blender-assets',
+    apply: 'build',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir)
+    },
+    closeBundle() {
+      for (const key of ['cfg', 'wfc', 'catalog', 'glb']) {
+        const srcDir = BLENDER_ASSETS[`/assets/${key}`]
+        if (srcDir && existsSync(srcDir)) {
+          cpSync(srcDir, join(outDir, 'assets', key), { recursive: true })
+        }
       }
     }
   }
-})
+}
 
 const src = (p: string) => fileURLToPath(new URL(`../packages/${p}`, import.meta.url))
 const packages = [
