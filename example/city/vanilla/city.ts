@@ -26,11 +26,13 @@ import {
   type PlannerMapOptions
 } from '../shared/city.panel'
 import {
+  cameraHeight,
   cityGlobeSunAngles,
   createCityTrafficController,
   createCityTreeSystemAsync,
   isExcludedByCity,
   setTreeEnvironment,
+  shadowHalfExtent,
   syncCityGrassWeather
 } from '../shared/city-scenery'
 
@@ -141,6 +143,8 @@ function syncGlobeSun(hour: number, nightBlend = 0) {
 syncGlobeSun(15.5, 0)
 env.follow(controls.target)
 let lastShadowHalf = 180
+const shadowFocus = new THREE.Vector3()
+const viewDir = new THREE.Vector3()
 
 // Gentle sky/ground ambient fill during day so shadow sides stay readable on WebGL2 and WebGPU alike.
 const dayFill = new THREE.HemisphereLight('#c4dcff', '#5e5545', 0.25)
@@ -360,15 +364,15 @@ renderer.setAnimationLoop(() => {
     syncGlobeSun(ui.timeOfDay, panelNight)
   }
 
-  // Adapt directional shadow frustum to camera distance so street level gets crisp shadows and overview covers the city.
-  const camDist = camera.position.distanceTo(controls.target)
-  const half = Math.round(THREE.MathUtils.clamp(camDist * 0.65, 90, 700) / 20) * 20
+  // Shadow frustum sized by camera height and centred `half` metres along the view ray (not on the orbit target).
+  const camHeight = cameraHeight(camera, world)
+  const half = shadowHalfExtent(camHeight)
   if (half !== lastShadowHalf) {
     lastShadowHalf = half
     env.setShadowExtent(half)
   }
 
-  env.follow(controls.target)
+  env.follow(shadowFocus.copy(camera.position).addScaledVector(camera.getWorldDirection(viewDir), half))
 
   const nightLevel = Math.max(panelNight, sky.night)
   activeCity.uniforms.night.value = nightLevel
@@ -393,7 +397,7 @@ renderer.setAnimationLoop(() => {
     damage: roadW.damage
   })
 
-  if (ui.traffic) trafficCtrl.update(dt, camera, activeCity, camDist)
+  if (ui.traffic) trafficCtrl.update(dt, camera, activeCity, camHeight)
 
   const s = activeCity.stats
   const farm = activeCity.plan?.farm

@@ -146,6 +146,8 @@ export const DEFAULT_CITY_PROPS: CityPropsOptions = {
 export interface LodOptions {
   /** Beyond this, buildings switch to simple boxes. */
   simple: number
+  /** Beyond this, buildings stop casting shadows (keep it past `simple` and the sun's shadow extent). */
+  shadows: number
   /** Beyond this, buildings are hidden. */
   hide: number
   /** Beyond this, roads are hidden. */
@@ -349,7 +351,7 @@ export const DEFAULT_CITY: CityOptions = {
     roofs: { wetness: 0, snow: 0, burn: 0, damage: 0 },
     roads: { wetness: 0, snow: 0, burn: 0, damage: 0 }
   },
-  lod: { simple: 450, hide: 9000, roads: 7000 },
+  lod: { simple: 450, shadows: 1500, hide: 9000, roads: 7000 },
   wfc: DEFAULT_WFC_BUILDINGS,
   progressive: false,
   buildBudget: 6

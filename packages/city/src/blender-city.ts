@@ -618,6 +618,34 @@ function buildBufferGeometry(d: MeshData): BufferGeometry {
   return g
 }
 
+interface Bucket {
+  readonly part: {
+    readonly geometry: BufferGeometry
+    readonly material: Material | Material[]
+    readonly localMatrix: Matrix4
+  }
+  readonly castShadow: boolean
+  readonly matrices: Matrix4[]
+  mesh: InstancedMesh | null
+}
+
+/** One instance of one GLB part inside a shared {@link Bucket}. */
+interface Slot {
+  readonly bucket: Bucket
+  readonly index: number
+}
+
+const _hidden = new Matrix4().makeScale(0, 0, 0)
+
+/** Hides instances with a zero matrix (no draw, no shadow) and restores their placement matrix. */
+function setSlotsVisible(slots: readonly Slot[], visible: boolean): void {
+  for (const { bucket, index } of slots) {
+    if (!bucket.mesh) continue
+    bucket.mesh.setMatrixAt(index, visible ? bucket.matrices[index] : _hidden)
+    bucket.mesh.instanceMatrix.needsUpdate = true
+  }
+}
+
 /**
  * Renderable Three.js view mounting cloned standalone Blender catalog GLBs and foundation plinths for one `City`.
  * Shared template geometries and materials remain cached in `blender-assets.ts`; `dispose()` only releases
@@ -628,6 +656,9 @@ export class CityBlenderView {
   private plinthMesh: Mesh | null = null
   private plinthMaterial: MeshStandardNodeMaterial | null = null
   private disposed = false
+  /** Instance slots per building id, and per prop placement (with its position), for distance LOD. */
+  private readonly buildingSlots = new Map<number, Slot[]>()
+  private readonly props: { position: Vector3; slots: Slot[]; visible: boolean }[] = []
 
   constructor(plan: CityBlenderPlan, templates: ReadonlyMap<string, Object3D>) {
     this.object.name = 'CityBlenderAssets'
@@ -687,7 +718,7 @@ export class CityBlenderView {
       return parts
     }
 
-    const buckets = new Map<string, { part: TemplatePart; castShadow: boolean; matrices: Matrix4[] }>()
+    const buckets = new Map<string, Bucket>()
     const pos = new Vector3()
     const quat = new Quaternion()
     const scl = new Vector3()
@@ -701,6 +732,10 @@ export class CityBlenderView {
         if (!tpl) continue
         const parts = extractParts(p.id, tpl)
         if (!parts.length) continue
+        const building = defaultShadow ? p.buildingId : undefined
+        const slots = (building !== undefined && this.buildingSlots.get(building)) || []
+        if (building !== undefined) this.buildingSlots.set(building, slots)
+        else if (!defaultShadow) this.props.push({ position: new Vector3(...p.position), slots, visible: true })
         const castShadow = defaultShadow || p.id.startsWith('rv-') || p.id.startsWith('farm-')
         pos.set(p.position[0], p.position[1], p.position[2])
         quat.setFromAxisAngle(yAxis, p.rotationY)
@@ -712,9 +747,10 @@ export class CityBlenderView {
           const key = `${p.id}|${pi}|${partShadow ? 1 : 0}`
           let bucket = buckets.get(key)
           if (!bucket) {
-            bucket = { part, castShadow: partShadow, matrices: [] }
+            bucket = { part, castShadow: partShadow, matrices: [], mesh: null }
             buckets.set(key, bucket)
           }
+          slots.push({ bucket, index: bucket.matrices.length })
           bucket.matrices.push(new Matrix4().multiplyMatrices(placeMat, part.localMatrix))
         }
       }
@@ -726,6 +762,7 @@ export class CityBlenderView {
     for (const [key, bucket] of buckets) {
       const { part, castShadow, matrices } = bucket
       const inst = new InstancedMesh(part.geometry, part.material, matrices.length)
+      bucket.mesh = inst
       inst.name = `CityBlender_${key}`
       inst.castShadow = castShadow
       inst.receiveShadow = true
@@ -744,6 +781,22 @@ export class CityBlenderView {
       this.plinthMesh.castShadow = true
       this.plinthMesh.receiveShadow = true
       this.object.add(this.plinthMesh)
+    }
+  }
+
+  /** Shows or hides one building's catalog GLB (`City.updateLod` swaps it for the simple box when far). */
+  setBuildingVisible(buildingId: number, visible: boolean): void {
+    const slots = this.buildingSlots.get(buildingId)
+    if (slots) setSlotsVisible(slots, visible)
+  }
+
+  /** Hides props farther than `hide` from `camera` (in this view's parent space). */
+  updateProps(camera: Vector3, hide: number): void {
+    for (const p of this.props) {
+      const visible = p.position.distanceTo(camera) <= hide
+      if (visible === p.visible) continue
+      p.visible = visible
+      setSlotsVisible(p.slots, visible)
     }
   }
 

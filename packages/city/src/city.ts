@@ -120,9 +120,11 @@ const _y = new Vector3(0, 1, 0)
 
 interface Batch {
   mesh: BatchedMesh
-  full: number[]
-  simple: number[]
+  /** Geometry ids per building, full level first (empty: no instance). */
+  geometry: number[][]
   instance: number[]
+  /** Simple level past the shadow range: no shadow casting. */
+  far: boolean
 }
 
 /**
@@ -186,8 +188,8 @@ export class City {
   private job: Generator<void, CityPlan> | null = null
   private jobTime = 0
   private modifiers: FlattenPath[] = []
-  private walls: Batch | null = null
-  private roofs: Batch | null = null
+  /** Walls and roofs: full/simple (casting shadows) and far simple (not casting). */
+  private batches: Batch[] = []
   private details: BatchedMesh | null = null
   private detailIds: number[][] = []
   private wfcView: CityWfcView | null = null
@@ -451,11 +453,10 @@ export class City {
   }
 
   private clearMeshes() {
-    for (const b of [this.walls, this.roofs])
-      if (b) {
-        b.mesh.removeFromParent()
-        b.mesh.dispose()
-      }
+    for (const b of this.batches) {
+      b.mesh.removeFromParent()
+      b.mesh.dispose()
+    }
     if (this.details) {
       this.details.removeFromParent()
       this.details.dispose()
@@ -484,40 +485,23 @@ export class City {
     this.stats.wfcBuildings = 0
     this.stats.blenderBuildings = 0
     this.stats.blenderProps = 0
-    this.walls = this.roofs = null
+    this.batches = []
     this.roads = null
     this.road = null
     this.materials = []
     this.weather = null
   }
 
-  private emptyMesh(): MeshData {
-    return {
-      attributes: {
-        position: new Float32Array(0),
-        normal: new Float32Array(0),
-        uv: new Float32Array(0),
-        tint: new Float32Array(0),
-        facade: new Float32Array(0),
-        bid: new Float32Array(0)
-      },
-      itemSizes: { position: 3, normal: 3, uv: 2, tint: 3, facade: 4, bid: 1 },
-      index: new Uint16Array(0),
-      count: 0
-    }
-  }
-
   private buildBuildingBatches(plan: CityPlan, excludeIds: Set<number>) {
-    for (const b of [this.walls, this.roofs])
-      if (b) {
-        b.mesh.removeFromParent()
-        b.mesh.dispose()
-      }
+    for (const b of this.batches) {
+      b.mesh.removeFromParent()
+      b.mesh.dispose()
+    }
     if (this.details) {
       this.details.removeFromParent()
       this.details.dispose()
     }
-    this.walls = this.roofs = null
+    this.batches = []
     this.details = null
     this.detailIds = []
     const [facade, roof, , detail] = this.materials
@@ -530,9 +514,7 @@ export class City {
       return [color.r * k, color.g * k, color.b * k]
     }
     const pickHex = (list: string[], r: number) => list[Math.floor(r * list.length) % list.length] ?? '#cccccc'
-    const empty = this.emptyMesh()
     const meshes = plan.buildings.map((b) => {
-      if (excludeIds.has(b.id)) return { walls: empty, roofs: empty, simpleWalls: empty, simpleRoofs: empty }
       const k = 1 + (hash01(b.id, 7, 3, 1) - 0.5) * 2 * f.variation
       const flat = b.parts[0].roof === 'flat'
       const roofList =
@@ -544,19 +526,39 @@ export class City {
         parapet: b.style === 'house' ? 0 : 0.9
       })
     })
-    this.walls = batch(
-      meshes.map((m) => [m.walls, m.simpleWalls]),
-      facade
-    )
-    this.roofs = batch(
-      meshes.map((m) => [m.roofs, m.simpleRoofs]),
-      roof
-    )
-    for (const b of [this.walls, this.roofs])
-      if (b) {
-        b.mesh.castShadow = b.mesh.receiveShadow = true
-        this.object.add(b.mesh)
-      }
+    // Modular (WFC/Blender) buildings only get the simple level here: their full level is the modular view.
+    const levels = (full: MeshData, simple: MeshData, id: number) => (excludeIds.has(id) ? [simple] : [full, simple])
+    const batches = [
+      batch(
+        meshes.map((m, i) => levels(m.walls, m.simpleWalls, i)),
+        facade,
+        true
+      ),
+      batch(
+        meshes.map((m, i) => levels(m.roofs, m.simpleRoofs, i)),
+        roof,
+        true
+      ),
+      batch(
+        meshes.map((m) => [m.simpleWalls]),
+        facade,
+        false
+      ),
+      batch(
+        meshes.map((m) => [m.simpleRoofs]),
+        roof,
+        false
+      )
+    ]
+    for (const b of batches) {
+      if (!b) continue
+      // Start every building at the full level (what `updateLod` sees with no camera).
+      for (const id of excludeIds) if (b.instance[id] >= 0) b.mesh.setVisibleAt(b.instance[id], false)
+      if (b.far) for (const inst of b.instance) if (inst >= 0) b.mesh.setVisibleAt(inst, false)
+      this.batches.push(b)
+      this.object.add(b.mesh)
+    }
+    this.resetLod(plan)
 
     // Repeated details (balconies, plant, tanks, chimneys, AC units, stilts): one instanced batch
     // sharing a unit geometry per shape, scaled and turned per instance.
@@ -654,8 +656,7 @@ export class City {
       this.object.add(this.blenderView.object)
     }
 
-    this.lodState = new Uint8Array(plan.buildings.length)
-    this.lastCam.set(Infinity, 0, 0)
+    this.resetLod(plan)
   }
 
   private applyModularViews(
@@ -707,8 +708,7 @@ export class City {
       this.object.add(this.blenderView.object)
     }
 
-    this.lodState = new Uint8Array(plan.buildings.length)
-    this.lastCam.set(Infinity, 0, 0)
+    this.resetLod(plan)
   }
 
   private planSyntheticWfc(plan: CityPlan): {
@@ -955,8 +955,7 @@ export class City {
     // Street furniture (threejs-props): lights, hydrants, signs and traffic lights along the roads.
     this.buildProps(plan)
 
-    this.lodState = new Uint8Array(plan.buildings.length)
-    this.lastCam.set(Infinity, 0, 0)
+    this.resetLod(plan)
   }
 
   private buildProps(plan: CityPlan) {
@@ -977,6 +976,12 @@ export class City {
     this.local.add(this.props.object)
   }
 
+  /** Forces the next `updateLod` to re-apply every building's level (views or batches were rebuilt). */
+  private resetLod(plan: CityPlan) {
+    this.lodState = new Uint8Array(plan.buildings.length).fill(255)
+    this.lastCam.set(Infinity, 0, 0)
+  }
+
   private updateLod() {
     const plan = this.plan
     if (!plan || !this.camera) {
@@ -990,21 +995,29 @@ export class City {
     this.lastCam.copy(_cam)
     const [ox, oz] = plan.center
     let detailed = 0
+    // 0 full, 1 simple (casts shadows), 2 simple past the shadow range, 3 hidden.
     for (const b of plan.buildings) {
       const d = Math.hypot(b.center[0] - ox - _cam.x, b.base + b.height * 0.5 - _cam.y, b.center[1] - oz - _cam.z)
-      const state = d > lod.hide ? 2 : d > lod.simple ? 1 : 0
+      const state = d > lod.hide ? 3 : d > lod.shadows ? 2 : d > lod.simple ? 1 : 0
       if (state === 0) detailed++
       if (state === this.lodState[b.id]) continue
       this.lodState[b.id] = state
-      for (const batch of [this.walls, this.roofs]) {
-        if (!batch) continue
+      const modular = this.wfcBuildingIds.has(b.id) || this.blenderBuildingIds.has(b.id)
+      for (const batch of this.batches) {
         const inst = batch.instance[b.id]
         if (inst < 0) continue
-        batch.mesh.setVisibleAt(inst, state < 2)
-        if (state < 2) batch.mesh.setGeometryIdAt(inst, state === 0 ? batch.full[b.id] : batch.simple[b.id])
+        const show = batch.far ? state === 2 : state === 1 || (state === 0 && !modular)
+        batch.mesh.setVisibleAt(inst, show)
+        const ids = batch.geometry[b.id]
+        if (show && !batch.far) batch.mesh.setGeometryIdAt(inst, ids[state === 0 ? 0 : ids.length - 1])
       }
       if (this.details) for (const inst of this.detailIds[b.id]) this.details.setVisibleAt(inst, state === 0)
+      if (modular) {
+        this.wfcView?.setBuildingVisible(b.id, state === 0)
+        this.blenderView?.setBuildingVisible(b.id, state === 0)
+      }
     }
+    this.blenderView?.updateProps(_cam, lod.simple)
     this.stats.detailed = detailed
     if (this.roads) this.roads.visible = Math.hypot(_cam.x, _cam.y, _cam.z) - plan.radius < lod.roads
   }
@@ -1026,39 +1039,43 @@ function toGeometry(d: MeshData): BufferGeometry {
   return g
 }
 
-/** One BatchedMesh holding a full and a simple geometry per building (instances switch between them). */
-function batch(pairs: [MeshData, MeshData][], material: Material): Batch | null {
+/**
+ * One BatchedMesh holding one or more level geometries per building (`levels[b]`, full first); one instance per
+ * building switches between them. A building with any empty level gets no instance.
+ */
+function batch(levels: MeshData[][], material: Material, castShadow: boolean): Batch | null {
   let verts = 0,
     idx = 0,
     n = 0
-  for (const [a, b] of pairs) {
-    if (!a.count || !b.count) continue
-    verts += a.count + b.count
-    idx += a.index.length + b.index.length
+  for (const list of levels) {
+    if (!list.length || list.some((d) => !d.count)) continue
+    for (const d of list) {
+      verts += d.count
+      idx += d.index.length
+    }
     n++
   }
   if (!n) return null
   const mesh = new BatchedMesh(n, verts, idx, material)
-  const full: number[] = [],
-    simple: number[] = [],
+  const geometry: number[][] = [],
     instance: number[] = []
-  for (const [a, b] of pairs) {
-    if (!a.count || !b.count) {
-      full.push(-1)
-      simple.push(-1)
+  for (const list of levels) {
+    if (!list.length || list.some((d) => !d.count)) {
+      geometry.push([])
       instance.push(-1)
       continue
     }
-    const ga = toGeometry(a),
-      gb = toGeometry(b)
-    const fa = mesh.addGeometry(ga),
-      fb = mesh.addGeometry(gb)
-    ga.dispose()
-    gb.dispose()
-    full.push(fa)
-    simple.push(fb)
-    instance.push(mesh.addInstance(fa))
+    const ids = list.map((d) => {
+      const g = toGeometry(d)
+      const id = mesh.addGeometry(g)
+      g.dispose()
+      return id
+    })
+    geometry.push(ids)
+    instance.push(mesh.addInstance(ids[0]))
   }
   mesh.computeBoundingSphere()
-  return { mesh, full, simple, instance }
+  mesh.castShadow = castShadow
+  mesh.receiveShadow = true
+  return { mesh, geometry, instance, far: !castShadow }
 }

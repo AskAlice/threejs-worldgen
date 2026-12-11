@@ -204,7 +204,7 @@ regenerate the settlement, palette changes rebuild its meshes, everything else i
 | `roadLook` | | `colors` per surface, `sidewalk`, `kerb`, `kerbHeight`, `marking`, `centerLine`, `concrete`, `markings`, `wear`. |
 | `props` | | Street furniture (threejs-props' `decorateRoads`): `enabled`, `seed` (default: the city's), `streetLights`, `hydrants`, `bins`, `benches`, `busStops`, `signs`, `trafficLights`, `mailboxes`, `powerLines`, `fences`, `hayBales`, `wells`. |
 | `weather` | zeros | `walls`, `roofs`, `roads`: `{ wetness, snow, burn, damage }`. |
-| `lod` | | `simple` (450 m: box buildings), `hide` (9 km), `roads` (7 km). |
+| `lod` | | `simple` (450 m: box buildings; WFC/Blender buildings and props swap or hide here too), `shadows` (1.5 km: no shadow casting past it), `hide` (9 km), `roads` (7 km). |
 | `progressive` | `false` | Generate over several frames instead of inside `create`. |
 | `buildBudget` | `6` | Milliseconds per `update()` when progressive. |
 
