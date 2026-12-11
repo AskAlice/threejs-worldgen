@@ -433,7 +433,7 @@ export class Grass {
   }
 
   /**
-   * TSL node of {@link densityAt}: the fraction of blades kept at `dist` metres (XZ) from the camera, read
+   * TSL node of {@link densityAt}: the fraction of blades kept at `dist` metres (3D) from the camera, read
    * from the same LOD uniforms as the blades. Fade your terrain's under-grass soil towards the grass colour
    * by `1 - density` so soil never shows through where blades thin out.
    */

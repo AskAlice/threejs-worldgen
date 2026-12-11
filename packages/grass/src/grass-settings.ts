@@ -32,7 +32,7 @@ export type GrassOrigin = readonly number[] | { readonly x: number; readonly y: 
  * blades thin out smoothly with distance instead of popping at tile borders.
  */
 export interface GrassLOD {
-  /** Distance from the camera (metres, XZ) at which this LOD is fully reached. */
+  /** Distance from the camera (metres, 3D) at which this LOD is fully reached. */
   distance: number
   /** Fraction (0..1) of the full blade density kept at this distance. */
   density: number
@@ -102,7 +102,8 @@ export interface GrassSettings extends GrassStyle {
   debugLods: boolean
   /** Milliseconds per frame spent (re)building tiles, nearest first. Spreads work to avoid frame spikes. */
   buildBudget: number
-  /** Detail tier: `'full'` (default), `'balanced'`, or `'ambient'` (lightweight low ground cover). */
+  /** Detail tier: `'full'` (default), `'balanced'`, or `'ambient'` (lightweight low ground cover). Picks the default
+   *  `lods` curve and range; blade density itself comes only from camera distance through `lods`. */
   detail: GrassDetail
   /** Radius around the camera inside which blades smoothly shrink/fade (metres; `0` disables). */
   cameraClearance: number
@@ -169,31 +170,26 @@ const DEFAULTS: Omit<GrassSettings, keyof GrassStyle | 'wind'> = {
   origin: [0, 0, 0],
   frame: null
 }
+// `balanced` and `ambient` carry their lighter blade budget inside the distance curve (×0.68 and ×0.4 of the
+// shapes they were tuned from), so density comes only from camera distance (common 105).
 const BALANCED_LODS: GrassLOD[] = [
-  { distance: 8, density: 1, segments: 4 },
-  { distance: 22, density: 0.3, segments: 3 },
-  { distance: 52, density: 0.09, segments: 2 },
-  { distance: 105, density: 0.02, segments: 1 }
+  { distance: 8, density: 0.68, segments: 4 },
+  { distance: 22, density: 0.204, segments: 3 },
+  { distance: 52, density: 0.0612, segments: 2 },
+  { distance: 105, density: 0.0136, segments: 1 }
 ]
 // Ambient grass is ground cover: thin it gently so soil never shows between blades past a few metres
 // (grass #03). Single-segment far blades keep it cheaper than `balanced` in vertices.
 const AMBIENT_LODS: GrassLOD[] = [
-  { distance: 6, density: 1, segments: 3 },
-  { distance: 20, density: 0.42, segments: 2 },
-  { distance: 50, density: 0.16, segments: 1 },
-  { distance: 110, density: 0.05, segments: 1 }
+  { distance: 6, density: 0.4, segments: 3 },
+  { distance: 20, density: 0.168, segments: 2 },
+  { distance: 50, density: 0.064, segments: 1 },
+  { distance: 110, density: 0.02, segments: 1 }
 ]
 const DEFAULT_WIND: WindOptions = { direction: [1, 0.35], strength: 0.45, scale: 0.045, speed: 0.8 }
 
 /** Billboard clumps hold ~9 strands, so they need far fewer instances for the same look. */
 export const BILLBOARD_DENSITY_RATIO = 1 / 5
-
-/** Tile density multiplier for each {@link GrassDetail} tier. */
-export function detailDensityScale(detail: GrassDetail): number {
-  if (detail === 'ambient') return 0.4
-  if (detail === 'balanced') return 0.68
-  return 1
-}
 
 /** Normalises an array or Vector3-like origin into a fresh `[x, y, z]` tuple. */
 export function normalizeOrigin(origin?: GrassOrigin): [number, number, number] {
