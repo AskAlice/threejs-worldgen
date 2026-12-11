@@ -144,6 +144,19 @@ export function yieldToMain(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
+/**
+ * Runs `task` once the page has drawn a frame and the main thread is idle: for work that must not delay the first
+ * frame, such as baking tree impostors (common 105).
+ */
+export function afterFirstFrame(task: () => unknown): void {
+  const idle = () =>
+    typeof requestIdleCallback === 'function'
+      ? requestIdleCallback(() => task(), { timeout: 2000 })
+      : setTimeout(task, 0)
+  if (typeof requestAnimationFrame !== 'function') return void setTimeout(task, 0)
+  requestAnimationFrame(() => requestAnimationFrame(idle))
+}
+
 /** Yield until the browser paints (or `32 ms` in background tabs), guaranteeing DOM progress bars redraw. */
 export function yieldToPaint(): Promise<void> {
   if (typeof requestAnimationFrame !== 'function') return yieldToMain()

@@ -295,3 +295,17 @@ test('StateField.updateFromWeather feathers waterline snow and shoreline wetness
   budgeted.dispose()
   worldField.dispose()
 })
+
+test('StateField.follow keeps the field around the camera, not an orbit target (common 105)', () => {
+  const field = new StateField({ center: [0, 0], size: 1024, resolution: 128 })
+  const camera = new Vector3(0, 30, 0)
+  const orbitTarget = new Vector3(0, 0, 0)
+  field.follow(camera.set(100, 30, 0))
+  assert.deepEqual(field.options.center, [0, 0], 'small camera moves keep the field (slack = size / 4)')
+  field.follow(camera.set(2000, 30, -1200))
+  assert.deepEqual(field.options.center, [2000, -1200], 'camera moved far: field recentres on it')
+  orbitTarget.set(-5000, 0, 5000)
+  field.follow(camera)
+  assert.deepEqual(field.options.center, [2000, -1200], 'target moved, camera fixed: field stays')
+  field.dispose()
+})

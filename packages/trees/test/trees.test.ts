@@ -1,11 +1,20 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ClampToEdgeWrapping, MeshStandardNodeMaterial, type BufferGeometry, type Node } from 'three/webgpu'
+import {
+  ClampToEdgeWrapping,
+  MeshStandardNodeMaterial,
+  PerspectiveCamera,
+  Vector3,
+  type BufferGeometry,
+  type InstancedMesh,
+  type Node
+} from 'three/webgpu'
 import { float, normalLocal, normalViewGeometry, normalWorld, positionGeometry, positionWorld, vec3 } from 'three/tsl'
-import { mulberry32 } from 'threejs-scatter'
+import { Scatter, mulberry32 } from 'threejs-scatter'
 import { BIOMES } from 'threejs-biomes'
 import {
   applyImpostorWeather,
+  bakeVegetationImpostors,
   createBarkMaterial,
   createFruitMaterial,
   createGLBTreeMaterials,
@@ -1036,4 +1045,34 @@ test('Plains and Utah flora species: deterministic non-empty trunk & foliage wit
     assert.ok(a.leaves && b.leaves, `${name} generates leaves across seeds`)
     assert.notDeepEqual(positions(a.leaves), positions(b.leaves), `${name} varies across seeds`)
   }
+})
+
+test('vegetation LOD comes from camera distance only; impostors wait for bakeVegetationImpostors (common 105)', async () => {
+  const layers = await createVegetationLayers({
+    species: [{ name: 'oak', density: 0.8 }],
+    variants: 1,
+    lodDistances: [28, 85, 420]
+  })
+  const k = Math.min(3, Math.max(0.12, species.oak.height / 15))
+  // Before the (deferred) bake the simplified mesh reaches the far band; the bake is recorded, not run.
+  assert.equal(layers[0].impostor, null)
+  assert.ok(Math.abs(layers[0].lods[1].distance - 420 * k) < 1e-9)
+  assert.equal(await bakeVegetationImpostors([], {} as never), false, 'nothing to bake')
+
+  const camera = new PerspectiveCamera()
+  const orbitTarget = new Vector3(0, 0, 0)
+  camera.position.set(0, 2, 0)
+  const scatter = Scatter.create({ camera, tileSize: 32, maxDistance: 200, layers })
+  const levels = () =>
+    (scatter.object.children as InstancedMesh[]).map((m) => `${m.name}=${m.visible ? m.count : 0}`).join(' ')
+  scatter.update(1e9)
+  const near = levels()
+  assert.match(near, /lod0:bark=[1-9]/, 'trees near the camera use the full mesh')
+  orbitTarget.set(150, 0, 150) // only the orbit target moves
+  scatter.update(1e9)
+  assert.equal(levels(), near, 'target moved, camera fixed: same levels')
+  camera.position.set(0, 120, 0) // only the camera moves
+  scatter.update(1e9)
+  assert.notEqual(levels(), near, 'camera moved: levels change')
+  scatter.dispose()
 })

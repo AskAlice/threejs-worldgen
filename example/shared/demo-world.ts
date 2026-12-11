@@ -34,7 +34,12 @@ import { Props } from 'threejs-props'
 import { planPowerLine } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { Sky, type SkyInput } from 'threejs-sky'
-import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
+import {
+  bakeVegetationImpostors,
+  createVegetationLayers,
+  setTreeEnvironment,
+  type VegetationSpecies
+} from 'threejs-trees'
 import { Fleet, circlePoints, type VehicleType } from 'threejs-vehicles'
 import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
 import {
@@ -72,6 +77,7 @@ import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } fr
 import { globePivot } from './globe-pivot'
 import { createStageGate } from './stage-gate'
 import {
+  afterFirstFrame,
   createShaderWarmupDismiss,
   getDemoLoader,
   warmTerrainAsync,
@@ -136,7 +142,7 @@ export interface DemoTreesOptions {
   species?: VegetationSpecies[]
   /** Variants per species (default `1` for fast startup). */
   variants?: number
-  /** Bake octahedral impostors for far LODs (default `false` for fast multi-demo loading). */
+  /** Octahedral impostors for far LODs, baked after the first frame (default `true`; `?impostors=0` turns them off). */
   impostors?: boolean
   /** Maximum scatter radius, metres (default `550`). */
   maxDistance?: number
@@ -192,7 +198,7 @@ export interface DemoWorldOptions {
   controls?: OrbitControls | null
   /** Initial camera position `[x, y, z]`. */
   cameraPosition?: readonly [number, number, number]
-  /** Initial camera orbit target `[x, y, z]` (also used as shadow/sky follow center). */
+  /** Initial camera orbit target `[x, y, z]`. Shadows follow the camera, not this. */
   target?: readonly [number, number, number]
   /** Field of view in degrees when creating the camera (default `50`). */
   fov?: number
@@ -330,7 +336,10 @@ export interface DemoWorld {
     sunLight?: THREE.DirectionalLight | null,
     sunDirection?: THREE.Vector3 | readonly [number, number, number]
   ): void
-  /** Updates globe clip planes, sky/sun shadow follow, terrain chunks, water colors and vehicles. */
+  /**
+   * Updates globe clip planes, sun shadows (centred on the camera; `target` is ignored), terrain chunks, water colors
+   * and vehicles.
+   */
   follow(target?: THREE.Vector3, dt?: number): void
   /** Advances one frame (`controls`, ground clearance, `follow`, `sky`, `terrain`, `vehicles`, optional `waterPrepass`). */
   update(dt?: number, target?: THREE.Vector3, options?: { updatePrepass?: boolean }): void
@@ -620,7 +629,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   const uSunDir = uniform(new THREE.Vector3(0.4, 0.5, 0.3).normalize())
   const sunDir = new THREE.Vector3(0.4, 0.5, 0.3).normalize()
   let skySunLon = 0
-  let lastTarget = new THREE.Vector3()
   const camX = new THREE.Vector3()
   const camYVec = new THREE.Vector3()
   const worldUp = new THREE.Vector3(0, 1, 0)
@@ -814,12 +822,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     checkAborted()
 
     // ---- 3. Sky, Atmosphere, Clouds & Shadows ----
-    lastTarget.set(
-      options.target?.[0] ?? controls?.target.x ?? 0,
-      options.target?.[1] ?? controls?.target.y ?? 0,
-      options.target?.[2] ?? controls?.target.z ?? 0
-    )
-
     if (enabled.sky) {
       const useSkyFog = skyOpts.skyFog === true
       const skyShadows = skyOpts.lighting?.shadows ?? true
@@ -1091,8 +1093,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         seed: numSeed,
         simplifiedDetail: 0.35,
         castShadow: treesOpts.castShadow ?? true,
-        // `?impostors` opts any createDemoWorld page into baked impostors (forest baseline measurements).
-        renderer: treesOpts.impostors || new URLSearchParams(search).has('impostors') ? renderer : null,
         density,
         weather: weatherUniforms ?? undefined,
         onProgress: (done, total, d) => report(0.72 + (total > 0 ? done / total : 1) * 0.09, d)
@@ -1111,6 +1111,16 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       })
       exposeScatterForDebug(scatter)
       checkAborted()
+      // Impostors are baked after the first frame so they don't add to load time (common 103/105).
+      if (treesOpts.impostors ?? new URLSearchParams(search).get('impostors') !== '0') {
+        const bakeLayers = scatterLayers
+        const bakeScatter = scatter
+        afterFirstFrame(async () => {
+          if (previewStopped) return
+          if ((await bakeVegetationImpostors(bakeLayers, activeRenderer)) && !previewStopped)
+            bakeScatter.set({ layers: bakeLayers })
+        })
+      }
     }
     report(0.86, 'Growing ground grass…')
     await compileStage()
@@ -1360,7 +1370,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
     }
     if (terrain && world && sphere) syncGlobeTerrain(terrain, world, sunDir)
-    placeSun(lastTarget)
+    placeSun(camera.position)
     grass?.set({ sun: sky?.sun ?? sun })
     setTreeEnvironment({ sun: sky?.sun ?? sun })
   }
@@ -1457,16 +1467,13 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     })
   }
 
-  function follow(target?: THREE.Vector3, dt = 0) {
-    if (target) lastTarget.copy(target)
-    else if (controls) lastTarget.copy(controls.target)
-
+  // Shadows centre on the camera (the sky's default), never the orbit target: common 105.
+  function follow(_target?: THREE.Vector3, dt = 0) {
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
       const groundElevation = world ? world.height(camera.position.x, camera.position.z) : undefined
       updateGlobeClipPlanes(camera, planetCenter, radius, baseMinNear, undefined, groundElevation)
     }
     if (sky) {
-      sky.follow(lastTarget)
       sky.update(dt)
       sunDir.set(...sky.state.sunDirection).normalize()
       uSunDir.value.copy(sunDir)
@@ -1480,7 +1487,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       lastSyncedSunDir.copy(sunDir)
       syncGlobeTerrain(terrain, world, sunDir)
     }
-    placeSun(lastTarget)
+    placeSun(camera.position)
 
     if (sky?.lighting) {
       const fc = sky.lighting.fogColor

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Vector3 } from 'three/webgpu'
+import { PerspectiveCamera, Vector3 } from 'three/webgpu'
 import { Sky } from '../src/sky.ts'
 import { DEFAULT_SHOOTING_STARS, meteorsAt } from '../src/shooting-stars.ts'
 import { DEFAULT_LIGHTING, computeLighting, hazePathDensity } from '../src/day-night.ts'
@@ -220,4 +220,21 @@ test('Sky drives scene haze through a path-integrated fog node it owns, and leav
   assert.equal((scene as unknown as { fogNode?: unknown }).fogNode, mine)
   sky.dispose()
   assert.equal((scene as unknown as { fogNode?: unknown }).fogNode, mine)
+})
+
+test('shadows centre on the camera: moving only the camera moves them, moving only an orbit target does not (common 105)', () => {
+  const sky = new Sky()
+  const camera = new PerspectiveCamera()
+  sky.camera = camera
+  const orbitTarget = new Vector3(0, 0, 0)
+  camera.position.set(10, 2, -5)
+  sky.update(0)
+  assert.deepEqual(sky.dayNight.target.toArray(), [10, 2, -5])
+  camera.position.set(400, 3, 250)
+  sky.update(0)
+  assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 250], 'camera moved: shadow centre follows')
+  orbitTarget.set(-900, 0, 900)
+  sky.update(0)
+  assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 250], 'target moved: shadow centre stays')
+  sky.dispose()
 })
