@@ -86,6 +86,9 @@ import {
   type LoaderTask
 } from './loading'
 
+/** Scratch for the shadow-box centre; module-level because `setNight` runs before the helpers below are declared. */
+const sunFocus = new THREE.Vector3()
+
 export {
   DEMO_PACKAGES,
   createExclusionPredicate,
@@ -679,6 +682,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   const lastSyncedSunDir = new THREE.Vector3(NaN, NaN, NaN)
   let lastFollowNight = -1
   let lastEmissionSunY = NaN
+  let lastEmissionSync = 0
 
   // Progressive first frame: preview frames start after sky + terrain; each later stage is compiled
   // (renderer.compileAsync) and only then shown, so no single first render compiles every pipeline at once.
@@ -1337,7 +1341,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
   // ---- Synchronization Helpers ----
 
-  const sunFocus = new THREE.Vector3()
   function placeSun(target: THREE.Vector3) {
     if (!sun) return
     const cam = sun.shadow.camera
@@ -1447,7 +1450,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
   // Re-sync at least once a second even with a still sun: buildings streamed in after the first frame (city WFC,
   // Blender templates) start at uEmissionGain = 1. ponytail: periodic traverse; mark-dirty on add if it shows in profiles.
-  let lastEmissionSync = 0
   function syncWindowEmissionGain(sunY: number) {
     const now = performance.now()
     if (Math.abs(sunY - lastEmissionSunY) < 0.002 && now - lastEmissionSync < 1000) return

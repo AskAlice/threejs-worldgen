@@ -306,6 +306,8 @@ export class TileStream {
   staleTiles: Tile[] = []
   private frame = 0
   private needScratch = new Int32Array(0)
+  /** Ground height at each unbuilt tile's centre: sampling the terrain is costly and those tiles are revisited every frame. */
+  private centreY = new Map<string, number>()
   private readonly ctx: TileStreamContext
 
   constructor(ctx: TileStreamContext) {
@@ -332,7 +334,7 @@ export class TileStream {
         const dz = Math.max(j * ts - cam.z, 0, cam.z - (j + 1) * ts)
         const key = `${i},${j}`
         let tile = this.tiles.get(key)
-        const dy = this.heightGap(tile, i, j, cam)
+        const dy = this.heightGap(tile, i, j, key, cam)
         const dist = Math.hypot(dx, dz, dy)
         // A kept tile gets a little slack: its blade bounds can put it slightly farther than the ground sample that
         // created it, and without the margin it would be dropped and recreated every other frame at the edge.
@@ -398,6 +400,7 @@ export class TileStream {
 
   /** Keeps the old blades visible until each tile is rebuilt (layout changed, grid unchanged). */
   resetCells(): void {
+    this.centreY.clear()
     for (const tile of this.tiles.values()) {
       tile.cells = []
       tile.built = new Int32Array(0)
@@ -408,6 +411,7 @@ export class TileStream {
 
   /** Moves the current grid aside so it keeps rendering until the new grid covers its area. */
   retireForResize(): void {
+    this.centreY.clear()
     for (const tile of this.tiles.values()) this.staleTiles.push(tile)
     this.tiles.clear()
   }
@@ -424,6 +428,7 @@ export class TileStream {
 
   /** Removes and frees every tile, live or stale. */
   clear(): void {
+    this.centreY.clear()
     for (const tile of this.tiles.values()) this.removeTile(tile)
     this.tiles.clear()
     for (const tile of this.staleTiles) this.removeTile(tile)
@@ -448,10 +453,19 @@ export class TileStream {
    * so a camera high above the field doesn't get full density below it. Built tiles use their blade bounds;
    * others sample the ground at the tile centre (0 where there is none).
    */
-  private heightGap(tile: Tile | undefined, i: number, j: number, cam: Vector3) {
+  private heightGap(tile: Tile | undefined, i: number, j: number, key: string, cam: Vector3) {
     const s = this.ctx.settings()
     const g = tile && tile.geometry.minY <= tile.geometry.maxY ? tile.geometry : undefined
-    const low = g ? g.minY : this.ctx.height()((i + 0.5) * s.tileSize, (j + 0.5) * s.tileSize)
+    let low = g?.minY
+    if (low === undefined) {
+      low = this.centreY.get(key)
+      if (low === undefined) {
+        // ponytail: unbounded until clear(); evict at 16k entries, a camera has to travel far to fill it.
+        if (this.centreY.size > 16384) this.centreY.clear()
+        low = this.ctx.height()((i + 0.5) * s.tileSize, (j + 0.5) * s.tileSize)
+        this.centreY.set(key, low)
+      }
+    }
     if (low !== low) return 0
     const high = (g ? g.maxY : low) + s.bladeHeight
     return Math.max(cam.y - high, 0, low - cam.y)

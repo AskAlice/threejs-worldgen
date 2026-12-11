@@ -140,3 +140,18 @@ compiling at the first render. Slowest time to first frame: `biomes/vanilla/terr
   - The IndexedDB key depends on `PLANET_BAKE_VERSION` being bumped whenever `sampleAt` changes.
   - Nothing has been measured in a browser yet.
 
+
+- **2026-12-11** — Re-measured: see `.scratch/common/research/demo-perf-baseline.md`, from common 106. Production build on a noisy machine (load average 13–67). The longest single main-thread task during load:
+
+  | Page | Longest task |
+  |---|---|
+  | city / city-r3f | 20–46 s (still unresponsive more than 90 s after "ready") |
+  | population | 27 s |
+  | weathering-r3f | 25 s |
+  | sky | 24 s |
+  | props | 24 s |
+  | gallery | 21 s |
+  | particles-r3f | 28 s |
+  | mpm-snow-r3f | 26 s |
+
+  Load CPU profiles are in the harness (`*.load.cpuprofile`). These are the staged-compile and city items below.
