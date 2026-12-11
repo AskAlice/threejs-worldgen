@@ -129,6 +129,15 @@ export class StateField {
     return this
   }
 
+  /**
+   * Keeps the region around the camera: recentres on `position` (x, z; e.g. `camera.position`) once it is more than
+   * `slack` metres from the centre. Follow the camera, not an orbit target, so detail is where the viewer is.
+   */
+  follow(position: { x: number; z: number }, slack = this.options.size / 4): this {
+    const [cx, cz] = this.options.center
+    return Math.hypot(position.x - cx, position.z - cz) > slack ? this.set({ center: [position.x, position.z] }) : this
+  }
+
   /** Replaces all settings: anything not in `input` goes back to the defaults. */
   reset(input: Partial<StateFieldOptions> = {}): this {
     return this.set(resolve(DEFAULT_STATE_FIELD, input))

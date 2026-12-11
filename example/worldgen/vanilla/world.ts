@@ -65,7 +65,7 @@ const showcase = new WorldShowcase(
   {
     renderer,
     isWebGPU,
-    impostors: params.has('impostors'),
+    impostors: params.get('impostors') !== '0',
     initialView,
     setHud: (text) => {
       if (hudEl) hudEl.textContent = text

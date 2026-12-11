@@ -499,7 +499,10 @@ export class Sky {
     return this
   }
 
-  /** Centres the lights' shadow cameras on `target` (e.g. your orbit-controls target); `null` follows the camera. */
+  /**
+   * Centres the lights' shadow cameras on `target`; `null` (the default) follows the camera. Keep the default: shadow
+   * detail belongs where the camera is, and an orbit target can be far from it.
+   */
   follow(target: Vector3 | null): void {
     this.followTarget = target
   }

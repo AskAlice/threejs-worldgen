@@ -70,7 +70,7 @@ function Flora({ gallery }: { gallery: Gallery }) {
         {...GALLERY_VEGETATION}
         {...GALLERY_SCATTER}
         seed={seed}
-        impostors={url.has('impostors')}
+        impostors={url.get('impostors') !== '0'}
         density={flora.density}
         frame={frame}
         origin={frame.origin}
