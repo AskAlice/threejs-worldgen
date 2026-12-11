@@ -1,6 +1,6 @@
 # 105: LOD is chosen purely by distance from the camera
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** None (can start immediately). Browser checks need headless WebGPU working again (see common 103).
 
 **Rule (maintainer, 2026-12-10):** every level-of-detail choice is driven by the distance from the current camera to
@@ -49,3 +49,7 @@ camera-based but coarse. Per-segment would be better. City simple-level geometry
 
 - **2026-12-10** — Filed from the maintainer's suspicion that some LOD code was static and not tied to camera
   distance. It was confirmed in 9 places (table above); the big systems were already correct.
+- **2026-12-10** — Implementation started with 4 parallel worktree agents on disjoint files: city (#5, #6, #8, city
+  part of #7), grass (#2, #3), example shared/worldgen + trees/sky/weathering (#1, #7, #9), crowd (#4). Browser checks
+  are still blocked: headless `requestAdapter()` returns `null` because the loaded NVIDIA kernel module (580.196) no
+  longer matches the userspace libraries (620.85, reinstalled at 18:25). A reboot should load the matching module.
