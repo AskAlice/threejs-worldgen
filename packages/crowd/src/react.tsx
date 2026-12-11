@@ -33,8 +33,8 @@ export interface CrowdProps extends Partial<CrowdOptions> {
 
 /**
  * A crowd on the terrain. Props are the full truth (`reset` on every render: only the spawning options spawn it
- * again); a new `terrain`, `colliders` or `roads` builds a new crowd. It updates in `useFrame` with the camera as its
- * focus (animation LOD and grass interactors).
+ * again); a new `terrain`, `colliders` or `roads` builds a new crowd. It updates in `useFrame` with the R3F camera as its
+ * {@link CrowdImpl.camera} (animation LOD and grass interactors).
  *
  * @example
  * ```tsx
@@ -63,7 +63,7 @@ export function Crowd({ terrain, colliders, roads, walkable, ref, ...options }: 
   )
   useFrame((_, dt) => {
     if (!crowd) return
-    crowd.focus.copy(camera.position)
+    crowd.camera = camera
     crowd.update(dt)
   })
   return crowd ? <primitive object={crowd.object} /> : null
