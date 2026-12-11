@@ -334,7 +334,9 @@ export class TileStream {
         let tile = this.tiles.get(key)
         const dy = this.heightGap(tile, i, j, cam)
         const dist = Math.hypot(dx, dz, dy)
-        if (dist >= s.maxDistance) continue
+        // A kept tile gets a little slack: its blade bounds can put it slightly farther than the ground sample that
+        // created it, and without the margin it would be dropped and recreated every other frame at the edge.
+        if (dist >= (tile ? s.maxDistance + s.tileSize * 0.25 : s.maxDistance)) continue
         if (!tile) {
           tile = this.createTile(i, j)
           this.tiles.set(key, tile)

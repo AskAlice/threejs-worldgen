@@ -645,7 +645,11 @@ export async function createFlora(
     let forestDisposed = false
     if (params.get('impostors') !== '0')
       afterFirstFrame(async () => {
-        if (!forestDisposed && (await trees.bakeVegetationImpostors(layers, renderer)) && !forestDisposed)
+        if (
+          !forestDisposed &&
+          (await trees.bakeVegetationImpostors(layers, renderer, () => forestDisposed)) &&
+          !forestDisposed
+        )
           created.set({ layers })
       })
     disposeForest = () => {

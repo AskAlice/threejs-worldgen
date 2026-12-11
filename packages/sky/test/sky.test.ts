@@ -222,20 +222,22 @@ test('Sky drives scene haze through a path-integrated fog node it owns, and leav
   assert.equal((scene as unknown as { fogNode?: unknown }).fogNode, mine)
 })
 
-test('shadows centre on the camera: moving only the camera moves them, moving only an orbit target does not (common 105)', () => {
+test('shadows centre half a shadow box ahead of the camera: moving only the camera moves them, moving only an orbit target does not (common 105)', () => {
   const sky = new Sky()
   const camera = new PerspectiveCamera()
   sky.camera = camera
+  const box = sky.sun.shadow.camera
+  Object.assign(box, { left: -50, right: 50 })
   const orbitTarget = new Vector3(0, 0, 0)
   sky.follow(orbitTarget) // deprecated and ignored: an old caller handing in its orbit target must not steer shadows
-  camera.position.set(10, 2, -5)
+  camera.position.set(10, 2, -5) // looks down -Z by default
   sky.update(0)
-  assert.deepEqual(sky.dayNight.target.toArray(), [10, 2, -5])
+  assert.deepEqual(sky.dayNight.target.toArray(), [10, 2, -55], '50 m (half the box) along the view ray')
   camera.position.set(400, 3, 250)
   sky.update(0)
-  assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 250], 'camera moved: shadow centre follows')
+  assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 200], 'camera moved: shadow centre follows')
   orbitTarget.set(-900, 0, 900)
   sky.update(0)
-  assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 250], 'target moved: shadow centre stays')
+  assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 200], 'target moved: shadow centre stays')
   sky.dispose()
 })

@@ -177,7 +177,7 @@ export function Forest({
       if (!bakeWith) return
       // Impostors are baked once the forest has drawn, so they never delay it (common 105).
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      if (!cancelled && (await bakeVegetationImpostors(l, bakeWith)) && !cancelled) setLayers([...l])
+      if (!cancelled && (await bakeVegetationImpostors(l, bakeWith, () => cancelled)) && !cancelled) setLayers([...l])
     })
     return () => {
       cancelled = true

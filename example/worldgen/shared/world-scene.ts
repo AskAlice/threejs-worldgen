@@ -816,7 +816,8 @@ export async function createSurfaceRuntime(
   let disposed = false
   if (ctx.impostors)
     afterFirstFrame(async () => {
-      if (!disposed && (await bakeVegetationImpostors(layers, renderer)) && !disposed) scatter.set({ layers })
+      if (!disposed && (await bakeVegetationImpostors(layers, renderer, () => disposed)) && !disposed)
+        scatter.set({ layers })
     })
 
   setHudText('seeding coastal & valley grass…')

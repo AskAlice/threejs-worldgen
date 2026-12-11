@@ -4,6 +4,23 @@
  * exposure, `night`).
  */
 import { Group, Vector3, type Camera, type Scene, type Texture, type WebGPURenderer } from 'three/webgpu'
+
+const viewDir = new Vector3()
+/**
+ * Where a sun's shadow box should be centred: half a box ahead of the camera along its view ray, so the box covers
+ * what the camera sees rather than what is behind it. Depends only on the camera, never an orbit target (common 105).
+ */
+export function shadowFocus(
+  camera: Camera,
+  shadowCamera: { left: number; right: number },
+  out: Vector3 = new Vector3()
+): Vector3 {
+  camera.updateMatrixWorld()
+  const e = camera.matrixWorld.elements
+  viewDir.set(-e[8], -e[9], -e[10]).normalize() // a camera looks down its local -Z
+  out.setFromMatrixPosition(camera.matrixWorld)
+  return out.addScaledVector(viewDir, (shadowCamera.right - shadowCamera.left) / 2)
+}
 import {
   applyAtmosphere,
   applySkyState,
@@ -434,7 +451,8 @@ export class Sky {
         this.resolvedShells
       )
     }
-    this.dayNight.target.set(...cam) // shadows centre on the camera, never an orbit target (common 105)
+    if (this.camera) shadowFocus(this.camera, this.dayNight.sun.shadow.camera, this.dayNight.target)
+    else this.dayNight.target.set(...cam)
     this.dayNight.update(this.state, lighting, realDt)
   }
 

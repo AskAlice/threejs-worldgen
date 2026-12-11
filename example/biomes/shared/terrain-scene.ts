@@ -895,7 +895,7 @@ export async function createBiomesScene({
   })
   if (params.impostors)
     afterFirstFrame(async () => {
-      if (!disposed && (await bakeVegetationImpostors(scatterLayers, renderer)) && !disposed)
+      if (!disposed && (await bakeVegetationImpostors(scatterLayers, renderer, () => disposed)) && !disposed)
         floraScatter.set({ layers: scatterLayers })
     })
 

@@ -33,7 +33,7 @@ import { Grass, presets as grassPresets, type GrassInput, type PresetName } from
 import { Props } from 'threejs-props'
 import { planPowerLine } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
-import { Sky, type SkyInput } from 'threejs-sky'
+import { Sky, shadowFocus, type SkyInput } from 'threejs-sky'
 import {
   bakeVegetationImpostors,
   createVegetationLayers,
@@ -1117,7 +1117,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         const bakeScatter = scatter
         afterFirstFrame(async () => {
           if (previewStopped) return
-          if ((await bakeVegetationImpostors(bakeLayers, activeRenderer)) && !previewStopped)
+          if ((await bakeVegetationImpostors(bakeLayers, activeRenderer, () => previewStopped)) && !previewStopped)
             bakeScatter.set({ layers: bakeLayers })
         })
       }
@@ -1337,6 +1337,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
   // ---- Synchronization Helpers ----
 
+  const sunFocus = new THREE.Vector3()
   function placeSun(target: THREE.Vector3) {
     if (!sun) return
     const cam = sun.shadow.camera
@@ -1370,7 +1371,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
     }
     if (terrain && world && sphere) syncGlobeTerrain(terrain, world, sunDir)
-    placeSun(camera.position)
+    if (sun) placeSun(shadowFocus(camera, sun.shadow.camera, sunFocus))
     grass?.set({ sun: sky?.sun ?? sun })
     setTreeEnvironment({ sun: sky?.sun ?? sun })
   }
@@ -1487,7 +1488,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       lastSyncedSunDir.copy(sunDir)
       syncGlobeTerrain(terrain, world, sunDir)
     }
-    placeSun(camera.position)
+    if (sun) placeSun(shadowFocus(camera, sun.shadow.camera, sunFocus))
 
     if (sky?.lighting) {
       const fc = sky.lighting.fogColor

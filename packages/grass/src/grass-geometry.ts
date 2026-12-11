@@ -122,7 +122,7 @@ export class TileGeometryStore {
     mesh.matrixAutoUpdate = false
     mesh.visible = false
     this.ctx.object.add(mesh)
-    return { mesh, size, minY: 0, maxY: 0 }
+    return { mesh, size, minY: Infinity, maxY: -Infinity } // empty until write(): heightGap samples the ground
   }
 
   /**

@@ -153,6 +153,8 @@ export interface WeatherInputs {
 export interface MaterialOptions {
   /** Per-material weather inputs; anything left out follows the global `treeUniforms`. */
   weather?: WeatherInputs
+  /** No wind sway. Impostor bakes use it, so they never have to zero the shared wind uniform. */
+  calm?: boolean
 }
 
 type Weather = Record<keyof WeatherInputs, any>
@@ -259,7 +261,8 @@ function dropped(position: any, drop: any): any {
  * stays put; phase comes from the (instanced) world position, so whole trees sway coherently and bark and leaves move
  * together. `flutter` adds fast small motion (leaves).
  */
-function windOffset(height: number, flutter: number): any {
+function windOffset(height: number, flutter: number, calm = false): any {
+  if (calm) return vec3(0, 0, 0)
   const u = treeUniforms
   const h = positionGeometry.y.div(Math.max(height, 0.1)).clamp(0, 1.5)
   const bend = h.mul(h)
@@ -430,7 +433,7 @@ export function createBarkMaterial(
   })
   const furrowAO = mix(float(1 - contrast * (p.height <= 2.5 ? 0.16 : 0.24)), float(1), ridges)
   m.aoNode = clamp(contactAO.mul(furrowAO), p.height <= 2.5 ? 0.64 : 0.52, 1)
-  const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0))
+  const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0, options.calm))
   m.positionNode = dropped(swaying, w.damage.mul(0.45))
   return voxelizeMaterial(m, treeUniforms)
 }
@@ -538,7 +541,7 @@ export function createLeafMaterial(
   }).mul(u.sunColor)
   const thin = min(instanceRandoms().b.mul(p.densityVariation).add(leafLoss(w)), 1.01)
   m.positionNode = dropped(
-    positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06))),
+    positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06), options.calm)),
     thin
   )
   return voxelizeMaterial(m, treeUniforms, 'card')
@@ -559,7 +562,7 @@ export function createFruitMaterial(
   const look = weathered(mix(tinted(varied(vertexColor().rgb, p)), vec3(0.03, 0.025, 0.02), w.burn), 0.45, w)
   m.colorNode = look.color
   m.roughnessNode = specularAARoughnessNode(look.roughness, 0.4)
-  m.positionNode = dropped(positionLocal.add(windOffset(p.height, 0.01)), w.damage.add(w.burn.mul(0.5)))
+  m.positionNode = dropped(positionLocal.add(windOffset(p.height, 0.01, options.calm)), w.damage.add(w.burn.mul(0.5)))
   return voxelizeMaterial(m, treeUniforms)
 }
 
