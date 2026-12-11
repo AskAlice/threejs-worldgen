@@ -15,7 +15,7 @@ get up and run on. Agents near the camera draw in 15 instanced draw calls (one p
 `lodDistance` animate on the GPU from clips baked into a float texture in a single instanced draw call, stepping their
 steering and graph at `farHz` without posing on the CPU.
 
-It is deterministic: no `Math.random`. The same seed, focus and hits give the same crowd, step for step.
+It is deterministic: no `Math.random`. The same seed, camera path and hits give the same crowd, step for step.
 
 ```bash
 npm i threejs-crowd threejs-character threejs-ragdoll three
@@ -30,11 +30,10 @@ import { Crowd } from 'threejs-crowd'
 const props = new ColliderSet()
 props.add({ shape: 'capsule', a: [4, 0, 2], b: [4, 3, 2], radius: 0.3, tag: 'post' })
 
-const crowd = new Crowd({ count: 150, center: [0, 0], radius: 40, maxRagdolls: 6 }, { terrain: heightFn, colliders: props })
+const crowd = new Crowd({ count: 150, center: [0, 0], radius: 40, maxRagdolls: 6 }, { terrain: heightFn, colliders: props, camera })
 scene.add(crowd.object)
 
 renderer.setAnimationLoop(() => {
-  crowd.focus.copy(camera.position) // full-rate animation and grass interactors near here
   crowd.update(clock.getDelta())
   renderer.render(scene, camera)
 })
@@ -59,7 +58,7 @@ import { Crowd, type CrowdImpl } from 'threejs-crowd/react'
 <Crowd ref={setCrowd} terrain={heightFn} colliders={props} count={150} radius={40} character={{ acceleration: 4 }} />
 ```
 
-The component uses the camera as its focus. `react` and `@react-three/fiber` are optional peer dependencies; the
+The component uses the R3F camera. `react` and `@react-three/fiber` are optional peer dependencies; the
 core never imports them.
 
 ## How it works
@@ -74,7 +73,7 @@ core never imports them.
 - **The ragdoll cap.** Every trigger with a `ragdoll` action also needs `ragdollSlots > 0`, a variable the crowd
   writes before each agent steps (`capTriggers`). A hit that would make one ragdoll too many fails that trigger, and
   the next one fires instead (the default `stagger`).
-- **LOD.** Agents further than `lodDistance` from `focus` (with 10% hysteresis) step steering and state transitions at
+- **LOD.** Agents further than `lodDistance` from the camera (3D, with 10% hysteresis) step steering and state transitions at
   `farHz`, taking turns so the work is spread over frames, without sampling clips or posing bodies on the CPU. Their
   clips and blend trees are baked once into a float texture and played on in the vertex shader; swapping tiers happens
   on the tick after each agent's far tick so the phase carries over without popping. Ragdolls always stay near and step
@@ -88,7 +87,7 @@ core never imports them.
 
 | Export | What it does |
 |---|---|
-| `Crowd` | The crowd you add to a scene: `set`/`reset`, `update(dt)`, `hitSphere`, `focus`, `interactors`, `agents`, `ragdolls`, `world`, `dispose` |
+| `Crowd` | The crowd you add to a scene: `set`/`reset`, `update(dt)`, `hitSphere`, `camera`, `interactors`, `agents`, `ragdolls`, `world`, `dispose` |
 | `Agent` | One member: its `character`, `height`, `speed`, `goal`, `route`, `far` |
 | `bakeClips`, `BakedCrowd` | Bakes `threejs-character` clips and blend trees into a float texture and draws far instances in one GPU-animated draw call |
 | `orcaVelocity` | ORCA on its own: an agent's new velocity among neighbours and static obstacles |
@@ -110,8 +109,8 @@ Every option is plain JSON with a default (`DEFAULT_CROWD`), and every one is li
 | `agentRadius`, `neighborDistance`, `maxNeighbors`, `timeHorizon` | 0.35 m, 5 m, 8, 1.5 s | Avoidance: personal space, how far and how many neighbours it watches, how far ahead |
 | `maxTurn` | 4 rad/s | Fastest turn |
 | `physicsHz` | 60 | Rate of the steering, animation and physics |
-| `lodDistance`, `farHz` | 20 m, 20 Hz | Beyond this distance from `focus`, agents step at this rate (a whole fraction of `physicsHz`) |
-| `interactors`, `interactorRadius` | 8, 0.6 m | Grass interactors on the agents nearest `focus` |
+| `lodDistance`, `farHz` | 20 m, 20 Hz | Beyond this distance from the camera, agents step at this rate (a whole fraction of `physicsHz`) |
+| `interactors`, `interactorRadius` | 8, 0.6 m | Grass interactors on the agents nearest the camera |
 | `character` | `{}` | `threejs-character` options for every agent (the crowd adds the cap to the triggers) |
 | `ragdoll` | `{}` | `threejs-ragdoll` options for every agent (the crowd sets `height` and `physicsHz`) |
 

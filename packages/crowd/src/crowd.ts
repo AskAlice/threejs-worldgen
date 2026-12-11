@@ -42,6 +42,8 @@ export interface CrowdDeps {
   roads?: RoadNetwork | null
   /** Where agents may spawn and wander (say, above the water and off the cliffs). Default: anywhere. */
   walkable?: (x: number, z: number) => boolean
+  /** The camera: agents near it animate at full rate and carry the grass interactors. See {@link Crowd.camera}. */
+  camera?: Object3D | null
 }
 
 /** A grass interactor (`threejs-grass` `Interactor`): an object whose position bends the blades within `radius`. */
@@ -65,7 +67,7 @@ export class Agent {
   /** Road nodes still ahead, by id (empty without roads). */
   route: number[] = []
   /**
-   * Far from the focus: drawn from baked clips on the GPU, its character stepping at `farHz` without posing its body
+   * Far from the camera: drawn from baked clips on the GPU, its character stepping at `farHz` without posing its body
    * (no clip sampling on the CPU).
    */
   far = false
@@ -166,17 +168,16 @@ export function capTriggers(triggers: readonly Trigger[]): Trigger[] {
  * roads), steers them around each other and the props with ORCA, and steps their ragdolls together in one
  * `RagdollWorld`, so a knocked-down agent tumbles into the others and they feel it. At most `maxRagdolls` are
  * physical at once; a settled one gets up and runs on. Near agents draw in 15 instanced draw calls (one per body
- * part); agents beyond `lodDistance` from {@link Crowd.focus} draw in one GPU-animated instanced draw call from clips
+ * part); agents beyond `lodDistance` from {@link Crowd.camera} draw in one GPU-animated instanced draw call from clips
  * baked into a float texture, stepping steering and state transitions at `farHz` without posing on the CPU.
  *
- * Deterministic: everything runs on a fixed tick, and the same options, focus and hits give the same crowd.
+ * Deterministic: everything runs on a fixed tick, and the same options, camera path and hits give the same crowd.
  *
  * @example
  * ```ts
- * const crowd = new Crowd({ count: 150, radius: 40 }, { terrain: heightFn, colliders })
+ * const crowd = new Crowd({ count: 150, radius: 40 }, { terrain: heightFn, colliders, camera })
  * scene.add(crowd.object)
  * renderer.setAnimationLoop(() => {
- *   crowd.focus.copy(camera.position)
  *   crowd.update(clock.getDelta())
  *   renderer.render(scene, camera)
  * })
@@ -192,9 +193,17 @@ export class Crowd {
   agents: Agent[] = []
   /** The world their ragdolls collide in (with each other: a ragdoll hits the animated agents too). */
   readonly world = new RagdollWorld()
-  /** Where the camera (or player) is: near it agents animate at full rate and the grass interactors follow them. */
+  /**
+   * The camera whose world position, read every {@link Crowd.update}, picks each agent's tier (3D distance against
+   * `lodDistance`) and the grass interactors. Swap it any time.
+   */
+  camera: Object3D | null
+  /**
+   * Where the camera was at the last update; with no {@link Crowd.camera}, set it by hand.
+   * @deprecated Pass a `camera` instead.
+   */
   readonly focus = new Vector3()
-  /** Grass interactors on the agents nearest {@link Crowd.focus}; hand this list to a `threejs-grass` field. */
+  /** Grass interactors on the agents nearest the camera; hand this list to a `threejs-grass` field. */
   readonly interactors: CrowdInteractor[] = []
   /** Seconds simulated. */
   time = 0
@@ -234,6 +243,7 @@ export class Crowd {
       appearance: { ...DEFAULT_APPEARANCE, ...input.appearance }
     })
     this.deps = deps
+    this.camera = deps.camera ?? null
     this.height = createHeightSampler(deps.terrain)
     this.object.name = 'Crowd'
     this.focus.set(this.options.center[0], 0, this.options.center[1])
@@ -289,6 +299,7 @@ export class Crowd {
    * then draws.
    */
   update(dt = 1 / 60): void {
+    this.camera?.getWorldPosition(this.focus)
     const step = 1 / Math.max(1, this.options.physicsHz)
     this.accumulator = Math.min(this.accumulator + Math.max(0, dt), 2 * step)
     while (this.accumulator >= step) {
@@ -551,7 +562,7 @@ export class Crowd {
       // Getting up blends the ragdoll's last pose on the CPU, so it stays near a second after.
       if (c.mode !== 'animated') a.nearUntil = this.tick + o.physicsHz
       if ((this.tick + a.index + this.every - 1) % this.every !== 0) continue
-      const d = Math.hypot(c.position.x - this.focus.x, c.position.z - this.focus.z)
+      const d = c.position.distanceTo(this.focus)
       const far =
         c.mode === 'animated' &&
         this.tick >= a.nearUntil &&
@@ -819,7 +830,7 @@ export class Crowd {
     }
     const k = this.interactors.length
     if (!k) return
-    // Interactors: the agents nearest the focus (ties by index), at their root or their pelvis while ragdolls.
+    // Interactors: the agents nearest the camera (ties by index), at their root or their pelvis while ragdolls.
     const order = this.order
     const d = this.distances
     order.length = d.length = 0

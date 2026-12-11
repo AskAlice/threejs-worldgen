@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Vector3 } from 'three/webgpu'
+import { Object3D, Vector3 } from 'three/webgpu'
 import { ColliderSet } from 'threejs-ragdoll'
 import { Crowd, type RoadNetwork } from '../src/index.ts'
 
@@ -163,6 +163,23 @@ test('Crowd: far agents animate at farHz, near ones and ragdolls at physicsHz', 
     if (d > 13) assert.equal(a.character.ragdoll.options.physicsHz, 15)
   }
   assert.ok(crowd.agents.some((a) => a.far) && crowd.agents.some((a) => !a.far))
+})
+
+test('Crowd: the tier follows the camera (3D), not the centre or focus', () => {
+  const camera = new Object3D()
+  camera.position.set(0, 2, 0)
+  const crowd = new Crowd({ count: 1, radius: 0.1, lodDistance: 10, farHz: 15 }, { camera })
+  const tier = () => {
+    run(crowd, 8 / 60)
+    return crowd.agents[0].far
+  }
+  assert.equal(tier(), false, 'camera beside the agent: near')
+  camera.position.y = 50 // straight up: XZ unchanged, only height
+  assert.equal(tier(), true, 'camera 50 m up: far')
+  crowd.focus.set(0, 0, 0) // the old override, camera fixed
+  assert.equal(tier(), true, 'focus does not pull it near')
+  camera.position.y = 2
+  assert.equal(tier(), false, 'camera back down: near')
 })
 
 test('Crowd: grass interactors sit on the agents nearest the focus', () => {

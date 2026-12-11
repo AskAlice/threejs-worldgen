@@ -32,13 +32,13 @@ export interface CrowdOptions {
   /** Physics, steering and animation rate of the crowd, Hz. */
   physicsHz: number
   /**
-   * Agents further than this from {@link threejs-crowd!Crowd.focus} step at `farHz` (ragdolls always at `physicsHz`), their ticks
+   * Agents further than this from {@link threejs-crowd!Crowd.camera} step at `farHz` (ragdolls always at `physicsHz`), their ticks
    * spread over the frames, metres.
    */
   lodDistance: number
   /** Tick rate of far agents, Hz, rounded to a whole fraction of `physicsHz` (60 → 30, 20, 15, …). */
   farHz: number
-  /** How many grass interactors follow the agents nearest {@link threejs-crowd!Crowd.focus}. */
+  /** How many grass interactors follow the agents nearest {@link threejs-crowd!Crowd.camera}. */
   interactors: number
   /** Their radius, metres. */
   interactorRadius: number
