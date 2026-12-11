@@ -48,7 +48,7 @@ export interface DemoWorldProps {
   clearRadius?: number
   /** Custom planar exclusion predicate for background vegetation/props. */
   exclude?: (x: number, z: number) => boolean
-  /** Sun / shadow follow target `[x, y, z]`. Omit to track `OrbitControls` target. */
+  /** @deprecated Ignored: sun shadows always centre on the camera (common 105). */
   target?: readonly [number, number, number]
   /** Shadow orthographic half-extent, metres (default `110`). */
   extent?: number
