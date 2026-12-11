@@ -1,7 +1,7 @@
 # 105: LOD is chosen purely by distance from the camera
 
-**Status:** in-progress
-**Blocked by:** None (can start immediately). Browser checks need headless WebGPU working again (see common 103).
+**Status:** needs-visual-check
+**Blocked by:** Browser checks need headless WebGPU (NVIDIA module/library mismatch until reboot).
 
 **Rule (maintainer, 2026-12-10):** every level-of-detail choice is driven by the distance from the current camera to
 the object. That covers mesh level, impostor vs mesh, density, streaming radius, shadow casting by level, and hiding.
@@ -34,14 +34,14 @@ camera-based but coarse. Per-segment would be better. City simple-level geometry
 
 ## Acceptance
 
-- [ ] #5 and #6: Blender and WFC city assets get distance-based simple/hide levels and stop casting shadows past the
-      shadow range
-- [ ] #2 and #3: grass density and streaming come only from 3D camera distance
-- [ ] #1: tree impostors are on by default without adding to time-to-first-frame
-- [ ] #7 and #9: shadow frustum and `StateField` follow the camera, not the orbit target
-- [ ] #4: crowd tiers read the camera; demo workarounds removed
-- [ ] #8: zoom proxies replaced by a camera-height or camera-to-bounds measure
-- [ ] A test per package: moving only the camera (target fixed) changes the selected level; moving only the target
+- [x] #5 and #6: Blender and WFC city assets get distance-based simple/hide levels and stop casting shadows past the
+      shadow range (foundation plinths still one mesh that always casts; see comments)
+- [x] #2 and #3: grass density and streaming come only from 3D camera distance
+- [x] #1: tree impostors are on by default without adding to time-to-first-frame
+- [x] #7 and #9: shadow frustum and `StateField` follow the camera, not the orbit target
+- [x] #4: crowd tiers read the camera; demo workarounds removed
+- [x] #8: zoom proxies replaced by a camera-height or camera-to-bounds measure
+- [x] A test per package: moving only the camera (target fixed) changes the selected level; moving only the target
       (camera fixed) does not
 - [ ] Before/after captures at street level, 400 m and 2 km show no popping regressions; frame time is no worse
 
@@ -53,3 +53,22 @@ camera-based but coarse. Per-segment would be better. City simple-level geometry
   part of #7), grass (#2, #3), example shared/worldgen + trees/sky/weathering (#1, #7, #9), crowd (#4). Browser checks
   are still blocked: headless `requestAdapter()` returns `null` because the loaded NVIDIA kernel module (580.196) no
   longer matches the userspace libraries (620.85, reinstalled at 18:25). A reboot should load the matching module.
+- **2026-12-10** — Implemented (merges of the 4 agent branches plus 35f2f15). Typecheck clean, 870 tests pass
+  (one WFC timing benchmark failed once under load average ~20 and passes alone), lint has no errors. Not run in a
+  browser.
+  - City: Blender and WFC buildings keep a hidden simple box and swap to it past `lod.simple` (450 m); Blender props
+    hide there too. New `lod.shadows` (1500 m): simple boxes stop casting beyond it. Shadow extent and traffic radius use
+    camera height above ground.
+  - Grass: the preset's ×0.68/×0.4 is folded into each preset's distance curve; tiles, blades per cell, segments and
+    the blade shader use 3D distance. Empty tiles sample the ground; kept tiles get a quarter-tile margin.
+  - Trees: impostors default on everywhere (`?impostors=0` opts out), baked after the first frame
+    (`bakeVegetationImpostors(layers, renderer, cancelled)`), with calm bake materials and the renderer state restored
+    across awaits so live frames don't draw into bake targets.
+  - Shadows: `Sky.follow()` is a deprecated no-op; `shadowFocus()` centres every sun's box half a box ahead of the
+    camera on its view ray (Sky, createDemoWorld, createEnvironment).
+  - Weathering: `StateField.follow(camera.position)`. Crowd: `camera` option, 3D distance.
+  - Left: foundation plinths (one merged mesh per city) always cast; roads still toggle as one network; a few pages
+    still pass `impostors: false` (particles, mpm, props, sky-scene, WFC site scenery).
+  - Visual checks still owed: city 450 m box swap; grass width near the camera (blades widen as density drops:
+    ~1.58× ambient, ~1.21× balanced) and under a 20–100 m camera; impostor swap after load; shadow coverage at street,
+    400 m and 2 km; crowd tier popping; frame time.
