@@ -964,6 +964,10 @@ export class CityWfcView {
   private plinthMaterial: Material | null = null
   private lastNight = -1
   private disposed = false
+  /** Hidden building ids, each building's merged vertex ranges (built on first use) and the unhidden positions. */
+  readonly hidden = new Set<number>()
+  private ranges: Map<number, { mesh: Mesh; start: number; end: number }[]> | null = null
+  private readonly positions = new Map<Mesh, Float32Array>()
 
   constructor(
     plan: CityWfcPlan | null,
@@ -1036,6 +1040,40 @@ export class CityWfcView {
         const vEnd = meta.vertStarts[i + 1]
         arr.fill(baseE * strength, vStart, vEnd)
       }
+      attr.needsUpdate = true
+    }
+  }
+
+  /**
+   * Shows or hides one building's modular geometry (`City.updateLod` swaps it for the simple box when far).
+   * Hidden placements collapse to degenerate triangles inside the merged batches: no draw, no shadow.
+   */
+  setBuildingVisible(buildingId: number, visible: boolean): void {
+    if (this.disposed || visible !== this.hidden.has(buildingId)) return
+    if (visible) this.hidden.delete(buildingId)
+    else this.hidden.add(buildingId)
+    if (!this.ranges) {
+      this.ranges = new Map()
+      for (const view of [this.view, this.socketView])
+        for (const mesh of view.meshes) {
+          const meta = view.getBatchMeta(mesh)
+          if (!meta) continue
+          for (let i = 0; i < meta.placements.length; i++) {
+            const id = meta.placements[i].meta?.buildingId
+            if (typeof id !== 'number') continue
+            const list = this.ranges.get(id) ?? []
+            list.push({ mesh, start: meta.vertStarts[i] * 3, end: meta.vertStarts[i + 1] * 3 })
+            this.ranges.set(id, list)
+          }
+        }
+    }
+    for (const { mesh, start, end } of this.ranges.get(buildingId) ?? []) {
+      const attr = mesh.geometry.getAttribute('position') as BufferAttribute
+      const arr = attr.array as Float32Array
+      let orig = this.positions.get(mesh)
+      if (!orig) this.positions.set(mesh, (orig = arr.slice()))
+      if (visible) arr.set(orig.subarray(start, end), start)
+      else arr.fill(0, start, end)
       attr.needsUpdate = true
     }
   }

@@ -40,11 +40,11 @@ test('wfc: mode off builds procedural buildings only, mode synthetic builds non-
   assert.ok(wfcGroup, 'WFC group is mounted')
   assert.ok(wfcGroup.children.length >= 1)
 
-  // Every building replaced by WFC is excluded from the procedural Walls BatchedMesh.
+  // Buildings replaced by WFC keep only a (hidden until far) simple instance in the procedural Walls BatchedMesh.
   const offWalls = offCity.object.children.find((c) => 'instanceCount' in c) as { instanceCount?: number } | undefined
   const wfcWalls = wfcCity.object.children.find((c) => 'instanceCount' in c) as { instanceCount?: number } | undefined
   assert.ok(offWalls?.instanceCount !== undefined && wfcWalls?.instanceCount !== undefined)
-  assert.equal(offWalls.instanceCount - wfcWalls.instanceCount, wfcCity.stats.wfcBuildings)
+  assert.equal(offWalls.instanceCount, wfcWalls.instanceCount)
 
   // Night transition updates WFC window emission cleanly without rebuilding layout.
   const genBefore = wfcCity.stats.generationMs

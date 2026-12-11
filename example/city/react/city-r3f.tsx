@@ -22,11 +22,13 @@ import {
   type PlannerMapOptions
 } from '../shared/city.panel'
 import {
+  cameraHeight,
   cityGlobeSunAngles,
   createCityTrafficController,
   createCityTreeSystemAsync,
   isExcludedByCity,
   setTreeEnvironment,
+  shadowHalfExtent,
   syncCityGrassWeather,
   type CityTreeSystem
 } from '../shared/city-scenery'
@@ -176,8 +178,8 @@ function CityScenery({
     if (treeSystem?.sync(city)) demoWorld?.grass?.update(12)
     if (trafficCtrl.sync(city, world)) lastWeatherKey.current = ''
 
-    const camDist = camera.position.distanceTo(targetVec)
-    const half = Math.round(THREE.MathUtils.clamp(camDist * 0.65, 90, 700) / 20) * 20
+    const camHeight = cameraHeight(camera, world)
+    const half = shadowHalfExtent(camHeight)
     if (half !== lastShadowHalf.current && demoWorld) {
       lastShadowHalf.current = half
       demoWorld.setShadowExtent(half)
@@ -204,7 +206,7 @@ function CityScenery({
       burn: roadW.burn,
       damage: roadW.damage
     })
-    trafficCtrl.update(Math.min(0.05, dt), camera, city, camDist)
+    trafficCtrl.update(Math.min(0.05, dt), camera, city, camHeight)
   })
 
   return <hemisphereLight args={['#c4dcff', '#5e5545', 0.25 * (1 - (city?.options.facade.night ?? 0) * 0.85)]} />
