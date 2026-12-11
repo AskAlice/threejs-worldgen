@@ -16,12 +16,17 @@ import {
 } from 'threejs-biomes'
 import { generatePlanetPopulationAsync, renderPlanetNightLights, createPlanetNightLightsTexture } from 'threejs-city'
 import { Weather, WeatherAtmosphere, WeatherClouds } from 'threejs-weathering'
-import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
+import {
+  bakeVegetationImpostors,
+  createVegetationLayers,
+  setTreeEnvironment,
+  type VegetationSpecies
+} from 'threejs-trees'
 import { Scatter, disposeLayers } from 'threejs-scatter'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import { Lakes, Ocean, Rivers, WaterPrepass, computeHydrology } from 'threejs-water'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
-import { warmGrassAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
+import { afterFirstFrame, warmGrassAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
 import { bakePlanetTextures } from '../../shared/planet-bake'
 
 // The threejs-biomes sandbox scene, shared by terrain.ts (three.js) and terrain-r3f.tsx (React Three Fiber): every
@@ -45,7 +50,7 @@ export interface TerrainParams {
   originLon: number
   worldInput: WorldInput
   initialDistance: number
-  /** `?impostors`: octahedral impostors for far flora. */
+  /** Octahedral far-flora impostors, baked after the first frame (`?impostors=0` turns them off). */
   impostors: boolean
 }
 
@@ -78,7 +83,7 @@ export function readParams(search: string): TerrainParams {
       : { seed: 7 },
     initialDistance:
       Number.isFinite(urlDistance) && urlDistance > 0 ? urlDistance : planet ? (embed ? 264_000 : 550) : 2500,
-    impostors: params.has('impostors')
+    impostors: params.get('impostors') !== '0'
   }
 }
 
@@ -842,7 +847,6 @@ export async function createBiomesScene({
     seed: floraSeed,
     simplifiedDetail: 0.35,
     castShadow: true,
-    renderer: params.impostors ? renderer : null,
     lodDistances: [65, 165, 420],
     impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
     onProgress: (done, total, d) => tasks.flora.update((total > 0 ? done / total : 1) * 0.55, d),
@@ -889,6 +893,11 @@ export async function createBiomesScene({
     warmupMs: 900,
     onProgress: (f, d) => tasks.flora.update(0.55 + f * 0.2, d)
   })
+  if (params.impostors)
+    afterFirstFrame(async () => {
+      if (!disposed && (await bakeVegetationImpostors(scatterLayers, renderer)) && !disposed)
+        floraScatter.set({ layers: scatterLayers })
+    })
 
   const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
   {

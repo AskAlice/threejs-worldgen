@@ -54,12 +54,19 @@ import {
 import type { SchemaOptions } from '../../shared/leva-options'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
-import { warmGrassAsync, warmRiversAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
+import {
+  afterFirstFrame,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain,
+  type LoaderTask
+} from '../../shared/loading'
 
 // Shared by the threejs-weathering sandboxes (weathering.ts and weathering-r3f.tsx): seeded weather, clouds,
 // atmosphere, wet/snowy/burnt states, rain, lightning, wildfire, and forests — defaults to a spherical globe
 // (`?surface=plane` selects flat plane). ?webgl forces WebGL 2 (no GPU particles there); ?notrees skips the forest,
-// ?nograss the grass, ?nowater the rivers and sea; ?impostors bakes far-tree impostors.
+// ?nograss the grass, ?nowater the rivers and sea; far-tree impostors bake after the first frame (?impostors=0 turns them off).
 
 /** Side of the fire and state-field square, metres. */
 export const SIZE = 1024
@@ -610,7 +617,6 @@ export async function createFlora(
       seed: 7,
       simplifiedDetail: 0.25,
       castShadow: true,
-      renderer: params.has('impostors') ? renderer : null,
       lodDistances: [65, 165, 480],
       impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
       onProgress: (done, total, d) => floraTask.update((total > 0 ? done / total : 1) * 0.55, d),
@@ -636,7 +642,14 @@ export async function createFlora(
       onProgress: (f, d) => floraTask.update(0.55 + f * 0.2, d)
     })
     scatter = created
+    let forestDisposed = false
+    if (params.get('impostors') !== '0')
+      afterFirstFrame(async () => {
+        if (!forestDisposed && (await trees.bakeVegetationImpostors(layers, renderer)) && !forestDisposed)
+          created.set({ layers })
+      })
     disposeForest = () => {
+      forestDisposed = true
       created.dispose()
       disposeLayers(layers)
     }

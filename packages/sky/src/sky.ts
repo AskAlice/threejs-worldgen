@@ -202,8 +202,6 @@ export class Sky {
   settings: SkySettings = structuredClone(DEFAULT_SKY)
   /** Camera the observer follows. Can be swapped at any time. */
   camera: Camera | undefined
-  /** Point the lights centre their shadows on; `null` = the camera position. */
-  followTarget: Vector3 | null = null
 
   private input: SkyInput = {}
   private world?: WorldLike
@@ -436,7 +434,7 @@ export class Sky {
         this.resolvedShells
       )
     }
-    this.dayNight.target.copy(this.followTarget ?? new Vector3(...cam))
+    this.dayNight.target.set(...cam) // shadows centre on the camera, never an orbit target (common 105)
     this.dayNight.update(this.state, lighting, realDt)
   }
 
@@ -500,12 +498,10 @@ export class Sky {
   }
 
   /**
-   * Centres the lights' shadow cameras on `target`; `null` (the default) follows the camera. Keep the default: shadow
-   * detail belongs where the camera is, and an orbit target can be far from it.
+   * @deprecated Shadow cameras always centre on the camera: shadow detail belongs where the camera is, and an orbit
+   * target can be far from it (common 105). Kept so existing callers compile; the target is ignored.
    */
-  follow(target: Vector3 | null): void {
-    this.followTarget = target
-  }
+  follow(_target?: Vector3 | null): void {}
 
   /** Jumps to a local apparent solar time (hours, 12 = noon) on the current day, at the observer. */
   setTimeOfDay(hours: number): this {

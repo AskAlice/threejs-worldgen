@@ -227,6 +227,7 @@ test('shadows centre on the camera: moving only the camera moves them, moving on
   const camera = new PerspectiveCamera()
   sky.camera = camera
   const orbitTarget = new Vector3(0, 0, 0)
+  sky.follow(orbitTarget) // deprecated and ignored: an old caller handing in its orbit target must not steer shadows
   camera.position.set(10, 2, -5)
   sky.update(0)
   assert.deepEqual(sky.dayNight.target.toArray(), [10, 2, -5])
