@@ -229,7 +229,8 @@ export function createGrassMaterial(u: GrassUniforms, type: 'blades' | 'billboar
   const root = toFrameLocal(rootWorld)
   const viewLocal = toFrameLocal(u.viewPosition)
   const toView = viewLocal.xz.sub(root.xz)
-  const dist = length(toView)
+  // 3D, so LOD, thinning and fade follow the camera's height too (common 105); the CPU tile stream matches.
+  const dist = length(viewLocal.sub(root))
 
   const d = u.lodDistances
   const density = lodDensityNode(u, dist)

@@ -1,7 +1,7 @@
 import type { Group, Vector3 } from 'three/webgpu'
 import { slopeAt, type HeightFn } from 'threejs-heightfield'
 import { hash2, mulberry32, valueNoise } from './random.ts'
-import { BILLBOARD_DENSITY_RATIO, detailDensityScale, type GrassSettings } from './grass-settings.ts'
+import { BILLBOARD_DENSITY_RATIO, type GrassSettings } from './grass-settings.ts'
 import type { TileGeometry, TileGeometryStore } from './grass-geometry.ts'
 import type { Retirement } from './retirement.ts'
 
@@ -34,8 +34,9 @@ export interface Tile {
   dist: number
   /** Frames spent stale (0 while live); releases a stale tile whose area is legitimately empty. */
   staleFor: number
-  /** Camera position (tile local XZ) at which `built` & `segments` were verified up to date. */
+  /** Camera position (tile local) at which `built` & `segments` were verified up to date. */
   lastCamX: number
+  lastCamY: number
   lastCamZ: number
 }
 
@@ -329,10 +330,11 @@ export class TileStream {
       for (let j = cj - r; j <= cj + r; j++) {
         const dx = Math.max(i * ts - cam.x, 0, cam.x - (i + 1) * ts)
         const dz = Math.max(j * ts - cam.z, 0, cam.z - (j + 1) * ts)
-        const dist = Math.hypot(dx, dz)
-        if (dist >= s.maxDistance) continue
         const key = `${i},${j}`
         let tile = this.tiles.get(key)
+        const dy = this.heightGap(tile, i, j, cam)
+        const dist = Math.hypot(dx, dz, dy)
+        if (dist >= s.maxDistance) continue
         if (!tile) {
           tile = this.createTile(i, j)
           this.tiles.set(key, tile)
@@ -344,16 +346,17 @@ export class TileStream {
           tile.built.length === nCells &&
           tile.segments === segments &&
           Number.isFinite(tile.lastCamX) &&
-          Math.hypot(cam.x - tile.lastCamX, cam.z - tile.lastCamZ) < 0.25
+          Math.hypot(cam.x - tile.lastCamX, cam.y - tile.lastCamY, cam.z - tile.lastCamZ) < 0.25
         ) {
           continue
         }
-        const needs = this.cellNeeds(tile, cam)
+        const needs = this.cellNeeds(tile, cam, dy)
         if (needsRebuild(tile, needs, segments)) {
           tile.lastCamX = NaN
           pending.push({ tile, dist, needs: needs.slice(), segments })
         } else {
           tile.lastCamX = cam.x
+          tile.lastCamY = cam.y
           tile.lastCamZ = cam.z
         }
       }
@@ -377,6 +380,7 @@ export class TileStream {
       if (done) {
         builtCount++
         p.tile.lastCamX = cam.x
+        p.tile.lastCamY = cam.y
         p.tile.lastCamZ = cam.z
       }
       if (performance.now() - start > budget) break
@@ -434,13 +438,25 @@ export class TileStream {
   get cellFull() {
     const s = this.ctx.settings()
     const cs = s.tileSize / this.cellsPerSide
-    return Math.ceil(
-      s.density * detailDensityScale(s.detail) * cs * cs * (this.ctx.billboard() ? BILLBOARD_DENSITY_RATIO : 1)
-    )
+    return Math.ceil(s.density * cs * cs * (this.ctx.billboard() ? BILLBOARD_DENSITY_RATIO : 1))
   }
 
-  /** Blade candidates each cell of a tile needs for the current camera position. */
-  private cellNeeds(tile: Tile, cam: Vector3) {
+  /**
+   * The camera's height above (or below) a tile's blades: the vertical term of every LOD distance, as corn does,
+   * so a camera high above the field doesn't get full density below it. Built tiles use their blade bounds;
+   * others sample the ground at the tile centre (0 where there is none).
+   */
+  private heightGap(tile: Tile | undefined, i: number, j: number, cam: Vector3) {
+    const s = this.ctx.settings()
+    const g = tile && tile.geometry.minY <= tile.geometry.maxY ? tile.geometry : undefined
+    const low = g ? g.minY : this.ctx.height()((i + 0.5) * s.tileSize, (j + 0.5) * s.tileSize)
+    if (low !== low) return 0
+    const high = (g ? g.maxY : low) + s.bladeHeight
+    return Math.max(cam.y - high, 0, low - cam.y)
+  }
+
+  /** Blade candidates each cell of a tile needs for the current camera position (`dy`: {@link heightGap}). */
+  private cellNeeds(tile: Tile, cam: Vector3, dy: number) {
     const s = this.ctx.settings()
     const n = this.cellsPerSide
     const cs = s.tileSize / n
@@ -451,7 +467,7 @@ export class TileStream {
       for (let a = 0; a < n; a++) {
         const x0 = tile.ix * s.tileSize + a * cs
         const z0 = tile.iz * s.tileSize + b * cs
-        const dist = Math.hypot(Math.max(x0 - cam.x, 0, cam.x - x0 - cs), Math.max(z0 - cam.z, 0, cam.z - z0 - cs))
+        const dist = Math.hypot(Math.max(x0 - cam.x, 0, cam.x - x0 - cs), Math.max(z0 - cam.z, 0, cam.z - z0 - cs), dy)
         needs[b * n + a] = dist >= s.maxDistance ? 0 : Math.ceil(full * Math.min(1, this.ctx.densityAt(dist)))
       }
     }
@@ -478,6 +494,7 @@ export class TileStream {
       dist: 0,
       staleFor: 0,
       lastCamX: NaN,
+      lastCamY: NaN,
       lastCamZ: NaN
     }
   }
