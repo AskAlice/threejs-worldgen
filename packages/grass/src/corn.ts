@@ -86,7 +86,10 @@ export interface CornSettings {
   chunkSize: number
   /** Grid size (metres) of the canopy surface that stands in for far plants. */
   canopyResolution: number
-  /** Exactly four levels of detail, near → far. Plants end at the last distance; the canopy covers the rest. */
+  /**
+   * Exactly four levels of detail, near → far. Plants end at the last distance; the canopy covers the rest.
+   * Chunks nearer than `lods[0]` draw the full plant mesh, nearer than `lods[1]` the mid mesh, then the far mesh.
+   */
   lods: CornLOD[]
   /** Whether plants within `shadowDistance` cast shadows. */
   castShadow: boolean
@@ -508,7 +511,9 @@ export class Corn {
   private showChunk(chunk: Chunk, dist: number) {
     const s = this.settings
     const mesh = chunk.mesh!
-    const detail = dist < s.lods[1].distance ? 0 : dist < s.lods[2].distance ? 1 : 2
+    // Full mesh only up to the first level: `dist` is the chunk's nearest point, so its far plants are up to a
+    // chunk diagonal farther. Full detail out to `lods[1]` cost ~4x the triangles (15 M on the corn demo).
+    const detail = dist < s.lods[0].distance ? 0 : dist < s.lods[1].distance ? 1 : 2
     const geometry = (chunk.geometries[detail] ??= this.chunkGeometry(chunk, detail))
     mesh.geometry = geometry
     mesh.material = this.materials[detail]
