@@ -71,10 +71,12 @@ test('a terrain hole still drops exactly the blades over it', () => {
   grass.dispose()
 })
 
-test('the build budget holds inside a tile, so a slow terrain spreads the warm-up over frames', () => {
+test('the build budget holds inside a tile, so a slow terrain spreads the warm-up over frames', (t) => {
+  // Charge exactly 20 µs per terrain query, independent of concurrent test workers and GC pauses.
+  let elapsed = 0
+  t.mock.method(performance, 'now', () => elapsed)
   const slow = (x: number, z: number) => {
-    const until = performance.now() + 0.02 // a 20 µs noise stack per sample
-    while (performance.now() < until) {}
+    elapsed += 0.02
     return hills(x, z)
   }
   const grass = new Grass({ camera: cameraAt(0, 1.7, 0), terrain: slow, tileSize: 25, maxDistance: 40 })
@@ -92,7 +94,7 @@ test('the build budget holds inside a tile, so a slow terrain spreads the warm-u
   }
   assert.equal(pending, 0, 'warm-up finished')
   assert.ok(frames > 2, `warm-up took ${frames} frames`)
-  // Slack: one budget check covers DEADLINE_STRIDE candidates plus the tile-centre ground samples and uploads.
+  // Slack: one budget check covers DEADLINE_STRIDE candidates plus the tile-centre ground samples outside the build loop.
   assert.ok(worst < budget + 6, `a frame spent ${worst.toFixed(1)} ms on a ${budget} ms budget`)
   grass.dispose()
 })
