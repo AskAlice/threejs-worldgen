@@ -84,10 +84,9 @@ import {
   viewZToPerspectiveDepth,
   viewZToReversedOrthographicDepth,
   viewZToReversedPerspectiveDepth,
-  viewportDepthTexture,
   viewportSharedTexture
 } from 'three/tsl'
-import { ParticleLighting } from './system.ts'
+import { ParticleLighting, sceneDepthAt } from './system.ts'
 import { merge, type DeepPartial } from './options.ts'
 import { applySchema, type Schema } from './sanitize.ts'
 
@@ -947,7 +946,7 @@ export class FluidSurface {
       )
     const sceneZAt = (uvCoord: any) =>
       Fn((builder: any) => {
-        const d = viewportDepthTexture(uvCoord).x
+        const d = sceneDepthAt(uvCoord)
         if (builder.camera?.isOrthographicCamera) return orthographicDepthToViewZ(d, cameraNear, cameraFar).negate()
         return builder.renderer?.logarithmicDepthBuffer
           ? logarithmicDepthToViewZ(d, cameraNear, cameraFar).negate()

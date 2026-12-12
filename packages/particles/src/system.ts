@@ -419,7 +419,15 @@ export class ParticleSystem {
 
   /** Back-to-front depth sort (when `render.sort` and a camera was given to the last prepare/update). */
   sort(renderer: Renderer): this {
-    if (this.sorter && this.camera) this.sorter.compute(renderer)
+    if (!this.sorter || !this.camera) return this
+    // One compute call for the four passes (CountingSort.compute submits each separately): WebGPU orders dispatches.
+    const s = this.sorter as unknown as Record<
+      '_resetNode' | '_histogramNode' | '_prefixNode' | '_scatterNode',
+      ComputeNode
+    >
+    const passes = [s._resetNode, s._histogramNode, s._prefixNode, s._scatterNode]
+    if (passes.every(Boolean)) renderer.compute(passes)
+    else this.sorter.compute(renderer) // Three versions with a different internal pass layout.
     return this
   }
 
@@ -960,14 +968,24 @@ const sampleViewportDepth = viewportDepthTexture as (
   depthTexture?: DepthTexture | null
 ) => ReturnType<typeof viewportDepthTexture>
 
+/**
+ * Raw opaque-scene depth at `uv` (default: this fragment), safe under reversed float depth: the copy's format follows
+ * the target being drawn (a `RenderPipeline` pass is `depth32float`, the canvas `depth24plus`), so it never fails to copy.
+ */
+export const sceneDepthAt = (uv: any = screenUV) =>
+  Fn((builder: any) => {
+    const r = builder.renderer
+    const useFloatDepth = r.reversedDepthBuffer === true && r.backend?.isWebGPUBackend === true
+    const depthNode = useFloatDepth ? sampleViewportDepth(uv, null, floatDepthTexture(r)) : viewportDepthTexture(uv)
+    if (r.backend?.isWebGPUBackend === true) attachAdaptiveDepthFormat(depthNode, r)
+    return depthNode.x
+  })()
+
 /** View-space z of the opaque scene behind the current fragment (plain, reversed, and logarithmic depth). */
 const sceneViewZ = () =>
   Fn((builder: any) => {
     const r = builder.renderer
-    const useFloatDepth = r.reversedDepthBuffer === true && r.backend?.isWebGPUBackend === true
-    const depthNode = useFloatDepth ? sampleViewportDepth(screenUV, null, floatDepthTexture(r)) : viewportDepthTexture()
-    if (r.backend?.isWebGPUBackend === true) attachAdaptiveDepthFormat(depthNode, r)
-    const d = depthNode.x
+    const d = sceneDepthAt()
     const viewZ = r.logarithmicDepthBuffer
       ? logarithmicDepthToViewZ(d, cameraNear, cameraFar)
       : perspectiveDepthToViewZ(d, cameraNear, cameraFar)

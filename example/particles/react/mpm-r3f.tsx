@@ -208,6 +208,6 @@ function Check() {
 mount(
   params.has('check') ? <Check /> : <Scene />,
   { fov: 50, near: 0.1, far: 350_000 },
-  // Logarithmic, not reversed: FluidSurface's reversed-depth scene read (`sceneZAt`) is known wrong (common 83).
-  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 0.95, depthBuffer: 'logarithmic' }
+  // Reversed float depth: logarithmic writes frag_depth everywhere and loses early-Z (particles #51, common 83).
+  { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 0.95, depthBuffer: 'reversed' }
 )

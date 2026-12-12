@@ -91,8 +91,7 @@ import {
   viewZToOrthographicDepth,
   viewZToPerspectiveDepth,
   viewZToReversedOrthographicDepth,
-  viewZToReversedPerspectiveDepth,
-  viewportDepthTexture
+  viewZToReversedPerspectiveDepth
 } from 'three/tsl'
 import { blackbodyNode } from './blackbody.ts'
 import { det3, lame, mpmIdentity, mul3, registerMPMMaterial, transpose3, type Mat3 } from './mpm-materials.ts'
@@ -109,7 +108,7 @@ import {
 import { noiseVolume, sampleNoise } from './noise.ts'
 import { merge, type DeepPartial } from './options.ts'
 import { applySchema, type Schema } from './sanitize.ts'
-import { ParticleLighting } from './system.ts'
+import { ParticleLighting, sceneDepthAt } from './system.ts'
 import type { MPMSolver } from './mpm.ts'
 
 // Lava for the MPM core (#74): a temperature-dependent material (Arrhenius viscosity, an elastoplastic crust below the
@@ -1446,7 +1445,7 @@ export class MPMLava {
       const out = vec4(0).toVar()
       const d = depthTex.sample(c).x.toVar()
       const sceneZ = Fn((builder: any) => {
-        const dSample = viewportDepthTexture().x
+        const dSample = sceneDepthAt()
         return builder.renderer?.logarithmicDepthBuffer
           ? logarithmicDepthToViewZ(dSample, cameraNear, cameraFar).negate()
           : perspectiveDepthToViewZ(dSample, cameraNear, cameraFar).negate()

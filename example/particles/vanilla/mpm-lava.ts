@@ -32,8 +32,8 @@ const rendererTask = topLoader.task('renderer', 15, 'Initializing WebGPU / WebGL
 topLoader.task('world', 50, 'Building volcanic terrain & sky…')
 const simTask = topLoader.task('sim', 35, 'Setting up MPM lava solver…')
 const { renderer } = await createParticlesRenderer(params, {
-  // Resolves to logarithmic, not reversed: MPMLava's reversed-depth composite is known wrong (common 83).
-  depthBuffer: { hasWater: false, hasBloom: true, hasParticles: true },
+  // Reversed float depth: logarithmic writes frag_depth everywhere and loses early-Z (particles #51, common 83).
+  depthBuffer: 'reversed',
   toneMapping: THREE.AgXToneMapping
 })
 rendererTask.done('Renderer ready')
