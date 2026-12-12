@@ -335,3 +335,23 @@ test('Sphere height is smooth at millimetre scale around the pole origin (biomes
     }
   assert.ok(worst < 0.001, `5 mm grid at the pole: neighbours differ by ${(worst * 1000).toFixed(2)} mm`)
 })
+
+test('projecting cached raw terrain heights matches a fresh frame sample', () => {
+  const flat = new World({ seed: 9 })
+  const planet = new World(earthLike({ seed: 9, radius: 60000 }))
+  for (const [world, frame] of [
+    [flat, flat.frame],
+    [planet, planet.frameAt(-16, 32)],
+    [planet, planet.frameAt(89, 179)]
+  ] as const) {
+    for (const [x, z] of [
+      [0, 0],
+      [50, -100],
+      [-2100, 1500]
+    ]) {
+      const p = frame.basePoint(x, z)
+      const raw = world.sampleAt(p[0], p[1], p[2])
+      assert.equal(frame.localHeight(x, z, raw.elevation), frame.height(x, z))
+    }
+  }
+})

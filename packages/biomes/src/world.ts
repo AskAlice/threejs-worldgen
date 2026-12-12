@@ -1225,10 +1225,18 @@ export class LocalFrame {
     if (w.options.surface !== 'sphere') return w.sampleAt(x, 0, z, out, minWavelength)
     const p = this.basePoint(x, z, this.p)
     const s = w.sampleAt(p[0], p[1], p[2], out, minWavelength)
+    const cosine = this.cosine(p)
     const drop = this.drop(p)
-    s.elevation = s.elevation * this.cosine(p) - drop
-    if (!Number.isNaN(s.waterLevel)) s.waterLevel = s.waterLevel * this.cosine(p) - drop
+    s.elevation = s.elevation * cosine - drop
+    if (!Number.isNaN(s.waterLevel)) s.waterLevel = s.waterLevel * cosine - drop
     return s
+  }
+
+  /** Projects a raw World.sampleAt elevation to local y without sampling the terrain again. */
+  localHeight(x: number, z: number, elevation: number): number {
+    if (this.world.options.surface !== 'sphere') return elevation
+    const p = this.basePoint(x, z, this.p)
+    return elevation * this.cosine(p) - this.drop(p)
   }
 
   /** Local height at (x, z): what a `(x, z) => y` height function should return. */

@@ -942,7 +942,7 @@ export async function createBiomesScene({
         : grassSample.elevation - grassSample.waterLevel
       if (aboveSea < 0.9 || aboveWater < 0.55 || grassSample.river > 0.012) return NaN
       if (grassSample.temperature < world.options.ground.snowTemperature) return NaN
-      return floraFrame.height(lx, lz)
+      return floraFrame.localHeight(lx, lz, grassSample.elevation)
     },
     sun,
     preset: 'plainsPrairie',
