@@ -1966,3 +1966,25 @@ test('painted front fender panels around wheel arches shade smoothly on all loft
     )
   }
 })
+
+test('fleet reuses one pose per active vehicle across parts and leaves empty effects clean', () => {
+  const fleet = new Fleet({
+    groups: [{ type: 'car', count: 3, params: { style: 'sedan' }, route: { kind: 'static', position: [0, 0, 0] } }],
+    exhaust: false
+  })
+  const fx = fleet.object.getObjectByName('vehicle-fx') as InstancedMesh
+  const version = fx.instanceMatrix.version
+  const parts = fleet.object.children.filter((m) => m.name.startsWith('car:')) as InstancedMesh[]
+  assert.ok(parts.length > 1)
+  const before = parts.map((m) => m.instanceMatrix.getX(0))
+  const poses = fleet['poses'].slice()
+  fleet.update(1 / 60)
+  for (let i = 0; i < poses.length; i++) assert.equal(fleet['poses'][i], poses[i])
+  assert.deepEqual(
+    parts.map((m) => m.instanceMatrix.getX(0)),
+    before
+  )
+  assert.equal(fx.count, 0)
+  assert.equal(fx.instanceMatrix.version, version)
+  fleet.dispose()
+})

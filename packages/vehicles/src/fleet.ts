@@ -78,8 +78,7 @@ interface PartView {
   states: InstanceStates
 }
 
-const _mv = new Matrix4(),
-  _mm = new Matrix4(),
+const _mm = new Matrix4(),
   _mr = new Matrix4(),
   _q = new Quaternion(),
   _e = new Euler(0, 0, 0, 'YXZ')
@@ -160,6 +159,7 @@ export class Fleet {
   private wakeMaterial: MeshBasicNodeMaterial
   private lightPoolMaterial: MeshBasicNodeMaterial
   private views: PartView[] = []
+  private poses: Matrix4[] = []
   private fx: InstancedMesh | null = null
   private wakes: InstancedMesh | null = null
   private lightPools: InstancedMesh | null = null
@@ -249,6 +249,7 @@ export class Fleet {
     this.sim = new FleetSim(this.settings, this.roads, this.height)
     this.sim.time = time
     const sim = this.sim
+    this.poses = Array.from({ length: sim.count }, () => new Matrix4())
     const byModel: number[][] = sim.models.map(() => [])
     for (let v = 0; v < sim.count; v++) byModel[sim.model[v]].push(v)
     let fxCapacity = 0,
@@ -450,6 +451,8 @@ export class Fleet {
       maxZ = -Infinity,
       reach = 0
     for (let v = 0; v < sim.count; v++) {
+      // Every part and exhaust vent uses the same vehicle transform for this frame.
+      if (sim.active[v]) this.vehicleMatrix(v, this.poses[v])
       const x = pose[v * 8],
         y = pose[v * 8 + 1],
         z = pose[v * 8 + 2]
@@ -477,7 +480,7 @@ export class Fleet {
           for (let k = 0; k < mounts.length; k++) ZERO.toArray(arr, (j * mounts.length + k) * 16)
           continue
         }
-        this.vehicleMatrix(v, _mv)
+        const transform = this.poses[v]
         const active = model.stages ? sim.activeStage(v) : 0
         for (let k = 0; k < mounts.length; k++) {
           const mount = mounts[k]
@@ -501,7 +504,7 @@ export class Fleet {
                 .toArray(arr, slot)
             continue
           }
-          _mm.copy(_mv).multiply(_mr.makeTranslation(mount.position[0], mount.position[1], mount.position[2]))
+          _mm.copy(transform).multiply(_mr.makeTranslation(mount.position[0], mount.position[1], mount.position[2]))
           if (mount.rotation)
             _mm.multiply(
               _mr.makeRotationFromEuler(_e.set(mount.rotation[0], mount.rotation[1], mount.rotation[2], 'YXZ'))
@@ -592,15 +595,15 @@ export class Fleet {
       if (s.exhaust && model.exhausts.length) {
         const throttle = sim.pose[o + 7]
         if (throttle > 0.01) {
-          this.vehicleMatrix(v, _mv)
+          const transform = this.poses[v]
           const active = model.stages ? sim.activeStage(v) : -1
           for (const ex of model.exhausts) {
             if (ex.stage !== undefined && ex.stage !== active) continue
-            _d.set(ex.position[0], ex.position[1], ex.position[2]).applyMatrix4(_mv)
+            _d.set(ex.position[0], ex.position[1], ex.position[2]).applyMatrix4(transform)
             const px = _d.x,
               py = _d.y,
               pz = _d.z
-            _d.set(ex.direction[0], ex.direction[1], ex.direction[2]).transformDirection(_mv)
+            _d.set(ex.direction[0], ex.direction[1], ex.direction[2]).transformDirection(transform)
             const flicker = model.stages ? 1 : 0.6 + 0.4 * throttle
             let length = ex.length * throttle * flicker
             if (model.stages) {
@@ -626,7 +629,7 @@ export class Fleet {
                     v + side
                   )
               }
-              _d.set(ex.direction[0], ex.direction[1], ex.direction[2]).transformDirection(_mv)
+              _d.set(ex.direction[0], ex.direction[1], ex.direction[2]).transformDirection(transform)
             }
             emit(
               px,
@@ -660,6 +663,7 @@ export class Fleet {
       }
     }
     fx.count = n
+    if (!n) return
     fx.instanceMatrix.needsUpdate = true
     look.needsUpdate = true
   }
@@ -724,6 +728,7 @@ export class Fleet {
         n++
       }
     wakes.count = n
+    if (!n) return
     wakes.instanceMatrix.needsUpdate = true
     look.needsUpdate = true
   }
@@ -786,6 +791,7 @@ export class Fleet {
       }
     }
     pools.count = n
+    if (!n) return
     pools.instanceMatrix.needsUpdate = true
     look.needsUpdate = true
   }
