@@ -31,7 +31,7 @@ const [x, z] = findSpot(height, world.options.seaLevel)
 const ground = height(x, z)
 const env = await createDemoWorld({
   world,
-  omit: ['trees', 'scatter', 'grass', 'props', 'vehicles'],
+  omit: ['trees', 'scatter', 'grass', 'props', 'vehicles', 'water'],
   cameraPosition: [x + 24, ground + 14, z + 24],
   target: [x, ground + 1, z],
   clearCenter: [x, z],
