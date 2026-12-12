@@ -2,13 +2,14 @@ import * as THREE from 'three/webgpu'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { button, useControls } from 'leva'
-import { Ragdoll, type RagdollImpl } from 'threejs-ragdoll/react'
+import { Ragdoll, RagdollCloth, type RagdollImpl } from 'threejs-ragdoll/react'
 import { createGlobeWorld } from '../../shared/globe'
 import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
 import { panels } from '../shared/ragdoll.panel'
 import {
   CURVES,
   DEFAULT_DROP,
+  GARMENTS,
   POSES,
   describe,
   drop,
@@ -29,6 +30,7 @@ const height = (x: number, z: number) => world.height(x, z)
 
 function Sandbox() {
   const options = useSpec('Ragdoll', spec.Ragdoll)
+  const clothOptions = useSpec('RagdollCloth', spec.RagdollCloth)
   const [ragdoll, setRagdoll] = useState<RagdollImpl | null>(null)
   const drops = useRef(0)
   const rest = useRef(0)
@@ -49,6 +51,7 @@ function Sandbox() {
   }
   const settings = useControls('drop', {
     pose: { value: DEFAULT_DROP.pose, options: Object.keys(POSES) },
+    garment: { value: DEFAULT_DROP.garment, options: [...GARMENTS] },
     curve: { value: DEFAULT_DROP.curve, options: [...CURVES] },
     dropHeight: { value: DEFAULT_DROP.dropHeight, min: 0.2, max: 12, step: 0.1 },
     redrop: { value: DEFAULT_DROP.redrop, min: 0, max: 10, step: 0.1 },
@@ -57,6 +60,8 @@ function Sandbox() {
   }) as unknown as DropSettings
   latest.current = settings
   const camera = useThree((s) => s.camera)
+  // NeDO cloth runs in WebGPU compute: none on the WebGL fallback.
+  const webgpu = useThree((s) => (s.gl as any).backend?.isWebGPUBackend === true)
   const controls = useThree((s) => s.controls) as unknown as { target: THREE.Vector3 } | null
   const target = useMemo(() => poseOf(settings.pose), [settings.pose])
 
@@ -84,11 +89,18 @@ function Sandbox() {
   })
   useHud(() =>
     ragdoll
-      ? `threejs-ragdoll — drop ${drops.current} · pose ${settings.pose} · curve ${settings.curve}\n${describe(ragdoll)}`
+      ? `threejs-ragdoll — drop ${drops.current} · pose ${settings.pose} · curve ${settings.curve} · cloth ${webgpu ? settings.garment : 'needs WebGPU'} (NeDO)\n${describe(ragdoll)}`
       : ''
   )
 
-  return <Ragdoll ref={setRagdoll} terrain={height} target={target} {...options} />
+  return (
+    <>
+      <Ragdoll ref={setRagdoll} terrain={height} target={target} {...options} />
+      {webgpu && settings.garment !== 'none' && (
+        <RagdollCloth ragdoll={ragdoll} {...clothOptions} garment={settings.garment} />
+      )}
+    </>
+  )
 }
 
 function Scene() {

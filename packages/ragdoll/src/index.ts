@@ -74,3 +74,16 @@ export {
   type HumanoidJoint
 } from './humanoid.ts'
 export { Ragdoll, type RagdollDeps } from './ragdoll.ts'
+export { MAX_CLOTH_BODIES, NedoCloth, clothGrid, type NedoClothOptions } from './cloth.ts'
+export {
+  DEFAULT_RAGDOLL_CLOTH,
+  RagdollCloth,
+  type Garment,
+  type RagdollClothOptions
+} from './ragdoll-cloth.ts'
+export {
+  DEFAULT_CLOTH_MATERIAL,
+  DEFAULT_CLOTH_PHYSICS,
+  type ClothMaterial,
+  type ClothPhysics
+} from './nedo/model.ts'

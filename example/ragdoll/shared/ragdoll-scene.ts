@@ -47,9 +47,14 @@ export type PoseName = keyof typeof POSES
 /** The strength curve applied at each drop: a preset (from the drop on) or `constant` (the `strength` option alone). */
 export const CURVES = ['constant', ...(Object.keys(STRENGTH_PRESETS) as StrengthPreset[])] as const
 
+/** Garments the sandbox can dress the ragdoll in (NeDO cloth; WebGPU only). */
+export const GARMENTS = ['cape', 'skirt', 'none'] as const
+
 /** The sandbox's own settings (the `sandbox` folder of the panel). */
 export interface DropSettings {
   pose: PoseName
+  /** NeDO cloth on the ragdoll. */
+  garment: (typeof GARMENTS)[number]
   curve: (typeof CURVES)[number]
   /** Metres above the ground at the drop. */
   dropHeight: number
@@ -58,7 +63,7 @@ export interface DropSettings {
 }
 
 /** The sandbox defaults. */
-export const DEFAULT_DROP: DropSettings = { pose: 'tuck', curve: 'brace', dropHeight: 3, redrop: 2.5 }
+export const DEFAULT_DROP: DropSettings = { pose: 'tuck', garment: 'cape', curve: 'brace', dropHeight: 3, redrop: 2.5 }
 
 /** The pose `name` for `ragdoll`'s bodies. */
 export function poseOf(name: PoseName) {

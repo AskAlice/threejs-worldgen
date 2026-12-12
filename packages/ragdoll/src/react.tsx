@@ -4,12 +4,14 @@
  *
  * @module threejs-ragdoll/react
  */
-import { useEffect, useRef, type Ref } from 'react'
-import { useFrame } from '@react-three/fiber'
+import { useEffect, useRef, useState, type Ref } from 'react'
+import { useFrame, useThree } from '@react-three/fiber'
+import type { Renderer } from 'three/webgpu'
 import { createHeightSampler, type HeightFn, type Terrain } from 'threejs-heightfield'
 import { useInstance, useTerrain, type TerrainProp } from 'threejs-heightfield/react'
 import type { RagdollOptions } from './options.ts'
 import { Ragdoll as RagdollImpl } from './ragdoll.ts'
+import { RagdollCloth as RagdollClothImpl, type RagdollClothOptions } from './ragdoll-cloth.ts'
 import type { RagdollPose } from './sim.ts'
 
 export * from './index.ts'
@@ -50,6 +52,44 @@ export function Ragdoll({ terrain, target, ref, ...options }: RagdollProps): Rea
   }, [ragdoll, target])
   useFrame((_, dt) => ragdoll?.update(dt))
   return ragdoll ? <primitive object={ragdoll.object} /> : null
+}
+
+/** Props of `<RagdollCloth>`: every {@link RagdollClothOptions} setting plus the ragdoll to dress. */
+export interface RagdollClothProps extends Partial<RagdollClothOptions> {
+  /** The ragdoll to dress (from `<Ragdoll ref>`); nothing is drawn until it exists. */
+  ragdoll: RagdollImpl | null
+}
+
+/**
+ * NeDO cloth on a ragdoll (see `RagdollCloth`): a cape or a skirt simulated by the learned optimizer in WebGPU compute.
+ * Place it after its `<Ragdoll>` so its frame update runs after the ragdoll's. Needs the WebGPU backend. A change to
+ * any option, or to the ragdoll's height, builds a new cloth.
+ *
+ * @example
+ * ```tsx
+ * <Ragdoll ref={setRagdoll} terrain={height} />
+ * <RagdollCloth ragdoll={ragdoll} garment="cape" />
+ * ```
+ */
+export function RagdollCloth({ ragdoll, ...options }: RagdollClothProps): React.JSX.Element | null {
+  const gl = useThree((s) => s.gl) as unknown as Renderer
+  const latest = useRef(options)
+  latest.current = options
+  const [cloth, setCloth] = useState<RagdollClothImpl | null>(null)
+  const { garment, spacing, margin, maxSubsteps, color } = options
+  const height = ragdoll?.options.height
+  const solver = JSON.stringify([options.material, options.physics])
+  useEffect(() => {
+    if (!ragdoll) return
+    const made = new RagdollClothImpl(gl, ragdoll, latest.current)
+    setCloth(made)
+    return () => {
+      made.dispose()
+      setCloth(null)
+    }
+  }, [gl, ragdoll, garment, spacing, margin, maxSubsteps, color, height, solver])
+  useFrame((_, dt) => cloth?.update(Math.min(dt, 0.1)))
+  return cloth ? <primitive object={cloth.object} /> : null
 }
 
 /** A ref to a terrain mesh may fill after the ragdoll mounts: bake it on first use (no ground until then). */

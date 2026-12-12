@@ -128,6 +128,36 @@ ragdoll's `sim.tag`) and per contact pressed harder by more than `contactThresho
 A `sim.kinematic` member of a world (an animated character, placed every frame) isn't simulated: the others bounce
 off it, and it hears what hit it. `threejs-character` turns these events into its `impact` and `contact` triggers.
 
+## Cloth: NeDO capes and skirts
+
+`RagdollCloth` puts a cape (pinned across the shoulders) or a skirt (pinned around the waist) on a ragdoll. The cloth
+is simulated on the GPU by NeDO, the
+[Neural Deformable Optimizer](https://github.com/zhojyu/nedo) (Zhou, Zhou, Cao, Macklin and Chen 2026). Each 1/300 s
+step minimizes the cloth's incremental potential: inertia, gravity, membrane stretching, bending, and contact with
+friction against the fifteen capsules and the ground under the pelvis. The optimizer is the authors' pretrained graph
+network, checkpoint `2026-12-05.pt` (113,574 parameters, Apache-2.0, shipped as float16), not a Newton or
+projective-dynamics solve. Everything runs in WebGPU compute; it needs the WebGPU backend.
+
+```ts
+import { Ragdoll, RagdollCloth } from 'threejs-ragdoll'
+
+const ragdoll = new Ragdoll({}, { terrain: heightFn })
+const cape = new RagdollCloth(renderer, ragdoll, { garment: 'cape' })
+scene.add(ragdoll.object, cape.object)
+renderer.setAnimationLoop(() => {
+  ragdoll.update(dt)
+  cape.update(dt) // after the ragdoll: it sweeps the capsules across its substeps
+  renderer.render(scene, camera)
+})
+```
+
+In React, `<RagdollCloth ragdoll={ragdoll} garment="skirt" />` goes after the `<Ragdoll>`. `NedoCloth` is the solver on
+its own, for any triangle mesh with pinned vertices and capsule colliders. `scripts/nedo/export.py` regenerates the
+weights from the checkpoint and the torch reference values the tests check against.
+
+Not ported from NeDO: cloth-cloth contact (a crumpled cape can pass through itself) and its DAT collision filter. The
+cloth also doesn't push back on the ragdoll.
+
 ## For characters and crowds
 
 The ragdoll is built to sit under an animation state machine (`threejs-character`) and a crowd (`threejs-crowd`):

@@ -1,4 +1,4 @@
-import { DEFAULT_RAGDOLL, HAIR_STYLES, OUTFIT_PRESETS } from 'threejs-ragdoll'
+import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_CLOTH, HAIR_STYLES, OUTFIT_PRESETS } from 'threejs-ragdoll'
 import type { PanelSpec } from '../../shared/panel'
 
 // Panel manifest of the ragdoll sandboxes (ragdoll.ts and ragdoll-r3f.tsx); checked by scripts/options-coverage.mjs.
@@ -28,9 +28,21 @@ export const panels: PanelSpec = {
         outfit: ['random', ...OUTFIT_PRESETS, 'capsules'],
         hair: ['random', ...HAIR_STYLES]
       }
+    },
+    RagdollCloth: {
+      defaults: DEFAULT_RAGDOLL_CLOTH,
+      skip: {
+        garment: 'the sandbox folder picks it (with none)',
+        color: 'a hex number; set in code'
+      },
+      ranges: {
+        spacing: [0.02, 0.08, 0.005],
+        margin: [0, 0.08, 0.001],
+        maxSubsteps: [1, 12, 1]
+      }
     }
   }
 }
 
 /** The classes ragdoll-r3f.tsx shows (with `useSpec`, from this manifest); checked the same way. */
-export const r3f = { 'ragdoll/react/ragdoll-r3f.tsx': ['Ragdoll'] }
+export const r3f = { 'ragdoll/react/ragdoll-r3f.tsx': ['Ragdoll', 'RagdollCloth'] }
