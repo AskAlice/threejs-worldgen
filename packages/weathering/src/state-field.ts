@@ -122,6 +122,7 @@ export class StateField {
       if (n !== oldN) {
         this.texture.image = { data: new Uint8Array(n * n * 4), width: n, height: n }
         this.texture.dispose() // re-allocate at the new size
+        this.texture.needsUpdate = true
       }
       this.changed()
     }
@@ -318,8 +319,15 @@ export class StateField {
     if (!this.dirty) return
     this.dirty = false
     const bytes = this.texture.image.data as Uint8Array
-    for (let k = 0; k < this.data.length; k++) bytes[k] = Math.round(Math.min(1, Math.max(0, this.data[k])) * 255)
-    this.texture.needsUpdate = true
+    // Preserve sub-byte simulation changes without uploading identical RGBA8 data.
+    let changed = false
+    for (let k = 0; k < this.data.length; k++) {
+      const next = Math.round(Math.min(1, Math.max(0, this.data[k])) * 255)
+      if (bytes[k] === next) continue
+      bytes[k] = next
+      changed = true
+    }
+    if (changed) this.texture.needsUpdate = true
   }
 
   /**

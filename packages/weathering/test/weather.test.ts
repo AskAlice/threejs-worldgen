@@ -215,3 +215,26 @@ test('damage: point impacts and storm gusts, deterministic per tick', () => {
   assert.ok(a[3] > 0, 'gale force wind damages')
   assert.deepEqual(run(), a)
 })
+
+test('unchanged instance states and quantized field data skip GPU uploads', () => {
+  const field = new StateField({ size: 8, resolution: 8 })
+  field.paint(0, 0, 3, { wetness: 0.3 }, 'max', 0)
+  field.update()
+  const version = field.texture.version
+  field.paint(0, 0, 3, { wetness: 0.301 }, 'max', 0)
+  field.update()
+  assert.equal(field.texture.version, version)
+  assert.equal(field.value('wetness', 0, 0), Math.fround(0.301))
+  const states = new InstanceStates(2, { snow: 0.3 })
+  const before = states.attribute.version
+  states.set(0, { snow: 0.3 }).setAll({ snow: 0.3 }).add(1, 'burn', -1).decay(1, { wetness: 1 })
+  assert.equal(states.attribute.version, before)
+  const positions = [0, 0, 0, 1, 0, 1]
+  states.sampleField(field, positions)
+  states.sampleField(field, positions)
+  assert.equal(states.attribute.version, before + 1)
+  field.paint(0, 0, 3, { wetness: 0.5 }, 'max', 0)
+  field.update()
+  assert.equal(field.texture.version, version + 1)
+  field.dispose()
+})
