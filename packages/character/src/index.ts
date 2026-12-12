@@ -71,3 +71,4 @@ export {
   type TriggerMemory,
   type VarCondition
 } from './triggers.ts'
+export { WalkCycle } from './walk.ts'
