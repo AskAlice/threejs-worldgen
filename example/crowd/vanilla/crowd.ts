@@ -31,7 +31,7 @@ const [x, z] = findSpot(height, world.options.seaLevel)
 const ground = height(x, z)
 const env = await createDemoWorld({
   world,
-  omit: ['trees', 'scatter', 'grass', 'props', 'vehicles'],
+  omit: ['trees', 'scatter', 'grass', 'props', 'vehicles', 'water'],
   cameraPosition: [x + 24, ground + 14, z + 24],
   target: [x, ground + 1, z],
   clearCenter: [x, z],
@@ -51,7 +51,8 @@ const ragdollOptions = structuredClone(DEFAULT_RAGDOLL)
 const crowd = new Crowd(options, {
   terrain: env.height,
   colliders: props.colliders,
-  walkable: walkableOn(env.height, world.options.seaLevel)
+  walkable: walkableOn(env.height, world.options.seaLevel),
+  camera
 })
 scene.add(crowd.object)
 
@@ -141,7 +142,6 @@ renderer.setAnimationLoop(() => {
   const t0 = performance.now()
   if (thrower.tick(dt, settings)) bowl()
   boulders.update(dt, crowd, env.height, settings)
-  crowd.focus.copy(camera.position)
   crowd.update(dt)
   ms += (performance.now() - t0 - ms) * 0.1
   env.update(dt)

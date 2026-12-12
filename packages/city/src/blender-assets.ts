@@ -1,6 +1,7 @@
 import { BoxGeometry, Cache, Group, type Material, Mesh, MeshStandardNodeMaterial, type Object3D } from 'three/webgpu'
 import type { AssetDef, PlacementRule } from 'threejs-biomes'
 import { createBoundedGltfLoader, getMaterialDedupeKey, type GLTFLoaderLike } from 'threejs-wave-function-collapse'
+import { loadGdCatalogBuildingTemplate } from './gd-catalog-buildings.ts'
 
 /** High-level semantic category of an exported Blender asset. */
 export type BlenderAssetCategory = 'building' | 'prop' | 'vehicle' | 'fauna' | 'structure' | 'crop'
@@ -59,6 +60,20 @@ export interface LoadBlenderCatalogOptions {
   readonly loader?: GLTFLoaderLike
   /** Whether to synthesize a lightweight tinted box fallback when GLB loading is unavailable (default `true`). */
   readonly fallback?: boolean
+  /**
+   * Root of the Blender asset folders (`catalog/`, `glb/`, `cfg/`, `wfc/`), resolved against the page. `''` (default)
+   * tries the demo layout (`../../assets/` from the page), then `assets/`, then `/assets/`.
+   */
+  readonly assetBase?: string
+  /**
+   * Where the 22 catalog buildings come from: `'modules'` (default) assembles them with the TS GD solver from the
+   * building module GLBs in `glb/` (no flattened building GLB is fetched while the modules are served; falls back to
+   * the catalog GLB when they are not),
+   * `'glb'` loads the flattened catalog GLBs (~104 MB, kept for parity).
+   */
+  readonly buildings?: 'modules' | 'glb'
+  /** Directory URL of the module GLB export (defaults to `glb/` next to the catalog folder). */
+  readonly modulesBaseUrl?: string
 }
 
 const bldg = (
@@ -264,22 +279,47 @@ export function resolveDevBlenderCatalogUrl(): string | null {
   return `${url.slice(0, idx)}/scripts/blender/assets/catalog/catalog.json`
 }
 
-/** Builds prioritized candidate URLs for `catalog.json`. */
-export function candidateBlenderCatalogUrls(overrideUrl = ''): string[] {
+/**
+ * Prioritized candidate URLs for one file under the Blender asset root (`rel` like `'catalog/catalog.json'`).
+ * An explicit `overrideUrl` comes first. A non-empty `assetBase` is then the only other candidate. Otherwise the
+ * demo layout comes first (pages sit two folders below the root, so this also works under a `/demo/` base), then
+ * page-relative `assets/`, then root-absolute `/assets/` (common 103: that one 404s under a sub-path base).
+ */
+export function candidateBlenderAssetUrls(
+  rel: string,
+  assetBase = '',
+  overrideUrl = '',
+  devUrl: string | null = null
+): string[] {
   const urls: string[] = []
   if (overrideUrl.trim()) urls.push(overrideUrl.trim())
-  if (typeof location !== 'undefined' && typeof location.href === 'string') {
-    urls.push('/assets/catalog/catalog.json')
+  const href = typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : null
+  const resolve = (u: string, base: string | null) => {
     try {
-      urls.push(new URL('../../assets/catalog/catalog.json', location.href).href)
-      urls.push(new URL('assets/catalog/catalog.json', location.href).href)
+      return new URL(u, base ?? undefined).href
     } catch {
-      // Ignore invalid base hrefs.
+      return null
     }
   }
-  const devUrl = resolveDevBlenderCatalogUrl()
+  if (assetBase.trim()) {
+    const base = assetBase.trim().endsWith('/') ? assetBase.trim() : `${assetBase.trim()}/`
+    urls.push(resolve(rel, resolve(base, href)) ?? `${base}${rel}`)
+    return [...new Set(urls)]
+  }
+  if (href) {
+    for (const u of [`../../assets/${rel}`, `assets/${rel}`]) {
+      const r = resolve(u, href)
+      if (r) urls.push(r)
+    }
+    urls.push(`/assets/${rel}`)
+  }
   if (devUrl) urls.push(devUrl)
   return [...new Set(urls)]
+}
+
+/** Builds prioritized candidate URLs for `catalog.json` (see {@link candidateBlenderAssetUrls}). */
+export function candidateBlenderCatalogUrls(overrideUrl = '', assetBase = ''): string[] {
+  return candidateBlenderAssetUrls('catalog/catalog.json', assetBase, overrideUrl, resolveDevBlenderCatalogUrl())
 }
 
 export interface LoadedBlenderCatalog {
@@ -290,7 +330,8 @@ export interface LoadedBlenderCatalog {
 }
 
 const catalogCache = new Map<string, Promise<LoadedBlenderCatalog | null>>()
-const templateCache = new Map<string, Promise<Object3D | null>>()
+// Template promises per loader (the shared loader by default), so concurrent and repeated callers share one fetch.
+const templateCaches = new WeakMap<object, Map<string, Promise<Object3D | null>>>()
 const canonicalMaterials = new Map<string, Material>()
 let sharedGltfLoader: GLTFLoaderLike | null = null
 
@@ -300,16 +341,36 @@ function getSharedLoader(override?: GLTFLoaderLike): GLTFLoaderLike {
   return sharedGltfLoader
 }
 
+let cacheHolds = 0
+let cacheEnabledBefore = false
+/**
+ * Keeps `THREE.Cache` on until every overlapping load has released it. GLTFLoader's image loads dedupe the textures
+ * that GLBs share only through `THREE.Cache`; saving and restoring it per load let one finished load switch it off
+ * under the others, so shared WebP textures were fetched again (common 103: ~970 requests for <=580 files).
+ */
+export function holdThreeCache(): () => void {
+  if (cacheHolds++ === 0) {
+    cacheEnabledBefore = Cache.enabled
+    Cache.enabled = true
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    if (--cacheHolds === 0) Cache.enabled = cacheEnabledBefore
+  }
+}
+
 /** Fetches and caches Blender `catalog.json` in browser environments (`null` in Node / if absent). */
-export function loadBlenderCatalog(overrideUrl = ''): Promise<LoadedBlenderCatalog | null> {
+export function loadBlenderCatalog(overrideUrl = '', assetBase = ''): Promise<LoadedBlenderCatalog | null> {
   const canFetchBrowser = typeof window !== 'undefined' && typeof fetch === 'function'
   if (!canFetchBrowser) return Promise.resolve(null)
-  const key = overrideUrl.trim()
+  const key = `${overrideUrl.trim()}|${assetBase.trim()}`
   const existing = catalogCache.get(key)
   if (existing) return existing
 
   const promise = (async (): Promise<LoadedBlenderCatalog | null> => {
-    for (const url of candidateBlenderCatalogUrls(key)) {
+    for (const url of candidateBlenderCatalogUrls(overrideUrl, assetBase)) {
       try {
         const res = await fetch(url)
         if (!res.ok) continue
@@ -393,39 +454,48 @@ export function loadBlenderAssetTemplate(
   const canFetchBrowser = typeof window !== 'undefined' && typeof fetch === 'function'
   if (!canFetchBrowser && !options.loader) return Promise.resolve(null)
 
-  const cacheKey = `${options.catalogUrl ?? ''}|${options.baseUrl ?? ''}|${id}`
-  if (!options.loader) {
-    const existing = templateCache.get(cacheKey)
-    if (existing) return existing
-  }
+  const buildings = options.buildings ?? 'modules'
+  const cacheKey = `${options.catalogUrl ?? ''}|${options.assetBase ?? ''}|${options.baseUrl ?? ''}|${buildings}|${id}`
+  const loader = getSharedLoader(options.loader)
+  let cache = templateCaches.get(loader)
+  if (!cache) templateCaches.set(loader, (cache = new Map()))
+  const existing = cache.get(cacheKey)
+  if (existing) return existing
 
   const promise = (async (): Promise<Object3D | null> => {
-    const catalog = options.baseUrl ? null : await loadBlenderCatalog(options.catalogUrl ?? '')
-    const entry = catalog?.byId.get(id) ?? CATALOG_BY_ID.get(id)
-    if (!entry) return null
-    const base =
-      options.baseUrl ??
-      catalog?.baseUrl ??
-      resolveDevBlenderCatalogUrl()?.replace(/catalog\.json$/, '') ??
-      '/assets/catalog/'
-    const url = `${base.endsWith('/') ? base : `${base}/`}${entry.mesh}`
-    const loader = getSharedLoader(options.loader)
-
-    const prevCacheEnabled = Cache.enabled
-    Cache.enabled = true
+    const release = holdThreeCache()
     try {
-      const gltf = await loader.loadAsync(url)
+      const catalog = options.baseUrl
+        ? null
+        : await loadBlenderCatalog(options.catalogUrl ?? '', options.assetBase ?? '')
+      const entry = catalog?.byId.get(id) ?? CATALOG_BY_ID.get(id)
+      if (!entry) return null
+      const base =
+        options.baseUrl ??
+        catalog?.baseUrl ??
+        resolveDevBlenderCatalogUrl()?.replace(/catalog\.json$/, '') ??
+        candidateBlenderAssetUrls('catalog/', options.assetBase ?? '')[0] ??
+        '/assets/catalog/'
+      const dir = base.endsWith('/') ? base : `${base}/`
+      if (entry.category === 'building' && buildings === 'modules') {
+        const href = typeof location !== 'undefined' ? location.href : undefined
+        const modulesBaseUrl = options.modulesBaseUrl ?? new URL('../glb/', new URL(dir, href)).href
+        const built = await loadGdCatalogBuildingTemplate(id, { baseUrl: modulesBaseUrl }).catch(() => null)
+        if (built) return built
+        // Module GLBs (assets/glb) aren't served everywhere; the catalog GLB is, so use it rather than a box.
+      }
+      const gltf = await loader.loadAsync(`${dir}${entry.mesh}`)
       deduplicateObjectMaterials(gltf.scene)
       gltf.scene.name = id
       return gltf.scene
     } catch {
       return null
     } finally {
-      Cache.enabled = prevCacheEnabled
+      release()
     }
   })()
 
-  if (!options.loader) templateCache.set(cacheKey, promise)
+  cache.set(cacheKey, promise)
   return promise
 }
 

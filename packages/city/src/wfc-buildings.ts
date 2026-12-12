@@ -44,6 +44,7 @@ import type { CityPlan } from './plan.ts'
 import type { FacadeOptions, WeatherOptions, WfcBuildingMode, WfcBuildingsOptions } from './options.ts'
 import { MeshBuilder, type MeshData } from './mesh-builder.ts'
 import { orientedBox } from './polygon.ts'
+import { candidateBlenderAssetUrls } from './blender-assets.ts'
 
 /** Massing archetype used to sculpt voxel building footprints before detail WFC runs. */
 export type WfcMassingArchetype =
@@ -761,22 +762,9 @@ function directoryOf(url: string): string {
   return slash >= 0 ? clean.slice(0, slash + 1) : './'
 }
 
-function candidateManifestUrls(mode: WfcBuildingMode, overrideUrl: string): string[] {
+function candidateManifestUrls(mode: WfcBuildingMode, overrideUrl: string, assetBase: string): string[] {
   if (mode === 'off' || mode === 'synthetic') return []
-  const urls: string[] = []
-  if (overrideUrl.trim()) urls.push(overrideUrl.trim())
-  if (typeof location !== 'undefined' && typeof location.href === 'string') {
-    urls.push('/assets/cfg/configset.json')
-    try {
-      urls.push(new URL('../../assets/cfg/configset.json', location.href).href)
-      urls.push(new URL('assets/cfg/configset.json', location.href).href)
-    } catch {
-      // Ignore invalid base hrefs.
-    }
-  }
-  const devUrl = resolveDevConfigSetUrl()
-  if (devUrl) urls.push(devUrl)
-  return [...new Set(urls)]
+  return candidateBlenderAssetUrls('cfg/configset.json', assetBase, overrideUrl, resolveDevConfigSetUrl())
 }
 
 function createSyntheticBundle(): LoadedCityWfcBundle {
@@ -795,7 +783,7 @@ function createSyntheticBundle(): LoadedCityWfcBundle {
  */
 export function loadCityWfcBundle(options: WfcBuildingsOptions): Promise<LoadedCityWfcBundle | null> {
   if (options.mode === 'off') return Promise.resolve(null)
-  const key = `${options.mode}|${options.manifestUrl.trim()}`
+  const key = `${options.mode}|${options.manifestUrl.trim()}|${options.assetBase}`
   const existing = assetCache.get(key)
   if (existing) return existing
 
@@ -805,7 +793,7 @@ export function loadCityWfcBundle(options: WfcBuildingsOptions): Promise<LoadedC
       return options.mode === 'blender' ? null : createSyntheticBundle()
     }
 
-    for (const url of candidateManifestUrls(options.mode, options.manifestUrl)) {
+    for (const url of candidateManifestUrls(options.mode, options.manifestUrl, options.assetBase)) {
       try {
         const manifest = await loadConfigSetManifest(url)
         const library = await loadConfigSetAssetLibrary(manifest, { baseUrl: directoryOf(url) })
@@ -837,22 +825,9 @@ export function getSyntheticCityWfcBundle(): LoadedCityWfcBundle {
   return createSyntheticBundle()
 }
 
-function candidateSocketManifestUrls(mode: WfcBuildingMode, overrideUrl: string): string[] {
+function candidateSocketManifestUrls(mode: WfcBuildingMode, overrideUrl: string, assetBase: string): string[] {
   if (mode === 'off' || mode === 'synthetic') return []
-  const urls: string[] = []
-  if (overrideUrl.trim()) urls.push(overrideUrl.trim())
-  if (typeof location !== 'undefined' && typeof location.href === 'string') {
-    urls.push('/assets/wfc/tileset.json')
-    try {
-      urls.push(new URL('../../assets/wfc/tileset.json', location.href).href)
-      urls.push(new URL('assets/wfc/tileset.json', location.href).href)
-    } catch {
-      // Ignore invalid base hrefs.
-    }
-  }
-  const devUrl = resolveDevTilesetUrl()
-  if (devUrl) urls.push(devUrl)
-  return [...new Set(urls)]
+  return candidateBlenderAssetUrls('wfc/tileset.json', assetBase, overrideUrl, resolveDevTilesetUrl())
 }
 
 /** Loads (and caches) only the classic Socket WFC `tileset.json` manifest (fast JSON fetch before GLB streaming). */
@@ -865,12 +840,12 @@ export function loadCitySocketWfcManifest(options: WfcBuildingsOptions): Promise
     return Promise.resolve({ source: 'synthetic', manifestUrl: null, baseUrl: '', manifest })
   }
 
-  const key = `${options.mode}|${options.tilesetUrl.trim()}`
+  const key = `${options.mode}|${options.tilesetUrl.trim()}|${options.assetBase}`
   const existing = socketManifestCache.get(key)
   if (existing) return existing
 
   const promise = (async (): Promise<LoadedSocketManifestRecord | null> => {
-    for (const url of candidateSocketManifestUrls(options.mode, options.tilesetUrl)) {
+    for (const url of candidateSocketManifestUrls(options.mode, options.tilesetUrl, options.assetBase)) {
       try {
         const manifest = await loadTilesetManifest(url)
         return { source: 'blender', manifestUrl: url, baseUrl: directoryOf(url), manifest }
@@ -989,6 +964,10 @@ export class CityWfcView {
   private plinthMaterial: Material | null = null
   private lastNight = -1
   private disposed = false
+  /** Hidden building ids, each building's merged vertex ranges (built on first use) and the unhidden positions. */
+  readonly hidden = new Set<number>()
+  private ranges: Map<number, { mesh: Mesh; start: number; end: number }[]> | null = null
+  private readonly positions = new Map<Mesh, Float32Array>()
 
   constructor(
     plan: CityWfcPlan | null,
@@ -1061,6 +1040,40 @@ export class CityWfcView {
         const vEnd = meta.vertStarts[i + 1]
         arr.fill(baseE * strength, vStart, vEnd)
       }
+      attr.needsUpdate = true
+    }
+  }
+
+  /**
+   * Shows or hides one building's modular geometry (`City.updateLod` swaps it for the simple box when far).
+   * Hidden placements collapse to degenerate triangles inside the merged batches: no draw, no shadow.
+   */
+  setBuildingVisible(buildingId: number, visible: boolean): void {
+    if (this.disposed || visible !== this.hidden.has(buildingId)) return
+    if (visible) this.hidden.delete(buildingId)
+    else this.hidden.add(buildingId)
+    if (!this.ranges) {
+      this.ranges = new Map()
+      for (const view of [this.view, this.socketView])
+        for (const mesh of view.meshes) {
+          const meta = view.getBatchMeta(mesh)
+          if (!meta) continue
+          for (let i = 0; i < meta.placements.length; i++) {
+            const id = meta.placements[i].meta?.buildingId
+            if (typeof id !== 'number') continue
+            const list = this.ranges.get(id) ?? []
+            list.push({ mesh, start: meta.vertStarts[i] * 3, end: meta.vertStarts[i + 1] * 3 })
+            this.ranges.set(id, list)
+          }
+        }
+    }
+    for (const { mesh, start, end } of this.ranges.get(buildingId) ?? []) {
+      const attr = mesh.geometry.getAttribute('position') as BufferAttribute
+      const arr = attr.array as Float32Array
+      let orig = this.positions.get(mesh)
+      if (!orig) this.positions.set(mesh, (orig = arr.slice()))
+      if (visible) arr.set(orig.subarray(start, end), start)
+      else arr.fill(0, start, end)
       attr.needsUpdate = true
     }
   }

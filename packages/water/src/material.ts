@@ -646,12 +646,14 @@ export type FftMaps = ReturnType<typeof createFftMaps>
  * Points `maps` at `ocean`'s current grids and queues their upload. `offset[c]` is the float64 grid
  * origin (tangent-plane metres) for cascade `c` (x at `2c`, z at `2c + 1`); it is reduced modulo the
  * patch here, so the shader's coordinates stay small however far the camera travels.
+ * `textures: false` moves only the patch offsets and leaves the uploaded grids as they are.
  */
-export function uploadFft(maps: FftMaps, ocean: FftOcean, offset: ArrayLike<number>): void {
+export function uploadFft(maps: FftMaps, ocean: FftOcean, offset: ArrayLike<number>, textures = true): void {
   for (let c = 0; c < FFT_CASCADES; c++) {
     const cas = ocean.cascades[c]
     const size = cas.size
     maps.patch[c].value.set(mod(offset[c * 2], size), mod(offset[c * 2 + 1], size), size)
+    if (!textures) continue
     for (const [t, levels] of [
       [maps.displacement[c], cas.displacement],
       [maps.slope[c], cas.slope],

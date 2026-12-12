@@ -158,7 +158,8 @@ function evalWorleyVoxel(w: WorleyPrecomp, x: number, y: number, z: number): num
   return 1 - Math.min(1, Math.sqrt(minD2) / 0.95)
 }
 
-function bakeCloudNoiseSlices(out: Uint8Array, plan: CloudVolumePlan, zStart: number, zEnd: number): void {
+/** Bakes slices `[zStart, zEnd)` into `out`, whose first slice is `zBase`. */
+function bakeCloudNoiseSlices(out: Uint8Array, plan: CloudVolumePlan, zStart: number, zEnd: number, zBase = 0): void {
   const { n, pNorm, perlin, worley } = plan
   const wP0 = worley[0]
   const wP1 = worley[1]
@@ -167,7 +168,7 @@ function bakeCloudNoiseSlices(out: Uint8Array, plan: CloudVolumePlan, zStart: nu
   const perlinLen = perlin.length
 
   for (let z = zStart; z < zEnd; z++) {
-    const zSliceOff = z * n
+    const zSliceOff = (z - zBase) * n
     for (let y = 0; y < n; y++) {
       const rowOff = (zSliceOff + y) * n
       for (let x = 0; x < n; x++) {
@@ -253,7 +254,16 @@ export function bakeCloudNoiseVolume(size = CLOUD_NOISE_SIZE, seed = 1): Uint8Ar
   return out
 }
 
+/** Slices `[zStart, zEnd)` of {@link bakeCloudNoiseVolume}, byte for byte (what each cloud-noise worker bakes). */
+export function bakeCloudNoiseSlab(size: number, seed: number, zStart: number, zEnd: number): Uint8Array {
+  const n = Math.max(8, Math.floor(size))
+  const out = new Uint8Array(n * n * (zEnd - zStart) * 4)
+  bakeCloudNoiseSlices(out, createCloudVolumePlan(n, seed), zStart, zEnd, zStart)
+  return out
+}
+
 const volumeCache = new Map<string, Uint8Array>()
+const inFlight = new Map<string, Promise<Uint8Array>>()
 
 function cacheCloudVolume(key: string, buf: Uint8Array): void {
   if (volumeCache.size >= 4 && !volumeCache.has(key)) {
@@ -274,21 +284,106 @@ export function getCachedCloudVolume(size: number, seed: number): Uint8Array {
   return buf
 }
 
+/** Options for {@link ensureCloudVolumeAsync}. */
+export interface CloudVolumeAsyncOptions {
+  /** Main-thread time slice before yielding (default `24` ms), used when no worker can run. */
+  budgetMs?: number
+  /** Progress `0..1`. */
+  onProgress?: (fraction: number) => void
+  /**
+   * Worker factory. Defaults to the package's `cloud-noise-worker.ts` wherever `Worker` exists, which resolves when the
+   * source is bundled (Vite). From the published `dist`, pass one built from the `threejs-sky/cloud-noise-worker`
+   * export (e.g. Vite's `?worker`). Node and failed workers bake time-sliced on the main thread instead, same bytes.
+   */
+  createWorker?: () => Worker
+  /** Worker count (default `hardwareConcurrency - 1`, at most 4). */
+  workers?: number
+}
+
+const defaultCloudWorker =
+  typeof Worker === 'function'
+    ? () => new Worker(new URL('./cloud-noise-worker.ts', import.meta.url), { type: 'module' })
+    : undefined
+
 /**
- * Asynchronously bake and cache the cloud volume in short time-sliced Z chunks so browser main threads
- * remain responsive while reporting monotonic progress.
+ * Bakes and caches the cloud volume, in workers where possible (z-slabs in parallel) and otherwise in short
+ * time-sliced chunks on the main thread. Concurrent calls for the same `(size, seed)` share one bake, so call it
+ * early (before `renderer.init()`) to have the volume ready when `Sky.create` asks for it.
  */
-export async function ensureCloudVolumeAsync(
+export function ensureCloudVolumeAsync(
   size = CLOUD_NOISE_SIZE,
   seed = 1,
-  options: { budgetMs?: number; onProgress?: (fraction: number) => void } = {}
+  options: CloudVolumeAsyncOptions = {}
 ): Promise<Uint8Array> {
   const n = Math.max(8, Math.floor(size))
   const key = `${seed}|${n}`
   const existing = volumeCache.get(key)
   if (existing) {
     options.onProgress?.(1)
-    return existing
+    return Promise.resolve(existing)
+  }
+  let job = inFlight.get(key)
+  if (!job) {
+    job = bakeCloudVolume(n, seed, options).then((out) => {
+      cacheCloudVolume(key, out)
+      return out
+    })
+    job.finally(() => inFlight.delete(key)).catch(() => {})
+    inFlight.set(key, job)
+  }
+  return job.then((out) => {
+    options.onProgress?.(1)
+    return out
+  })
+}
+
+async function bakeCloudVolumeInWorkers(
+  n: number,
+  seed: number,
+  createWorker: () => Worker,
+  options: CloudVolumeAsyncOptions
+): Promise<Uint8Array> {
+  const count = Math.max(
+    1,
+    Math.min(n, options.workers ?? Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1))
+  )
+  const out = new Uint8Array(n * n * n * 4)
+  const slice = n * n * 4
+  const pool: Worker[] = []
+  try {
+    for (let i = 0; i < count; i++) pool.push(createWorker())
+    let done = 0
+    await Promise.all(
+      pool.map(
+        (w, i) =>
+          new Promise<void>((resolve, reject) => {
+            const z0 = Math.floor((i * n) / count)
+            const z1 = Math.floor(((i + 1) * n) / count)
+            w.onerror = (e) => reject(e instanceof ErrorEvent ? (e.error ?? new Error(e.message)) : e)
+            w.onmessage = (e: MessageEvent) => {
+              out.set(e.data.data as Uint8Array, e.data.zStart * slice)
+              done += z1 - z0
+              options.onProgress?.(done / n)
+              resolve()
+            }
+            w.postMessage({ size: n, seed, zStart: z0, zEnd: z1 })
+          })
+      )
+    )
+  } finally {
+    for (const w of pool) w.terminate()
+  }
+  return out
+}
+
+async function bakeCloudVolume(n: number, seed: number, options: CloudVolumeAsyncOptions): Promise<Uint8Array> {
+  const createWorker = options.createWorker ?? defaultCloudWorker
+  if (createWorker) {
+    try {
+      return await bakeCloudVolumeInWorkers(n, seed, createWorker, options)
+    } catch (err) {
+      console.warn('threejs-sky: worker cloud-noise bake failed; baking on the main thread instead.', err)
+    }
   }
   const budgetMs = Math.max(4, options.budgetMs ?? 24)
   const out = new Uint8Array(n * n * n * 4)
@@ -305,8 +400,6 @@ export async function ensureCloudVolumeAsync(
       sliceStart = performance.now()
     }
   }
-  cacheCloudVolume(key, out)
-  options.onProgress?.(1)
   return out
 }
 

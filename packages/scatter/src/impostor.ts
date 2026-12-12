@@ -218,12 +218,20 @@ export async function bakeImpostor(
   const dilateScene = new Scene()
   const dilateMesh = new Mesh(dilateGeo, dilatePasses[0][1])
   dilateScene.add(dilateMesh)
+  // The bake can run while the page's render loop is live (lazy impostors, common 105): hand the renderer back in its
+  // own state before every await, so a frame drawn meanwhile goes to the canvas and not into a bake target.
+  const compileBetweenFrames = (s: Scene, c: OrthographicCamera) => {
+    renderer.setRenderTarget(previous.target)
+    renderer.autoClear = previous.autoClear
+    renderer.setClearColor(previous.clearColor, previous.clearAlpha)
+    return renderer.compileAsync(s, c)
+  }
   try {
     for (const [target, convert] of passes) {
       for (const { mesh, material } of meshes) {
         mesh.material = Array.isArray(material) ? material.map(convert) : convert(material)
       }
-      await renderer.compileAsync(scene, camera)
+      await compileBetweenFrames(scene, camera)
       renderer.setRenderTarget(target)
       renderer.setClearColor(0x000000, 0)
       renderer.clear()
@@ -250,7 +258,7 @@ export async function bakeImpostor(
     }
     for (const [target, mat] of dilatePasses) {
       dilateMesh.material = mat
-      await renderer.compileAsync(dilateScene, dilateCamera)
+      await compileBetweenFrames(dilateScene, dilateCamera)
       renderer.setRenderTarget(target)
       renderer.setClearColor(0x000000, 0)
       renderer.clear()

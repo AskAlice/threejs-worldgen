@@ -41,11 +41,13 @@ export interface OceanSettings extends WaterAppearance {
   waves: WaveOptions
   /**
    * How the wind sea is made from `waves`. `'fft'`: a Tessendorf spectrum (Pierson–Moskowitz, wind-spread)
-   * re-synthesised every frame by inverse FFTs on the CPU (three 64² cascades, about 2 ms), irregular like
+   * re-synthesised at fftRate by inverse FFTs on the CPU (three 64² cascades, about 2 ms), irregular like
    * a real sea, with mip-filtered slopes and foam that outlives its crest. `'gerstner'`: a sum of `waves.count`
    * Gerstner waves evaluated on the GPU (no per-frame CPU work, more regular). Both have the same height variance.
    */
   waveModel: 'fft' | 'gerstner'
+  /** Visual FFT updates per second, or 0 for every frame. Buoyancy always uses the current time. */
+  fftRate: number
   /** 0 … 1 foam on the steepest crests. Calm water cannot whitecap however high this is; a steeper sea breaks at lower settings. */
   whitecaps: number
   /** Vertices around each ring. Vertex spacing ≈ distance × 2π / segments, so the grid looks the same at every scale. */
@@ -124,6 +126,7 @@ export const DEFAULT_OCEAN: OceanSettings = {
     speed: 1
   },
   waveModel: 'fft',
+  fftRate: 30,
   whitecaps: 0.3,
   segments: 128,
   range: 1e7,
@@ -173,6 +176,7 @@ export class Ocean {
   private waves: Wave[] = []
   private waveKey = ''
   private fft: FftOcean | null = null
+  private fftTime = 0
   private fftMaps: FftMaps | null = null
   private materialFft: FftMaps | null | undefined = undefined
   /** Per cascade, the float64 grid origin added to the shader's patch coordinates (x at 2c, z at 2c + 1). */
@@ -259,6 +263,7 @@ export class Ocean {
       this.fft = new FftOcean(s.waves)
       this.fftMaps ??= createFftMaps()
       this.fft.update(this.time)
+      this.fftTime = this.time
       uploadFft(this.fftMaps, this.fft, this.fftOffset)
     }
     const fftMaps = s.waveModel === 'fft' ? this.fftMaps : null
@@ -396,8 +401,16 @@ export class Ocean {
         off[c * 2] = a.shift[0] + g.u
         off[c * 2 + 1] = a.shift[1] + g.v
       }
-      this.fft.update(this.time)
-      uploadFft(this.fftMaps, this.fft, off)
+      // Compare clock ticks so fractional frame times don't accumulate drift. Never replay missed ticks.
+      const tick = (t: number) => Math.floor(t * s.fftRate + 1e-8)
+      const due =
+        this.object.visible && this.time !== this.fftTime && (s.fftRate <= 0 || tick(this.time) !== tick(this.fftTime))
+      if (due) {
+        this.fft.update(this.time)
+        this.fftTime = this.time
+      }
+      // Keep the grid anchored in world space even between texture uploads.
+      uploadFft(this.fftMaps, this.fft, off, due)
     }
     updateSun(u, s.sun, this.object, this.sunCache)
 

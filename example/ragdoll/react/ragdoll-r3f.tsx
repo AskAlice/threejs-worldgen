@@ -96,7 +96,7 @@ function Scene() {
     <>
       <DemoWorld
         world={world}
-        omit={['trees', 'scatter', 'grass', 'props', 'vehicles']}
+        omit={['trees', 'scatter', 'grass', 'props', 'vehicles', 'water']}
         clearCenter={[X, Z]}
         clearRadius={14}
         terrain={{ minChunkSize: 8 }}

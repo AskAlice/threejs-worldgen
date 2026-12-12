@@ -58,7 +58,13 @@ import {
 import { FarDomeMaterial, domeDirection } from './atmosphere.ts'
 import type { SkyState } from './observer.ts'
 import { surfaceFrame } from './observer.ts'
-import { CLOUD_NOISE_SIZE, bakeCloudNoiseVolume, createCloudNoiseTexture, getCachedCloudVolume } from './cloud-noise.ts'
+import {
+  CLOUD_NOISE_SIZE,
+  bakeCloudNoiseVolume,
+  createCloudNoiseTexture,
+  ensureCloudVolumeAsync,
+  getCachedCloudVolume
+} from './cloud-noise.ts'
 import {
   hash3,
   hexToLinear,
@@ -307,7 +313,8 @@ export function beerPowder(tau: number, extinction = 0.0035): number {
   return 2 * Math.exp(-x) * (1 - Math.exp(-2 * x))
 }
 
-export { CLOUD_NOISE_SIZE, bakeCloudNoiseVolume, createCloudNoiseTexture }
+export { CLOUD_NOISE_SIZE, bakeCloudNoiseVolume, createCloudNoiseTexture, ensureCloudVolumeAsync }
+export type { CloudVolumeAsyncOptions } from './cloud-noise.ts'
 
 /** Shared snapshot published by `Clouds.update` so `DayNight.envScene` mirrors live clouds. */
 export interface CloudEnvSnapshot {

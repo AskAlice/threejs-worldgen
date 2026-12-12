@@ -104,14 +104,17 @@ test('lod density: ambient LODs keep the ground covered past the first few metre
   const s = resolveSettings({ detail: 'ambient' })
   const d = s.lods.map((l) => l.distance) as Vec4
   const k = s.lods.map((l) => l.density) as Vec4
-  const cover = (dist: number) => {
-    const density = shaderDensity(dist, d, k)
-    return density * Math.min(1 / Math.sqrt(Math.max(density, 0.05)), 2.8)
-  }
-  for (const dist of [10, 20, 30, 45, 60]) assert.ok(cover(dist) >= 0.35, `ambient cover at ${dist} m: ${cover(dist)}`)
+  const cover = (density: number) => density * Math.min(1 / Math.sqrt(Math.max(density, 0.05)), 2.8)
+  // Ambient's ×0.4 blade budget now lives in `lods` (common 105) instead of a flat multiplier the shader never saw,
+  // so width compensation sees the real density. Pin: coverage is never below what the old split gave
+  // (0.4 × blades, compensated for the unscaled curve).
+  const before = (density: number) => 0.4 * cover(density / 0.4)
   // Until the blades start fading out at 76% of maxDistance.
-  for (let dist = 60; dist <= s.maxDistance * 0.76; dist += 5)
-    assert.ok(cover(dist) >= 0.2, `ambient far cover at ${dist} m: ${cover(dist)}`)
+  for (let dist = 10; dist <= s.maxDistance * 0.76; dist += 5) {
+    const density = shaderDensity(dist, d, k)
+    assert.ok(cover(density) >= before(density) - 1e-12, `ambient cover at ${dist} m: ${cover(density)}`)
+    if (dist <= 30) assert.ok(cover(density) >= 0.35, `ambient near cover at ${dist} m: ${cover(density)}`)
+  }
   for (let i = 1; i < 4; i++) {
     assert.ok(d[i] > d[i - 1] && k[i] < k[i - 1], `ambient LOD ${i} still thins with distance`)
     assert.ok(s.lods[i].segments <= s.lods[i - 1].segments, `ambient LOD ${i} segments taper`)

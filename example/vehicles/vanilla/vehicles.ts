@@ -1123,7 +1123,7 @@ async function liveScene() {
   scene.add(padSteam.object)
   for (let i = 0; i < 40; i++) padSteam.update(renderer, 1 / 20, camera)
 
-  // Shadows follow controls.target automatically via sky.follow(controls.target).
+  // Shadows centre on the camera automatically (the sky ignores orbit targets, common 105).
   renderer.shadowMap.enabled = true
 
   // Weather toggles: rain and snow exposure, a wildfire across the main street, a storm-damage zone.

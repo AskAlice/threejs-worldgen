@@ -16,7 +16,7 @@ npm i threejs-water threejs-biomes three
 - **`Ocean`**: one draw call at every altitude. A camera-centred grid of concentric rings (dense under the camera,
   sparse at the horizon, scaled with the camera's height) built in the local tangent plane and bent onto the planet in
   the vertex shader, clamped at the horizon. A Tessendorf FFT wind sea (three 64² cascades re-synthesised on the CPU
-  each frame, mip-filtered with LEAN slope variance) or a sum of Gerstner waves, placed in float64 (stable millions of
+  at 30 Hz by default, mip-filtered with LEAN slope variance) or a sum of Gerstner waves, placed in float64 (stable millions of
   metres from the origin), per-pixel normals that fade out before they alias, ripples, Fresnel sky or environment reflections, a
   GGX sun glint, refraction of the bed with Beer–Lambert absorption and a scattering tint, and foam (whitecaps where
   the wave Jacobian breaks, at the shoreline and around obstacles). Floating origin: everything is placed relative to
@@ -170,6 +170,7 @@ Foam appears where the water actually breaks, never as a wash over still water:
 | Setting | Default | What it does |
 |---|---|---|
 | `waveModel` | `'fft'` | `'fft'`: a Pierson–Moskowitz spectrum spread around the wind, re-synthesised by inverse FFTs on the CPU (3 cascades of 64², ~2 ms a frame); irregular like a real sea, with whitecap trails. `'gerstner'`: `waves.count` Gerstner waves on the GPU (no CPU work, more regular). Same height variance either way. |
+| `fftRate` | `30` | `'fft'` only: re-synthesis and upload rate, Hz (0 = every frame). Hidden meshes skip visual updates. Buoyancy samples still use the current time. |
 | `waves.count` | `12` | Gerstner waves summed (≤ 16). The FFT model uses the same set only for its height variance. |
 | `waves.amplitude` | `0.45` | Amplitude of the longest wave, m; shorter waves keep its steepness. |
 | `waves.wavelength` | `[0.6, 42]` | Shortest and longest wavelength, m. |

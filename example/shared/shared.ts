@@ -38,7 +38,7 @@ import {
 } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import type { TerrainInput, World, WorldTerrain } from 'threejs-biomes'
-import { Sky, type CloudOptions } from 'threejs-sky'
+import { Sky, shadowFocus, type CloudOptions } from 'threejs-sky'
 import type { Grass, GrassMap } from 'threejs-grass'
 import {
   createGlobeTerrain,
@@ -76,6 +76,7 @@ export {
 } from './demo-world'
 export {
   DemoLoader,
+  afterFirstFrame,
   createShaderWarmupDismiss,
   getDemoLoader,
   warmGrassAsync,
@@ -308,13 +309,13 @@ export function createEnvironment(
   terrain?.update(24)
 
   const sunDir = new THREE.Vector3()
-  const lastTarget = new THREE.Vector3()
   const camX = new THREE.Vector3()
   const camYVec = new THREE.Vector3()
   const worldUp = new THREE.Vector3(0, 1, 0)
   const altUp = new THREE.Vector3(0, 0, 1)
 
-  /** Keep the shadow frustum centred on what the camera looks at, snapped in light space to avoid shimmer. */
+  /** Keep the shadow frustum centred on the camera (common 105), snapped in light space to avoid shimmer. */
+  const sunFocus = new THREE.Vector3()
   function placeSun(target: THREE.Vector3) {
     const cam = sun.shadow.camera
     const texel = (cam.right - cam.left) / sun.shadow.mapSize.x
@@ -339,7 +340,7 @@ export function createEnvironment(
     const low = 1 - THREE.MathUtils.smoothstep(d.y, 0.02, 0.35)
     sceneFog.color.setRGB(0.45 + 0.25 * low, 0.62 - 0.05 * low, 0.86 - 0.32 * low)
     if (terrain && sphere) syncGlobeTerrain(terrain, world, d)
-    placeSun(lastTarget)
+    placeSun(shadowFocus(camera, sun.shadow.camera, sunFocus))
   }
   setSun(options.sunElevation ?? 28, options.sunAzimuth ?? 50)
 
@@ -349,8 +350,8 @@ export function createEnvironment(
   const bloomPass = bloom(color, 0.08, 0.25, 3.2) // HDR threshold keeps bloom to the sun disc and specular glints
   pipeline.outputNode = color.add(bloomPass)
 
-  function follow(target: THREE.Vector3) {
-    lastTarget.copy(target)
+  /** `target` is ignored: shadows follow the camera (common 105). */
+  function follow(_target?: THREE.Vector3) {
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
       updateGlobeClipPlanes(
         camera,
@@ -361,10 +362,9 @@ export function createEnvironment(
         world.height(camera.position.x, camera.position.z)
       )
     }
-    sky.follow(target)
     sky.update(0)
     if (terrain && sphere) syncGlobeTerrain(terrain, world, sky.state.sunDirection)
-    placeSun(target)
+    placeSun(shadowFocus(camera, sun.shadow.camera, sunFocus))
   }
 
   return {
@@ -547,7 +547,7 @@ export function createGroundMaterial(grass?: Grass, weather?: GroundWeather) {
     const distToCam = distance(positionWorld, cameraPosition)
     // Dark humus only where blades are dense: as the LODs thin them out, the soil turns meadow-coloured by the
     // same amount, so no dark band shows through the 20–60 m thinning (grass #01).
-    const thinned = float(1).sub(grass.densityNode(length(p.sub(cameraPosition.xz))))
+    const thinned = float(1).sub(grass.densityNode(distToCam))
     const farBlend = max(smoothstep(22, 95, distToCam), thinned)
     const dryPatch = smoothstep(0.42, 0.72, nMacro).mul(u.patchiness)
     const meadowBase = mix(u.baseColor, u.tipColor, 0.44)

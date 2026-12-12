@@ -249,7 +249,14 @@ export function Post({ output }: { output: (color: any) => any }) {
     p.outputNode = output(pass(scene, camera).getTextureNode('output'))
     return p
   }, [gl, scene, camera])
-  useEffect(() => () => pipeline.dispose(), [pipeline])
+  useEffect(() => {
+    // Tells DemoWorld's HoldRender that this pipeline already draws every frame, so it skips its own preview render.
+    scene.userData.postPipeline = (scene.userData.postPipeline ?? 0) + 1
+    return () => {
+      scene.userData.postPipeline -= 1
+      pipeline.dispose()
+    }
+  }, [pipeline, scene])
   useFrame(() => pipeline.render(), 1)
   return null
 }
@@ -281,15 +288,12 @@ export function useHud(text: () => string) {
   })
 }
 
-const _followTarget = new THREE.Vector3()
-
 /**
  * Physical `threejs-sky` atmosphere, volumetric clouds, IBL and shadow-casting sun on a spherical globe (`R = 120 km`).
  */
 export function GlobeSky({
   world,
   night = 0,
-  target = [0, 0, 0],
   extent = 220,
   sunElevation = 28,
   sunAzimuth = 50,
@@ -297,6 +301,7 @@ export function GlobeSky({
 }: {
   world?: World
   night?: number
+  /** Ignored: the sun's shadows follow the camera (common 105). */
   target?: V3
   extent?: number
   sunElevation?: number
@@ -375,8 +380,6 @@ export function GlobeSky({
   useFrame(() => {
     if (!sky) return
     sky.camera = camera
-    _followTarget.set(target[0], target[1], target[2])
-    sky.follow(_followTarget)
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
       updateGlobeClipPlanes(camera, planetCenter, radius)
     }
@@ -488,7 +491,7 @@ export function GlobeBackdrop({
   )
 }
 
-/** Sky atmosphere, clouds, fog, and a shadow-casting sun over `target`; `night` 0…1 dims it cleanly. */
+/** Sky atmosphere, clouds, fog, and a shadow-casting sun around the camera; `night` 0…1 dims it cleanly. */
 export function Daylight({
   night = 0,
   target = [0, 0, 0],

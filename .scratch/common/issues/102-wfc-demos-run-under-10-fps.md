@@ -83,3 +83,13 @@ User report: all six WFC pages (`wave-function-collapse/vanilla/{wfc,volume-edit
 
   **Follow-ups (not WFC-scoped):** gate `Ocean`'s FFT update on visibility in `packages/water` (would help crowd and
   every water demo). Cull Scatter pools per tile or per frustum in `packages/scatter`. Profile `WorldTerrain.bounds`.
+
+- **2026-12-11** — Measured on the production build, 2.2 MP on the RTX 3070:
+
+  | Page | fps | JS ms/frame | GPU ms/frame |
+  |---|---|---|---|
+  | grammar | 11.3 | 93 | — |
+  | grammar-r3f | 29.8 | 35 | — |
+  | wfc / volume-editor | not measured | — | — |
+
+  On both grammar pages, JS time sits mostly in `mapAsync` and `writeBuffer` under `submit`. Part of that is the timestamp hook itself, so it needs a re-check with `--nogpu`. Both pages also create about 4 bind groups and textures per second in steady state, which points to a per-frame resource churn. Tracked under common 106.

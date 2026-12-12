@@ -169,3 +169,27 @@ test('lakes: river ribbons stop at the lake, so no two water surfaces overlap th
   }
   lakes.dispose()
 })
+
+test('visual FFT follows elapsed time, skips hidden frames and keeps patch offsets current', () => {
+  const camera = new PerspectiveCamera()
+  const ocean = new Ocean({ camera })
+  const maps = ocean['fftMaps']!
+  const displacement = maps.displacement[0]
+  const initial = displacement.version
+  camera.position.x = 1
+  ocean.update(1 / 120)
+  assert.equal(displacement.version, initial)
+  assert.equal(maps.patch[0].value.x, 1)
+  for (let i = 1; i < 120; i++) ocean.update(1 / 120)
+  assert.equal(displacement.version - initial, 30)
+  ocean.object.visible = false
+  ocean.update(2)
+  assert.equal(displacement.version - initial, 30)
+  ocean.object.visible = true
+  ocean.update(0)
+  assert.equal(displacement.version - initial, 31)
+  ocean.set({ fftRate: 0 })
+  ocean.update(1 / 120)
+  assert.equal(displacement.version - initial, 32)
+  ocean.dispose()
+})

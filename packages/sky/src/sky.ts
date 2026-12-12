@@ -4,6 +4,23 @@
  * exposure, `night`).
  */
 import { Group, Vector3, type Camera, type Scene, type Texture, type WebGPURenderer } from 'three/webgpu'
+
+const viewDir = new Vector3()
+/**
+ * Where a sun's shadow box should be centred: half a box ahead of the camera along its view ray, so the box covers
+ * what the camera sees rather than what is behind it. Depends only on the camera, never an orbit target (common 105).
+ */
+export function shadowFocus(
+  camera: Camera,
+  shadowCamera: { left: number; right: number },
+  out: Vector3 = new Vector3()
+): Vector3 {
+  camera.updateMatrixWorld()
+  const e = camera.matrixWorld.elements
+  viewDir.set(-e[8], -e[9], -e[10]).normalize() // a camera looks down its local -Z
+  out.setFromMatrixPosition(camera.matrixWorld)
+  return out.addScaledVector(viewDir, (shadowCamera.right - shadowCamera.left) / 2)
+}
 import {
   applyAtmosphere,
   applySkyState,
@@ -202,8 +219,6 @@ export class Sky {
   settings: SkySettings = structuredClone(DEFAULT_SKY)
   /** Camera the observer follows. Can be swapped at any time. */
   camera: Camera | undefined
-  /** Point the lights centre their shadows on; `null` = the camera position. */
-  followTarget: Vector3 | null = null
 
   private input: SkyInput = {}
   private world?: WorldLike
@@ -226,14 +241,16 @@ export class Sky {
     const { renderer, onProgress, ...rest } = options
     if (renderer && !(renderer as any).isWebGPURenderer)
       throw new Error('Sky requires WebGPURenderer from "three/webgpu".')
+    // The cloud noise bakes in workers while the renderer initialises.
+    const cloudVolume =
+      rest.clouds?.enabled !== false
+        ? ensureCloudVolumeAsync(CLOUD_NOISE_SIZE, seedOf(rest.clouds?.seed ?? rest.seed ?? DEFAULT_SKY.seed), {
+            budgetMs: 12,
+            onProgress: (f) => onProgress?.(f, `Baking volumetric cloud noise (${Math.round(f * 100)}%)…`)
+          })
+        : null
     if (renderer && (renderer as any).hasInitialized?.() === false) await renderer.init()
-    if (rest.clouds?.enabled !== false) {
-      const resolvedCloudSeed = seedOf(rest.clouds?.seed ?? rest.seed ?? DEFAULT_SKY.seed)
-      await ensureCloudVolumeAsync(CLOUD_NOISE_SIZE, resolvedCloudSeed, {
-        budgetMs: 12,
-        onProgress: (f) => onProgress?.(f, `Baking volumetric cloud noise (${Math.round(f * 100)}%)…`)
-      })
-    }
+    await cloudVolume
     const sky = new Sky({ ...rest, renderer })
     sky.update(0)
     return sky
@@ -434,7 +451,8 @@ export class Sky {
         this.resolvedShells
       )
     }
-    this.dayNight.target.copy(this.followTarget ?? new Vector3(...cam))
+    if (this.camera) shadowFocus(this.camera, this.dayNight.sun.shadow.camera, this.dayNight.target)
+    else this.dayNight.target.set(...cam)
     this.dayNight.update(this.state, lighting, realDt)
   }
 
@@ -497,10 +515,11 @@ export class Sky {
     return this
   }
 
-  /** Centres the lights' shadow cameras on `target` (e.g. your orbit-controls target); `null` follows the camera. */
-  follow(target: Vector3 | null): void {
-    this.followTarget = target
-  }
+  /**
+   * @deprecated Shadow cameras always centre on the camera: shadow detail belongs where the camera is, and an orbit
+   * target can be far from it (common 105). Kept so existing callers compile; the target is ignored.
+   */
+  follow(_target?: Vector3 | null): void {}
 
   /** Jumps to a local apparent solar time (hours, 12 = noon) on the current day, at the observer. */
   setTimeOfDay(hours: number): this {

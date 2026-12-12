@@ -375,3 +375,22 @@ test('ParticleSystem: WebGPU sceneViewZ depth compatibility and flame HDR compre
     smoke.dispose()
   }
 })
+
+test('depth sorting submits all four ordered GPU passes together only with a camera', () => {
+  const system = new ParticleSystem({ capacity: 64, render: { sort: true } })
+  const calls: unknown[][] = []
+  const renderer = {
+    backend: { isWebGPUBackend: true },
+    compute: (passes: unknown[]) => calls.push(passes)
+  } as unknown as Parameters<ParticleSystem['sort']>[0]
+  system.sort(renderer)
+  assert.equal(calls.length, 0)
+  system.prepare(renderer, 1 / 60, new PerspectiveCamera())
+  system.sort(renderer)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(
+    calls[0].map((node: any) => node.name),
+    ['CountingSortReset', 'CountingSortHistogram', 'CountingSortPrefix', 'CountingSortScatter']
+  )
+  system.dispose()
+})

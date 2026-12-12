@@ -42,7 +42,14 @@ import {
 } from '../../shared/globe'
 import { installDemoFpsCounter, keepAboveGround } from '../../shared/shared'
 import { exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
-import { getDemoLoader, warmGrassAsync, warmRiversAsync, warmTerrainAsync, yieldToMain } from '../../shared/loading'
+import {
+  afterFirstFrame,
+  getDemoLoader,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain
+} from '../../shared/loading'
 
 // The combined world showcase, shared by world.ts (three.js) and world-r3f.tsx (React Three Fiber): a globe surface
 // (coastal cove, forest valley and river bank views found on the seed's terrain, with sky, weather, clouds, ocean,
@@ -54,7 +61,7 @@ import { getDemoLoader, warmGrassAsync, warmRiversAsync, warmTerrainAsync, yield
 export interface SceneContext {
   renderer: THREE.WebGPURenderer
   isWebGPU: boolean
-  /** Bake octahedral tree impostors (`?impostors`). */
+  /** Octahedral far-tree impostors, baked after the first frame (`?impostors=0` turns them off). */
   impostors: boolean
   /** The view the page opened on: a new surface runtime's camera starts at its framing. */
   initialView: ViewPreset
@@ -632,8 +639,7 @@ export async function createSurfaceRuntime(
     onProgress: (f, d) => surfaceTask.update(0.22 + f * 0.22, d)
   })
   Object.assign(sky.sun.shadow.camera, { left: -170, right: 170, top: 170, bottom: -170, near: 1, far: 700 })
-  sky.sun.shadow.camera.updateProjectionMatrix()
-  sky.follow(controls.target)
+  sky.sun.shadow.camera.updateProjectionMatrix() // centred on the camera (the sky's default), not the orbit target
   sky.update(0)
   syncGlobeTerrain(terrain, world, sky.state.sunDirection)
 
@@ -657,7 +663,7 @@ export async function createSurfaceRuntime(
   clouds.object.visible = false
   scene.add(clouds.object)
 
-  const field = new StateField({ center: [controls.target.x, controls.target.z], size: 1024, resolution: 128 })
+  const field = new StateField({ center: [camera.position.x, camera.position.z], size: 1024, resolution: 128 })
   const look = new StateLook()
   const shaderTime = uniform(0)
   const fieldNodes = field.node()
@@ -773,7 +779,7 @@ export async function createSurfaceRuntime(
     return 0
   }
 
-  const { createVegetationLayers } = await import('threejs-trees')
+  const { bakeVegetationImpostors, createVegetationLayers } = await import('threejs-trees')
   const numericSeed = (seedOf(seed) % 99_999) + 1
   const layers = await createVegetationLayers({
     species: VEGETATION_SPECIES,
@@ -781,7 +787,6 @@ export async function createSurfaceRuntime(
     seed: numericSeed,
     simplifiedDetail: 0.25,
     castShadow: true,
-    renderer: ctx.impostors ? renderer : null,
     lodDistances: [75, 210, 560],
     impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
     density: biomeDensity,
@@ -808,6 +813,12 @@ export async function createSurfaceRuntime(
   })
   scene.add(scatter.object)
   exposeScatterForDebug(scatter)
+  let disposed = false
+  if (ctx.impostors)
+    afterFirstFrame(async () => {
+      if (!disposed && (await bakeVegetationImpostors(layers, renderer, () => disposed)) && !disposed)
+        scatter.set({ layers })
+    })
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)
@@ -978,6 +989,7 @@ export async function createSurfaceRuntime(
     shaderTime,
     sites,
     dispose: () => {
+      disposed = true
       rain.dispose()
       lightning.dispose()
       clouds.dispose()
@@ -1299,7 +1311,7 @@ export class WorldShowcase {
         surface.camera.position.set(...framing.position)
         surface.controls.target.set(...framing.target)
         surface.controls.update()
-        surface.field.set({ center: [surface.controls.target.x, surface.controls.target.z] })
+        surface.field.set({ center: [surface.camera.position.x, surface.camera.position.z] })
         surface.sky.update(0)
         surface.terrain.update()
         surface.ocean.update(0)
@@ -1523,14 +1535,9 @@ export class WorldShowcase {
     )
     s.shaderTime.value = this.weatherTime % 3600
 
-    // Keep the 1 km StateField centred near the active camera focus.
-    const tx = s.controls.target.x
-    const tz = s.controls.target.z
-    if (Math.hypot(tx - s.field.options.center[0], tz - s.field.options.center[1]) > 256) {
-      s.field.set({ center: [tx, tz] })
-    }
+    // Keep the 1 km StateField centred near the camera (common 105).
+    s.field.follow(s.camera.position)
 
-    s.sky.follow(s.controls.target)
     s.sky.update(ui.paused ? 0 : dt)
     // Overcast dims the direct sun (and with it the hard shadows); sky.update re-sets the intensity every frame.
     // Eased over ~1.5 s: at the sky's time-lapse rate single clouds cross the sun in about a second.

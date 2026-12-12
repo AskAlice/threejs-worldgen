@@ -35,8 +35,8 @@ import {
 const hud = document.getElementById('hud')!
 const params = new URLSearchParams(location.search)
 const { renderer } = await createParticlesRenderer(params, {
-  // Logarithmic, not reversed: FluidSurface's reversed-depth scene read (`sceneZAt`) is known wrong (common 83).
-  depthBuffer: 'logarithmic',
+  // Reversed float depth: logarithmic writes frag_depth everywhere and loses early-Z (particles #51, common 83).
+  depthBuffer: 'reversed',
   toneMapping: THREE.AgXToneMapping,
   exposure: 1.1,
   shadowType: THREE.PCFShadowMap

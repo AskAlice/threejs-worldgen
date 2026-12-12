@@ -43,6 +43,7 @@ export const panels: PanelSpec = {
         speed: [0, 4, 0.01],
         seed: [0, 1000, 1],
         whitecaps: unit,
+        fftRate: [0, 120, 1],
         segments: [16, 256, 1],
         range: [1e3, 1e8, 1e3],
         innerRadius: [0.001, 1, 0.001],

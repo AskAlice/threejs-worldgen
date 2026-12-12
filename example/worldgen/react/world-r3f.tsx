@@ -213,7 +213,7 @@ function Showcase() {
       initialView === 'orbit' ? 'Baking planetary globe & atmosphere…' : 'Generating temperate region & terrain…'
     )
     const s = new WorldShowcase(
-      { renderer: gl, isWebGPU, impostors: params.has('impostors'), initialView, setHud },
+      { renderer: gl, isWebGPU, impostors: params.get('impostors') !== '0', initialView, setHud },
       {
         seed: parseSeed(params.get('seed')),
         weather: parseWeatherPreset(params.get('weather')),

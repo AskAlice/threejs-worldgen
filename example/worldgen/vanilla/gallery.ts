@@ -2,9 +2,10 @@ import * as THREE from 'three/webgpu'
 import GUI from 'three/addons/libs/lil-gui.module.min.js'
 import { Grass } from 'threejs-grass'
 import { Scatter, disposeLayers } from 'threejs-scatter'
-import { createVegetationLayers, setTreeEnvironment } from 'threejs-trees'
+import { bakeVegetationImpostors, createVegetationLayers, setTreeEnvironment } from 'threejs-trees'
 import { addOptions } from '../../shared/options-gui'
 import {
+  afterFirstFrame,
   createDemoWorld,
   getDemoLoader,
   warmGrassAsync,
@@ -92,7 +93,6 @@ const flora = galleryFlora(gallery)
 const floraLayers = await createVegetationLayers({
   ...GALLERY_VEGETATION,
   seed,
-  renderer: url.has('impostors') ? renderer : null,
   onProgress: (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.6, detail),
   density: flora.density
 })
@@ -109,6 +109,11 @@ const floraScatter = await Scatter.createAsync({
 })
 scene.add(floraScatter.object)
 exposeScatterForDebug(floraScatter)
+// Far-tree impostors, baked after the first frame (`?impostors=0` turns them off; common 105).
+if (url.get('impostors') !== '0')
+  afterFirstFrame(async () => {
+    if (await bakeVegetationImpostors(floraLayers, renderer)) floraScatter.set({ layers: floraLayers })
+  })
 
 const floraGrass = await Grass.create({
   ...GALLERY_GRASS,

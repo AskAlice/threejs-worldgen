@@ -499,10 +499,20 @@ export function syncCityGrassWeather(grass: Grass | null | undefined, states: Pa
   })
 }
 
+/** Camera height above the ground under it: the zoom measure for shadow extent and traffic radius. */
+export function cameraHeight(camera: THREE.Camera, world: World): number {
+  return Math.max(0, camera.position.y - world.height(camera.position.x, camera.position.z))
+}
+
+/** Sun-shadow half-extent (m) from camera height: crisp at street level, covers the city from above. */
+export function shadowHalfExtent(height: number): number {
+  return Math.round(THREE.MathUtils.clamp(height * 0.9, 90, 700) / 20) * 20
+}
+
 export interface CityTrafficController {
   traffic: Traffic
   sync: (city: City, world: World) => boolean
-  update: (dt: number, camera: THREE.Camera, city: City, camDist: number) => void
+  update: (dt: number, camera: THREE.Camera, city: City, camHeight: number) => void
   dispose: () => void
 }
 
@@ -573,9 +583,9 @@ export function createCityTrafficController(parent?: THREE.Object3D): CityTraffi
     return true
   }
 
-  function update(dt: number, camera: THREE.Camera, city: City, camDist: number) {
+  function update(dt: number, camera: THREE.Camera, city: City, camHeight: number) {
     const r = city.plan?.radius ?? 500
-    const nextOuter = Math.round(Math.min(680, Math.max(360, camDist * 1.4 + r)))
+    const nextOuter = Math.round(Math.min(680, Math.max(360, camHeight * 2 + r)))
     if (Math.abs(nextOuter - lastOuterRadius) > 25) {
       lastOuterRadius = nextOuter
       traffic.set({ outerRadius: nextOuter })

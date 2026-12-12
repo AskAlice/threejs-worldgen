@@ -48,7 +48,7 @@ export interface DemoWorldProps {
   clearRadius?: number
   /** Custom planar exclusion predicate for background vegetation/props. */
   exclude?: (x: number, z: number) => boolean
-  /** Sun / shadow follow target `[x, y, z]`. Omit to track `OrbitControls` target. */
+  /** @deprecated Ignored: sun shadows always centre on the camera (common 105). */
   target?: readonly [number, number, number]
   /** Shadow orthographic half-extent, metres (default `110`). */
   extent?: number
@@ -99,13 +99,21 @@ function DemoWorldBloomRender({ handle }: { handle: DemoWorldHandle }) {
   return null
 }
 
+type PreviewFrame = (dt: number, target?: THREE.Vector3) => void
+
 /**
- * While `createDemoWorld` is still building, a positive-priority `useFrame` that draws nothing: R3F then skips its
- * own render, so the canvas never shows the half-built world (equinox twilight sky dome, unlit terrain), matching
- * the vanilla pages which do not start their loop until `await createDemoWorld` resolves. Other `useFrame`s keep running.
+ * While `createDemoWorld` is still building, a positive-priority `useFrame` so R3F skips its own render: until sky and
+ * terrain are lit (`preview` is null) it draws nothing, so the canvas never shows the half-built world (equinox
+ * twilight sky dome, unlit terrain); after that it draws `createDemoWorld`'s progressive preview, which applies the
+ * real sun first and shows each later stage once its pipelines are compiled. Pages with `<Post>` keep Post's render
+ * instead. Other `useFrame`s keep running.
  */
-function HoldRender() {
-  useFrame(() => {}, 1)
+function HoldRender({ preview, target }: { preview: PreviewFrame | null; target: () => THREE.Vector3 | undefined }) {
+  const scene = useThree((s) => s.scene)
+  // A mounted <Post> renders the scene itself each frame; drawing the preview too would render twice.
+  useFrame((_, dt) => {
+    if (!scene.userData.postPipeline) preview?.(dt, target())
+  }, 1)
   return null
 }
 
@@ -153,6 +161,7 @@ export function DemoWorld({
     controls?: { target?: THREE.Vector3 } | null
   }
   const [handle, setHandle] = useState<DemoWorldHandle | null>(null)
+  const [preview, setPreview] = useState<PreviewFrame | null>(null)
   const excludeRef = useRef(exclude)
   excludeRef.current = exclude
   const onReadyRef = useRef(onReady)
@@ -254,6 +263,9 @@ export function DemoWorld({
       terrainWarmupMs: snap.terrainWarmupMs,
       loading: false,
       signal: ac.signal,
+      onPreview: (frame) => {
+        if (!cancelled) setPreview(() => frame)
+      },
       onProgress: (f, d) => {
         if (!cancelled) task?.update(f, d)
       },
@@ -287,6 +299,7 @@ export function DemoWorld({
       cancelled = true
       ac.abort()
       setHandle(null)
+      setPreview(null)
       onReadyRef.current?.(null)
       owned?.dispose()
       if (task) {
@@ -347,23 +360,28 @@ export function DemoWorld({
   }, [handle, wetness, snow, burn, damage])
 
   const followVec = useMemo(() => new THREE.Vector3(), [])
+  const followTarget = () =>
+    target
+      ? followVec.set(target[0], target[1], target[2])
+      : controls?.target
+        ? followVec.copy(controls.target)
+        : undefined
   useFrame((_, dt) => {
     if (!handle) return
     // Far out, orbit the planet centre rather than a spot on the ground (see globe-pivot.ts).
     if (handle.planet && controls?.target) {
       globePivot(controls.target, camera.position, handle.planet.center, handle.planet.radius)
     }
-    const tgt = target
-      ? followVec.set(target[0], target[1], target[2])
-      : controls?.target
-        ? followVec.copy(controls.target)
-        : undefined
-    handle.update(Math.min(0.1, dt), tgt, { updatePrepass: prepassFlag && !bloom })
+    handle.update(Math.min(0.1, dt), followTarget(), { updatePrepass: prepassFlag && !bloom })
   })
 
   return (
     <DemoWorldContext.Provider value={handle}>
-      {!handle ? <HoldRender /> : bloom ? <DemoWorldBloomRender handle={handle} /> : null}
+      {!handle ? (
+        <HoldRender preview={preview} target={followTarget} />
+      ) : bloom ? (
+        <DemoWorldBloomRender handle={handle} />
+      ) : null}
       {children}
     </DemoWorldContext.Provider>
   )
