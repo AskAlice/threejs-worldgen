@@ -251,6 +251,7 @@ export class Scatter {
   private frameKeyStr = ''
   private frame = 0
   private dirty = true
+  private settledCamera = new Vector3(NaN, NaN, NaN)
   private lastRefresh = new Vector3(Infinity, 0, 0)
   private lastUpdateMs = -Infinity
   private unhook = () => {}
@@ -430,11 +431,14 @@ export class Scatter {
   private stepWarmup(budget: number): number {
     this.lastUpdateMs = performance.now()
     const s = this.settings
-    const frame = ++this.frame
     if (this.camera.matrixAutoUpdate) this.camera.updateMatrixWorld()
     this.object.updateMatrixWorld(true)
     const camWorld = this.camera.getWorldPosition(_v)
     const cam = this.worldToLocal(camWorld, _camLocal)
+    // Streaming depends only on local position. A budget-limited pass must resume even at rest.
+    if (!this.dirty && this.settledCamera.equals(cam)) return 0
+    this.settledCamera.set(NaN, NaN, NaN)
+    const frame = ++this.frame
     const ts = s.tileSize
     const reach = Math.max(0, ...this.groups.map((g) => g.range))
     const r = Math.ceil(reach / ts)
@@ -486,6 +490,7 @@ export class Scatter {
     }
 
     if (this.dirty || cam.distanceToSquared(this.lastRefresh) > s.refreshDistance * s.refreshDistance) this.refresh(cam)
+    if (builtCount === pending.length) this.settledCamera.copy(cam)
     return Math.max(0, pending.length - builtCount)
   }
 

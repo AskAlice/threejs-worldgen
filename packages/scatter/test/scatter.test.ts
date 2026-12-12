@@ -628,3 +628,31 @@ test('a disposed scatter stays inert: late update() calls and scene renders neve
   assert.deepEqual(calls, [0, 1], 'neither runs after both are disposed')
   assert.equal(a.object.children.length + b.object.children.length, 0)
 })
+
+test('stationary scatter finishes pending tiles, skips settled scans and honours invalidation', () => {
+  const camera = new PerspectiveCamera()
+  const geometry = new BoxGeometry()
+  const material = new MeshBasicNodeMaterial()
+  const scatter = new Scatter({
+    camera,
+    tileSize: 20,
+    layers: [{ name: 'box', spacing: 4, lods: [{ distance: 60, geometry, material }] }]
+  })
+  scatter.update(-1)
+  const first = scatter.stats.instances
+  scatter.update(Infinity)
+  assert.ok(scatter.stats.instances > first)
+  const frame = scatter['frame']
+  camera.rotation.y = 1
+  scatter.update()
+  assert.equal(scatter['frame'], frame)
+  scatter.regenerate()
+  scatter.update(Infinity)
+  assert.ok(scatter.stats.instances > first)
+  camera.position.y = 200
+  scatter.update(Infinity)
+  assert.equal(scatter.stats.visible, 0)
+  scatter.dispose()
+  geometry.dispose()
+  material.dispose()
+})
