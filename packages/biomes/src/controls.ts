@@ -175,8 +175,8 @@ export class SurfaceControls {
 
   /**
    * Jumps so the camera sits at `position` looking at `focus` (both planet-centred, or flat-world, metres, like
-   * {@link focus}): distance and angles come from `position - focus` in the local frame at the focus. As with
-   * {@link lookAt}, the focus snaps to the ground and the elevation clamps to the settings.
+   * {@link SurfaceControls.focus}): distance and angles come from `position - focus` in the local frame at the focus.
+   * As with {@link lookAt}, the focus snaps to the ground and the elevation clamps to the settings.
    */
   lookFrom(position: Vec3, focus: Vec3): this {
     const d: Vec3 = [position[0] - focus[0], position[1] - focus[1], position[2] - focus[2]]

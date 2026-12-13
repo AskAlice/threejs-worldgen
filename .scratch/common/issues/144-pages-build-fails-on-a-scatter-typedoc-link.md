@@ -26,3 +26,7 @@ the lattice either. The live site stayed on the last green deploy.
   `packages/scatter/src/index.ts`; typedoc locally: 0 warnings; scatter tests 27/27, typecheck, check:options,
   check:manifests pass.
 - **2026-12-13** — Pages green again on `64f47913` (first run after the fix); live `assets/glb/` serves real glTF.
+- **2026-12-13** — Happened again on `7b816de4`: the new `SurfaceControls.lookFrom` doc (common 142) wrote
+  `{@link focus}`, which inside `lookFrom` resolves to its `focus` parameter, not the class property; typedoc warned
+  and `build:site` exited 5. Fixed as `{@link SurfaceControls.focus}`. Before pushing doc comments, run `npx typedoc`
+  (or `npm run build:site`): `npm test` and `biome ci` don't catch these.
