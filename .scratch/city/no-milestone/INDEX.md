@@ -9,4 +9,4 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [58: The city demo crashes under `?nowater`](issues/58-city-demo-crashes-under-nowater.md) — resolved
 - [59: Module-built Blender buildings cost the city demos a third of their fps](issues/59-module-buildings-cost-city-fps.md) — needs-triage
 - [60: PopulationOverlay ribbon triangles dip into taller cell prisms](issues/60-overlay-ribbon-triangles-dip-into-taller-cell-prisms.md) — ready-for-agent
-- [62: City demos block the main thread for over a minute on load](issues/62-city-demos-block-the-main-thread-on-load.md) — needs-triage
+- [62: City demos block the main thread for over a minute on load](issues/62-city-demos-block-the-main-thread-on-load.md) — wontfix

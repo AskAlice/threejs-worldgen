@@ -1,6 +1,6 @@
 # 62: City demos block the main thread for over a minute on load
 
-**Status:** needs-triage
+**Status:** wontfix
 **Blocked by:** None (can start immediately).
 
 On main `a1196ea9` (headless WebGPU, RTX 3070, load ~20 on 48 cores), `city/vanilla/city.html` and
@@ -20,3 +20,8 @@ network on every createDemoWorld page, scatter rule specs). It also blocks the 5
 ## Comments
 
 - **2026-12-13** — Found while re-checking city 61. Bisect running (city.html, one GPU-lock hold).
+- **2026-12-13** — Not a bug: a harness artifact on my side. The first soak's dev server (port 8471) was orphaned
+  when that soak hit its time limit and kept serving the worktree while it was fast-forwarded underneath it (its log
+  shows a reload burst at 12:32). Every later run's own server failed to start ("Found another Vite dev process"), so
+  the harness talked to the orphan. A bisect with a fresh server per commit loaded `city.html` on all six commits it
+  tested between `3db5d95e` and `1f47a594` (ready at 61–69 s, no CDP timeout). Closing; 61 is unblocked.
