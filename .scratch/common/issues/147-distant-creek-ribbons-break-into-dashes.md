@@ -1,0 +1,24 @@
+# 147: Distant creek ribbons break into dashes
+
+**Status:** needs-triage
+**Blocked by:** None (can start immediately)
+
+Seen from 80–200 m up, creek water a few hundred metres away shows as short dashes with gaps between them, not a
+continuous thread. Near creeks are whole. It is already in the 120 shots (`shots/forest-120/run2/*/creek-200m.png`,
+top left), so it predates 121.
+
+Likely cause (not yet checked): `sampleAt` skips the creek carve once the terrain's vertex spacing is more than four
+times `creeks.maxWidth` (12 m), so coarse terrain tiles keep the uncut ground, while `Rivers` still draws the ribbon at
+the creek's surface, below that ground. Where the coarse surface rises above the ribbon, it hides it.
+
+## Acceptance
+
+- [ ] A creek reads as one continuous line (or fades out as a whole) at 80, 200 and 500 m camera height, with no
+      dashes, in the scatter sandbox on WebGPU and WebGL
+- [ ] No near-field change: the carve and ribbons at ground level look the same as now
+
+## Comments
+
+- **2026-12-13** — Found while shooting [121](121-ponds-marshes-washes.md) (`shots/forest-121/run2/vanilla-webgpu/pond-80m.png`,
+  bottom right; `marsh-150m.png`, top centre). Possible fixes: stop drawing ribbons past the carve's band limit and
+  let a terrain wetness tint carry the line, or lift far ribbons to the coarse ground.

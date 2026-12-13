@@ -70,3 +70,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [144: Pages build fails on a scatter doc link to an unexported function](issues/144-pages-build-fails-on-a-scatter-typedoc-link.md) — resolved
 - [146: CI fails on main: format drift in trees materials.ts](issues/146-ci-fails-on-a-trees-format-drift.md) — resolved
 - [145: Gallery runs slower when nothing is uploaded per frame (main thread waits in `setIndexBuffer`)](issues/145-gallery-slower-when-nothing-uploads-per-frame.md) — needs-triage
+- [147: Distant creek ribbons break into dashes](issues/147-distant-creek-ribbons-break-into-dashes.md) — needs-triage
