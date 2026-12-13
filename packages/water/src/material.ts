@@ -620,9 +620,10 @@ export function updateSun(
  * origin's offset within the patch, z: patch size in metres). Filled by {@link uploadFft}.
  */
 export function createFftMaps() {
-  const maps = (anisotropy: number) =>
-    Array.from({ length: FFT_CASCADES }, () => {
+  const maps = (name: string, anisotropy: number) =>
+    Array.from({ length: FFT_CASCADES }, (_, c) => {
       const t = new DataTexture(new Float32Array(FFT_SIZE * FFT_SIZE * 4), FFT_SIZE, FFT_SIZE, RGBAFormat, FloatType)
+      t.name = `ocean fft ${name} ${c}`
       t.wrapS = t.wrapT = RepeatWrapping
       t.magFilter = LinearFilter
       t.minFilter = LinearMipmapLinearFilter
@@ -631,9 +632,9 @@ export function createFftMaps() {
       return t
     })
   return {
-    displacement: maps(1),
-    slope: maps(8),
-    moments: maps(8),
+    displacement: maps('displacement', 1),
+    slope: maps('slope', 8),
+    moments: maps('moments', 8),
     patch: Array.from({ length: FFT_CASCADES }, () => uniform(new Vector3(0, 0, 1)))
   }
 }
