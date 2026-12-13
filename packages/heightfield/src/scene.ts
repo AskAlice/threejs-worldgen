@@ -2,8 +2,11 @@ import type { Object3D } from 'three/webgpu'
 
 type Callback = Object3D['onBeforeRender']
 
+/** Called with `onBeforeRender`'s arguments (the renderer first). */
+type Listener = (...args: Parameters<Callback>) => void
+
 interface SceneHook {
-  listeners: Set<() => void>
+  listeners: Set<Listener>
   previous: Callback
   wrapper: Callback
 }
@@ -15,22 +18,22 @@ interface SceneHook {
 const HOOK = Symbol.for('threejs-worldgen.sceneHook')
 
 /**
- * Calls `listener` every time `scene` renders, after whatever `scene.onBeforeRender` did before. Returns the
- * unsubscribe function.
+ * Calls `listener` every time `scene` renders (with `onBeforeRender`'s arguments, the renderer first), after whatever
+ * `scene.onBeforeRender` did before. Returns the unsubscribe function.
  *
  * All subscribers share one wrapper per scene, so they may unsubscribe in any order: one leaving never stops or
  * resurrects another (capturing and restoring `onBeforeRender` per object did both). The scene's own callback comes
  * back when the last subscriber leaves, unless something has wrapped the hook since; then the hook stays, empty.
  */
-export function subscribeScene(scene: Object3D, listener: () => void): () => void {
+export function subscribeScene(scene: Object3D, listener: Listener): () => void {
   const host = scene as Object3D & { [HOOK]?: SceneHook }
   let hook = host[HOOK]
   if (!hook) {
     const previous = scene.onBeforeRender
-    const listeners = new Set<() => void>()
+    const listeners = new Set<Listener>()
     const wrapper: Callback = (...args) => {
       previous.apply(scene, args)
-      for (const l of listeners) l()
+      for (const l of listeners) l(...args)
     }
     hook = { listeners, previous, wrapper }
     host[HOOK] = hook
