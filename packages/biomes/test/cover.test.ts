@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import {
+  biomesJobs,
+  buildCoverTile,
+  COVER_CELLS,
+  COVER_JOB,
+  CoverLattice,
+  coverSpacing,
+  createSample,
+  World,
+  WorldWorkers,
+  type CoverJob,
+  type WorldInput
+} from '../src/index.ts'
+import { channelWorker } from './channel-worker.ts'
+
+/** Points of a `step`-metre grid over a `size`-metre square centred on the origin. */
+function* grid(size: number, step: number): Generator<[number, number]> {
+  for (let z = -size / 2; z < size / 2; z += step) for (let x = -size / 2; x < size / 2; x += step) yield [x, z]
+}
+
+/** Cover at the same points on the default flat world and on one with `cover` options changed. */
+function compare(change: WorldInput['cover'], points: Iterable<[number, number]>) {
+  const on = new World({ seed: 1 })
+  const off = new World({ seed: 1, cover: change })
+  const out: { on: ReturnType<World['coverAt']>; off: number; x: number; z: number }[] = []
+  for (const [x, z] of points) out.push({ on: on.coverAt(x, z), off: off.coverAt(x, z).cover, x, z })
+  return out
+}
+
+const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length)
+
+test('coverAt is a pure function of the seed: the same on every world, every call', () => {
+  const a = new World({ seed: 5 })
+  const b = new World({ seed: 5 })
+  const c = new World({ seed: 6 })
+  let differs = 0
+  for (const [x, z] of grid(8000, 731)) {
+    const first = { ...a.coverAt(x, z) }
+    assert.deepEqual(a.coverAt(x, z), first)
+    assert.deepEqual(b.coverAt(x, z), first)
+    assert.ok(first.cover >= 0 && first.cover <= 1)
+    if (c.coverAt(x, z).cover !== first.cover) differs++
+  }
+  assert.ok(differs > 10, 'another seed grows another forest')
+})
+
+test('cover lattice tiles hold coverAt at their points and share edge points with their neighbours', () => {
+  const world = new World({ seed: 3 })
+  const n = COVER_CELLS + 1
+  for (const level of [0, 1]) {
+    const step = coverSpacing(level)
+    const here = buildCoverTile(world, level, 2, -1)
+    const east = buildCoverTile(world, level, 3, -1)
+    const south = buildCoverTile(world, level, 2, 0)
+    for (let k = 0; k < n; k++) {
+      assert.equal(here[k * n + COVER_CELLS], east[k * n], `level ${level}: east edge, row ${k}`)
+      assert.equal(here[COVER_CELLS * n + k], south[k], `level ${level}: south edge, column ${k}`)
+    }
+    for (const [i, j] of [
+      [0, 0],
+      [17, 40],
+      [64, 64]
+    ])
+      assert.equal(
+        here[j * n + i],
+        Math.fround(world.coverAt((2 * COVER_CELLS + i) * step, (-COVER_CELLS + j) * step).cover)
+      )
+  }
+})
+
+test('CoverLattice builds its tiles on the worker pool and reads back coverAt between lattice points', async (t) => {
+  const world = new World({ seed: 2 })
+  let jobs = 0
+  const pool = new WorldWorkers({
+    count: 2,
+    createWorker: () =>
+      channelWorker({
+        ...biomesJobs,
+        [COVER_JOB]: (req: CoverJob, shared) => {
+          jobs++
+          return biomesJobs[COVER_JOB](req, shared)
+        }
+      })
+  })
+  const lattice = new CoverLattice({ world, pool })
+  t.after(() => {
+    lattice.dispose()
+    pool.dispose()
+  })
+  const ready = lattice.request(1024, 1024, 600)
+  assert.equal(lattice.size, 0, 'nothing is built on the calling thread')
+  assert.ok(Number.isNaN(lattice.at(1024, 1024)), 'no cover before its tile arrives')
+  await ready
+  assert.equal(jobs, 4, 'the four 1 km tiles that meet at (1024, 1024), one job each')
+  assert.equal(lattice.size, 4)
+
+  const errors: number[] = []
+  for (const [x, z] of grid(1000, 37)) {
+    const px = x + 1024
+    const pz = z + 1024
+    errors.push(Math.abs(lattice.at(px, pz) - world.coverAt(px, pz).cover))
+    // On lattice points the tile holds exactly what coverAt gives on this thread.
+    const lx = Math.round(px / 16) * 16
+    const lz = Math.round(pz / 16) * 16
+    assert.equal(lattice.at(lx, lz), Math.fround(world.coverAt(lx, lz).cover))
+  }
+  const sorted = [...errors].sort((a, b) => a - b)
+  assert.ok(mean(errors) < 0.03, `mean bilinear error ${mean(errors)}`)
+  assert.ok(sorted[Math.floor(sorted.length * 0.95)] < 0.2, 'large errors only on the odd sharp edge')
+
+  // Moving on drops tiles out of range and builds the new ones.
+  await lattice.request(5120, 1024, 600)
+  assert.ok(Number.isNaN(lattice.at(1024, 1024)))
+  assert.equal(jobs, 8)
+})
+
+test('every biome averages its cover target over a large sample of dry land', () => {
+  const world = new World({ seed: 1 })
+  const s = createSample(8)
+  const stats = new Map<string, { cover: number[]; target: number[] }>()
+  for (const [x, z] of grid(120_000, 400)) {
+    world.sample(x, z, s)
+    if (s.weights[0] < 0.7 || s.waterLevel > s.elevation || s.river > 0.02) continue
+    const c = world.coverAt(x, z)
+    if (c.slope > 0.8) continue // cliffs stay bare
+    const b = world.options.biomes[s.biomes[0]].id
+    const st = stats.get(b) ?? { cover: [], target: [] }
+    st.cover.push(c.cover)
+    st.target.push(c.target)
+    stats.set(b, st)
+  }
+  const report: string[] = []
+  let checked = 0
+  for (const [id, st] of stats) {
+    if (st.cover.length < 1000 || id === 'alpineMeadow') continue // alpine meadows are above the treeline
+    checked++
+    const cover = mean(st.cover)
+    const target = mean(st.target)
+    report.push(`${id} ${cover.toFixed(3)} / ${target.toFixed(3)} (${st.cover.length})`)
+    assert.ok(Math.abs(cover - target) < 0.06, `${id}: cover ${cover} vs target ${target}`)
+  }
+  assert.ok(checked >= 10, report.join(', '))
+  const forest = mean(stats.get('deciduousForest')!.cover)
+  assert.ok(forest > 0.7 && forest < 0.95, 'deciduous forest is near-continuous, with 5–30% clearings')
+  assert.ok(mean(stats.get('grassland')!.cover) < 0.3, 'grassland stays mostly open')
+})
+
+test('cover follows the biome targets: no trees where no biome grows them, none with amount 0', () => {
+  const bare = new World({ seed: 1, biomes: new World().options.biomes.map((b) => ({ ...b, cover: 0 })) })
+  const none = new World({ seed: 1, cover: { amount: 0 } })
+  for (const [x, z] of grid(20_000, 977)) {
+    assert.equal(bare.coverAt(x, z).cover, 0)
+    assert.equal(none.coverAt(x, z).cover, 0)
+  }
+})
+
+test('wetter ground than the biome climate gets more cover, drier less', () => {
+  const world = new World({ seed: 1 })
+  const s = createSample(8)
+  const wet: { on: number; off: number }[] = []
+  const dry: { on: number; off: number }[] = []
+  for (const r of compare({ moisture: 0 }, grid(40_000, 211))) {
+    world.sample(r.x, r.z, s)
+    let climate = 0
+    let wetter = 0
+    for (let i = 0; i < s.count; i++) {
+      const b = world.options.biomes[s.biomes[i]]
+      if (b.placement !== 'climate') continue
+      climate += s.weights[i]
+      wetter += s.weights[i] * (s.moisture - b.moisture)
+    }
+    if (climate > 0) wetter /= climate
+    if (wetter > 0.02) wet.push({ on: r.on.cover, off: r.off })
+    if (wetter < -0.02) dry.push({ on: r.on.cover, off: r.off })
+  }
+  assert.ok(wet.length > 500 && dry.length > 500)
+  for (const p of wet) assert.ok(p.on >= p.off - 1e-9)
+  for (const p of dry) assert.ok(p.on <= p.off + 1e-9)
+  assert.ok(mean(wet.map((p) => p.on - p.off)) > 0.01)
+  assert.ok(mean(dry.map((p) => p.on - p.off)) < -0.01)
+})
+
+test('shaded pole-facing slopes get more cover, sun-facing slopes less', () => {
+  const rows = compare({ aspect: 0 }, grid(30_000, 127))
+  const shaded = rows.filter((r) => r.on.aspect > 0.2)
+  const sunny = rows.filter((r) => r.on.aspect < -0.2)
+  assert.ok(shaded.length > 300 && sunny.length > 300)
+  for (const r of shaded) assert.ok(r.on.cover >= r.off - 1e-9)
+  for (const r of sunny) assert.ok(r.on.cover <= r.off + 1e-9)
+  assert.ok(mean(shaded.map((r) => r.on.cover - r.off)) > 0.005)
+  assert.ok(mean(sunny.map((r) => r.on.cover - r.off)) < -0.005)
+})
+
+test('steep hillsides in open biomes stay wooded (hangers); cliffs stay bare', () => {
+  const rows = compare({ hangers: 0 }, grid(30_000, 127))
+  const hangers = rows.filter((r) => r.on.slope > 0.5 && r.on.slope < 0.8 && r.on.target < 0.3 && r.on.target > 0.1)
+  assert.ok(hangers.length > 200, `${hangers.length} open, steep points`)
+  for (const r of rows) assert.ok(r.on.cover >= r.off - 1e-9)
+  assert.ok(mean(hangers.map((r) => r.on.cover - r.off)) > 0.05)
+  const flat = rows.filter((r) => r.on.slope < 0.3)
+  assert.ok(
+    flat.every((r) => r.on.cover === r.off),
+    'hangers leave gentle ground alone'
+  )
+  const cliffs = rows.filter((r) => r.on.slope >= 1)
+  assert.ok(cliffs.length > 50)
+  for (const r of cliffs) assert.equal(r.on.cover, 0)
+})
+
+test('cover fades through a krummholz band below the treeline and stops above it', () => {
+  const world = new World({ seed: 1 })
+  const noBand = new World({ seed: 1, cover: { krummholz: 0 } })
+  let above = 0
+  const lost: number[] = []
+  for (const [x, z] of grid(120_000, 293)) {
+    const c = world.coverAt(x, z)
+    const sharp = noBand.coverAt(x, z).cover
+    assert.ok(c.cover <= sharp + 1e-9)
+    if (c.treeline === 0) {
+      above++
+      assert.equal(c.cover, 0)
+      assert.equal(sharp, 0)
+    } else if (c.treeline < 1) lost.push(sharp - c.cover)
+  }
+  assert.ok(above > 50 && lost.length > 20, `${above} points above the treeline, ${lost.length} in the krummholz band`)
+  assert.ok(mean(lost) > 0)
+})
+
+test('stands are 0.5 to 200 hectares', () => {
+  const world = new World({ seed: 4 })
+  const size = 4000
+  const ids = new Set<number>()
+  for (const [x, z] of grid(size, 20)) ids.add(world.coverAt(x, z).stand)
+  const hectares = (size * size) / ids.size / 10_000
+  assert.ok(hectares > 0.5 && hectares < 200, `${hectares} ha per stand`)
+})

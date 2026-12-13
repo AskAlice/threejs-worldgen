@@ -1,6 +1,6 @@
 /**
- * One pool of Web Workers shared by every world system on a page (terrain chunks and planet map bands today; cover
- * lattices, scatter and creek tiles later), so work is never duplicated and cores are never oversubscribed.
+ * One pool of Web Workers shared by every world system on a page (terrain chunks, cover lattices and planet map bands
+ * today; scatter and creek tiles later), so work is never duplicated and cores are never oversubscribed.
  *
  * The protocol is generic: a job is a kind (a string naming a worker-side handler), a request (plain data) and an
  * optional key and priority. Waiting jobs run lowest priority first (camera distance, or a system's own urgency);

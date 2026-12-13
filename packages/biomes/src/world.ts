@@ -1,5 +1,6 @@
 import { merge } from 'threejs-heightfield'
 import { BIOMES, GROUND_COLORS, GROUND_MATERIALS, type BiomeDef, type GroundMaterial } from './biomes.ts'
+import { coverAt, DEFAULT_COVER, type CoverOptions, type CoverSample } from './cover.ts'
 import {
   cellular,
   clamp,
@@ -253,6 +254,8 @@ export interface WorldOptions {
   volcanoes: VolcanoOptions
   /** Ground materials. */
   ground: GroundOptions
+  /** Forest cover: how biome cover targets follow the terrain (see {@link World.coverAt}). */
+  cover: CoverOptions
   /** The biome table. Defaults to the 20 built-in {@link BIOMES}. */
   biomes: BiomeDef[]
   /** Height edits applied last (cities flatten their roads and lots here). */
@@ -336,6 +339,7 @@ export const DEFAULT_WORLD: WorldOptions = {
   },
   volcanoes: { chance: 0.05, regionSize: 14000, radius: 2200, height: 1100, crater: 0.14 },
   ground: { rockSlope: 0.85, snowTemperature: -3, sandBand: 1.2, colors: { ...GROUND_COLORS }, grassCover: 0.8 },
+  cover: { ...DEFAULT_COVER },
   biomes: BIOMES.map((b) => structuredClone(b)),
   modifiers: []
 }
@@ -976,6 +980,14 @@ export class World {
   /** Everything about local position (x, z) (flat world, or the `origin` frame on a planet). */
   sample(x: number, z: number, out?: WorldSample): WorldSample {
     return this.frame.sample(x, z, out)
+  }
+
+  /**
+   * Canopy cover (0…1) at local (x, z), with the cover target, moisture, aspect, slope, stand id and treeline factor
+   * behind it. Seeded and pure: the same on every worker and every call. See `coverAt` in the cover module.
+   */
+  coverAt(x: number, z: number, out?: CoverSample): CoverSample {
+    return coverAt(this, x, z, out)
   }
 
   /** The strongest biome at local (x, z). */
