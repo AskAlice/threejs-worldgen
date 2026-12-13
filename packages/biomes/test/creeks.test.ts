@@ -310,6 +310,7 @@ test('wet hollows hold ponds and marsh; arid hollows stay dry', () => {
     let pondCells = 0
     let marsh = 0
     let water = 0
+    let deepest = 0
     for (let tz = -1; tz <= 1; tz++)
       for (let tx = -1; tx <= 1; tx++) {
         const tile = creekTile(world, tx, tz)
@@ -328,16 +329,18 @@ test('wet hollows hold ponds and marsh; arid hollows stay dry', () => {
           world.sampleAt(x, 0, z, s, 0, 0.5)
           if (s.elevation < level) {
             water++
+            deepest = Math.max(deepest, level - s.elevation)
             assert.equal(s.waterLevel, level)
             assert.equal(world.coverAt(x, z).cover, 0, 'no trees in a pond')
           }
         }
       }
-    return { pondCells, marsh, water }
+    return { pondCells, marsh, water, deepest }
   }
   const wet = count(WET)
   assert.ok(wet.pondCells >= 10 && wet.water >= wet.pondCells * 0.8, `${wet.water} of ${wet.pondCells} pond cells`)
   assert.ok(wet.marsh > 300, `marsh ${wet.marsh} cells`)
+  assert.ok(wet.deepest > 0.5, `ponds reach ${wet.deepest.toFixed(2)} m deep`)
   const arid = count(ARID)
   assert.equal(arid.pondCells, 0)
   assert.ok(arid.marsh < wet.marsh / 50, `arid marsh ${arid.marsh} cells`)

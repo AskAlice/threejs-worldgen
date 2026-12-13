@@ -22,12 +22,13 @@ npm i threejs-water threejs-biomes three
   the wave Jacobian breaks, at the shoreline and around obstacles). Floating origin: everything is placed relative to
   `origin`.
 - **`Rivers`**: river surfaces for the world's rivers, streamed in camera-centred tiles under a per-frame time budget.
-  Flow follows the slope of the river surface; flow-mapped ripples and rapids foam move downstream.
+  Flow follows the slope of the river surface; flow-mapped ripples and rapids foam move downstream. With the world's
+  `creeks` on it also draws the creeks that run and the ponds in wet hollows; dry washes carry no water.
 - **Hydrology** for bounded maps (pure functions, no three.js): Priority-Flood+ε depression filling (Barnes et al.
   2014), D8 flow routing, flow accumulation, rivers by catchment area (widening downstream), lakes at their spill
   level, and `path` height modifiers that carve the rivers into the world. **`Lakes`** draws the result.
 - **Queries** for gameplay and buoyancy: `ocean.waterAt(x, y, z)` (wavy surface, depth, normal), `waterAt(world, x, z)`
-  (sea or river level, depth, flow) and `hydrologyWaterAt(result, x, z)`.
+  (sea, river, creek or pond level, depth, flow) and `hydrologyWaterAt(result, x, z)`.
 
 ## three.js
 

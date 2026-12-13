@@ -801,7 +801,11 @@ export class World {
       const w = wetlandAtPoint(this, bx, sphere ? y : 0, bz, spacing)
       if (w) {
         out.marsh = w.marsh
-        if (w.pond > h && !(waterLevel >= w.pond)) waterLevel = w.pond
+        if (w.pond > h) {
+          // A pond's basin is three times as deep as the hollow under it (its shore stays where it is).
+          h = w.pond - 3 * (w.pond - h)
+          if (!(waterLevel >= w.pond)) waterLevel = w.pond
+        }
       }
     }
 

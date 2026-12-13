@@ -124,7 +124,7 @@ option (`cover` in the world options, defaults in `DEFAULT_COVER`).
 |---|---|
 | Moisture | Wetter ground gets more forest. This is the strongest term in dry biomes. |
 | Aspect | Shaded, pole-facing slopes get more forest and sun-facing slopes stay more open, more so in dry biomes. |
-| Creeks | With `creeks.enabled`: riparian strips 20–80 m wide (growing with catchment) follow the creeks, even through steppe and savanna (`cover.riparian`). The channel itself is bare. Rivers and valleys: *planned*. |
+| Creeks | With `creeks.enabled`: riparian strips 20–80 m wide (growing with catchment) follow the creeks, even through steppe and savanna (`cover.riparian`); along dry washes they are about a third as strong. The channel itself is bare. Marsh thins forest (`cover.marsh`) and ponds have none. Rivers and valleys: *planned*. |
 | Slope | Forest grows normally up to about 35°. In open biomes, steep hillsides and ravines stay wooded (land too steep to farm). Cliffs over about 45° stay bare rock. |
 | Altitude | Forest fades to krummholz over the last ~150 m below the treeline (`rules.treelineTemperature`), then stops. |
 | Ridges, exposed crests | *Planned.* Trees are thinner and wind-shaped. |
@@ -156,14 +156,21 @@ with the biome's `floor` colour: leaf litter, needle duff, or moss where the gro
 
 Off by default (`creeks.enabled`). Creeks are routed from the terrain on a 16 m lattice in 1 km tiles with a 512 m halo
 (Priority-Flood, D8 and flow accumulation from `threejs-heightfield`). They start where 4 ha drain to one point, grow with
-their catchment (clamped at 0.25 km²), cut through rims up to `maxBreach` deep and end in the sea, a noise river (never
-below its surface) or a pit.
+their catchment (clamped at 0.25 km²), cut through rims up to `maxBreach` deep and end in the sea, a noise river or a pit.
+At a river or sea mouth the creek's last segment stops where that water begins, at its level, and a tributary stops at
+the edge of the creek it joins, so ribbons neither gap nor overlap.
+
+Climate sets their character. Below `wash[0]` moisture nothing runs: the channels are dry washes (cut, no water).
+Between `wash[0]` and `wash[1]` a creek needs a larger catchment to run, up to `maxArea` at the dry end. In wet ground
+(moisture at least `marsh[0]`), closed hollows at least `pondDepth` deep that no creek drains become ponds, with marsh
+on their shore and in shallower hollows (full at `marsh[1]`). Arid pits stay dry.
 
 ```ts
 import { CreekTiles } from 'threejs-biomes'
 
 const world = new World({ creeks: { enabled: true } })
-const c = world.creekAt(x, z) // { distance, width, depth, bed, surface, area, flowX, flowZ, slope, riparian }
+const c = world.creekAt(x, z) // { distance, width, depth, bed, surface, area, flowX, flowZ, slope, riparian, running }
+const w = world.wetlandAt(x, z) // { marsh 0…1, pond: water level or NaN }
 const tiles = new CreekTiles({ world, pool }) // optional: builds tiles as `biomes.creek` jobs on the shared pool
 await tiles.request(cameraX, cameraZ, 1500)
 ```
@@ -172,7 +179,8 @@ Tiles are pure functions of the settings, and a creek's values at a lattice poin
 it, so creeks continue across tile edges without seams whichever tile is built first, and on whichever thread.
 `sampleAt` cuts the channels into the terrain (band limited by its `spacing` argument: channels narrower than three
 vertex spacings are widened and made shallower, and skipped past four times their width), reports their water in
-`waterLevel` and their wet ground in `creek`. Water surfaces never rise downstream inside a tile. Across a tile edge, a
+`waterLevel`, their wet ground in `creek`, dry wash beds in `wash` and marsh in `marsh`, and lowers pond basins under
+their level. Water surfaces never rise downstream inside a tile. Across a tile edge, a
 creek whose upstream cut lies beyond the next tile's halo can enter it up to `maxBreach` higher (about 2% of edge links);
 a larger `halo` makes that rarer at the cost of build time. On a planet, creeks use the lattice of the world's main
 frame, within 60° of `origin`.
@@ -190,7 +198,7 @@ frame, within 60° of `origin`.
 | `rules` | biome blend softness, coast height, treeline, glacier temperature, wetland and mangrove rules |
 | `volcanoes` | `chance 0.05`, `regionSize 14000`, `radius 2200`, `height 1100`, `crater 0.14` |
 | `ground` | rock slope, snow temperature, sand band, material colours, `grassCover` (how much a biome's grass coverage turns its soil to turf) |
-| `creeks` | `enabled false`, `sourceArea 40000` m², `maxArea 250000` m², `cellSize 16`, `tileSize 1024`, `halo 512`, width `0.6`–`3` m, `fill 0.7`, `maxBreach 2`, `riparian [20, 80]` |
+| `creeks` | `enabled false`, `sourceArea 40000` m², `maxArea 250000` m², `cellSize 16`, `tileSize 1024`, `halo 512`, width `0.6`–`3` m, `fill 0.7`, `maxBreach 2`, `riparian [20, 80]`, `wash [0.22, 0.42]`, `marsh [0.4, 0.7]`, `pondDepth 0.4` |
 | `biomes` | the biome table (replace or edit freely) |
 | `modifiers` | data-only height edits (`circle`, `path`) — cities flatten their roads and lots here |
 
