@@ -1,6 +1,6 @@
 # 132: Biomes terrain shrubs vanish once the far-flora impostors are baked
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Found while comparing reference shots for [common 111](111-shared-world-worker-pool.md) (WebGPU, headless Chrome,
@@ -25,3 +25,5 @@ renders into its own targets on the same renderer).
 
 - **2026-12-13** — Filed from common 111. Shots: `noimp-*` (impostors off, shrubs present) and `long-*` (15 s
   settle, shrubs gone once baked) under the coordinator's `shots/forest-111/` directory.
+
+- **2026-12-13** — Claimed by a delegated agent from the forest coordinator (own worktree, pushes to `main`).
