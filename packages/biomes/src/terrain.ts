@@ -430,6 +430,26 @@ export class WorldTerrain {
     s.deepest = deepest
   }
 
+  /**
+   * Metres from the camera to the nearest drawn chunk that reaches below `elevation` (its bounding sphere; 0 inside
+   * one), or Infinity when every drawn chunk stays above it: a lower bound on how far away anything lower, such as
+   * the sea, can show through the terrain. 0 while nothing is drawn. As of the last {@link WorldTerrain.update}.
+   */
+  distanceBelow(elevation: number): number {
+    if (!this.object.visible || this.stats.visible === 0) return 0
+    const o = this.options.origin
+    const x = this.camPos.x + o[0],
+      y = this.camPos.y + o[1],
+      z = this.camPos.z + o[2]
+    let best = Infinity
+    for (const e of this.entries.values()) {
+      const d = e.data
+      if (!d || !e.mesh?.visible || d.minElevation >= elevation) continue
+      best = Math.min(best, Math.hypot(d.center[0] - x, d.center[1] - y, d.center[2] - z) - d.radius)
+    }
+    return Math.max(0, best)
+  }
+
   /** Frees all GPU resources, drops its worker jobs (and its own pool) and detaches from the scene and world. */
   dispose(): void {
     this.unhook()

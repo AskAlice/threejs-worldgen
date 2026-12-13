@@ -9,7 +9,7 @@ import {
   type MeshBasicNodeMaterial,
   type Object3D
 } from 'three/webgpu'
-import type { World } from 'threejs-biomes'
+import type { World, WorldTerrain } from 'threejs-biomes'
 import { Clock, hookScene, mergeInput, prepareRenderer, type WaterRenderer } from './common.ts'
 import {
   DEFAULT_APPEARANCE,
@@ -27,7 +27,7 @@ import {
 } from './material.ts'
 import { FFT_CASCADES, FftOcean } from './fft.ts'
 import type { WaterPrepass } from './prepass.ts'
-import { MAX_WAVES, createWaves, sampleWaves, type Wave, type WaveOptions, type WaveSample } from './waves.ts'
+import { GRAVITY, MAX_WAVES, createWaves, sampleWaves, type Wave, type WaveOptions, type WaveSample } from './waves.ts'
 
 /** Every setting of an {@link Ocean}. All optional on input; see {@link OceanInput}. */
 export interface OceanSettings extends WaterAppearance {
@@ -46,7 +46,10 @@ export interface OceanSettings extends WaterAppearance {
    * Gerstner waves evaluated on the GPU (no per-frame CPU work, more regular). Both have the same height variance.
    */
   waveModel: 'fft' | 'gerstner'
-  /** Visual FFT updates per second, or 0 for every frame. Buoyancy always uses the current time. */
+  /**
+   * Most visual FFT updates per second, or 0 for every frame. Fewer while the nearest sea in view is so far that a
+   * crest moves less than a pixel between updates; none while no sea is in view. Buoyancy always uses the current time.
+   */
   fftRate: number
   /** 0 … 1 foam on the steepest crests. Calm water cannot whitecap however high this is; a steeper sea breaks at lower settings. */
   whitecaps: number
@@ -74,6 +77,11 @@ export interface OceanOptions extends OceanInput {
   camera: Camera
   /** World whose `seaLevel`, `surface` and `radius` to use (read every frame, so world edits apply live). */
   world?: World | null
+  /**
+   * Terrain drawn over the sea, if any: where it stays above the sea the visual FFT slows down or stops (see
+   * `fftRate`), as for a camera far inland.
+   */
+  terrain?: Pick<WorldTerrain, 'distanceBelow'> | null
   /** If given, the ocean is added to it and updates itself whenever it renders. */
   scene?: Object3D
   /** A WebGPURenderer; initialised if needed. */
@@ -97,6 +105,8 @@ export interface OceanStats {
   vertices: number
   /** Whether any of the sea can fall inside the camera's view (false: looking above the horizon, or up from below the surface). */
   inView: boolean
+  /** Visual FFT updates per second this frame (see `fftRate`): Infinity for every frame, 0 while no sea is in view. */
+  fftRate: number
 }
 
 /** The sea surface at a point, from {@link Ocean.waterAt}. */
@@ -162,11 +172,13 @@ export class Ocean {
   /** Shader uniforms (for advanced tweaks). */
   readonly uniforms: WaterUniforms = createWaterUniforms()
   /** Live counters, refreshed by {@link Ocean.update}. */
-  readonly stats: OceanStats = { altitude: 0, innerRadius: 0, extent: 0, vertices: 0, inView: true }
+  readonly stats: OceanStats = { altitude: 0, innerRadius: 0, extent: 0, vertices: 0, inView: true, fftRate: 0 }
   /** Camera the grid follows. Can be swapped at any time. */
   camera: Camera
   /** World providing sea level and planet radius, or `null` to use the `seaLevel`/`radius` settings. */
   world: World | null
+  /** Terrain drawn over the sea (see {@link OceanOptions.terrain}), or `null`. */
+  terrain: Pick<WorldTerrain, 'distanceBelow'> | null
   /** Resolved settings. Change them with {@link Ocean.set} / {@link Ocean.reset}. */
   settings!: OceanSettings
   /** Seconds of wave time. Advanced by {@link Ocean.update}; set it to sync clients. */
@@ -212,9 +224,18 @@ export class Ocean {
   }
 
   /** Prefer {@link Ocean.create}. */
-  constructor({ camera, world = null, scene, renderer: _renderer, prepass = null, ...input }: OceanOptions) {
+  constructor({
+    camera,
+    world = null,
+    terrain = null,
+    scene,
+    renderer: _renderer,
+    prepass = null,
+    ...input
+  }: OceanOptions) {
     this.camera = camera
     this.world = world
+    this.terrain = terrain
     this.prepass = prepass
     this.object = new Mesh(new BufferGeometry(), undefined as unknown as MeshBasicNodeMaterial)
     this.object.name = 'Ocean'
@@ -383,8 +404,7 @@ export class Ocean {
     let extent = inner * s.range
     if (sphere) {
       // Clamp at the horizon (with room for waves and a margin): the sea beyond it is hidden by the sea itself.
-      const waveRoom = this.waves.reduce((sum, wv) => sum + wv.amplitude, 0) * 2 + 1
-      const h = Math.max(altitude, waveRoom)
+      const h = Math.max(altitude, this.waveRoom())
       const horizon = rs * Math.atan(Math.sqrt(h * (2 * rs + h)) / rs)
       extent = Math.min(extent, horizon * 1.25 + inner * 8, rs * Math.PI * 0.5)
     }
@@ -398,6 +418,7 @@ export class Ocean {
     }
     setWavePhases(u, ph)
     this.stats.inView = this.seaInView(altitude, rs)
+    this.stats.fftRate = this.fftRateNow(altitude, sea)
     if (s.waveModel === 'fft' && this.fft && this.fftMaps) {
       const off = this.fftOffset
       for (let c = 0; c < FFT_CASCADES; c++) {
@@ -405,12 +426,13 @@ export class Ocean {
         off[c * 2 + 1] = a.shift[1] + g.v
       }
       // Compare clock ticks so fractional frame times don't accumulate drift. Never replay missed ticks.
-      const tick = (t: number) => Math.floor(t * s.fftRate + 1e-8)
+      const rate = this.stats.fftRate
+      const tick = (t: number) => Math.floor(t * rate + 1e-8)
       const due =
         this.object.visible &&
-        this.stats.inView &&
+        rate > 0 &&
         this.time !== this.fftTime &&
-        (s.fftRate <= 0 || tick(this.time) !== tick(this.fftTime))
+        (rate === Number.POSITIVE_INFINITY || tick(this.time) !== tick(this.fftTime))
       if (due) {
         this.fft.update(this.time)
         this.fftTime = this.time
@@ -432,7 +454,7 @@ export class Ocean {
   private seaInView(altitude: number, rs: number): boolean {
     const camera = this.camera as Camera & { isPerspectiveCamera?: boolean }
     if (!camera.isPerspectiveCamera) return true
-    const room = this.waves.reduce((sum, wv) => sum + wv.amplitude, 0) * 2 + 1
+    const room = this.waveRoom()
     if (Math.abs(altitude) <= room) return true
     const up = this.grid.up
     // Sine of the horizon's dip below horizontal, from the crests' sphere; 0 on a flat sea.
@@ -446,6 +468,31 @@ export class Ocean {
       if (altitude > 0 ? sin < 0.03 - dip : sin > -0.03) return true
     }
     return false
+  }
+
+  /**
+   * Visual FFT updates per second this frame (Infinity: every frame): `fftRate`, none while no sea is in view, and
+   * fewer while the nearest sea in view is so far that the fastest crests move less than a pixel (at 4K) between them.
+   */
+  private fftRateNow(altitude: number, sea: number): number {
+    if (!this.stats.inView) return 0
+    const s = this.settings
+    const most = s.fftRate > 0 ? s.fftRate : Number.POSITIVE_INFINITY
+    const camera = this.camera as Camera & { isPerspectiveCamera?: boolean; fov?: number; zoom?: number }
+    if (!camera.isPerspectiveCamera || camera.fov === undefined) return most
+    // The nearest sea in view is no nearer than the crests below the camera, nor than terrain that stays above them.
+    const room = this.waveRoom()
+    const distance = Math.max(Math.abs(altitude) - room, this.terrain?.distanceBelow(sea + room) ?? 0)
+    if (distance <= 0) return most
+    const pixel = (2 * Math.tan((camera.fov * Math.PI) / 360)) / ((camera.zoom ?? 1) * PIXEL_ROWS)
+    // Crests move at most at the phase speed of the longest waves.
+    const speed = Math.sqrt((GRAVITY * Math.max(...s.waves.wavelength)) / (2 * Math.PI)) * s.waves.speed
+    return Math.min(most, speed / (distance * pixel))
+  }
+
+  /** Metres the crests can reach above (and troughs below) the undisturbed sea, with a margin. */
+  private waveRoom(): number {
+    return this.waves.reduce((sum, wv) => sum + wv.amplitude, 0) * 2 + 1
   }
 
   private reanchor(up: number[], rs: number, keepPhase: boolean, du = 0, dv = 0) {
@@ -586,6 +633,8 @@ const cross3 = (a: number[], b: number[]) => [
 ]
 
 const NDC = [-1, -1, 1, -1, -1, 1, 1, 1, 0, -1, 0, 1, -1, 0, 1, 0]
+/** Screen rows the visual FFT rate assumes (4K), so a crest's step between updates stays under a pixel there. */
+const PIXEL_ROWS = 2160
 const _v = new Vector3()
 const _x = new Vector3()
 const _y = new Vector3()

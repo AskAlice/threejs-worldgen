@@ -118,7 +118,7 @@ frame interval with and without it (adjacent blocks cancel scene drift).
 ## Settings
 
 Every setting has a default and is live through `set(partial)` / `reset(full)`. All are plain JSON except `sun`,
-`environment` (and the `world`, `camera`, `scene`, `renderer`, `prepass` constructor options).
+`environment` (and the `world`, `terrain`, `camera`, `scene`, `renderer`, `prepass` constructor options).
 
 ### Appearance (`Ocean`, `Rivers`, `Lakes`)
 
@@ -170,7 +170,7 @@ Foam appears where the water actually breaks, never as a wash over still water:
 | Setting | Default | What it does |
 |---|---|---|
 | `waveModel` | `'fft'` | `'fft'`: a Pierson–Moskowitz spectrum spread around the wind, re-synthesised by inverse FFTs on the CPU (3 cascades of 64², ~2 ms a frame); irregular like a real sea, with whitecap trails. `'gerstner'`: `waves.count` Gerstner waves on the GPU (no CPU work, more regular). Same height variance either way. |
-| `fftRate` | `30` | `'fft'` only: re-synthesis and upload rate, Hz (0 = every frame). Hidden meshes skip visual updates. Buoyancy samples still use the current time. |
+| `fftRate` | `30` | `'fft'` only: most re-synthesis and upload rate, Hz (0 = every frame). Slower while the nearest sea in view is so far that crests move under a pixel (at 4K) between updates, from the camera's height or a `terrain` (`WorldTerrain`) drawn above the sea; none with no sea in view or a hidden mesh (`stats.fftRate`). Buoyancy samples still use the current time. |
 | `waves.count` | `12` | Gerstner waves summed (≤ 16). The FFT model uses the same set only for its height variance. |
 | `waves.amplitude` | `0.45` | Amplitude of the longest wave, m; shorter waves keep its steepness. |
 | `waves.wavelength` | `[0.6, 42]` | Shortest and longest wavelength, m. |

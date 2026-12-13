@@ -43,6 +43,25 @@ test('WorldTerrain keeps the drawn chunk set stable under a static camera past k
   terrain.dispose()
 })
 
+test('WorldTerrain.distanceBelow bounds how near anything lower than the drawn terrain can show', () => {
+  const world = new World({ seed: 3 })
+  const camera = new PerspectiveCamera()
+  camera.position.set(10, 25, 10)
+  camera.updateMatrixWorld()
+  const terrain = new WorldTerrain({ world, camera, resolution: 9, rootSize: 512, minChunkSize: 16, viewDistance: 600 })
+  assert.equal(terrain.distanceBelow(1e9), 0, 'nothing drawn yet: no bound')
+  for (let i = 0; i < 40 && (i === 0 || terrain.stats.queued > 0); i++) terrain.update(1e9)
+  assert.equal(terrain.distanceBelow(-1e9), Infinity, 'every drawn chunk stays above')
+  const under = terrain.distanceBelow(1e9)
+  assert.ok(under >= 0 && under < 25, `the chunk under the camera is within its height (${under})`)
+  // Chunks reaching below their own ground level farther out are never nearer than the one underfoot.
+  const ground = world.sample(10, 10).elevation
+  assert.ok(terrain.distanceBelow(ground - 50) >= under)
+  terrain.object.visible = false
+  assert.equal(terrain.distanceBelow(-1e9), 0, 'hidden terrain bounds nothing')
+  terrain.dispose()
+})
+
 /** Runs frames until nothing is queued or building (workers answer between frames). */
 async function settle(terrain: WorldTerrain) {
   for (let i = 0; i < 400; i++) {

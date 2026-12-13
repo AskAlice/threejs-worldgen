@@ -194,6 +194,43 @@ test('visual FFT follows elapsed time, skips hidden frames and keeps patch offse
   ocean.dispose()
 })
 
+test('the visual FFT slows with the distance to the nearest sea in view and stops behind terrain above it', () => {
+  const camera = new PerspectiveCamera(50, 1.5, 0.1, 1e6)
+  const ocean = new Ocean({ camera })
+  const displacement = ocean['fftMaps']!.displacement[0]
+  const run = (seconds: number) => {
+    const before = displacement.version
+    for (let i = 0; i < seconds * 60; i++) ocean.update(1 / 60)
+    return (displacement.version - before) / seconds
+  }
+  const look = (height: number) => {
+    camera.position.set(0, height, 0)
+    camera.lookAt(0, 0, -height)
+    camera.updateMatrixWorld()
+  }
+  look(10)
+  assert.equal(run(2), 30, 'near the sea: fftRate')
+  // From 5 km up a 42 m crest (8 m/s) crosses a 4K pixel (2.2 m there) in about 0.27 s.
+  look(5000)
+  ocean.update(0)
+  const pixel = (2 * Math.tan((25 * Math.PI) / 180)) / 2160
+  const expected = Math.sqrt((9.81 * 42) / (2 * Math.PI)) / ((5000 - ocean['waveRoom']()) * pixel)
+  assert.ok(Math.abs(ocean.stats.fftRate - expected) < 1e-9, `${ocean.stats.fftRate} updates/s at 5 km`)
+  assert.ok(Math.abs(run(4) - expected) <= 0.5)
+  // Inland, terrain drawn over the sea keeps it away: 30 km off is as slow as 30 km up; none drawn below it, none.
+  look(10)
+  ocean.terrain = { distanceBelow: () => 30_000 }
+  ocean.update(0)
+  assert.ok(ocean.stats.fftRate > 0 && ocean.stats.fftRate < 1, `${ocean.stats.fftRate} updates/s`)
+  ocean.terrain = { distanceBelow: () => Infinity }
+  assert.equal(run(1), 0)
+  assert.equal(ocean.stats.fftRate, 0)
+  ocean.terrain = { distanceBelow: () => 0 }
+  ocean.update(1 / 60) // catches up at once
+  assert.equal(run(1), 30)
+  ocean.dispose()
+})
+
 test('the FFT is not re-synthesised while the whole view is above the horizon', () => {
   const camera = new PerspectiveCamera(50, 1.5, 0.1, 1000)
   camera.position.y = 40

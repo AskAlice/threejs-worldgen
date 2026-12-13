@@ -986,6 +986,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
           scene,
           renderer,
           world,
+          terrain,
           origin,
           sun,
           prepass: waterPrepass,
