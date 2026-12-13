@@ -74,7 +74,7 @@ function, and `ref` gives you the `ScatterImpl` instance (for `query` and `stats
 |---|---|---|
 | `camera` | — | Camera tiles stream around (R3F: the default camera). |
 | `scene` | — | If given, the scatter adds itself and updates on `scene.onBeforeRender`. |
-| `terrain` | flat | Mesh / group (baked to a heightfield) or `(x, z) => y`. |
+| `terrain` | flat | Mesh / group (baked to a heightfield), `(x, z) => y`, or a rule spec `{ rule, params }` (below). |
 | `seed` | `1` | World seed. |
 | `tileSize` | `64` | Tile edge, metres (pyramid level 0). |
 | `tileReach` | `[600, 2400]` | Tile pyramid: level `i` tiles are `tileSize · 4^i` wide; each level of detail streams on the first level whose reach covers its end distance (64 m tiles to 600 m, 256 m to 2.4 km, 1 km beyond). |
@@ -83,6 +83,9 @@ function, and `ref` gives you the `ScatterImpl` instance (for `query` and `stats
 | `buildBudget` | `4` | Milliseconds per frame for generating tiles, nearest first. |
 | `lodHysteresis` | `0.1` | Fractional band an instance must cross to switch level. |
 | `refreshDistance` | `1` | Camera movement (m) that re-picks levels; only tiles straddling a level's distance are re-sorted per instance. |
+| `rules` | `null` | `ScatterRules`: named functions built from rule specs, `{ density: { name: (params, shared) => (x, z) => d }, height: { name: (params, shared) => (x, z) => y } }`. |
+| `shared` | empty | What the rules read on this thread (e.g. the world they sample). |
+| `pool` | `null` | Worker pool (`threejs-biomes` `WorldWorkers`) that builds tiles, when `terrain` and every `density` are numbers or rule specs. |
 | `layers` | `[]` | `ScatterLayer[]`, below. |
 
 Layer fields (all but `name` have defaults):
@@ -92,7 +95,7 @@ Layer fields (all but `name` have defaults):
 | `name` | — | Also seeds the layer's clumping noise. |
 | `group` | `name` | Layers in one group share a point set and never overlap; each point goes to one layer by its density. |
 | `spacing` | `4` | Minimum distance between instances (group: the first layer's). |
-| `density` | `1` | 0..1 keep probability, or `(x, z) => number` (e.g. a biome weight). |
+| `density` | `1` | 0..1 keep probability, `(x, z) => number` (e.g. a biome weight), or a rule spec `{ rule, params }`. |
 | `minSlope` / `maxSlope` | `0` / `Infinity` | Terrain slope range (rise / run). |
 | `minHeight` / `maxHeight` | `±Infinity` | Terrain height range. |
 | `cluster` | `null` | `{ scale, threshold, strength }` noise that clumps instances into patches. |
@@ -106,7 +109,28 @@ Layer fields (all but `name` have defaults):
 | `impostor` | `null` | Far level drawn after the meshes (from `bakeImpostor`). |
 | `castShadow` / `receiveShadow` | `true` | |
 
-Everything is plain JSON except `terrain`, `camera`, `scene`, a function `density`, and the LOD geometries and materials.
+Everything is plain JSON except `terrain`, `camera`, `scene`, `rules`, `shared`, `pool`, a function `density`, and the
+LOD geometries and materials.
+
+### Building tiles in workers
+
+A rule spec, `{ rule: 'forest', params: { … } }`, names a function both threads can build: give the same `rules` to the
+scatter and to your world worker, and the tiles build there (one `scatter.tile` job per tile, nearest first, cancelled
+when the tile leaves) to the same instances the main thread would place. `query` still answers on the main thread.
+
+```ts
+// rules.ts, imported by the page and the worker
+export const rules: ScatterRules = {
+  density: { forest: ({ k }, shared) => (x, z) => k * forestWeight(worldOf(shared), x, z) },
+  height: { world: (_, shared) => worldOf(shared).height }
+}
+// worker.ts
+serveJobs({ ...biomesJobs, ...scatterJobs(rules) }, self)
+// page
+pool.share('world', { options: world.options, version: world.version })
+Scatter.create({ camera, scene, rules, shared: new Map([['world', world]]), pool, terrain: { rule: 'world' },
+  layers: [{ name: 'oak', density: { rule: 'forest', params: { k: 0.6 } }, lods }] })
+```
 
 ## Exports
 
@@ -117,6 +141,7 @@ Everything is plain JSON except `terrain`, `camera`, `scene`, a function `densit
 | `scatterParamsNode()` | TSL `vec4` per instance: yaw, brightness tint, random 0..1. Every pooled mesh carries it, so materials can vary per instance. |
 | `scatterFadeMask()` | TSL `bool` for `material.maskNode`: drops the pixels a crossfading level (`fade`) hands to the other one, by each instance's camera distance; shadows fade with it. `true` everywhere else. |
 | `placeTile`, `poissonDisk`, `clusterFactor`, `groupSeed`, `INSTANCE_STRIDE` | The pure placement functions (usable in a worker). |
+| `scatterJobs(rules)`, `SCATTER_TILE_JOB`, `buildScatterTile`, `resolveRule`, `resolveDensities` | Worker job handlers for tiles, and what they compute (on any thread). |
 | `selectLod`, `octEncode`, `octDecode`, `frameDirection`, `directionToFrame` | Pure LOD and octahedral math. |
 | `disposeLayers(layers)` | Frees every geometry, material and texture of a set of layers. |
 | `hash`, `hashString`, `mulberry32`, `valueNoise2`, `fbm2` | Deterministic random helpers. |
