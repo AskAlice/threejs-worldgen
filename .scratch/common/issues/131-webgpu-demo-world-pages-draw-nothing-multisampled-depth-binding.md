@@ -1,6 +1,6 @@
 # 131: WebGPU createDemoWorld pages draw nothing (multisampled depth bound as a plain depth texture)
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Found by the forest gate ([common 110](110-forest-perf-and-shot-gate.md)) on main `34115c1f`/`498239fc`, headless Chrome,
@@ -37,3 +37,9 @@ bloom changes (`2bda0dcb`, `e1a9e048`); not bisected.
   `ec74dedb`): `Sample count (1) of [Texture (unlabeled 1x1 px, TextureFormat::Depth32Float)] doesn't match expectation
   (multisampled: 1).` A 1×1 single-sample depth texture (likely a placeholder before the real depth target exists) is
   bound where a multisampled one is expected. Not in the gate's `knownErrors`; it fails the gate if it shows up.
+- **2026-12-13** — Triaged: top priority, it blocks the WebGPU half of the forest gate for every forest ticket. Claimed by
+  a delegated fix agent. Folds in the city variant found by the "fix city/crowd/gd-building" session (filed there as a
+  local, uncommitted ticket): `city.html` / `city-r3f.html` render, but log 14–20 of these validation errors in one
+  ~42 ms burst about 4.6 s after load, then none for a minute; that session saw the water material briefly bind the
+  multisampled depth buffer directly and reports the burst predates `9b3cf00d`/`2bda0dcb`. On scatter, scatter-r3f
+  and heightfield the error repeats every frame and nothing draws. One fix should cover both.
