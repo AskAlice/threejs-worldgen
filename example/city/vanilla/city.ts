@@ -119,8 +119,9 @@ const controls = env.controls!
 const sky = env.sky!
 const terrain = env.terrain!
 const prepass = env.waterPrepass
-const ocean = env.ocean!
-const rivers = env.rivers!
+// Null under ?nowater (or ?nobiomes).
+const ocean = env.ocean
+const rivers = env.rivers
 
 // The settlement planner's hex map, in the page: same world, same population that picked `site` (marked on it).
 const mapCanvas = document.getElementById('map') as HTMLCanvasElement
@@ -185,7 +186,7 @@ async function place(showOverlay = false) {
     controls.target.set(site.x, y, site.z)
     camera.position.set(site.x + r * 0.9, y + r * 0.7, site.z + r * 1.1)
     camera.updateMatrixWorld()
-    rivers.set({ maxDistance: Math.min(1800, Math.max(1000, r * 1.8)) })
+    rivers?.set({ maxDistance: Math.min(1800, Math.max(1000, r * 1.8)) })
     await warmRiversAsync(rivers, 400, (f, d) => sTask.update(f * 0.45, d))
     await warmTerrainAsync(terrain, 250, (f, d) => sTask.update(0.45 + f * 0.25, d))
     await warmGrassAsync(env.grass, 200, (f, d) => sTask.update(0.7 + f * 0.2, d))
@@ -275,8 +276,8 @@ sandbox
 sandbox.add(ui, 'trees').onChange((v: boolean) => (treeSystem.group.visible = v))
 sandbox.add(ui, 'traffic').onChange((v: boolean) => (traffic.object.visible = v))
 sandbox.add(ui, 'water').onChange((v: boolean) => {
-  ocean.object.visible = v
-  rivers.object.visible = v
+  if (ocean) ocean.object.visible = v
+  if (rivers) rivers.object.visible = v
 })
 sandbox.add(ui, 'streetView').name('street-level view')
 

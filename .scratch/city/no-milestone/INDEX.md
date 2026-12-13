@@ -6,3 +6,4 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [03: Upgrade PopulationOverlay PBR shading, depth sorting, emissive lights & elevated corridors](issues/03-upgrade-population-overlay-pbr-sorting-emissive-lights-and-lines.md) — P1 · Wave 1 · resolved
 - [01: Port the gradient-descent building generator to three.js](issues/01-port-gd-building-generator-to-threejs.md) — open
 - [54: Blender asset tests fail in a fresh clone (they read gitignored scripts/blender/assets/)](issues/54-blender-asset-tests-fail-without-gitignored-assets.md) — resolved
+- [58: The city demo crashes under `?nowater`](issues/58-city-demo-crashes-under-nowater.md) — resolved
