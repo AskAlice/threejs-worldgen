@@ -627,8 +627,9 @@ const local: [number, number] = [0, 0]
 
 /**
  * Cuts the creek channel at a base-surface point (planet-centred on a planet) into raw elevation `h`, for
- * `World.sampleAt`. Band limited: channels narrower than three vertex `spacing`s are widened and made shallower (same
- * cross-section), and skipped where `spacing` is over four times their width. Returns null where no channel reaches.
+ * `World.sampleAt`. Band limited: channels narrower than three vertex `spacing`s are widened and made shallower (about
+ * the same cross-section), but always kept deep enough to hold their water surface, which never moves: water drawn at
+ * {@link CreekSample.surface} sits in the channel at every level of detail. Returns null where no channel reaches.
  */
 export function carveCreek(
   world: World,
@@ -639,12 +640,13 @@ export function carveCreek(
   spacing: number
 ): CreekCarve | null {
   const o = world.options.creeks
-  if (building || !o.enabled || spacing > 4 * o.maxWidth || !toLocal(world, px, py, pz)) return null
+  if (building || !o.enabled || spacing > 4 * o.maxWidth || !creekLocal(world, px, py, pz, local)) return null
   const c = creekAt(world, local[0], local[1], near)
-  if (c.distance === Infinity || spacing > 4 * c.width) return null
+  if (c.distance === Infinity) return null
   const w = Math.max(c.width, 3 * spacing)
-  const depth = (c.depth * c.width) / w
   const bank = c.bed + c.depth
+  // Shallower as it widens, but never above its water surface (plus a little, so the water shows).
+  const depth = Math.min(c.depth, Math.max((c.depth * c.width) / w, bank - c.surface + 0.15 * c.depth))
   const bed = bank - depth
   const half = w / 2
   const d = c.distance
@@ -657,24 +659,28 @@ export function carveCreek(
   // Inside the channel the floor also fills dips below the bed (the water sits on it), fading out by the banks.
   const fillIn = Math.max(0, bed - h) * (1 - smoothstep(half * 0.5, half, d))
   carve.height = h + (cut - h) * smoothstep(reach, reach * 0.7, d) + fillIn
-  carve.surface = d < half ? bed + clamp(o.fill, 0, 1) * depth : NaN
+  carve.surface = d < half ? c.surface : NaN
   carve.wet = smoothstep(half + 1.5, half, d)
   return carve
 }
 
-/** Local (x, z) in the world's main frame of a base-surface point, into `local`; false beyond the frame's reach. */
-function toLocal(world: World, px: number, py: number, pz: number): boolean {
+/**
+ * Creek coordinates (local x, z, as {@link creekAt} takes them) of a point (planet-centred on a planet; any height),
+ * into `out`. On a planet they are the world's main frame projected from the centre, within 60° of `origin`: false
+ * beyond. The way back is `world.frame.basePoint(x, z)`, scaled to the radius plus a height.
+ */
+export function creekLocal(world: World, px: number, py: number, pz: number, out: [number, number]): boolean {
   if (world.options.surface !== 'sphere') {
-    local[0] = px
-    local[1] = pz
+    out[0] = px
+    out[1] = pz
     return true
   }
   const f = world.frame
   const up = px * f.up[0] + py * f.up[1] + pz * f.up[2]
   if (up < FRAME_REACH * Math.hypot(px, py, pz)) return false
   const R = world.options.radius
-  local[0] = (R * (px * f.east[0] + py * f.east[1] + pz * f.east[2])) / up
-  local[1] = (-R * (px * f.north[0] + py * f.north[1] + pz * f.north[2])) / up
+  out[0] = (R * (px * f.east[0] + py * f.east[1] + pz * f.east[2])) / up
+  out[1] = (-R * (px * f.north[0] + py * f.north[1] + pz * f.north[2])) / up
   return true
 }
 
@@ -733,7 +739,8 @@ let creekShares = 0
  * ```
  */
 export class CreekTiles {
-  private readonly world: World
+  /** The world whose creeks it builds. */
+  readonly world: World
   private readonly pool: WorldWorkers | null
   private readonly shareKey = `biomes.creeks#${++creekShares}`
   private waiting = new Map<number, Promise<void>>()
