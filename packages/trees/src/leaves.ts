@@ -27,23 +27,26 @@ const ASPECT: Record<LeafShape, number> = {
  * reads as articulated 3D clusters rather than one uniform sphere.
  *
  * @param detail 1 = full; lower values place fewer, larger cards (for simplified levels of detail).
+ * @param flat Far-mesh cards: `detail` is the exact share of cards kept (no lower limit), each card is one flat quad
+ *   (2 triangles, 4 for crossed needle pairs) grown around its own centre so the total leaf area stays the same.
  */
 export function addLeafCards(
   out: MeshArrays,
   sk: TreeSkeleton,
   params: TreeParams,
   rand: () => number,
-  detail = 1
+  detail = 1,
+  flat = false
 ): void {
   if (params.leafShape === 'none' || params.leafDensity <= 0) return
-  const keep = Math.min(1, Math.max(0.2, detail))
+  const keep = Math.min(1, Math.max(flat ? 0.002 : 0.2, detail))
   const size = params.leafSize / Math.min(1.8, Math.sqrt(keep))
   const aspect = ASPECT[params.leafShape]
   const needle = params.leafShape === 'needle'
   const cypress = params.leafShape === 'cypress'
   const conifer = needle || cypress
   if (cypress) {
-    addCypressFoliage(out, sk, params, rand, detail)
+    addCypressFoliage(out, sk, params, rand, detail, flat)
     return
   }
   const clump = Math.max(0, Math.min(1, params.leafClump ?? 0.45))
@@ -90,7 +93,8 @@ export function addLeafCards(
       else densityMul = Math.max(isOuterTwig ? 0.38 : 0.14, (0.76 - 0.52 * clump) / (1 + (td - 2) * 0.72))
     }
     let cards = params.leafDensity * keep * densityMul
-    if (isOuterTwig && cards < 1.1) cards = 1.1
+    const outerFloor = flat ? 1.1 * keep : 1.1
+    if (isOuterTwig && cards < outerFloor) cards = outerFloor
 
     const q = sk.parent[i]
     const along = normalize([p[0] - P[q * 3], p[1] - P[q * 3 + 1], p[2] - P[q * 3 + 2]])
@@ -193,7 +197,9 @@ export function addLeafCards(
       const h = size * (0.78 + 0.42 * rand())
       const w = h * aspect
       // Anchor broadleaf cards tightly onto the twig so outer sprays never read as detached floating clumps.
-      const startAlong = needle ? -0.15 * h : (-0.32 + 0.1 * rand()) * h
+      let startAlong = needle ? -0.15 * h : (-0.32 + 0.1 * rand()) * h
+      // A far card stands for 1 / keep full-detail cards: grow it around the centre of the card it replaces.
+      if (flat) startAlong = startAlong * Math.sqrt(keep) + 0.5 * h * (Math.sqrt(keep) - 1)
       const jitterRad = !conifer ? h * 0.028 : h * 0.06
       const origin: Vec3 = [
         p[0] + axis[0] * startAlong + Math.cos(fanAngle) * jitterRad,
@@ -257,7 +263,7 @@ export function addLeafCards(
 
       for (const [cardSide, cardNormal] of planes) {
         const v0 = out.positions.length / 3
-        for (let k = 0; k < cardVerts.length; k++) {
+        for (const k of flat ? FLAT_CORNERS : DOME_CORNERS) {
           const [u, v, zOff, tiltS, tiltA] = cardVerts[k]
           const x = (u - 0.5) * w
           const y = v * h
@@ -298,18 +304,31 @@ export function addLeafCards(
           pushVertex(out, px, py, pz, nx / nl, ny / nl, nz / nl, u, v, color[0], color[1], color[2], card)
         }
         // 6 triangles around the central dome vertex v0 + 3.
-        out.indices.push3(v0, v0 + 1, v0 + 3)
-        out.indices.push3(v0, v0 + 3, v0 + 2)
-        out.indices.push3(v0 + 1, v0 + 4, v0 + 3)
-        out.indices.push3(v0 + 2, v0 + 3, v0 + 5)
-        out.indices.push3(v0 + 3, v0 + 4, v0 + 6)
-        out.indices.push3(v0 + 3, v0 + 6, v0 + 5)
+        pushCardIndices(out, v0, flat)
       }
     }
   }
 }
 
 const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+/** Vertices of the 7-vertex cupped card that are emitted: all of them, or the 4 corners of a flat far-mesh card. */
+const DOME_CORNERS = [0, 1, 2, 3, 4, 5, 6]
+const FLAT_CORNERS = [0, 1, 5, 6]
+
+/** Triangles of a card starting at vertex `v0`: 6 around the dome centre, or 2 for a flat quad. */
+function pushCardIndices(out: MeshArrays, v0: number, flat: boolean): void {
+  if (flat) {
+    out.indices.push3(v0, v0 + 1, v0 + 3)
+    out.indices.push3(v0, v0 + 3, v0 + 2)
+    return
+  }
+  out.indices.push3(v0, v0 + 1, v0 + 3)
+  out.indices.push3(v0, v0 + 3, v0 + 2)
+  out.indices.push3(v0 + 1, v0 + 4, v0 + 3)
+  out.indices.push3(v0 + 2, v0 + 3, v0 + 5)
+  out.indices.push3(v0 + 3, v0 + 4, v0 + 6)
+  out.indices.push3(v0 + 3, v0 + 6, v0 + 5)
+}
 const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s]
 
 /**
@@ -323,9 +342,10 @@ function addCypressFoliage(
   sk: TreeSkeleton,
   params: TreeParams,
   rand: () => number,
-  detail: number
+  detail: number,
+  flat: boolean
 ): void {
-  const keep = Math.min(1, Math.max(0.2, detail))
+  const keep = Math.min(1, Math.max(flat ? 0.002 : 0.2, detail))
   const base = linearColor(params.leafColor)
   const extent = crownExtent(params)
   const yBot = Math.max(params.trunkHeight * 0.99, extent.bottom)
@@ -398,7 +418,8 @@ function addCypressFoliage(
     const normal = normalize(sub(rad, scale(axis, dot(rad, axis))))
     const side = normalize(cross(axis, normal))
 
-    const startAlong = -0.34 * h
+    // Far plumes grow around the centre of the full-detail plume they replace (see addLeafCards `flat`).
+    const startAlong = flat ? -0.34 * h * Math.sqrt(keep) + 0.5 * h * (Math.sqrt(keep) - 1) : -0.34 * h
     const ox = px + axis[0] * startAlong
     const oy = py + axis[1] * startAlong
     const oz = pz + axis[2] * startAlong
@@ -433,7 +454,7 @@ function addCypressFoliage(
     const card = rand()
 
     const v0 = out.positions.length / 3
-    for (let k = 0; k < cardVerts.length; k++) {
+    for (const k of flat ? FLAT_CORNERS : DOME_CORNERS) {
       const [uRaw, v, zOff, tiltS, tiltA] = cardVerts[k]
       const x = (uRaw - 0.5) * w
       const y = v * h
@@ -495,12 +516,7 @@ function addCypressFoliage(
         card
       )
     }
-    out.indices.push3(v0, v0 + 1, v0 + 3)
-    out.indices.push3(v0, v0 + 3, v0 + 2)
-    out.indices.push3(v0 + 1, v0 + 4, v0 + 3)
-    out.indices.push3(v0 + 2, v0 + 3, v0 + 5)
-    out.indices.push3(v0 + 3, v0 + 4, v0 + 6)
-    out.indices.push3(v0 + 3, v0 + 6, v0 + 5)
+    pushCardIndices(out, v0, flat)
   }
 
   const densityScale = (params.leafDensity / 4.2) * keep
@@ -862,17 +878,20 @@ export function addTreeFruit(
   sk: TreeSkeleton,
   params: TreeParams,
   rand: () => number,
-  detail = 1
+  detail = 1,
+  flat = false
 ): void {
   if (params.fruit <= 0) return
   const P = sk.positions
-  const keep = Math.min(1, Math.max(0.3, detail))
+  // Far meshes keep exactly `detail` of the fruit as larger low-poly spheres of the same total area.
+  const keep = Math.min(1, Math.max(flat ? 0.002 : 0.3, detail))
+  const grow = flat ? 1 / Math.sqrt(keep) : 1
   const minFruitY = params.trunkHeight >= 2.0 ? params.trunkHeight * 0.96 : params.trunkHeight * 0.72
   for (let i = 1; i < sk.count; i++) {
     if (sk.tipDistance[i] > Math.min(2, params.leafDepth)) continue
     if (P[i * 3 + 1] < minFruitY) continue
     if (rand() > params.fruit * keep) continue
-    const r = (params.fruitSize / 2) * (0.8 + 0.4 * rand())
+    const r = (params.fruitSize / 2) * (0.8 + 0.4 * rand()) * grow
     const center: Vec3 = [
       P[i * 3] + (rand() - 0.5) * params.leafSize * 0.4,
       P[i * 3 + 1] - r * 1.6,
@@ -881,6 +900,6 @@ export function addTreeFruit(
     const palette = params.fruitColors.length ? params.fruitColors : ['#b3261e']
     const c = linearColor(palette[Math.floor(rand() * palette.length) % palette.length])
     const v = 0.85 + 0.3 * rand()
-    addFruit(out, center, r, [c[0] * v, c[1] * v, c[2] * v], rand())
+    addFruit(out, center, r, [c[0] * v, c[1] * v, c[2] * v], rand(), flat)
   }
 }
