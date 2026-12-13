@@ -657,7 +657,6 @@ export function grassOptions(world: World, sun: THREE.DirectionalLight | null, c
     maxDistance: 95,
     maxBladeHeight: 0.3,
     cameraClearance: 2.6,
-    minAltitude: world.options.seaLevel + 0.65,
     maxSlope: 0.85,
     density,
     sampleColor,

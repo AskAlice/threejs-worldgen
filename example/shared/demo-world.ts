@@ -1169,14 +1169,18 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
             1000
         )
       const treelineAlt = activeWorld.options.seaLevel + Math.max(220, activeWorld.options.rules.alpineMinHeight + 120)
-      const defaultMaxAltitude = Math.min(snowlineAlt, treelineAlt)
+      const minAltitude = grassOpts.minAltitude ?? activeWorld.options.seaLevel + 0.4
+      const maxAltitude = grassOpts.maxAltitude ?? Math.min(snowlineAlt, treelineAlt)
 
       const grassTerrain = (x: number, z: number): number => {
         if (isExcluded(x, z, false)) return NaN
         const s = sampleGrassAt(x, z)
         if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.38) return NaN
         const localSea = sphere ? activeWorld.options.seaLevel - globeDrop(x, z, radius) : activeWorld.options.seaLevel
-        if (s.elevation < localSea + 0.4) return NaN
+        // The altitude band is height over the sphere: on the globe local y (what Grass would compare) is below sea
+        // level everywhere past ~1.5 km from the origin, and Grass's own band culled all grass there (common 140).
+        const altitude = s.elevation - localSea + activeWorld.options.seaLevel
+        if (altitude < minAltitude || altitude > maxAltitude) return NaN
         if (s.temperature < activeWorld.options.ground.snowTemperature) return NaN
         let cov = 0
         for (let k = 0; k < s.count; k++) {
@@ -1251,13 +1255,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         maxDistance: grassOpts.maxDistance ?? 110,
         maxBladeHeight: grassOpts.maxBladeHeight ?? 0.24,
         cameraClearance: grassOpts.cameraClearance ?? 2.0,
-        minAltitude: grassOpts.minAltitude ?? world.options.seaLevel + 0.4,
-        maxAltitude: grassOpts.maxAltitude ?? defaultMaxAltitude,
         maxSlope: grassOpts.maxSlope ?? 0.85,
         density: grassOpts.density ?? grassDensity,
         sampleColor: grassOpts.sampleColor ?? grassColor,
         buildBudget: grassOpts.buildBudget ?? 3,
         ...cleanedGrassOpts,
+        // `grassTerrain` applies the altitude band over the sphere; Grass's own would compare local y.
+        minAltitude: -Infinity,
+        maxAltitude: Infinity,
         onProgress: (f, d) => report(0.86 + f * 0.09, d)
       })
       checkAborted()

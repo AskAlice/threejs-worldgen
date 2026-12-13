@@ -696,7 +696,6 @@ export async function createCoastalFlora(opts: {
     maxDistance: 110,
     maxBladeHeight: 0.3,
     cameraClearance: 2.6,
-    minAltitude: seaLevel + 0.85,
     maxSlope: 0.82,
     density: grassDensity,
     sampleColor: grassColor,

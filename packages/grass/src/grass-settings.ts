@@ -109,9 +109,12 @@ export interface GrassSettings extends GrassStyle {
   cameraClearance: number
   /** Hard ceiling on blade height in metres (`Infinity` disables clamping). */
   maxBladeHeight: number
-  /** Minimum terrain altitude in metres (`-Infinity` disables). */
+  /**
+   * Minimum terrain height in metres, compared with what `terrain` returns (`-Infinity` disables). On a curved world
+   * that is local y, which falls below sea level a little way from the frame origin: gate by altitude in `terrain`.
+   */
   minAltitude: number
-  /** Maximum terrain altitude in metres (`Infinity` disables). */
+  /** Maximum terrain height in metres, as `minAltitude` (`Infinity` disables). */
   maxAltitude: number
   /** Optional `[0..1]` local density multiplier function resolved from function-valued `density`. */
   densityFn: GrassDensityFn | null
