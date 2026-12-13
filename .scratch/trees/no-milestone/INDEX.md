@@ -10,3 +10,4 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [01: Photoreal tree materials, crowns and scale](issues/01-photoreal-tree-materials-and-scale.md) — done
 - [02: Irregular crowns, visible scaffold branches and lifted canopies](issues/02-irregular-crowns-and-lifted-canopies.md) — done
 - [06: Vigour, wind and season on the floor and understory generators](issues/06-floor-and-understory-generator-options.md) — needs-triage
+- [07: Far mesh (T1) casts no shadow, so tree shadows fade out at 32–40 m](issues/07-far-mesh-casts-no-shadow.md) — needs-triage
