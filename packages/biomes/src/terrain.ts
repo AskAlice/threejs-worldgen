@@ -629,6 +629,7 @@ export class WorldTerrain {
     e.building = false
     if (clearStale) e.stale = false
     const geometry = new BufferGeometry()
+    // Eight vertex buffers: WebGPU's default maxVertexBuffers. Pack into an existing one before adding a ninth.
     geometry.setAttribute('position', new BufferAttribute(data.positions, 3))
     geometry.setAttribute('morphPosition', new BufferAttribute(data.morph, 3))
     geometry.setAttribute('normal', new BufferAttribute(data.normals, 3))
