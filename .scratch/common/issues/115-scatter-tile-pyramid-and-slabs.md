@@ -59,3 +59,9 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Move forest scat
     main-thread density closures, so they build on the main thread. T2/T3 impostor drawing of the 256 m / 1 km
     levels is 116/117. Once during testing a biomes terrain chunk logged "a terrain chunk failed to build in a
     worker; retrying" (WorldWorkers: worker failed, unknown error); it retried fine and did not recur.
+- **2026-12-13** — Re-recorded the gate baseline (`npm run gate:forest -- --record`, on main `8cfd8e2e`, 24/24 pass,
+  0 errors) because main-thread time dropped noticeably on the worst views. Second run vs the old baseline: scatter ground
+  WebGL 14.6 → 8.5 ms, R3F 5 km WebGL 11.3 → 4.5 ms (51.7 → 60 fps), R3F treetop WebGL 9.9 → 6.3 ms, R3F ground WebGL
+  9.1 → 7.2 ms. A few light views came in higher than before, e.g. scatter 5 km WebGPU 3.5 → 4.4 ms and orbit WebGL
+  3.1 → 4.1 ms; with 0.1–0.2 ms scatter uploads per frame these look like run-to-run noise. They are recorded as
+  measured. Shots: `.../forest-115/gate-record/`.

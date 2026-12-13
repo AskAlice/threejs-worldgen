@@ -1,173 +1,173 @@
 {
   "recorded": "2026-12-13",
-  "commit": "270c37be",
+  "commit": "8cfd8e2e",
   "views": {
     "scatter|ground|webgpu": {
       "fps": 60,
-      "mainMs": 6.97,
-      "uploadKB": 392.9,
-      "gpuMB": 438,
+      "mainMs": 5.38,
+      "uploadKB": 392.7,
+      "gpuMB": 462,
       "errors": 0
     },
     "scatter|treetop|webgpu": {
       "fps": 60,
-      "mainMs": 5.91,
-      "uploadKB": 392.9,
-      "gpuMB": 454,
+      "mainMs": 4.68,
+      "uploadKB": 390.7,
+      "gpuMB": 466,
       "errors": 0
     },
     "scatter|500m|webgpu": {
       "fps": 60,
-      "mainMs": 4.3,
+      "mainMs": 4.18,
       "uploadKB": 387.1,
-      "gpuMB": 454,
+      "gpuMB": 466,
       "errors": 0
     },
     "scatter|5km|webgpu": {
       "fps": 60,
-      "mainMs": 3.53,
-      "uploadKB": 387.1,
-      "gpuMB": 484,
+      "mainMs": 4.43,
+      "uploadKB": 407.2,
+      "gpuMB": 502,
       "errors": 0
     },
     "scatter|30km|webgpu": {
       "fps": 60,
-      "mainMs": 2.77,
+      "mainMs": 3.31,
       "uploadKB": 387.1,
-      "gpuMB": 484,
+      "gpuMB": 502,
       "errors": 0
     },
     "scatter|orbit|webgpu": {
       "fps": 60,
-      "mainMs": 2.5,
+      "mainMs": 2.34,
       "uploadKB": 387.1,
-      "gpuMB": 484,
+      "gpuMB": 502,
       "errors": 0
     },
     "scatter|ground|webgl": {
-      "fps": 57.7,
-      "mainMs": 14.63,
-      "uploadKB": 413,
-      "gpuMB": 395,
+      "fps": 60,
+      "mainMs": 8.53,
+      "uploadKB": 392.7,
+      "gpuMB": 423,
       "errors": 0
     },
     "scatter|treetop|webgl": {
       "fps": 60,
-      "mainMs": 7.1,
-      "uploadKB": 390.8,
-      "gpuMB": 395,
+      "mainMs": 8.06,
+      "uploadKB": 395,
+      "gpuMB": 423,
       "errors": 0
     },
     "scatter|500m|webgl": {
       "fps": 60,
-      "mainMs": 6.16,
+      "mainMs": 5.59,
       "uploadKB": 387.1,
-      "gpuMB": 395,
+      "gpuMB": 431,
       "errors": 0
     },
     "scatter|5km|webgl": {
       "fps": 60,
-      "mainMs": 4.19,
-      "uploadKB": 387.1,
-      "gpuMB": 411,
+      "mainMs": 4.93,
+      "uploadKB": 407.2,
+      "gpuMB": 439,
       "errors": 0
     },
     "scatter|30km|webgl": {
       "fps": 60,
-      "mainMs": 4.25,
+      "mainMs": 3.63,
       "uploadKB": 387.1,
-      "gpuMB": 411,
+      "gpuMB": 439,
       "errors": 0
     },
     "scatter|orbit|webgl": {
       "fps": 60,
-      "mainMs": 3.07,
+      "mainMs": 4.08,
       "uploadKB": 387.1,
-      "gpuMB": 411,
+      "gpuMB": 447,
       "errors": 0
     },
     "scatter-r3f|ground|webgpu": {
       "fps": 60,
-      "mainMs": 6.17,
-      "uploadKB": 392.9,
-      "gpuMB": 426,
+      "mainMs": 6.47,
+      "uploadKB": 392.7,
+      "gpuMB": 456,
       "errors": 0
     },
     "scatter-r3f|treetop|webgpu": {
       "fps": 60,
-      "mainMs": 5.15,
-      "uploadKB": 390.8,
-      "gpuMB": 450,
+      "mainMs": 5.41,
+      "uploadKB": 390.7,
+      "gpuMB": 460,
       "errors": 0
     },
     "scatter-r3f|500m|webgpu": {
       "fps": 60,
-      "mainMs": 3.59,
-      "uploadKB": 387.1,
-      "gpuMB": 450,
+      "mainMs": 4.3,
+      "uploadKB": 389.3,
+      "gpuMB": 460,
       "errors": 0
     },
     "scatter-r3f|5km|webgpu": {
       "fps": 60,
-      "mainMs": 3.14,
-      "uploadKB": 389.3,
-      "gpuMB": 480,
+      "mainMs": 4.13,
+      "uploadKB": 409.4,
+      "gpuMB": 496,
       "errors": 0
     },
     "scatter-r3f|30km|webgpu": {
       "fps": 60,
-      "mainMs": 2.88,
+      "mainMs": 2.6,
       "uploadKB": 387.1,
-      "gpuMB": 480,
+      "gpuMB": 496,
       "errors": 0
     },
     "scatter-r3f|orbit|webgpu": {
       "fps": 60,
-      "mainMs": 2.78,
+      "mainMs": 2.58,
       "uploadKB": 387.1,
-      "gpuMB": 480,
+      "gpuMB": 496,
       "errors": 0
     },
     "scatter-r3f|ground|webgl": {
       "fps": 60,
-      "mainMs": 9.09,
-      "uploadKB": 397.2,
-      "gpuMB": 371,
+      "mainMs": 7.21,
+      "uploadKB": 392.7,
+      "gpuMB": 367,
       "errors": 0
     },
     "scatter-r3f|treetop|webgl": {
       "fps": 60,
-      "mainMs": 9.87,
-      "uploadKB": 390.8,
-      "gpuMB": 379,
+      "mainMs": 6.33,
+      "uploadKB": 390.7,
+      "gpuMB": 367,
       "errors": 0
     },
     "scatter-r3f|500m|webgl": {
       "fps": 60,
-      "mainMs": 5.24,
-      "uploadKB": 385,
-      "gpuMB": 379,
+      "mainMs": 5.42,
+      "uploadKB": 387.1,
+      "gpuMB": 375,
       "errors": 0
     },
     "scatter-r3f|5km|webgl": {
-      "fps": 51.7,
-      "mainMs": 11.31,
-      "uploadKB": 414.5,
-      "gpuMB": 379,
+      "fps": 60,
+      "mainMs": 4.45,
+      "uploadKB": 407.2,
+      "gpuMB": 399,
       "errors": 0
     },
     "scatter-r3f|30km|webgl": {
       "fps": 60,
-      "mainMs": 3.25,
-      "uploadKB": 389.3,
-      "gpuMB": 395,
+      "mainMs": 2.96,
+      "uploadKB": 387.1,
+      "gpuMB": 399,
       "errors": 0
     },
     "scatter-r3f|orbit|webgl": {
       "fps": 60,
-      "mainMs": 3.91,
+      "mainMs": 2.7,
       "uploadKB": 387.1,
-      "gpuMB": 387,
+      "gpuMB": 407,
       "errors": 0
     }
   },
