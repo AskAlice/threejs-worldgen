@@ -2,7 +2,6 @@ import {
   BufferAttribute,
   BufferGeometry,
   Color,
-  DynamicDrawUsage,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
@@ -498,7 +497,6 @@ export class Props {
     if (glow) g.setAttribute('aGlow', new InstancedBufferAttribute(glow, 2))
     const mesh = new InstancedMesh(g, this.material(material), count)
     mesh.name = `props/${name}`
-    mesh.instanceMatrix.setUsage(DynamicDrawUsage)
     mesh.castShadow = name === 'cables' ? false : this.options.castShadow
     mesh.receiveShadow = this.options.receiveShadow
     this.object.add(mesh)

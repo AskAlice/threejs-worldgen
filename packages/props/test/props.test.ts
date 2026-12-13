@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { Matrix4, type MeshStandardNodeMaterial, Quaternion, Vector3 } from 'three/webgpu'
+import { DynamicDrawUsage, Matrix4, type MeshStandardNodeMaterial, Quaternion, Vector3 } from 'three/webgpu'
 import { float, normalView, time } from 'three/tsl'
 import { World, createSample } from 'threejs-biomes'
 import {
@@ -272,6 +272,8 @@ test('Props: one instanced mesh per (shape, material), cables per span, damage l
     assert.ok(!Array.isArray(m.material), 'multi-material mesh')
     assert.equal(m.instanceColor, null, 'instanceColor tints snow')
     assert.ok(m.geometry.getAttribute('aTint') && m.geometry.getAttribute('aStates'))
+    // three re-uploads dynamic attributes every frame; matrices only change on update().
+    assert.notEqual(m.instanceMatrix.usage, DynamicDrawUsage, `${m.name} matrices re-upload every frame`)
   }
   // The middle pole's top before and after full damage.
   const poleTop = () => {
@@ -284,8 +286,13 @@ test('Props: one instanced mesh per (shape, material), cables per span, damage l
     return new Vector3(0, 1, 0).applyQuaternion(q)
   }
   assert.ok(poleTop().y > 0.9999)
+  const matrices = () => props.meshes.get('cylinder|wood')?.instanceMatrix.version ?? -1
+  const version = matrices()
+  props.update()
+  assert.equal(matrices(), version, 'unchanged props re-upload')
   props.states.set(1, { damage: 1, snow: 0.5 })
   props.update()
+  assert.ok(matrices() > version, 'changed props not re-uploaded')
   assert.ok(Math.acos(poleTop().y) > 0.3, 'damaged pole does not lean')
   const st = props.meshes.get('cylinder|wood')!.geometry.getAttribute('aStates').array
   assert.equal(st[4 + 3], 1)
