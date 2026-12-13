@@ -525,7 +525,11 @@ export function createLeafMaterial(
   const texelRate = max(fwidth(uvNode.x), fwidth(uvNode.y)).mul(512)
   const cardCut = fract(attribute('cardRandom', 'float').mul(7.31).add(instanceRandoms().a.mul(3.7)))
   const cut = mix(float(0.45), cardCut, log2(texelRate).clamp(0, 1))
-  const coverage = sample.a.sub(cut).div(max(fwidth(sample.a), 1e-4)).add(0.5).clamp(0, 1)
+  const coverage = sample.a
+    .sub(cut)
+    .div(max(fwidth(sample.a), 1e-4))
+    .add(0.5)
+    .clamp(0, 1)
 
   const base = varied(vertexColor().rgb.mul(sample.rgb), p)
   const albedo = scorched(base, w) // untinted: the back-lit glow below never had the instance tint
