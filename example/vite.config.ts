@@ -248,6 +248,7 @@ export default defineConfig(({ command }) => ({
   resolve: {
     alias: [
       { find: /^threejs-biomes\/worker(\?worker)?$/, replacement: src('biomes/src/worker.ts') + '$1' },
+      { find: /^threejs-city\/worker(\?worker)?$/, replacement: src('city/src/worker.ts') + '$1' },
       { find: /^threejs-wave-function-collapse\/core$/, replacement: src('wave-function-collapse/src/core.ts') },
       ...packages.flatMap((dir) => [
         { find: new RegExp(`^${name(dir)}/react$`), replacement: src(`${dir}/src/react.tsx`) },
