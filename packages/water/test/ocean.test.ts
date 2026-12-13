@@ -193,3 +193,43 @@ test('visual FFT follows elapsed time, skips hidden frames and keeps patch offse
   assert.equal(displacement.version - initial, 32)
   ocean.dispose()
 })
+
+test('the FFT is not re-synthesised while the whole view is above the horizon', () => {
+  const camera = new PerspectiveCamera(50, 1.5, 0.1, 1000)
+  camera.position.y = 40
+  const ocean = new Ocean({ camera })
+  const displacement = ocean['fftMaps']!.displacement[0]
+  camera.lookAt(0, 140, -100)
+  ocean.update(1)
+  const before = displacement.version
+  assert.equal(ocean.stats.inView, false)
+  ocean.update(1)
+  assert.equal(displacement.version, before)
+  // Buoyancy still follows the clock.
+  const fft = new FftOcean(DEFAULT_OCEAN.waves)
+  fft.update(2)
+  assert.ok(Math.abs(ocean.waterAt(5, 0, 7).height - fft.sample(5, 7).height) < 1e-9)
+  camera.lookAt(0, 30, -100)
+  ocean.update(1)
+  assert.equal(ocean.stats.inView, true)
+  assert.equal(displacement.version, before + 1)
+  // From under water looking down there is no surface to see; looking up there is.
+  camera.position.y = -40
+  camera.lookAt(0, -140, -100)
+  ocean.update(1)
+  assert.equal(ocean.stats.inView, false)
+  camera.lookAt(0, 0, -100)
+  ocean.update(1)
+  assert.equal(ocean.stats.inView, true)
+  // On a planet the horizon dips about 20° at 400 km: a level view (bottom edge 25° down) still holds sea.
+  const planet = new Ocean({ camera, radius: 6371000 })
+  camera.position.set(0, 6371000 + 400000, 0)
+  camera.lookAt(0, 6371000 + 400000, -100000)
+  planet.update(1)
+  assert.equal(planet.stats.inView, true)
+  camera.lookAt(0, 6371000 + 400000 + 100000, -100000)
+  planet.update(1)
+  assert.equal(planet.stats.inView, false)
+  ocean.dispose()
+  planet.dispose()
+})

@@ -95,6 +95,8 @@ export interface OceanStats {
   extent: number
   /** Vertices in the ring grid. */
   vertices: number
+  /** Whether any of the sea can fall inside the camera's view (false: looking above the horizon, or up from below the surface). */
+  inView: boolean
 }
 
 /** The sea surface at a point, from {@link Ocean.waterAt}. */
@@ -160,7 +162,7 @@ export class Ocean {
   /** Shader uniforms (for advanced tweaks). */
   readonly uniforms: WaterUniforms = createWaterUniforms()
   /** Live counters, refreshed by {@link Ocean.update}. */
-  readonly stats: OceanStats = { altitude: 0, innerRadius: 0, extent: 0, vertices: 0 }
+  readonly stats: OceanStats = { altitude: 0, innerRadius: 0, extent: 0, vertices: 0, inView: true }
   /** Camera the grid follows. Can be swapped at any time. */
   camera: Camera
   /** World providing sea level and planet radius, or `null` to use the `seaLevel`/`radius` settings. */
@@ -395,6 +397,7 @@ export class Ocean {
       ph[i] = wrap(wv.k * (wv.dirX * g.u + wv.dirZ * g.v) + a.phase[i] - wv.omega * this.time)
     }
     setWavePhases(u, ph)
+    this.stats.inView = this.seaInView(altitude, rs)
     if (s.waveModel === 'fft' && this.fft && this.fftMaps) {
       const off = this.fftOffset
       for (let c = 0; c < FFT_CASCADES; c++) {
@@ -404,7 +407,10 @@ export class Ocean {
       // Compare clock ticks so fractional frame times don't accumulate drift. Never replay missed ticks.
       const tick = (t: number) => Math.floor(t * s.fftRate + 1e-8)
       const due =
-        this.object.visible && this.time !== this.fftTime && (s.fftRate <= 0 || tick(this.time) !== tick(this.fftTime))
+        this.object.visible &&
+        this.stats.inView &&
+        this.time !== this.fftTime &&
+        (s.fftRate <= 0 || tick(this.time) !== tick(this.fftTime))
       if (due) {
         this.fft.update(this.time)
         this.fftTime = this.time
@@ -417,6 +423,29 @@ export class Ocean {
     this.stats.altitude = altitude
     this.stats.innerRadius = inner
     this.stats.extent = extent
+  }
+
+  /**
+   * Whether any sea can fall inside the camera's frustum: false when every view ray stays above the
+   * horizon (or, from under water, below it). Conservative; terrain in front of the sea is not considered.
+   */
+  private seaInView(altitude: number, rs: number): boolean {
+    const camera = this.camera as Camera & { isPerspectiveCamera?: boolean }
+    if (!camera.isPerspectiveCamera) return true
+    const room = this.waves.reduce((sum, wv) => sum + wv.amplitude, 0) * 2 + 1
+    if (Math.abs(altitude) <= room) return true
+    const up = this.grid.up
+    // Sine of the horizon's dip below horizontal, from the crests' sphere; 0 on a flat sea.
+    const ratio = rs > 0 && altitude > 0 ? (rs + room) / (rs + altitude) : 1
+    const dip = Math.sqrt(Math.max(0, 1 - ratio * ratio))
+    // Frustum corners and edge midpoints; the margin covers the edges between them.
+    for (let i = 0; i < 8; i++) {
+      _x.set(NDC[i * 2], NDC[i * 2 + 1], 0.5).applyMatrix4(camera.projectionMatrixInverse)
+      const d = _x.transformDirection(camera.matrixWorld)
+      const sin = d.x * up[0] + d.y * up[1] + d.z * up[2]
+      if (altitude > 0 ? sin < 0.03 - dip : sin > -0.03) return true
+    }
+    return false
   }
 
   private reanchor(up: number[], rs: number, keepPhase: boolean, du = 0, dv = 0) {
@@ -556,6 +585,7 @@ const cross3 = (a: number[], b: number[]) => [
   a[0] * b[1] - a[1] * b[0]
 ]
 
+const NDC = [-1, -1, 1, -1, -1, 1, 1, 1, 0, -1, 0, 1, -1, 0, 1, 0]
 const _v = new Vector3()
 const _x = new Vector3()
 const _y = new Vector3()
