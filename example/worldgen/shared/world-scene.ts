@@ -42,15 +42,9 @@ import {
 import { installDemoFpsCounter, keepAboveGround } from '../../shared/shared'
 import { exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
 import { worldWorkers } from '../../shared/world-workers'
+import { impostorReach } from '../../shared/demo-world-config'
 import { createCanopyDensity, createCoverReader, type CoverReader } from '../../shared/cover-density'
-import {
-  afterFirstFrame,
-  getDemoLoader,
-  warmGrassAsync,
-  warmRiversAsync,
-  warmTerrainAsync,
-  yieldToMain
-} from '../../shared/loading'
+import { getDemoLoader, warmGrassAsync, warmRiversAsync, warmTerrainAsync, yieldToMain } from '../../shared/loading'
 
 // The combined world showcase, shared by world.ts (three.js) and world-r3f.tsx (React Three Fiber): a globe surface
 // (coastal cove, forest valley and river bank views found on the seed's terrain, with sky, weather, clouds, ocean,
@@ -654,7 +648,8 @@ export async function createSurfaceRuntime(
   const cameraPositions = [sites.coastal.position, sites.forest.position, sites.river.position]
   const SMALL_FLORA_RE =
     /^(fern|reed|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|shrub|boulder|rock)$/
-  const scatterReach = isWebGPU ? 280 : 220
+  // Impostors (baked when first drawn, kept in IndexedDB) carry the forest to the T2 reach (common 116).
+  const scatterReach = ctx.impostors ? impostorReach(isWebGPU) : isWebGPU ? 280 : 220
   // WebGL keeps half the trees the cover asks for: its forest view then draws about the triangles it drew before 133.
   const treeShare = isWebGPU ? 1 : 0.5
   // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them.
@@ -732,7 +727,7 @@ export async function createSurfaceRuntime(
     return 0
   }
 
-  const { bakeVegetationImpostors, createVegetationLayers } = await import('threejs-trees')
+  const { createVegetationLayers } = await import('threejs-trees')
   const numericSeed = (seedOf(seed) % 99_999) + 1
   const layers = await createVegetationLayers({
     species: VEGETATION_SPECIES,
@@ -740,9 +735,11 @@ export async function createSurfaceRuntime(
     seed: numericSeed,
     castShadow: true,
     // Full mesh to 40 m, crossfading into the far mesh to 120 m (common 114); `?crossfade=0` switches without it.
-    lodDistances: [40, 120, 560],
+    lodDistances: [40, 120, ctx.impostors ? scatterReach : 560],
     crossfade: Number(new URLSearchParams(globalThis.location?.search).get('crossfade') ?? 8),
-    impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
+    impostors: ctx.impostors,
+    // 512 / 4 = 128 px per view (common 137: 32 px blurred the hand-off).
+    impostor: { mode: 'octahedral', frames: 4, size: 512, hemisphere: true, alphaTest: 0.5 },
     density: biomeDensity,
     onProgress: (done, total, d) =>
       demoLoader.task('surface', 88).update(0.65 + (total > 0 ? done / total : 1) * 0.2, d),
@@ -768,12 +765,6 @@ export async function createSurfaceRuntime(
   })
   scene.add(scatter.object)
   exposeScatterForDebug(scatter)
-  let disposed = false
-  if (ctx.impostors)
-    afterFirstFrame(async () => {
-      if (!disposed && (await bakeVegetationImpostors(layers, renderer, () => disposed)) && !disposed)
-        scatter.set({ layers })
-    })
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)
@@ -945,7 +936,6 @@ export async function createSurfaceRuntime(
     shaderTime,
     sites,
     dispose: () => {
-      disposed = true
       rain.dispose()
       lightning.dispose()
       clouds.dispose()

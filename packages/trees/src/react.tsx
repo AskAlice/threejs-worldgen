@@ -6,10 +6,10 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import { useFrame, useThree, type ThreeElements } from '@react-three/fiber'
-import type { DirectionalLight, Renderer } from 'three/webgpu'
+import type { DirectionalLight } from 'three/webgpu'
 import { disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { Scatter, type ScatterProps } from 'threejs-scatter/react'
-import { bakeVegetationImpostors, createVegetationLayers, type VegetationOptions } from './layers.ts'
+import { createVegetationLayers, type VegetationOptions } from './layers.ts'
 import {
   createBarkMaterial,
   createFruitMaterial,
@@ -106,7 +106,7 @@ export function Tree({
 /** Props of `<Forest>`: the vegetation set plus every `<Scatter>` prop except `layers`. */
 export type ForestProps = Omit<ScatterProps, 'layers'> &
   Omit<VegetationOptions, 'renderer'> & {
-    /** Octahedral impostors for far levels, baked with the R3F renderer once the forest has drawn (WebGPURenderer). */
+    /** Octahedral impostors for far levels, each baked when first drawn and kept in IndexedDB (WebGPURenderer). */
     impostors?: boolean
     /** Wind for all tree materials. The sun defaults to the first DirectionalLight in the scene. */
     environment?: TreeEnvironment
@@ -160,10 +160,6 @@ export function Forest({
     let cancelled = false
     let made: ScatterLayer[] | null = null
     const userDensity = latest.current.density
-    const bakeWith =
-      impostors && (gl as unknown as { isWebGPURenderer?: boolean }).isWebGPURenderer
-        ? (gl as unknown as Renderer)
-        : null
     createVegetationLayers({
       species: latest.current.species,
       variants,
@@ -182,15 +178,13 @@ export function Forest({
       simplifiedDetail,
       impostor,
       castShadow,
-      weather
-    }).then(async (l) => {
+      weather,
+      // Baked when first drawn (one a frame) and kept in IndexedDB, so they never delay the forest (common 105, 116).
+      impostors: impostors && !!(gl as unknown as { isWebGPURenderer?: boolean }).isWebGPURenderer
+    }).then((l) => {
       if (cancelled) return disposeLayers(l)
       made = l
       setLayers(l)
-      if (!bakeWith) return
-      // Impostors are baked once the forest has drawn, so they never delay it (common 105).
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      if (!cancelled && (await bakeVegetationImpostors(l, bakeWith, () => cancelled)) && !cancelled) setLayers([...l])
     })
     return () => {
       cancelled = true

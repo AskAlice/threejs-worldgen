@@ -16,18 +16,14 @@ import {
 } from 'threejs-biomes'
 import { generatePlanetPopulationAsync, renderPlanetNightLights, createPlanetNightLightsTexture } from 'threejs-city'
 import { Weather, WeatherAtmosphere, WeatherClouds } from 'threejs-weathering'
-import {
-  bakeVegetationImpostors,
-  createVegetationLayers,
-  setTreeEnvironment,
-  type VegetationSpecies
-} from 'threejs-trees'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { Scatter, disposeLayers } from 'threejs-scatter'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import { Lakes, Ocean, Rivers, WaterPrepass, computeHydrology } from 'threejs-water'
 import { exposeScatterForDebug } from '../../shared/demo-shot'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
-import { afterFirstFrame, warmGrassAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
+import { warmGrassAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
+import { impostorReach } from '../../shared/demo-world-config'
 import { bakePlanetTextures } from '../../shared/planet-bake'
 
 // The threejs-biomes sandbox scene, shared by terrain.ts (three.js) and terrain-r3f.tsx (React Three Fiber): every
@@ -51,7 +47,7 @@ export interface TerrainParams {
   originLon: number
   worldInput: WorldInput
   initialDistance: number
-  /** Octahedral far-flora impostors, baked after the first frame (`?impostors=0` turns them off). */
+  /** Octahedral far-flora impostors to 1.5 km (1 km on WebGL2), baked when first drawn (`?impostors=0`: none). */
   impostors: boolean
 }
 
@@ -842,14 +838,20 @@ export async function createBiomesScene({
   }
 
   const floraSeed = typeof world.options.seed === 'number' ? world.options.seed : 7
+  // Impostors (baked when first drawn, kept in IndexedDB) carry the flora to the T2 reach (common 116).
+  const floraReach = params.impostors
+    ? impostorReach((renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend === true)
+    : 300
   const scatterLayers = await createVegetationLayers({
     species: BIOME_SPECIES,
     variants: 1,
     seed: floraSeed,
     simplifiedDetail: 0.35,
     castShadow: true,
-    lodDistances: [65, 165, 420],
-    impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
+    lodDistances: [65, 165, params.impostors ? floraReach : 420],
+    impostors: params.impostors,
+    // 512 / 4 = 128 px per view (common 137: 32 px blurred the hand-off).
+    impostor: { mode: 'octahedral', frames: 4, size: 512, hemisphere: true, alphaTest: 0.5 },
     onProgress: (done, total, d) => tasks.flora.update((total > 0 ? done / total : 1) * 0.55, d),
     density: (name, lx, lz) => {
       const isSmall = SMALL_FLORA_RE.test(name)
@@ -889,17 +891,12 @@ export async function createBiomesScene({
     terrain: (lx, lz) => floraFrame.height(lx, lz),
     layers: scatterLayers,
     seed: floraSeed,
-    maxDistance: 300,
+    maxDistance: floraReach,
     buildBudget: 8,
     warmupMs: 900,
     onProgress: (f, d) => tasks.flora.update(0.55 + f * 0.2, d)
   })
   exposeScatterForDebug(floraScatter)
-  if (params.impostors)
-    afterFirstFrame(async () => {
-      if (!disposed && (await bakeVegetationImpostors(scatterLayers, renderer, () => disposed)) && !disposed)
-        floraScatter.set({ layers: scatterLayers })
-    })
 
   const biomeTintTable = new Float32Array(world.options.biomes.length * 3)
   {

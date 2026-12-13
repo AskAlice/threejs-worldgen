@@ -83,7 +83,6 @@ if (lineup) {
   const build = (reportInitial = false) =>
     buildVegetationLayers(
       veg,
-      renderer,
       vegData.density,
       reportInitial
         ? (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.7, detail)

@@ -54,14 +54,7 @@ import type { SchemaOptions } from '../../shared/leva-options'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
 import { worldWorkers } from '../../shared/world-workers'
-import {
-  afterFirstFrame,
-  warmGrassAsync,
-  warmRiversAsync,
-  warmTerrainAsync,
-  yieldToMain,
-  type LoaderTask
-} from '../../shared/loading'
+import { warmGrassAsync, warmRiversAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
 
 // Shared by the threejs-weathering sandboxes (weathering.ts and weathering-r3f.tsx): seeded weather, clouds,
 // atmosphere, wet/snowy/burnt states, rain, lightning, wildfire, and forests — defaults to a spherical globe
@@ -619,6 +612,7 @@ export async function createFlora(
       simplifiedDetail: 0.25,
       castShadow: true,
       lodDistances: [65, 165, 480],
+      impostors: params.get('impostors') !== '0',
       impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
       onProgress: (done, total, d) => floraTask.update((total > 0 ? done / total : 1) * 0.55, d),
       density: biomeDensity,
@@ -643,18 +637,7 @@ export async function createFlora(
       onProgress: (f, d) => floraTask.update(0.55 + f * 0.2, d)
     })
     scatter = created
-    let forestDisposed = false
-    if (params.get('impostors') !== '0')
-      afterFirstFrame(async () => {
-        if (
-          !forestDisposed &&
-          (await trees.bakeVegetationImpostors(layers, renderer, () => forestDisposed)) &&
-          !forestDisposed
-        )
-          created.set({ layers })
-      })
     disposeForest = () => {
-      forestDisposed = true
       created.dispose()
       disposeLayers(layers)
     }

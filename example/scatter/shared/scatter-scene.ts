@@ -18,6 +18,7 @@ import {
 } from 'threejs-trees'
 import { globeDrop } from '../../shared/globe'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
+import { impostorReach } from '../../shared/demo-world-config'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
 import {
   type CoverReader,
@@ -446,10 +447,9 @@ export const VEGETATION_PANEL = {
   choices: { mode: ['octahedral', 'billboard'] }
 }
 
-/** The scatter layers of every species, impostors baked with `renderer` (null: no impostors). */
+/** The scatter layers of every species, impostors (baked when first drawn) out to {@link IMPOSTOR_REACH}. */
 export async function buildVegetationLayers(
   veg: VegetationSettings,
-  renderer: THREE.WebGPURenderer | null,
   density: ((name: string, x: number, z: number) => number) | RuleSpec,
   onProgress?: (done: number, total: number, detail: string) => void
 ) {
@@ -466,8 +466,8 @@ export async function buildVegetationLayers(
       farTriangles: veg.farTriangles,
       crossfade: veg.crossfade,
       castShadow: veg.castShadow,
-      renderer: veg.impostors ? renderer : null,
-      lodDistances: [40, 120, 340],
+      impostors: veg.impostors,
+      lodDistances: [40, 120, veg.impostors ? IMPOSTOR_REACH : 340],
       impostor: atlas,
       density,
       onProgress: onProgress && ((done, total, detail) => onProgress(i * total + done, 2 * total, detail))
@@ -484,8 +484,11 @@ export async function buildVegetationLayers(
   return layers
 }
 
+/** How far the impostors draw: 1.5 km, 1 km on WebGL2 (`?webgl`). */
+export const IMPOSTOR_REACH = impostorReach(!new URLSearchParams(globalThis.location?.search).has('webgl'))
+
 /** Scatter settings the sandbox starts from (the rest are the package defaults). */
-export const SCATTER_START = { seed: 3, maxDistance: 300, buildBudget: 2 }
+export const SCATTER_START = { seed: 3, maxDistance: IMPOSTOR_REACH, buildBudget: 2 }
 export const SCATTER_RANGES: Record<string, [number, number, number]> = {
   seed: [1, 100, 1],
   tileSize: [16, 256, 8],

@@ -40,12 +40,7 @@ import {
 import type { Props } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { Sky, shadowFocus, type SkyInput } from 'threejs-sky'
-import {
-  bakeVegetationImpostors,
-  createVegetationLayers,
-  setTreeEnvironment,
-  type VegetationSpecies
-} from 'threejs-trees'
+import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { Fleet, circlePoints, type VehicleType } from 'threejs-vehicles'
 import { Ocean, Rivers, WaterPrepass } from 'threejs-water'
 import {
@@ -61,6 +56,7 @@ import {
   DEMO_PACKAGES,
   createExclusionPredicate,
   detectWebGPU,
+  impostorReach,
   resolveDepthBufferMode,
   resolveDemoPackages,
   type DemoPackage,
@@ -85,7 +81,6 @@ import { globePivot } from './globe-pivot'
 import { worldWorkers } from './world-workers'
 import { createStageGate } from './stage-gate'
 import {
-  afterFirstFrame,
   createShaderWarmupDismiss,
   getDemoLoader,
   warmTerrainAsync,
@@ -153,9 +148,12 @@ export interface DemoTreesOptions {
   species?: VegetationSpecies[]
   /** Variants per species (default `1` for fast startup). */
   variants?: number
-  /** Octahedral impostors for far LODs, baked after the first frame (default `true`; `?impostors=0` turns them off). */
+  /**
+   * Octahedral impostors for far LODs out to 1.5 km (1 km on WebGL2), each baked when first drawn and kept in
+   * IndexedDB (default `true`; `?impostors=0` turns them off).
+   */
   impostors?: boolean
-  /** Maximum scatter radius, metres (default `550`). */
+  /** Maximum scatter radius, metres (default: the impostors' reach, 360 without them). */
   maxDistance?: number
   /** Per-frame tile build budget, ms (default `3`). */
   buildBudget?: number
@@ -1043,7 +1041,10 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
           bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
         }
       }
-      const maxDistance = treesOpts.maxDistance ?? 360
+      // Impostors (baked when first drawn, kept in IndexedDB) carry the trees out to the T2 reach (common 116).
+      const impostors = treesOpts.impostors ?? new URLSearchParams(search).get('impostors') !== '0'
+      const reach = impostorReach(isWebGPU)
+      const maxDistance = treesOpts.maxDistance ?? (impostors ? reach : 360)
       // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them. The lattice
       // also loads the world's land-use areas there, which `clears` reads.
       const coverReader = createCoverReader(activeWorld, worldWorkers())
@@ -1098,6 +1099,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         variants: treesOpts.variants ?? 1,
         seed: numSeed,
         castShadow: treesOpts.castShadow ?? true,
+        impostors,
+        ...(impostors ? { lodDistances: [40, 120, reach] as [number, number, number] } : {}),
         density,
         weather: weatherUniforms ?? undefined,
         onProgress: (done, total, d) => report(0.72 + (total > 0 ? done / total : 1) * 0.09, d)
@@ -1118,16 +1121,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       })
       exposeScatterForDebug(scatter)
       checkAborted()
-      // Impostors are baked after the first frame so they don't add to load time (common 103/105).
-      if (treesOpts.impostors ?? new URLSearchParams(search).get('impostors') !== '0') {
-        const bakeLayers = scatterLayers
-        const bakeScatter = scatter
-        afterFirstFrame(async () => {
-          if (previewStopped) return
-          if ((await bakeVegetationImpostors(bakeLayers, activeRenderer, () => previewStopped)) && !previewStopped)
-            bakeScatter.set({ layers: bakeLayers })
-        })
-      }
     }
     report(0.86, 'Growing ground grass…')
     await compileStage()

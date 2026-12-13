@@ -1,3 +1,8 @@
+/** How far far-flora impostors (T2) draw: 1.5 km on WebGPU, 1 km on WebGL2 (common 109, 116). */
+export function impostorReach(webgpu: boolean): number {
+  return webgpu ? 1500 : 1000
+}
+
 /** Common environment/scenery packages managed automatically by {@link createDemoWorld} and `<DemoWorld>`. */
 export const DEMO_PACKAGES = [
   'biomes',

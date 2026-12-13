@@ -69,7 +69,6 @@ function Forest({
   setView: (v: ViewSpec) => void
 }) {
   const height = demo.height
-  const gl = useThree((s) => s.gl) as unknown as THREE.WebGPURenderer
   const scatterOptions = useSpec('Scatter', { defaults: SCATTER_SETTINGS, ranges: SCATTER_RANGES })
   const veg = useSpec('createVegetationLayers', { defaults: VEGETATION, ...VEGETATION_PANEL }) as VegetationSettings
   const cam = useMemo(() => camOverride(params, false, height), [height])
@@ -102,7 +101,6 @@ function Forest({
       async () => {
         const next = await buildVegetationLayers(
           veg,
-          gl,
           vegData.density,
           initial ? (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.7, detail) : undefined
         )
@@ -116,7 +114,7 @@ function Forest({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [vegKey, vegData, gl])
+  }, [vegKey, vegData])
   // The replaced layers are freed once <Scatter> has swapped them out.
   useEffect(() => {
     if (!layers) return
