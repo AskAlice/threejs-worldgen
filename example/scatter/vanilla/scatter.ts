@@ -119,7 +119,7 @@ if (lineup) {
     camera,
     scene,
     renderer,
-    ...grassOptions(world, env.sun),
+    ...grassOptions(world, env.sun, cover),
     onProgress: (f, d) => floraTask.update(0.85 + f * 0.15, d)
   })
   grass.setOrigin(world.frame.origin, world.frame)

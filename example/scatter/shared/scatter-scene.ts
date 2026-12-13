@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { BIOMES, createSample, type World } from 'threejs-biomes'
+import { BIOMES, canopyLight, createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import type { RuleSpec, Scatter, ScatterOptions, ScatterStats } from 'threejs-scatter'
 import {
@@ -520,9 +520,11 @@ function buildBiomeGrassTints(world: World, basePreset: PresetName): Float32Arra
 
 /**
  * View-safe ambient ground grass on bare slopes strictly above sea/water levels so boulders/rocks stay nestled in
- * organic tufts without blocking the overlook vista: the Grass options (less camera, scene and renderer).
+ * organic tufts without blocking the overlook vista: the Grass options (less camera, scene and renderer). With the
+ * page's `cover` reader the grass thins with the light under the canopy (`canopyLight`), leaving the forest floor to
+ * the shade layer.
  */
-export function grassOptions(world: World, sun: THREE.DirectionalLight | null) {
+export function grassOptions(world: World, sun: THREE.DirectionalLight | null, cover: CoverReader | null) {
   const grassSample = createSample(8)
   let lastGrassX = NaN
   let lastGrassZ = NaN
@@ -562,7 +564,7 @@ export function grassOptions(world: World, sun: THREE.DirectionalLight | null) {
       const b = world.options.biomes[s.biomes[k]]
       if (b?.grass.preset) cov += s.weights[k] * b.grass.coverage * 0.45
     }
-    return Math.min(1, cov * seaFade * waterFade * snowFade)
+    return Math.min(1, cov * seaFade * waterFade * snowFade) * (cover ? canopyLight(cover.at(x, z)) : 1)
   }
   const sampleColor = (x: number, z: number): [number, number, number] => {
     const s = sampleGrassCached(x, z)

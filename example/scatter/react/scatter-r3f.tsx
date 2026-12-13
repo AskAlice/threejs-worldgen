@@ -139,7 +139,7 @@ function Forest({
     setAimed(true)
   }, [scatter])
 
-  const grassProps = useMemo(() => grassOptions(world, demo.sun), [world, demo.sun])
+  const grassProps = useMemo(() => grassOptions(world, demo.sun, cover), [world, demo.sun, cover])
   const [grass, setGrass] = useState<GrassImpl | null>(null)
   useEffect(() => {
     live.grass = grass
