@@ -1,5 +1,7 @@
-import { GROUND_MATERIALS } from './biomes.ts'
+import { DEFAULT_FLOOR, FLOOR_MOSS, GROUND_MATERIALS } from './biomes.ts'
 import { createSample, hexToRgb, type World } from './world.ts'
+// After world.ts: cover.ts and world.ts import each other, and world.ts needs cover's defaults when it loads.
+import { coverAt, coverSpacing, createCoverSample } from './cover.ts'
 import type { Vec3 } from './noise.ts'
 
 /**
@@ -67,6 +69,13 @@ export interface ChunkData {
   climate: Float32Array
   /** Biome debug-map colour (rgb, sRGB 0…1). */
   biomeColors: Float32Array
+  /**
+   * Forest floor (common 125): its colour (rgb, linear) from the biomes' `floor` (leaf litter, needle duff, moss
+   * on wet ground) and, in a, the canopy cover over it (`coverAt` on the 16 m cover lattice, bilinear). Only chunks
+   * up to {@link FLOOR_CHUNK_SIZE} carry cover (0 elsewhere); the terrain material fades the floor out before
+   * larger chunks are drawn.
+   */
+  floor: Float32Array
   /** Triangle indices. */
   index: Uint32Array
   /** Lowest elevation in the chunk, metres. */
@@ -240,6 +249,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const biomeN = new Uint8Array(n * n)
   const temp = new Float32Array(n * n)
   const river = new Float32Array(n * n)
+  const moisture = new Float32Array(n * n)
   // Full [-1..n] ring of elevations so curvature/cavity AO uses the same 1-vertex apron as normals.
   const elev = new Float32Array(g * g)
   const s = createSample(Math.max(8, maxB))
@@ -270,6 +280,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
         const vi = j * n + i
         temp[vi] = s.temperature
         river[vi] = Math.max(s.river, s.creek)
+        moisture[vi] = s.moisture
         biomeN[vi] = s.count
         for (let k = 0; k < s.count; k++) {
           biomeIdx[vi * maxB + k] = s.biomes[k]
@@ -288,6 +299,10 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const climate = new Float32Array(total * 4)
   const biomeColors = new Float32Array(total * 3)
   const biomeRgb = world.options.biomes.map((b) => hexToRgb(b.color))
+  const floor = new Float32Array(total * 4)
+  const floorRgb = world.options.biomes.map((b) => hexToRgb(b.floor ?? DEFAULT_FLOOR).map(srgbToLinear))
+  const moss = hexToRgb(FLOOR_MOSS).map(srgbToLinear)
+  const cover = size <= FLOOR_CHUNK_SIZE ? coverGrid(world, pos, n, g) : null
   const weights = new Float32Array(GROUND_MATERIALS.length)
   const color = new Float32Array(3)
   let radius = 0
@@ -374,6 +389,13 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       biomeColors[vi * 3] = srgbToLinear(br)
       biomeColors[vi * 3 + 1] = srgbToLinear(bg)
       biomeColors[vi * 3 + 2] = srgbToLinear(bb)
+      const wet = Math.min(1, Math.max(0, (moisture[vi] - 0.6) / 0.3)) * 0.7
+      for (let c = 0; c < 3; c++) {
+        let f = 0
+        for (let k = 0; k < s.count; k++) f += s.weights[k] * floorRgb[s.biomes[k]][c]
+        floor[vi * 4 + c] = f * (1 - wet) + moss[c] * wet
+      }
+      floor[vi * 4 + 3] = cover ? cover(gridIdx) : 0
     }
 
   // Geomorph target: the parent level's triangulated surface. Both levels sample the same world function,
@@ -419,6 +441,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
     colors.copyWithin(si * 3, vi * 3, vi * 3 + 3)
     climate.copyWithin(si * 4, vi * 4, vi * 4 + 4)
     biomeColors.copyWithin(si * 3, vi * 3, vi * 3 + 3)
+    floor.copyWithin(si * 4, vi * 4, vi * 4 + 4)
   })
 
   return {
@@ -431,11 +454,75 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
     colors,
     climate,
     biomeColors,
+    floor,
     index: chunkIndex(n, sphere ? FLIP[key.face] : false),
     minElevation: minE,
     maxElevation: maxE,
     radius: radius + depth,
     size
+  }
+}
+
+/** Largest chunk (edge, metres) whose vertices carry the forest floor's cover: smaller ones are all near the camera. */
+export const FLOOR_CHUNK_SIZE = 160
+
+/**
+ * Canopy cover at the chunk's grid points (`pos`, planet-centred or flat), read bilinearly from `coverAt` on the
+ * world-anchored 16 m cover lattice (the L0 `CoverLattice` points), so every level of detail sees the same values.
+ */
+function coverGrid(world: World, pos: Float64Array, n: number, g: number): (gi: number) => number {
+  const step = coverSpacing(0)
+  const frame = world.frame
+  const sphere = world.options.surface === 'sphere'
+  const R = world.options.radius
+  // Frame-local (x, z) of each grid point: on a planet, where its direction meets the frame's tangent plane.
+  const lx = new Float64Array(g * g)
+  const lz = new Float64Array(g * g)
+  let x0 = Infinity,
+    x1 = -Infinity,
+    z0 = Infinity,
+    z1 = -Infinity
+  for (let k = 0; k < g * g; k++) {
+    let px = pos[k * 3],
+      py = pos[k * 3 + 1],
+      pz = pos[k * 3 + 2]
+    let x = px
+    let z = pz
+    if (sphere) {
+      const len = Math.hypot(px, py, pz) || 1
+      const along = (px * frame.up[0] + py * frame.up[1] + pz * frame.up[2]) / len
+      const t = along > 1e-3 ? R / (along * len) : 0
+      px = px * t - frame.origin[0]
+      py = py * t - frame.origin[1]
+      pz = pz * t - frame.origin[2]
+      x = px * frame.east[0] + py * frame.east[1] + pz * frame.east[2]
+      z = -(px * frame.north[0] + py * frame.north[1] + pz * frame.north[2])
+    }
+    lx[k] = x
+    lz[k] = z
+    x0 = Math.min(x0, x)
+    x1 = Math.max(x1, x)
+    z0 = Math.min(z0, z)
+    z1 = Math.max(z1, z)
+  }
+  const i0 = Math.floor(x0 / step)
+  const j0 = Math.floor(z0 / step)
+  const ni = Math.floor(x1 / step) - i0 + 2
+  const nj = Math.floor(z1 / step) - j0 + 2
+  const lattice = new Float32Array(ni * nj)
+  const sample = createCoverSample()
+  for (let j = 0; j < nj; j++)
+    for (let i = 0; i < ni; i++) lattice[j * ni + i] = coverAt(world, (i0 + i) * step, (j0 + j) * step, sample).cover
+  return (gi) => {
+    const fx = lx[gi] / step - i0
+    const fz = lz[gi] / step - j0
+    const i = Math.min(ni - 2, Math.max(0, Math.floor(fx)))
+    const j = Math.min(nj - 2, Math.max(0, Math.floor(fz)))
+    const tx = Math.min(1, Math.max(0, fx - i))
+    const tz = Math.min(1, Math.max(0, fz - j))
+    const a = lattice[j * ni + i] * (1 - tx) + lattice[j * ni + i + 1] * tx
+    const b = lattice[(j + 1) * ni + i] * (1 - tx) + lattice[(j + 1) * ni + i + 1] * tx
+    return a * (1 - tz) + b * tz
   }
 }
 

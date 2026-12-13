@@ -94,7 +94,17 @@ export interface BiomeDef {
    * `farmlandAt`). Default none (no farmland).
    */
   farmland?: { fields: number; pasture: number; orchard: number }
+  /**
+   * Forest-floor colour under canopy (`#rrggbb`): leaf litter, needle duff or moss. The terrain blends it in where
+   * the cover field puts trees, near the camera (see `ChunkData.floor`). Default {@link DEFAULT_FLOOR}.
+   */
+  floor?: string
 }
+
+/** Forest floor of biomes that set no `floor`: broadleaf leaf litter. */
+export const DEFAULT_FLOOR = '#5a4936'
+/** Moss on wet forest floor: the floor turns to it as moisture rises past 0.6. */
+export const FLOOR_MOSS = '#4d6331'
 
 const s = (species: string, spacing: number, probability: number, cluster = 0.3): ScatterEntry => ({
   species,
@@ -146,6 +156,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#9bc25b',
     ground: { grass: 0.85, dirt: 0.15 },
     groundTint: '#ffffff',
+    floor: '#5e5040',
     shape: 'none',
     shapeAmount: 0,
     grass: g('kentuckyBluegrass', 1, 1.1),
@@ -171,6 +182,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#3f8a3a',
     ground: { grass: 0.4, dirt: 0.5, mud: 0.1 },
     groundTint: '#c9b58a',
+    floor: '#5a4936',
     shape: 'none',
     shapeAmount: 0,
     grass: g('fineFescue', 0.55, 0.8),
@@ -195,6 +207,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#1f5e3d',
     ground: { mud: 0.4, grass: 0.4, dirt: 0.2 },
     groundTint: '#7f9a6a',
+    floor: '#4d6331',
     shape: 'none',
     shapeAmount: 0,
     grass: g('perennialRyegrass', 0.6, 0.7),
@@ -211,6 +224,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#2f5f4f',
     ground: { grass: 0.3, dirt: 0.5, snow: 0.2 },
     groundTint: '#a6a483',
+    floor: '#4a3b2e',
     shape: 'none',
     shapeAmount: 0,
     grass: g('fineFescue', 0.45, 0.7),
@@ -227,6 +241,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#93a59a',
     ground: { dryGrass: 0.4, dirt: 0.3, rock: 0.15, snow: 0.15 },
     groundTint: '#b7b39a',
+    floor: '#62644a',
     shape: 'hummocks',
     shapeAmount: 0.6,
     grass: g('frostbite', 0.7, 0.45),
@@ -263,6 +278,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#a9c47f',
     ground: { grass: 0.6, rock: 0.3, dirt: 0.1 },
     groundTint: '#d6dcb0',
+    floor: '#585638',
     shape: 'none',
     shapeAmount: 0,
     grass: g('fineFescue', 0.85, 0.5),
@@ -352,6 +368,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#c8b45a',
     ground: { dryGrass: 0.75, dirt: 0.25 },
     groundTint: '#d7a96a',
+    floor: '#7d6a4e',
     shape: 'none',
     shapeAmount: 0,
     grass: g('goldenSavanna', 1, 1.2),
@@ -377,6 +394,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#1d7a2a',
     ground: { mud: 0.45, grass: 0.35, dirt: 0.2 },
     groundTint: '#6f8a4a',
+    floor: '#463a2a',
     shape: 'none',
     shapeAmount: 0,
     grass: g('stAugustineGrass', 0.7, 1),
@@ -398,6 +416,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#7f9a3a',
     ground: { dirt: 0.5, dryGrass: 0.4, grass: 0.1 },
     groundTint: '#b59a64',
+    floor: '#7a644a',
     shape: 'none',
     shapeAmount: 0,
     grass: g('zoysiaGrass', 0.6, 0.8),
@@ -421,6 +440,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#a8a45a',
     ground: { dryGrass: 0.5, dirt: 0.3, rock: 0.2 },
     groundTint: '#c9b483',
+    floor: '#6e5a44',
     shape: 'none',
     shapeAmount: 0,
     grass: g('buffaloGrass', 0.7, 0.8),
@@ -475,6 +495,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#4f7a5c',
     ground: { mud: 0.6, grass: 0.4 },
     groundTint: '#7d8a62',
+    floor: '#6b7440',
     shape: 'flatten',
     shapeAmount: 1,
     grass: g('tallFescue', 0.8, 1.3),
@@ -497,6 +518,7 @@ export const BIOMES: readonly BiomeDef[] = [
     color: '#2f6b55',
     ground: { mud: 0.8, sand: 0.2 },
     groundTint: '#6e6a52',
+    floor: '#463b30',
     shape: 'flatten',
     shapeAmount: 0.5,
     grass: g(null, 0),

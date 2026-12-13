@@ -965,6 +965,19 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const sparseCover = smoothstep(-0.01, 0.04, base.r.sub(base.g))
   const silt = soilMask.mul(smoothstep(0.1, 0.025, slope.add(farPacked.z.mul(0.25)))).mul(sparseCover)
   richSoil = mix(richSoil, richSoil.mul(vec3(1.2, 1.13, 1.0)), silt.mul(0.7))
+  // Forest floor (common #125): near chunks carry the biome's litter/duff/moss tone (rgb, linear) and the canopy cover
+  // (a, 0 on far chunks) from `buildChunk`, so ground inside stands reads as leaf litter, needle duff or moss rather
+  // than open soil. It fades out before chunks outgrow `FLOOR_CHUNK_SIZE`.
+  const floorAttr = attribute<'vec4'>('forestFloor', 'vec4')
+  const floorMask = smoothstep(0.2, 0.7, floorAttr.w)
+    .mul(smoothstep(240, 140, camDist))
+    .mul(soilMask)
+  // Litter breaks up with the soil's own detail; moss greens the damp hollows of the same noise.
+  let litter: Node<'vec3'> = floorAttr.rgb.mul(
+    float(0.85).add(mossNoise.mul(0.2)).add(soilAlbedoDelta.mul(0.7)).add(midClump.mul(0.12).mul(midDetailMix))
+  )
+  litter = mix(litter, litter.mul(vec3(0.82, 1.08, 0.78)), smoothstep(0.55, 0.85, mossNoise).mul(0.6))
+  richSoil = mix(richSoil, litter, floorMask.mul(0.8))
 
   const coastalSandColor = mix(
     u.sandColor,
@@ -1112,6 +1125,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     0.98
   )
   let roughBase = mix(float(0.88), soilDryRough, soilMask)
+  roughBase = mix(roughBase, float(0.95), floorMask.mul(0.8))
   const sandRough = mix(
     mix(float(0.78), float(0.66), wetSheenDist),
     sandRoughTex,

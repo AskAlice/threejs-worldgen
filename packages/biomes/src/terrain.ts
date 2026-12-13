@@ -541,6 +541,7 @@ export class WorldTerrain {
     geometry.setAttribute('color', new BufferAttribute(data.colors, 3))
     geometry.setAttribute('climate', new BufferAttribute(data.climate, 4))
     geometry.setAttribute('biomeColor', new BufferAttribute(data.biomeColors, 3))
+    geometry.setAttribute('forestFloor', new BufferAttribute(data.floor, 4))
     geometry.setIndex(new BufferAttribute(data.index, 1))
     geometry.boundingSphere = new Sphere(new Vector3(), data.radius)
     const old = e.mesh

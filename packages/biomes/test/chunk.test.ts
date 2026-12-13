@@ -372,3 +372,45 @@ test('neighbouring plane chunks agree on curvature-packed normals across seams',
     }
   }
 })
+
+test('near chunks carry the forest floor: biome litter colour and the canopy cover over it (common 125)', () => {
+  const world = new World({ seed: 11 })
+  const n = settings.resolution
+  // 128 m chunks at resolution 9 put every vertex on a 16 m cover lattice point: the floor holds coverAt there.
+  let forest = 0
+  for (const x of [0, 6, 12]) {
+    const d = buildChunk(world, { face: -1, level: 4, x, y: 0 }, settings)
+    for (let v = 0; v < n * n; v++) {
+      const [wx, , wz] = worldPos(d, v)
+      assert.equal(d.floor[v * 4 + 3], Math.fround(world.coverAt(wx, wz).cover))
+      for (let c = 0; c < 3; c++) assert.ok(d.floor[v * 4 + c] > 0 && d.floor[v * 4 + c] < 0.5, 'dark litter tone')
+      assert.ok(d.floor[v * 4] > d.floor[v * 4 + 2], 'brown or olive, not blue')
+      if (d.floor[v * 4 + 3] > 0.9) forest++
+    }
+    // Skirts copy their border vertex.
+    borderLoop(n).forEach((b, k) => {
+      for (let c = 0; c < 4; c++) assert.equal(d.floor[(n * n + k) * 4 + c], d.floor[b * 4 + c])
+    })
+  }
+  assert.ok(forest > 50, `expected stands in this corner of seed 11, got ${forest} covered vertices`)
+  // Far chunks carry no cover: the material has faded the floor out before they are drawn.
+  const far = buildChunk(world, { face: -1, level: 3, x: 0, y: 0 }, settings)
+  for (let v = 0; v < far.floor.length / 4; v++) assert.equal(far.floor[v * 4 + 3], 0)
+
+  // On a planet the cover is read in the world's local frame, where its tangent plane meets each vertex's direction.
+  const planet = new World({ seed: 11, surface: 'sphere', radius: 50_000, origin: [0, 0] })
+  const f = planet.frame
+  let err = 0
+  for (const x of [255, 256]) {
+    const d = buildChunk(planet, { face: 4, level: 9, x, y: 256 }, settings)
+    for (let v = 0; v < n * n; v++) {
+      const p = worldPos(d, v)
+      const t = 50_000 / (p[0] * f.up[0] + p[1] * f.up[1] + p[2] * f.up[2])
+      const q = p.map((c, i) => c * t - f.origin[i])
+      const lx = q[0] * f.east[0] + q[1] * f.east[1] + q[2] * f.east[2]
+      const lz = -(q[0] * f.north[0] + q[1] * f.north[1] + q[2] * f.north[2])
+      err += Math.abs(d.floor[v * 4 + 3] - planet.coverAt(lx, lz).cover) / (2 * n * n)
+    }
+  }
+  assert.ok(err < 0.03, `planet floor cover should follow coverAt in the frame, mean error ${err}`)
+})

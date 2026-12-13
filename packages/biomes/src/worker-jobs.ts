@@ -49,7 +49,7 @@ export const biomesJobs: Record<string, JobHandler> = {
     const data = buildChunk(sharedWorld(shared, world), key, settings)
     // chunkIndex(n, false) starts with triangle (0, n, 1); the flipped version with (0, 1, n).
     const result: ChunkJobResult = { ...data, index: data.index[1] < data.index[2] }
-    const transfer = [data.positions, data.morph, data.normals, data.colors, data.climate, data.biomeColors]
+    const transfer = [data.positions, data.morph, data.normals, data.colors, data.climate, data.biomeColors, data.floor]
     return { result, transfer: transfer.map((a) => a.buffer) }
   },
   [COVER_JOB]: ({ world, level, x, z }: CoverJob, shared) => {

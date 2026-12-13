@@ -84,6 +84,10 @@ test('createTerrainMaterial compiles clean WGSL and GLSL shaders and delays plan
   )
   geo.setAttribute('climate', new BufferAttribute(new Float32Array([1, 20, 0, 0.1, 1, 20, 0, 0.1, 1, 20, 0, 0.1]), 4))
   geo.setAttribute('morphPosition', new BufferAttribute(new Float32Array(9), 3))
+  geo.setAttribute(
+    'forestFloor',
+    new BufferAttribute(new Float32Array([0.1, 0.06, 0.03, 0.9, 0.1, 0.06, 0.03, 0.9, 0.1, 0.06, 0.03, 0.9]), 4)
+  )
   const mesh = new Mesh(geo, material)
   mesh.userData = { detailOffset: new Vector3(), farOffset: new Vector3(), level: 0, morphRange: { x: 0, y: -1 } }
 
