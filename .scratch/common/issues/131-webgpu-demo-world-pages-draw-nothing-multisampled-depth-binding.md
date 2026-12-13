@@ -1,6 +1,6 @@
 # 131: WebGPU createDemoWorld pages draw nothing (multisampled depth bound as a plain depth texture)
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 Found by the forest gate ([common 110](110-forest-perf-and-shot-gate.md)) on main `34115c1f`/`498239fc`, headless Chrome,
@@ -36,8 +36,8 @@ compile and render share one copy with one sample count. Regression test: `packa
 
 ## Acceptance
 
-- [ ] No validation errors on WebGPU on scatter, scatter-r3f and heightfield (and the other createDemoWorld pages)
-- [ ] The forest gate's WebGPU shots show the forest; its WebGPU baseline is re-recorded (`npm run gate:forest -- --backend webgpu --record`)
+- [x] No validation errors on WebGPU on scatter, scatter-r3f and heightfield (and the other createDemoWorld pages)
+- [x] The forest gate's WebGPU shots show the forest; its WebGPU baseline is re-recorded (`npm run gate:forest -- --backend webgpu --record`)
 
 ## Comments
 
@@ -101,3 +101,10 @@ compile and render share one copy with one sample count. Regression test: `packa
   | scatter-r3f / 5km | 60 | 3.14 | 389.3 | 480 | 0 (1222) |
   | scatter-r3f / 30km | 60 | 2.88 | 387.1 | 480 | 0 (1222) |
   | scatter-r3f / orbit | 60 | 2.78 | 387.1 | 480 | 0 (1600) |
+- **2026-12-13** — `npm test` fixed in `e566b769`: the particles case asserted float scene depth under reversed depth
+  while drawing through the default sRGB output pass, which uses the renderer's frame-buffer target (`depth24plus`);
+  the copy now follows that target, so the case sets `outputColorSpace = LinearSRGBColorSpace` to draw straight to the
+  canvas and keep testing float depth. Full `npm test` 949/949. Plain `npm run gate:forest` on `e566b769` (both
+  backends, no `--record`): 24/24 views passed, 0 errors on WebGPU and WebGL; shots
+  `~/.cache/threejs-worldgen-coord/shots/fix-131/gate-verify/` show the forest on both. Lock timeouts seen while
+  waiting for the gate are filed as common 136. Done.
