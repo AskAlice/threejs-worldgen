@@ -18,3 +18,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Bake octahedral 
 - **2026-12-13** — 114 and 115 are done, so this is unblocked, but the coordinator is holding it until
   [137](137-far-flora-impostors-read-fuller-than-their-meshes.md) lands: both change `packages/scatter/src/impostor.ts`
   and the impostor bake, and 137's findings (atlas size, crown thinning) feed this ticket.
+- **2026-12-13** — 137 is done (`d9dbed47`, trees leaf material only; `impostor.ts` untouched). Its last comment lists
+  what this ticket should carry forward: bake leaves with `cutout: true`, store coverage rather than a binary cutout if
+  the atlas is supersampled and read it without three's alpha-to-coverage ramp, the remaining smoother / paler look at
+  the hand-off (bake `scatterParams`, impostor SSS, no self-shadow) and the 32 px-per-view atlas.
