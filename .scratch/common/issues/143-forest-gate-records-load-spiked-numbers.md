@@ -1,6 +1,6 @@
 # 143: Forest gate `--record` keeps numbers measured while the machine load spikes
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 `scripts/forest-gate.mjs --record` checks the 1-minute load only once, at the start of the run. It warns "a baseline
@@ -30,3 +30,7 @@ baseline was merged by hand for now:
 
 - **2026-12-13** — Filed from common 127. Run logs are in the coordinator's `shots/forest-127/` (`record-job.log`
   and `results.json` per run).
+
+- **2026-12-13** — Triaged by the forest coordinator: per-view refusal (box 1) plus a two-run record that keeps the
+  worse upload and GPU memory per view (box 2), rather than widening the tolerance for everyone. Claimed; a delegated
+  agent is on it.
