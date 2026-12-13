@@ -1,6 +1,6 @@
 {
   "recorded": "2026-12-13",
-  "commit": "8cfd8e2e",
+  "commit": "04269a78",
   "views": {
     "scatter|ground|webgpu": {
       "fps": 60,
@@ -169,12 +169,128 @@
       "uploadKB": 387.1,
       "gpuMB": 407,
       "errors": 0
+    },
+    "gallery|overview|webgpu": {
+      "fps": 60,
+      "mainMs": 13.32,
+      "uploadKB": 799.3,
+      "gpuMB": 783,
+      "errors": 0
+    },
+    "gallery|hills|webgpu": {
+      "fps": 60,
+      "mainMs": 11.12,
+      "uploadKB": 792.7,
+      "gpuMB": 803,
+      "errors": 0
+    },
+    "gallery|1km|webgpu": {
+      "fps": 60,
+      "mainMs": 8.04,
+      "uploadKB": 784.8,
+      "gpuMB": 803,
+      "errors": 0
+    },
+    "gallery|focus|webgpu": {
+      "fps": 60,
+      "mainMs": 9.67,
+      "uploadKB": 788,
+      "gpuMB": 811,
+      "errors": 0
+    },
+    "gallery|overview|webgl": {
+      "fps": 44.1,
+      "mainMs": 23.3,
+      "uploadKB": 792.6,
+      "gpuMB": 671,
+      "errors": 0
+    },
+    "gallery|hills|webgl": {
+      "fps": 60,
+      "mainMs": 12.64,
+      "uploadKB": 792.7,
+      "gpuMB": 743,
+      "errors": 0
+    },
+    "gallery|1km|webgl": {
+      "fps": 60,
+      "mainMs": 9.19,
+      "uploadKB": 784.8,
+      "gpuMB": 751,
+      "errors": 0
+    },
+    "gallery|focus|webgl": {
+      "fps": 60,
+      "mainMs": 12.13,
+      "uploadKB": 788.1,
+      "gpuMB": 759,
+      "errors": 0
+    },
+    "gallery-r3f|overview|webgpu": {
+      "fps": 60,
+      "mainMs": 12.5,
+      "uploadKB": 795.1,
+      "gpuMB": 807,
+      "errors": 0
+    },
+    "gallery-r3f|hills|webgpu": {
+      "fps": 60,
+      "mainMs": 11.47,
+      "uploadKB": 792.7,
+      "gpuMB": 811,
+      "errors": 0
+    },
+    "gallery-r3f|1km|webgpu": {
+      "fps": 60,
+      "mainMs": 8.38,
+      "uploadKB": 784.8,
+      "gpuMB": 811,
+      "errors": 0
+    },
+    "gallery-r3f|focus|webgpu": {
+      "fps": 60,
+      "mainMs": 11.33,
+      "uploadKB": 788,
+      "gpuMB": 811,
+      "errors": 0
+    },
+    "gallery-r3f|overview|webgl": {
+      "fps": 43.1,
+      "mainMs": 25.54,
+      "uploadKB": 842.6,
+      "gpuMB": 595,
+      "errors": 0
+    },
+    "gallery-r3f|hills|webgl": {
+      "fps": 60,
+      "mainMs": 13.34,
+      "uploadKB": 754.8,
+      "gpuMB": 723,
+      "errors": 0
+    },
+    "gallery-r3f|1km|webgl": {
+      "fps": 60,
+      "mainMs": 10.17,
+      "uploadKB": 784.8,
+      "gpuMB": 731,
+      "errors": 0
+    },
+    "gallery-r3f|focus|webgl": {
+      "fps": 60,
+      "mainMs": 12.37,
+      "uploadKB": 788.1,
+      "gpuMB": 763,
+      "errors": 0
     }
   },
   "knownErrors": {
     "scatter|webgpu": [],
     "scatter|webgl": [],
     "scatter-r3f|webgpu": [],
-    "scatter-r3f|webgl": []
+    "scatter-r3f|webgl": [],
+    "gallery|webgpu": [],
+    "gallery|webgl": [],
+    "gallery-r3f|webgpu": [],
+    "gallery-r3f|webgl": []
   }
 }
