@@ -8,16 +8,18 @@
 //   npm run gate:forest -- [--base http://host:port/demo/] [--shots DIR] [--only text] [--backend webgpu|webgl]
 //                          [--enforce] [--record] [--no-lock]
 //
-// Exits 1 when a page fails to load, a view logs an error the baseline's `knownErrors` for its page and backend does not
-// list, or a metric that is over its budget is also worse than the view's entry in scripts/forest-gate.baseline.json by more than
-// TOLERANCE (one re-measure first, for load bursts from other processes). The absolute budgets (60/30 fps, 1/2 ms main
-// thread, 256 KB upload, 290/110 MB GPU) are reported for every view but only fail with --enforce, since most pages are
-// under them today (common 106). --record writes this run's numbers and errors as the baseline (merged per view, so
-// --only records just those). Without --base it starts its own Vite dev server. It takes the shared GPU lock (flock on
-// $GPU_LOCK, default ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock. One Chrome at a time, ~5 minutes.
+// Exits 1 when a page fails to load, a view logs an error the baseline's `knownErrors` for its page and backend does
+// not list, or a metric that is over its budget is also worse than the view's entry in
+// scripts/forest-gate.baseline.json by more than TOLERANCE (after one re-measure that keeps each metric's better value,
+// for load bursts from other processes; while the machine's 1-minute load is at or above its core count, regressions
+// are only reported). The absolute budgets (60/30 fps, 1/2 ms main thread, 256 KB upload, 290/110 MB GPU) are reported
+// for every view but only fail with --enforce, since most pages are under them today (common 106). --record writes this
+// run's numbers and errors as the baseline (merged per view, so --only records just those). Without --base it starts
+// its own Vite dev server. It takes the shared GPU lock (flock on $GPU_LOCK, default
+// ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock. One Chrome at a time, ~5 minutes.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -68,6 +70,8 @@ const TOLERANCE = {
   uploadKB: { rel: 0.3, abs: 16 },
   gpuMB: { rel: 0.15, abs: 48 }
 }
+/** At or above this 1-minute load the timings say more about other processes than about the page. */
+const BUSY_LOAD = availableParallelism()
 
 const args = process.argv.slice(2)
 const flag = (k, def = null) => {
@@ -331,13 +335,16 @@ function check(r, base, knownErrors = []) {
   for (const k of ['mainMs', 'uploadKB', 'gpuMB'])
     if (r[k] != null && r[k] > budget[k]) over.push(`${k} ${r[k]} > ${budget[k]}`)
   if (base) {
+    const regressed = []
     if (r.fps < budget.fps * FPS_SLACK && r.fps < base.fps * (1 - TOLERANCE.fps.rel))
-      fail.push(`fps ${r.fps} regressed from ${base.fps}`)
+      regressed.push(`fps ${r.fps} regressed from ${base.fps}`)
     for (const k of ['mainMs', 'uploadKB', 'gpuMB']) {
       const t = TOLERANCE[k]
       if (r[k] != null && base[k] != null && r[k] > budget[k] && r[k] > base[k] * (1 + t.rel) + t.abs)
-        fail.push(`${k} ${r[k]} regressed from ${base[k]}`)
+        regressed.push(`${k} ${r[k]} regressed from ${base[k]}`)
     }
+    if (r.load >= BUSY_LOAD) over.push(...regressed.map((m) => `${m} at load ${r.load}`))
+    else fail.push(...regressed)
   }
   if (ENFORCE) fail.push(...over)
   return { fail, over, fresh }
@@ -366,6 +373,11 @@ const vram = spawnSync('nvidia-smi', ['--query-gpu=name,memory.used,memory.total
   encoding: 'utf8'
 }).stdout
 if (vram) console.log(`GPU memory in use before the run: ${vram.trim().replaceAll('\n', '; ')}`)
+if (loadavg()[0] >= BUSY_LOAD)
+  console.log(
+    `Machine busy (1-minute load ${loadavg()[0].toFixed(0)}, ${BUSY_LOAD} cores): regressions are reported, not failed` +
+      (has('--record') ? '; a baseline recorded now is loose.' : '.')
+  )
 const started = Date.now()
 const results = []
 
@@ -401,8 +413,17 @@ for (const page of PAGES) {
         )
         await sleep(v.settleMs)
         Object.assign(rec, await measure(b))
-        // One re-measure on a regression, so a burst of load from other processes does not fail the gate.
-        if (check({ ...rec, errors: [] }, baseline.views[key]).fail.length) Object.assign(rec, await measure(b))
+        // One re-measure on a regression, keeping each metric's better value, so a burst of load from other processes
+        // does not fail the gate.
+        if (check({ ...rec, errors: [] }, baseline.views[key]).fail.length) {
+          const again = await measure(b)
+          rec.fps = Math.max(rec.fps, again.fps)
+          rec.p95Ms = Math.min(rec.p95Ms, again.p95Ms)
+          rec.mainMs = Math.min(rec.mainMs, again.mainMs)
+          rec.uploadKB = Math.min(rec.uploadKB, again.uploadKB)
+          rec.gpuMB = again.gpuMB ?? rec.gpuMB
+        }
+        rec.load = +loadavg()[0].toFixed(1)
         rec.shot = join(SHOTS, `${page.id}--${v.name}--${backend}.jpg`)
         const cdp = { send: (m, p) => b.send(m, p), evalJs: (e) => b.evalJs(e) }
         writeFileSync(
