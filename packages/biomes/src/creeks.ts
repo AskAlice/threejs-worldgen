@@ -660,7 +660,8 @@ export function carveCreek(
   const fillIn = Math.max(0, bed - h) * (1 - smoothstep(half * 0.5, half, d))
   carve.height = h + (cut - h) * smoothstep(reach, reach * 0.7, d) + fillIn
   carve.surface = d < half ? c.surface : NaN
-  carve.wet = smoothstep(half + 1.5, half, d)
+  // Widened channels are less wet (about the same wet area across the creek at every level of detail).
+  carve.wet = smoothstep(half + 1.5, half, d) * Math.min(1, (c.width + 3) / (w + 3))
   return carve
 }
 

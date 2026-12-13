@@ -8,6 +8,7 @@ import {
   type MeshBasicNodeMaterial,
   type Object3D
 } from 'three/webgpu'
+import { uniform } from 'three/tsl'
 import {
   CreekTiles,
   createCreekSample,
@@ -78,6 +79,8 @@ export interface RiversSettings extends WaterAppearance, RiverFlowOptions {
   reframeDistance: number
   /** Draw the world's creeks (`creeks.enabled` in its options) as flowing ribbons in their channels, within `maxDistance`. */
   creeks: boolean
+  /** `foamWidth` of creek water, metres: creeks are a few decimetres deep, so the rivers' band would whiten them. */
+  creekFoamWidth: number
 }
 
 /** Partial settings accepted by {@link Rivers.create}, {@link Rivers.set} and `<Rivers>`. */
@@ -139,6 +142,7 @@ export const DEFAULT_RIVERS: RiversSettings = {
   rapids: 2.5,
   reframeDistance: 20_000,
   creeks: true,
+  creekFoamWidth: 0.05,
   minStrength: 0.02,
   flowSpeed: 1,
   minFlowSpeed: 0.15,
@@ -192,6 +196,12 @@ export class Rivers {
 
   private input: RiversInput = {}
   private material: MeshBasicNodeMaterial | null = null
+  /** Creek ribbons' material: the rivers' uniforms but their own foam band. */
+  private creekMaterial: MeshBasicNodeMaterial | null = null
+  private readonly creekUniforms: WaterUniforms = {
+    ...this.uniforms,
+    foamWidth: uniform(DEFAULT_RIVERS.creekFoamWidth)
+  }
   private environment: unknown = undefined
   private materialPrepass: WaterPrepass | null = null
   private layoutKey = ''
@@ -267,6 +277,7 @@ export class Rivers {
     applyAppearance(this.uniforms, s)
     this.uniforms.flowPeriod.value = Math.max(0.1, s.flowPeriod)
     this.uniforms.rapids.value = s.rapids
+    this.creekUniforms.foamWidth.value = Math.max(1e-4, s.creekFoamWidth)
     this.layoutKey = JSON.stringify([
       s.tileSize,
       s.resolution,
@@ -279,16 +290,20 @@ export class Rivers {
     ])
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
       const envNode = this.material?.userData?.environmentNode as { value?: unknown } | null | undefined
-      if (this.prepass === this.materialPrepass && this.environment && s.environment && envNode) {
+      const creekEnvNode = this.creekMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
+      if (this.prepass === this.materialPrepass && this.environment && s.environment && envNode && creekEnvNode) {
         this.environment = s.environment
         envNode.value = s.environment
+        creekEnvNode.value = s.environment
       } else {
         this.environment = s.environment
         this.materialPrepass = this.prepass
         this.material?.dispose()
+        this.creekMaterial?.dispose()
         this.material = createWaterMaterial(this.uniforms, 'flow', s.environment, this.prepass)
-        for (const t of [...this.tiles.values(), ...this.creekMeshes.values()])
-          if (t.mesh) t.mesh.material = this.material
+        this.creekMaterial = createWaterMaterial(this.creekUniforms, 'flow', s.environment, this.prepass)
+        for (const t of this.tiles.values()) if (t.mesh) t.mesh.material = this.material
+        for (const t of this.creekMeshes.values()) if (t.mesh) t.mesh.material = this.creekMaterial
       }
     }
     return this
@@ -450,7 +465,7 @@ export class Rivers {
         const geometry = this.creekGeometry(tx, tz)
         tile.built = key
         if (!geometry) continue
-        const mesh = new Mesh(geometry, this.material!)
+        const mesh = new Mesh(geometry, this.creekMaterial!)
         mesh.name = `Creek tile ${id}`
         mesh.renderOrder = 1
         const [ax, ay, az] = geometry.userData.anchor as [number, number, number]
@@ -670,6 +685,7 @@ export class Rivers {
     for (const r of this.retired) r.geometry.dispose()
     this.retired = []
     this.material?.dispose()
+    this.creekMaterial?.dispose()
     this.object.removeFromParent()
   }
 }

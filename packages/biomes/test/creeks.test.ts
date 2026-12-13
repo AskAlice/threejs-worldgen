@@ -189,8 +189,8 @@ test('creeks cut channels into the terrain, hold water in them and are band limi
   let wet = 0
   for (let q = 0; q < tile.count; q++) {
     const [x, z] = [tile.px[q], tile.pz[q]]
-    world.sampleAt(x, 0, z, s, 0, 0.5)
-    plain.sampleAt(x, 0, z, p, 0, 0.5)
+    world.sampleAt(x, 0, z, s, 0, 0.1)
+    plain.sampleAt(x, 0, z, p, 0, 0.1)
     const c = world.creekAt(x, z)
     if (c.distance > 0.01) continue
     cut += p.elevation - s.elevation
