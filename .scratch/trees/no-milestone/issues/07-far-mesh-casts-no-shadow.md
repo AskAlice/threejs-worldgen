@@ -1,6 +1,6 @@
 # 07: Far mesh (T1) casts no shadow, so tree shadows fade out at 32–40 m
 
-**Status:** needs-triage
+**Status:** in-progress
 
 **Blocked by:** None (can start immediately). Found while verifying common 114.
 
@@ -24,3 +24,9 @@ shadow casting beyond the near cascade for impostors (T2/T3). It says nothing ab
 - [ ] Before/after shots of a lone tree's shadow at 30, 45 and 80 m
 
 ## Comments
+
+- **2026-12-13** — Triaged by the forest coordinator. Default decision for box 1: T1 casts shadows inside the
+  shadow camera's range, kept only if the shadow pass stays inside the forest budget and `npm run gate:forest` passes;
+  otherwise shadowless trees past 40 m are accepted and the reason recorded here. Impostors (T2/T3) stay shadowless
+  per common 109. Paired with [common 137](../../../common/issues/137-far-flora-impostors-read-fuller-than-their-meshes.md)
+  in one delegated agent.

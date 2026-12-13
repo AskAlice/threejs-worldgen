@@ -1,6 +1,6 @@
 # 137: Far flora impostors read fuller than the meshes they replace
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** [114 — Far mesh and crossfade (T1)](114-far-mesh-and-crossfade.md)
 
 Seen while verifying [common 132](132-biomes-terrain-shrubs-vanish-after-impostor-bake.md) (WebGPU, headless, main
@@ -35,3 +35,6 @@ the one that is wrong.
   mesh, which 114 is still changing, and the hand-off this ticket judges is 114's crossfade. Take it after 114 lands, and
   together with [116](116-impostors-to-1-5-km.md) if that is free, since both edit `packages/scatter/src/impostor.ts` and
   the impostor bake.
+- **2026-12-13** — 114 is done (`01708706`), so this is unblocked. 116 still waits on 115, so this goes ahead on
+  its own, paired with [trees 07](../../trees/no-milestone/issues/07-far-mesh-casts-no-shadow.md) (same hand-off, same
+  shots). Claimed by the forest coordinator; a delegated agent is on it.
