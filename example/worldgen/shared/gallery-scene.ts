@@ -721,7 +721,7 @@ export class Gallery {
     } else if (!hasCam) this.frameOverview(true)
   }
 
-  /** Per frame: the camera glide, ground clearance, shadow bands, sky/sun follow (if `follow`) and water. */
+  /** Per frame: the camera glide, ground clearance, shadow bands, sky/sun follow (if `follow`) and water visibility. */
   tick(dt: number, follow = true): void {
     const { glide, camera, controls, env } = this
     if (glide.active) {
@@ -738,13 +738,11 @@ export class Gallery {
     this.syncShadowRange(camera.position.distanceTo(controls.target))
     if (follow) env.follow(controls.target, 0)
 
+    // createDemoWorld's ocean and rivers update themselves on every render of the scene; another update(dt) here
+    // would run their clocks (and the FFT ocean's uploads) twice as fast.
     const alt = Math.max(0, this.sky.state.altitude)
-    const ocean = env.ocean!
-    const rivers = env.rivers!
-    ocean.object.visible = alt < 20_000
-    rivers.object.visible = alt < 8_000
-    ocean.update(dt)
-    rivers.update(dt)
+    env.ocean!.object.visible = alt < 20_000
+    env.rivers!.object.visible = alt < 8_000
   }
 }
 
