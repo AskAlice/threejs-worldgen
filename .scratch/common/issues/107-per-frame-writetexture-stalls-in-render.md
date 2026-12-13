@@ -12,3 +12,10 @@ Something in the shared demo world marks a DataTexture `needsUpdate` every frame
 - [ ] Log every texture updated per frame on heightfield.html (name, size, caller), e.g. wrap `texture.needsUpdate` setters
 - [ ] Only textures whose data changed are uploaded; static ones once
 - [ ] heightfield, gallery and grass r3f: `writeTexture` < 1 ms/frame in the CPU profile; fps re-measured
+
+## Comments
+
+- **2026-12-13** — The forest gate (common 110, `npm run gate:forest`) measures upload per frame. On the scatter and
+  scatter-r3f pages it is ~387 KB/frame (~23 MB/s at 60 fps) on both backends at every view: inland ground, treetop,
+  500 m, 5 km, 30 km and orbit. So the per-frame re-upload does not depend on what is in view (see water 88). The gate
+  can show the fix: upload should drop at the views that don't need the textures, then re-record the baseline.

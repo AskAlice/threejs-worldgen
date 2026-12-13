@@ -29,5 +29,11 @@ bloom changes (`2bda0dcb`, `e1a9e048`); not bisected.
 
 ## Comments
 
-- **2026-12-13** — Filed from common 110. Recorded in `scripts/forest-gate.baseline.json` as `knownErrors` of every
-  WebGPU view, so the gate stays usable until this is fixed; those WebGPU numbers measure a frame that draws nothing.
+- **2026-12-13** — Filed from common 110. Recorded in `scripts/forest-gate.baseline.json` as `knownErrors` (per page and
+  backend) for scatter and scatter-r3f on WebGPU, so the gate stays usable until this is fixed; those WebGPU numbers
+  measure a frame that draws nothing. Vanilla scatter shows a flat green frame; scatter-r3f keeps one stale frame (sky
+  and a bare horizon) in every view.
+- **2026-12-13** — Second variant, the other way round, seen once on scatter-r3f ground under heavy machine load (main
+  `ec74dedb`): `Sample count (1) of [Texture (unlabeled 1x1 px, TextureFormat::Depth32Float)] doesn't match expectation
+  (multisampled: 1).` A 1×1 single-sample depth texture (likely a placeholder before the real depth target exists) is
+  bound where a multisampled one is expected. Not in the gate's `knownErrors`; it fails the gate if it shows up.
