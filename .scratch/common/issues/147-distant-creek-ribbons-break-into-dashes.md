@@ -22,3 +22,5 @@ the creek's surface, below that ground. Where the coarse surface rises above the
 - **2026-12-13** — Found while shooting [121](121-ponds-marshes-washes.md) (`shots/forest-121/run2/vanilla-webgpu/pond-80m.png`,
   bottom right; `marsh-150m.png`, top centre). Possible fixes: stop drawing ribbons past the carve's band limit and
   let a terrain wetness tint carry the line, or lift far ribbons to the coarse ground.
+  On WebGL the same view (`run2/vanilla-webgl/pond-80m.png`) shows no distant creek water at all, only the dark
+  channel line, so depth precision may also play a part there.
