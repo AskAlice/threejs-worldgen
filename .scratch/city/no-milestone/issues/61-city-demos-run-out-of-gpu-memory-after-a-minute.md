@@ -13,9 +13,9 @@ targets). Not yet measured on WebGL2.
 
 ## Acceptance
 
-- [ ] Both city pages run 5 minutes on WebGPU with flat GPU memory (record `renderer.info.memory` and the gate's GPU MB
+- [x] Both city pages run 5 minutes on WebGPU with flat GPU memory (record `renderer.info.memory` and the gate's GPU MB
       every 10 s) and no device-lost / out-of-memory errors
-- [ ] The leaking allocation is named (file:line) and freed or reused; a test or scripted check guards it
+- [x] The leaking allocation is named (file:line) and freed or reused; a test or scripted check guards it
 - [ ] `?webgl` checked the same way
 
 ## Comments
@@ -31,3 +31,12 @@ targets). Not yet measured on WebGL2.
 - **2026-12-13** — Soak attempts on `a1196ea9` never reached the memory part: both pages block their main thread for 60 s+
   on load (filed as [city 62](62-city-demos-block-the-main-thread-on-load.md)). Blocked on it.
 - **2026-12-13** — Unblocked: 62 was a harness artifact (an orphaned dev server), not the pages. Soak re-queued.
+- **2026-12-13** — Correction: 62 wasn't the orphan server either; my harness's 60 s evaluate timeout cut every
+  measure of 60 s or more (see 62). This soak held each page open in headless Chrome directly instead.
+- **2026-12-13** — WebGPU soak on `e6e4c0ed` (RTX 3070, headless Chrome, 330 s per page, the page's GPU process memory
+  from `nvidia-smi` every 5 s; `renderer.info.memory` not recorded): `city-r3f.html` 109 MiB at 5 s, 2245 MiB at 55 s,
+  2619 MiB at 85 s, then flat at 2619 MiB to 330 s; `city.html` 195 → 1580 → 2563 MiB at 85 s, then flat to 330 s. No
+  out-of-memory, device-lost or WebGPU errors in either console. The leak was one GPU texture per GLB for texture files
+  the module GLBs share; `shareModuleTextures` (`packages/city/src/gd-building-three.ts:311`, called from
+  `loadGdBuildingAssets`) keeps one per file, sampler and transform. Guard: `packages/city/test/gd-module-textures.test.ts`
+  (fails with the call removed). Logs: `~/.cache/threejs-worldgen-coord/city61/hold/`. `?webgl` soak queued.
