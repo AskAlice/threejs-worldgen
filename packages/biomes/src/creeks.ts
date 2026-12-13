@@ -55,6 +55,15 @@ export interface CreekOptions {
   maxBreach: number
   /** Riparian strip width (both banks together) at `sourceArea` and at `maxArea`, metres. */
   riparian: [number, number]
+  /**
+   * Moisture below which every creek is a dry wash (a carved bed, no water) and above which every creek runs; in
+   * between (semi-arid country) only creeks with a large enough catchment run.
+   */
+  wash: [number, number]
+  /** Moisture where hollows start to turn to marsh, and where they are fully marsh (and can hold ponds). */
+  marsh: [number, number]
+  /** Shallowest hollow, metres at its deepest, that holds a pond; shallower ones (and any crossing a tile edge) are marsh. */
+  pondDepth: number
 }
 
 /** Default {@link CreekOptions}. */
@@ -73,7 +82,10 @@ export const DEFAULT_CREEKS: CreekOptions = {
   fill: 0.7,
   bankSlope: 0.6,
   maxBreach: 2,
-  riparian: [20, 80]
+  riparian: [20, 80],
+  wash: [0.22, 0.42],
+  marsh: [0.4, 0.7],
+  pondDepth: 0.4
 }
 
 /** Everything {@link creekAt} knows about the nearest creek. Reuse one object across calls (pass it as `out`). */
@@ -98,6 +110,8 @@ export interface CreekSample {
   slope: number
   /** Half-width of the riparian strip, metres. */
   riparian: number
+  /** 1 where the creek runs, 0 in a dry wash (its `surface` is then its `bed`: no water), by climate and catchment. */
+  running: number
 }
 
 /** Creates an empty {@link CreekSample} (no creek). */
@@ -112,7 +126,8 @@ export function createCreekSample(): CreekSample {
     flowX: 0,
     flowZ: 0,
     slope: 0,
-    riparian: 0
+    riparian: 0,
+    running: 0
   }
 }
 
@@ -159,8 +174,28 @@ export interface CreekTile {
   dir: Int8Array
   /** Per point: what follows ({@link CreekEnd}). */
   end: Uint8Array
-  /** Per point: the water level its creek joins, for {@link CreekEnd.Water}; NaN otherwise. */
+  /**
+   * Per point: the water level its creek joins at its mouth, for {@link CreekEnd.Water}; NaN otherwise. The river's
+   * or sea's own level where its water begins.
+   */
   joins: Float64Array
+  /**
+   * Per point, for {@link CreekEnd.Water}: share (0…1) of the way to the next lattice point where the river's or sea's
+   * water begins (the creek's mouth); 1 otherwise. The creek's last segment ends there, so its water hands off to the
+   * river's without a gap or an overlap.
+   */
+  mouth: Float32Array
+  /** Per point: 1 if the creek runs here, 0 if it is a dry wash ({@link CreekSample.running}). */
+  running: Float32Array
+  /**
+   * Per point: 1 if it is a tributary (not the main inflow of the next point down), whose last segment stops at the
+   * bank of the creek it joins instead of crossing it.
+   */
+  side: Uint8Array
+  /** Per core cell (`cells²`): marsh 0…255 (wet hollows, the shores of ponds). */
+  marsh: Uint8Array
+  /** Per core cell: water level of the pond on it, or NaN. A pond lies wholly in one tile's core. */
+  pond: Float32Array
   /** Segment hash: per bucket, `bucketStart[b] … bucketStart[b + 1]` indexes `bucketItems` (point indices). */
   bucketStart: Int32Array
   bucketItems: Int32Array
@@ -177,6 +212,8 @@ const SMOOTH_REACH = 0.75
 const EPSILON = 1e-4
 /** Depressions shallower than this are flats, not ponds, metres. */
 const POND_DEPTH = 0.05
+/** Ponds sit this far below their spill level, metres, so their rims stay dry under fine terrain detail. */
+const POND_MARGIN = 0.1
 /** Planets: creeks reach this far from the main frame's origin (cosine of the angle). */
 const FRAME_REACH = 0.5
 
@@ -199,7 +236,7 @@ interface Cache {
   version: number
   l: ReturnType<typeof layout>
   tiles: Map<number, CreekTile>
-  /** Lattice blocks of raw elevation and water level, `BLOCK²` points each, shared by neighbouring tiles' halos. */
+  /** Lattice blocks of raw elevation, water level and moisture, `BLOCK²` points each, shared by neighbouring tiles' halos. */
   blocks: Map<number, Float32Array>
 }
 
@@ -250,7 +287,7 @@ export function hasCreekTile(world: World, x: number, z: number): boolean {
   return cacheOf(world).tiles.has(key(x, z))
 }
 
-/** Raw elevation and water level of lattice point (gx, gz), through the block cache. */
+/** Raw elevation, water level and moisture of lattice block (bx, bz), through the block cache. */
 function latticeBlock(world: World, cache: Cache, bx: number, bz: number): Float32Array {
   const k = key(bx, bz)
   let block = cache.blocks.get(k)
@@ -259,7 +296,7 @@ function latticeBlock(world: World, cache: Cache, bx: number, bz: number): Float
   const sphere = world.options.surface === 'sphere'
   const s = createSample(world.options.rules.maxBiomes)
   const p: [number, number, number] = [0, 0, 0]
-  block = new Float32Array(BLOCK * BLOCK * 2)
+  block = new Float32Array(BLOCK * BLOCK * 3)
   for (let j = 0; j < BLOCK; j++)
     for (let i = 0; i < BLOCK; i++) {
       const x = (bx * BLOCK + i) * cs
@@ -268,18 +305,19 @@ function latticeBlock(world: World, cache: Cache, bx: number, bz: number): Float
         world.frame.basePoint(x, z, p)
         world.sampleAt(p[0], p[1], p[2], s, 2 * cs)
       } else world.sampleAt(x, 0, z, s, 2 * cs)
-      block[(j * BLOCK + i) * 2] = s.elevation
-      block[(j * BLOCK + i) * 2 + 1] = s.waterLevel
+      block[(j * BLOCK + i) * 3] = s.elevation
+      block[(j * BLOCK + i) * 3 + 1] = s.waterLevel
+      block[(j * BLOCK + i) * 3 + 2] = s.moisture
     }
   remember(cache.blocks, k, block, MAX_BLOCKS)
   return block
 }
 
-/** Raw elevation at local (x, z) with full detail, before creeks cut it. */
-function fineHeight(world: World, x: number, z: number, s: WorldSample, p: [number, number, number]) {
-  if (world.options.surface !== 'sphere') return world.sampleAt(x, 0, z, s).elevation
+/** World sample (raw elevation) at local (x, z) with full detail, before creeks cut it. */
+function fineSample(world: World, x: number, z: number, s: WorldSample, p: [number, number, number]) {
+  if (world.options.surface !== 'sphere') return world.sampleAt(x, 0, z, s)
   world.frame.basePoint(x, z, p)
-  return world.sampleAt(p[0], p[1], p[2], s).elevation
+  return world.sampleAt(p[0], p[1], p[2], s)
 }
 
 // --- tile build ------------------------------------------------------------------------------------
@@ -306,9 +344,10 @@ function build(world: World, tx: number, tz: number): CreekTile {
   const gz0 = tz * N - H
   const total = n * n
 
-  // Heights and water on the lattice (sea and river cells are outlets).
+  // Heights, water and moisture on the lattice (sea and river cells are outlets).
   const h = new Float64Array(total)
   const water = new Float64Array(total)
+  const moist = new Float32Array(total)
   const outlets = new Uint8Array(total)
   for (let bz = Math.floor(gz0 / BLOCK); bz <= Math.floor((gz0 + n - 1) / BLOCK); bz++)
     for (let bx = Math.floor(gx0 / BLOCK); bx <= Math.floor((gx0 + n - 1) / BLOCK); bx++) {
@@ -320,8 +359,9 @@ function build(world: World, tx: number, tz: number): CreekTile {
           const c = bx * BLOCK + i - gx0
           if (c < 0 || c >= n) continue
           const k = r * n + c
-          h[k] = block[(j * BLOCK + i) * 2]
-          water[k] = block[(j * BLOCK + i) * 2 + 1]
+          h[k] = block[(j * BLOCK + i) * 3]
+          water[k] = block[(j * BLOCK + i) * 3 + 1]
+          moist[k] = block[(j * BLOCK + i) * 3 + 2]
           outlets[k] = Number.isNaN(water[k]) ? 0 : 1
         }
       }
@@ -346,16 +386,20 @@ function build(world: World, tx: number, tz: number): CreekTile {
     if (r >= 0 && mask[r] && (donor[r] < 0 || accumulation[k] > accumulation[donor[r]])) donor[r] = k
   }
 
-  // Smoothed positions, tangents and the full-detail ground under them.
+  // Smoothed positions, tangents, the full-detail ground under them and whether the creek runs there: semi-arid
+  // country runs only creeks with large catchments, arid country has only dry washes.
   const px = new Float64Array(total)
   const pz = new Float64Array(total)
   const tanX = new Float32Array(total)
   const tanZ = new Float32Array(total)
   const levels = new Float64Array(total).fill(NaN)
   const fillDepth = new Float64Array(total)
+  const running = new Float32Array(total)
   const s = createSample(world.options.rules.maxBiomes)
   const p: [number, number, number] = [0, 0, 0]
   const fill = clamp(o.fill, 0, 1)
+  const [dry, wet] = o.wash
+  const span = Math.log(Math.max(1.0001, (4 * o.maxArea) / o.sourceArea))
   for (let k = 0; k < total; k++) {
     fillDepth[k] = filled[k] - h[k] - POND_DEPTH
     if (!mask[k]) continue
@@ -372,7 +416,37 @@ function build(world: World, tx: number, tz: number): CreekTile {
     const tl = Math.hypot(dx - ux, dz - uz) || 1
     tanX[k] = (dx - ux) / tl
     tanZ[k] = (dz - uz) / tl
-    levels[k] = fineHeight(world, px[k], pz[k], s, p) - (1 - fill) * depth[k]
+    const ground = fineSample(world, px[k], pz[k], s, p).elevation
+    const humid = smoothstep(dry, wet, s.moisture)
+    const need = o.sourceArea * Math.exp(span * (1 - humid))
+    running[k] = humid > 0 ? smoothstep(0.5 * need, need, accumulation[k]) : 0
+    levels[k] = ground - (1 - fill * running[k]) * depth[k]
+  }
+
+  // Mouths: where the water of the river or sea a creek runs into begins, between its last point and the outlet.
+  const mouth = new Float32Array(total).fill(1)
+  const mouthLevel = new Float64Array(total).fill(NaN)
+  for (let k = 0; k < total; k++) {
+    const r = receivers[k]
+    if (!mask[k] || r < 0 || !outlets[r]) continue
+    const bx = (gx0 + (r % n)) * cs
+    const bz = (gz0 + Math.floor(r / n)) * cs
+    const wetAt = (t: number) =>
+      !Number.isNaN(fineSample(world, px[k] + (bx - px[k]) * t, pz[k] + (bz - pz[k]) * t, s, p).waterLevel)
+    mouthLevel[k] = water[r]
+    if (!wetAt(1)) continue // fine detail lifts the outlet point out of the water: end there
+    let lo = 0
+    let hi = 1
+    if (wetAt(0)) hi = 0
+    else
+      for (let i = 0; i < 10; i++) {
+        const m = (lo + hi) / 2
+        if (wetAt(m)) hi = m
+        else lo = m
+      }
+    wetAt(hi)
+    mouth[k] = hi
+    mouthLevel[k] = s.waterLevel
   }
 
   // Water surface: never rising downstream, through shallow rims, and no lower than the water a creek runs into.
@@ -383,8 +457,67 @@ function build(world: World, tx: number, tz: number): CreekTile {
     if (Number.isNaN(surface[k]) || end[k]) continue
     const r = receivers[k]
     if (r < 0) continue
-    floor[k] = outlets[r] ? water[r] : floor[r]
+    floor[k] = outlets[r] ? mouthLevel[k] : floor[r]
     if (surface[k] < floor[k]) surface[k] = floor[k]
+  }
+
+  // Hollows (filled depressions): a pond where one lies wholly inside the core, is deep enough, in wet country and no
+  // creek runs on through it (it would drain it); marsh in the other wet hollows and on the shores of ponds.
+  const marsh = new Uint8Array(N * N)
+  const pond = new Float32Array(N * N).fill(NaN)
+  const comp = new Int32Array(total).fill(-1)
+  const [m0, m1] = o.marsh
+  const hollow = (k: number) => !outlets[k] && filled[k] - h[k] > POND_DEPTH
+  const coreCell = (k: number) => {
+    const c = (k % n) - H
+    const r = Math.floor(k / n) - H
+    return c >= 0 && r >= 0 && c < N && r < N ? r * N + c : -1
+  }
+  const stack: number[] = []
+  const members: number[] = []
+  for (let k0 = 0; k0 < total; k0++) {
+    if (comp[k0] >= 0 || !hollow(k0)) continue
+    members.length = 0
+    comp[k0] = k0
+    stack.push(k0)
+    let deepest = 0
+    let level = Infinity
+    let wetness = 0
+    let inside = true
+    let drained = false
+    while (stack.length) {
+      const k = stack.pop() as number
+      members.push(k)
+      deepest = Math.max(deepest, filled[k] - h[k])
+      level = Math.min(level, filled[k])
+      wetness += moist[k]
+      const c = k % n
+      const r = (k - c) / n
+      if (c <= H || r <= H || c >= H + N - 1 || r >= H + N - 1) inside = false
+      if (mask[k] && !Number.isNaN(surface[k]) && !end[k]) drained = true
+      for (let e = 0; e < 8; e++) {
+        const cc = c + DC[e]
+        const rr = r + DR[e]
+        if (cc < 0 || rr < 0 || cc >= n || rr >= n) continue
+        const j = rr * n + cc
+        if (comp[j] < 0 && hollow(j)) {
+          comp[j] = k0
+          stack.push(j)
+        }
+      }
+    }
+    const isPond = inside && !drained && deepest >= o.pondDepth && wetness / members.length >= m0
+    for (const k of members) {
+      const i = coreCell(k)
+      if (i < 0) continue
+      marsh[i] = Math.max(marsh[i], Math.round(255 * (isPond ? 1 : smoothstep(m0, m1, moist[k]))))
+      if (isPond) pond[i] = level - POND_MARGIN
+      if (!isPond) continue
+      for (let e = 0; e < 8; e++) {
+        const j = k + DR[e] * n + DC[e]
+        if (comp[j] !== k0) marsh[coreCell(j)] = 255 // the shore (inside the core: the pond is)
+      }
+    }
   }
 
   // The core's creek points.
@@ -404,6 +537,8 @@ function build(world: World, tx: number, tz: number): CreekTile {
     version: world.version,
     count,
     index,
+    marsh,
+    pond,
     cell: new Int32Array(count),
     px: new Float64Array(count),
     pz: new Float64Array(count),
@@ -416,6 +551,9 @@ function build(world: World, tx: number, tz: number): CreekTile {
     dir: new Int8Array(count),
     end: new Uint8Array(count),
     joins: new Float64Array(count).fill(NaN),
+    mouth: new Float32Array(count).fill(1),
+    running: new Float32Array(count),
+    side: new Uint8Array(count),
     bucketStart: new Int32Array(NB * NB + 1),
     bucketItems: new Int32Array(0)
   }
@@ -435,6 +573,7 @@ function build(world: World, tx: number, tz: number): CreekTile {
     t.width[q] = width[k]
     t.depth[q] = depth[k]
     t.area[q] = Math.min(accumulation[k], o.maxArea)
+    t.running[q] = running[k]
     const r = receivers[k]
     let d = -1
     for (let e = 0; e < 8; e++) if (r === k + DR[e] * n + DC[e]) d = e
@@ -442,8 +581,9 @@ function build(world: World, tx: number, tz: number): CreekTile {
     if (end[k] || r < 0 || (!outlets[r] && Number.isNaN(surface[r]))) t.end[q] = CreekEnd.Sink
     else if (outlets[r]) {
       t.end[q] = CreekEnd.Water
-      t.joins[q] = water[r]
-    }
+      t.joins[q] = mouthLevel[k]
+      t.mouth[q] = mouth[k]
+    } else if (donor[r] !== k) t.side[q] = 1
     // Hash the segment's box (lattice ends, padded by smoothing and the query reach).
     const ax = (gx0 + (k % n)) * cs
     const az = (gz0 + Math.floor(k / n)) * cs
@@ -471,10 +611,12 @@ function build(world: World, tx: number, tz: number): CreekTile {
 
 /**
  * Values of one creek segment, from point `a` to the next point downstream `b`, each read from the tile that owns it.
- * Layout (16 numbers): `[ax, az, atx, atz, aSurface, aWidth, aDepth, aArea, bx, bz, btx, btz, bSurface, bWidth, bDepth,
- * bArea]`. A creek that ends in a pit ends at `a` (b = a).
+ * Layout (18 numbers): `[ax, az, atx, atz, aSurface, aWidth, aDepth, aArea, bx, bz, btx, btz, bSurface, bWidth, bDepth,
+ * bArea, aRunning, bRunning]`. A creek that ends in a pit ends at `a` (b = a); one that runs into a river or the sea
+ * ends at its mouth, where that water begins, at its level; a tributary ends at the bank of the creek it joins, with
+ * its own width and heading.
  */
-export const SEGMENT_STRIDE = 16
+export const SEGMENT_STRIDE = 18
 
 function segment(world: World, tile: CreekTile, q: number, out: Float64Array, o = 0): void {
   const { cs, cells: N } = cacheOf(world).l
@@ -487,14 +629,16 @@ function segment(world: World, tile: CreekTile, q: number, out: Float64Array, o 
   out[o + 6] = tile.depth[q]
   out[o + 7] = tile.area[q]
   for (let k = 0; k < 8; k++) out[o + 8 + k] = out[o + k]
+  out[o + 16] = out[o + 17] = tile.running[q]
   const end = tile.end[q]
   if (end === CreekEnd.Sink) return
   const cell = tile.cell[q]
   const gx = tile.x * N + (cell % N) + DC[tile.dir[q]]
   const gz = tile.z * N + Math.floor(cell / N) + DR[tile.dir[q]]
   if (end === CreekEnd.Water) {
-    out[o + 8] = gx * cs
-    out[o + 9] = gz * cs
+    const m = tile.mouth[q]
+    out[o + 8] = out[o] + (gx * cs - out[o]) * m
+    out[o + 9] = out[o + 1] + (gz * cs - out[o + 1]) * m
     out[o + 12] = Math.min(tile.surface[q], tile.joins[q])
     return
   }
@@ -508,14 +652,23 @@ function segment(world: World, tile: CreekTile, q: number, out: Float64Array, o 
     out[o + 9] = gz * cs
     return
   }
+  out[o + 12] = Math.min(tile.surface[q], owner.surface[r])
+  if (tile.side[q]) {
+    // A tributary stops at the bank of the creek it joins, so their water does not overlap.
+    const len = Math.hypot(owner.px[r] - out[o], owner.pz[r] - out[o + 1])
+    const keep = len > 0 ? Math.max(0, 1 - owner.width[r] / 2 / len) : 0
+    out[o + 8] = out[o] + (owner.px[r] - out[o]) * keep
+    out[o + 9] = out[o + 1] + (owner.pz[r] - out[o + 1]) * keep
+    return
+  }
   out[o + 8] = owner.px[r]
   out[o + 9] = owner.pz[r]
   out[o + 10] = owner.tx[r]
   out[o + 11] = owner.tz[r]
-  out[o + 12] = Math.min(tile.surface[q], owner.surface[r])
   out[o + 13] = owner.width[r]
   out[o + 14] = owner.depth[r]
   out[o + 15] = owner.area[r]
+  out[o + 17] = owner.running[r]
 }
 
 /**
@@ -526,6 +679,38 @@ export function creekSegments(world: World, x: number, z: number): Float64Array 
   const tile = creekTile(world, x, z)
   const out = new Float64Array(tile.count * SEGMENT_STRIDE)
   for (let q = 0; q < tile.count; q++) segment(world, tile, q, out, q * SEGMENT_STRIDE)
+  return out
+}
+
+/**
+ * The ponds of creek tile (`x`, `z`) as squares of the lattice that touch them, flat at the pond's water level:
+ * `[x0, z0, x1, z1, level]` per square, in local metres. Drawn there, a pond's water meets its shore wherever the
+ * ground rises above it (every square lies inside the tile's core, so no two tiles draw the same water).
+ */
+export function pondSquares(world: World, x: number, z: number): Float64Array {
+  const tile = creekTile(world, x, z)
+  const { cs, cells: N } = cacheOf(world).l
+  const level = new Map<number, number>()
+  for (let i = 0; i < N * N; i++) {
+    const l = tile.pond[i]
+    if (Number.isNaN(l)) continue
+    const c = i % N
+    const r = (i - c) / N
+    // The four squares round the pond point (cells are inside the core, so is every square).
+    for (const sq of [(r - 1) * N + c - 1, (r - 1) * N + c, r * N + c - 1, r * N + c])
+      level.set(sq, Math.max(level.get(sq) ?? -Infinity, l))
+  }
+  const out = new Float64Array(level.size * 5)
+  let o = 0
+  for (const [sq, l] of [...level].sort((a, b) => a[0] - b[0])) {
+    const c = sq % N
+    const r = (sq - c) / N
+    out[o++] = (x * N + c) * cs
+    out[o++] = (z * N + r) * cs
+    out[o++] = (x * N + c + 1) * cs
+    out[o++] = (z * N + r + 1) * cs
+    out[o++] = l
+  }
   return out
 }
 
@@ -548,6 +733,7 @@ export function creekAt(world: World, x: number, z: number, out: CreekSample = c
   out.flowZ = 0
   out.slope = 0
   out.riparian = 0
+  out.running = 0
   const o = world.options.creeks
   if (!o.enabled) return out
   const { cs, cells: N, margin, buckets: NB, reach } = cacheOf(world).l
@@ -583,7 +769,8 @@ export function creekAt(world: World, x: number, z: number, out: CreekSample = c
   out.width = mix(5)
   out.depth = mix(6)
   out.surface = mix(4)
-  out.bed = out.surface - clamp(o.fill, 0, 1) * out.depth
+  out.running = best[16] + (best[17] - best[16]) * t
+  out.bed = out.surface - clamp(o.fill, 0, 1) * out.running * out.depth
   out.area = mix(7)
   const fx = best[8] - best[0]
   const fz = best[9] - best[1]
@@ -617,11 +804,13 @@ export interface CreekCarve {
   height: number
   /** Creek water surface here, or NaN outside the channel. */
   surface: number
-  /** 0…1 wet ground: 1 in the channel, fading out over its banks. */
+  /** 0…1 wet ground: 1 in a running creek's channel, fading out over its banks. */
   wet: number
+  /** 0…1 dry wash bed: 1 in a dry channel, fading out over its banks. */
+  wash: number
 }
 
-const carve: CreekCarve = { height: 0, surface: NaN, wet: 0 }
+const carve: CreekCarve = { height: 0, surface: NaN, wet: 0, wash: 0 }
 const near = createCreekSample()
 const local: [number, number] = [0, 0]
 
@@ -645,8 +834,9 @@ export function carveCreek(
   if (c.distance === Infinity) return null
   const w = Math.max(c.width, 3 * spacing)
   const bank = c.bed + c.depth
+  const runs = c.running > 0
   // Shallower as it widens, but never above its water surface (plus a little, so the water shows).
-  const depth = Math.min(c.depth, Math.max((c.depth * c.width) / w, bank - c.surface + 0.15 * c.depth))
+  const depth = Math.min(c.depth, Math.max((c.depth * c.width) / w, runs ? bank - c.surface + 0.15 * c.depth : 0))
   const bed = bank - depth
   const half = w / 2
   const d = c.distance
@@ -659,10 +849,80 @@ export function carveCreek(
   // Inside the channel the floor also fills dips below the bed (the water sits on it), fading out by the banks.
   const fillIn = Math.max(0, bed - h) * (1 - smoothstep(half * 0.5, half, d))
   carve.height = h + (cut - h) * smoothstep(reach, reach * 0.7, d) + fillIn
-  carve.surface = d < half ? c.surface : NaN
+  carve.surface = d < half && runs ? c.surface : NaN
   // Widened channels are less wet (about the same wet area across the creek at every level of detail).
-  carve.wet = smoothstep(half + 1.5, half, d) * Math.min(1, (c.width + 3) / (w + 3))
+  const channel = smoothstep(half + 1.5, half, d) * Math.min(1, (c.width + 3) / (w + 3))
+  carve.wet = channel * c.running
+  carve.wash = channel * (1 - c.running)
   return carve
+}
+
+/** What {@link wetlandAt} knows about one point. */
+export interface WetlandSample {
+  /** 0…1 marsh: wet hollows in wet country, and the shores of ponds (0 while creeks are off). */
+  marsh: number
+  /** Water level of a pond here, or NaN; its water lies wherever the ground is below it. */
+  pond: number
+}
+
+/** Creates an empty {@link WetlandSample}. */
+export function createWetlandSample(): WetlandSample {
+  return { marsh: 0, pond: NaN }
+}
+
+/**
+ * Marsh and ponds at local (x, z), from the creek tiles' 16 m lattice (bilinear marsh; a pond's level on every
+ * lattice square touching it). Hollows in wet country are marsh; one deep enough, wholly inside one tile's core and
+ * not drained by a creek holds a pond with a marsh shore. Arid hollows stay dry. Builds the creek tiles it needs on
+ * this thread if no one has built them yet.
+ */
+export function wetlandAt(
+  world: World,
+  x: number,
+  z: number,
+  out: WetlandSample = createWetlandSample()
+): WetlandSample {
+  out.marsh = 0
+  out.pond = NaN
+  if (building || !world.options.creeks.enabled) return out
+  const { cs, cells: N } = cacheOf(world).l
+  const fx = x / cs
+  const fz = z / cs
+  const gx = Math.floor(fx)
+  const gz = Math.floor(fz)
+  const u = fx - gx
+  const v = fz - gz
+  for (let k = 0; k < 4; k++) {
+    const cx = gx + (k & 1)
+    const cz = gz + (k >> 1)
+    const tx = Math.floor(cx / N)
+    const tz = Math.floor(cz / N)
+    const tile = creekTile(world, tx, tz)
+    const i = (cz - tz * N) * N + (cx - tx * N)
+    out.marsh += ((k & 1 ? u : 1 - u) * (k >> 1 ? v : 1 - v) * tile.marsh[i]) / 255
+    const level = tile.pond[i]
+    if (!Number.isNaN(level) && !(out.pond >= level)) out.pond = level
+  }
+  return out
+}
+
+const wl = createWetlandSample()
+
+/**
+ * {@link wetlandAt} at a base-surface point (planet-centred on a planet), for `World.sampleAt`; null where it is not
+ * sampled (creeks off, beyond a planet's creek frame, or a mesh too coarse for creeks: the same band limit as
+ * {@link carveCreek}).
+ */
+export function wetlandAtPoint(
+  world: World,
+  px: number,
+  py: number,
+  pz: number,
+  spacing: number
+): WetlandSample | null {
+  const o = world.options.creeks
+  if (building || !o.enabled || spacing > 4 * o.maxWidth || !creekLocal(world, px, py, pz, local)) return null
+  return wetlandAt(world, local[0], local[1], wl)
 }
 
 /**
@@ -713,6 +973,11 @@ export function creekTileBuffers(t: CreekTile): ArrayBuffer[] {
     t.dir,
     t.end,
     t.joins,
+    t.mouth,
+    t.running,
+    t.side,
+    t.marsh,
+    t.pond,
     t.bucketStart,
     t.bucketItems
   ].map((a) => a.buffer as ArrayBuffer)

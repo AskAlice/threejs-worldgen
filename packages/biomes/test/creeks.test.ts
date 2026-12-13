@@ -239,3 +239,194 @@ test('riparian strips raise cover along creeks; the channel itself is bare', () 
   assert.ok(strip > tile.count / 2, `${strip} of ${tile.count} bank points in a strip`)
   assert.ok(raised > strip / 4 && gained / strip > 0.05, `${raised} of ${strip} raised, mean +${gained / strip}`)
 })
+
+/** Seed 11 with its climate shifted: wetter (ponds, marsh), drier (dry washes). */
+const WET: WorldInput = { ...INPUT, climate: { moistureBias: 0.35 } }
+const ARID: WorldInput = { ...INPUT, climate: { moistureBias: -0.45 } }
+
+test('arid country has dry washes, semi-arid country runs only its larger creeks', () => {
+  for (const [input, label] of [
+    [INPUT, 'seed 11'],
+    [ARID, 'arid']
+  ] as const) {
+    const world = new World(input)
+    const plain = new World({ ...input, creeks: { enabled: false } })
+    const [dry, wet] = world.options.creeks.wash
+    const s = createSample(8)
+    const p = createSample(8)
+    let washes = 0
+    let carved = 0
+    const semi = { running: [0, 0], dry: [0, 0] }
+    for (let tz = -1; tz <= 1; tz++)
+      for (let tx = -1; tx <= 1; tx++) {
+        const tile = creekTile(world, tx, tz)
+        for (let q = 0; q < tile.count; q++) {
+          const [x, z] = [tile.px[q], tile.pz[q]]
+          const m = plain.sample(x, z, p).moisture
+          if (m < dry) assert.equal(tile.running[q], 0, `a creek runs at moisture ${m}`)
+          if (m > wet) assert.equal(tile.running[q], 1, `a dry wash at moisture ${m}`)
+          if (m > dry && m < wet) {
+            const k = tile.running[q] > 0.5 ? semi.running : semi.dry
+            k[0]++
+            k[1] += tile.area[q]
+          }
+          if (tile.running[q] > 0) continue
+          // A dry wash: carved like a creek, no water in it and no wet ground, its bed marked instead.
+          const c = world.creekAt(x, z)
+          if (c.distance > 0.01) continue
+          washes++
+          assert.equal(c.running, 0)
+          assert.equal(c.surface, c.bed, 'no water above the bed')
+          world.sampleAt(x, 0, z, s, 0, 0.1)
+          assert.ok(Number.isNaN(s.waterLevel), 'no water')
+          assert.equal(s.creek, 0)
+          assert.ok(s.wash > 0.9, `wash ${s.wash}`)
+          if (s.elevation < plain.sampleAt(x, 0, z, p, 0, 0.1).elevation - 0.1) carved++
+        }
+      }
+    assert.ok(washes > 20 && carved > washes * 0.8, `${label}: ${carved} of ${washes} dry washes carved`)
+    // Between the two moistures, the creeks that run drain more than the dry ones.
+    const [nr, ar] = semi.running
+    const [nd, ad] = semi.dry
+    if (nr > 5 && nd > 5) assert.ok(ar / nr > ad / nd, `${label}: running ${ar / nr} m², dry ${ad / nd} m²`)
+  }
+  // The arid world is mostly washes.
+  const arid = new World(ARID)
+  let points = 0
+  let running = 0
+  for (let tz = -1; tz <= 1; tz++)
+    for (let tx = -1; tx <= 1; tx++) {
+      const tile = creekTile(arid, tx, tz)
+      points += tile.count
+      for (let q = 0; q < tile.count; q++) running += tile.running[q] > 0.5 ? 1 : 0
+    }
+  assert.ok(running < points * 0.1, `${running} of ${points} arid creek points run`)
+})
+
+test('wet hollows hold ponds and marsh; arid hollows stay dry', () => {
+  const count = (input: WorldInput) => {
+    const world = new World(input)
+    const s = createSample(8)
+    let pondCells = 0
+    let marsh = 0
+    let water = 0
+    for (let tz = -1; tz <= 1; tz++)
+      for (let tx = -1; tx <= 1; tx++) {
+        const tile = creekTile(world, tx, tz)
+        const N = Math.sqrt(tile.marsh.length)
+        for (let i = 0; i < N * N; i++) {
+          marsh += tile.marsh[i] / 255
+          const level = tile.pond[i]
+          if (Number.isNaN(level)) continue
+          pondCells++
+          const x = (tx * N + (i % N)) * 16
+          const z = (tz * N + Math.floor(i / N)) * 16
+          // The pond's water on its lattice point, its marsh shore, and what wetlandAt and sampleAt say there.
+          const w = world.wetlandAt(x, z)
+          assert.equal(w.pond, level)
+          assert.equal(w.marsh, 1)
+          world.sampleAt(x, 0, z, s, 0, 0.5)
+          if (s.elevation < level) {
+            water++
+            assert.equal(s.waterLevel, level)
+            assert.equal(world.coverAt(x, z).cover, 0, 'no trees in a pond')
+          }
+        }
+      }
+    return { pondCells, marsh, water }
+  }
+  const wet = count(WET)
+  assert.ok(wet.pondCells >= 10 && wet.water >= wet.pondCells * 0.8, `${wet.water} of ${wet.pondCells} pond cells`)
+  assert.ok(wet.marsh > 300, `marsh ${wet.marsh} cells`)
+  const arid = count(ARID)
+  assert.equal(arid.pondCells, 0)
+  assert.ok(arid.marsh < wet.marsh / 50, `arid marsh ${arid.marsh} cells`)
+})
+
+test('marsh thins cover; ponds and marsh are the same whichever tile is built first, and on the worker pool', async (t) => {
+  const keys: [number, number][] = [
+    [0, -1],
+    [1, -1],
+    [0, 0],
+    [1, 0]
+  ]
+  const a = new World(WET)
+  const b = new World(WET)
+  const first = keys.map(([x, z]) => creekTile(a, x, z))
+  const last = [...keys].reverse().map(([x, z]) => creekTile(b, x, z))
+  assert.deepEqual(first, last.reverse())
+  assert.ok(
+    first.some((tile) => tile.pond.some((l) => !Number.isNaN(l))) && first.some((tile) => tile.marsh.some(Boolean))
+  )
+
+  const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 2 })
+  t.after(() => pool.dispose())
+  const pooled = new World(WET)
+  const tiles = new CreekTiles({ world: pooled, pool })
+  t.after(() => tiles.dispose())
+  await tiles.request(1024, 0, 900)
+  for (const [x, z] of keys) assert.deepEqual(creekTile(pooled, x, z), creekTile(a, x, z))
+
+  // Marsh is continuous across tile edges (each lattice point is read from the tile that owns it).
+  for (let z = -1020; z < 1020; z += 4) {
+    assert.deepEqual(a.wetlandAt(1024 - 1e-6, z), b.wetlandAt(1024 - 1e-6, z))
+    assert.ok(Math.abs(a.wetlandAt(1024 - 0.01, z).marsh - a.wetlandAt(1024 + 0.01, z).marsh) < 0.01)
+  }
+
+  // Cover: marsh takes most of it (cover.marsh), never adds.
+  const open = new World({ ...WET, cover: { marsh: 0 } })
+  let marshy = 0
+  let thinned = 0
+  for (let z = -1024; z < 1024; z += 8)
+    for (let x = 0; x < 2048; x += 8) {
+      const m = a.wetlandAt(x, z).marsh
+      if (m < 0.5) continue
+      marshy++
+      const c = a.coverAt(x, z).cover
+      const o = open.coverAt(x, z).cover
+      assert.ok(c <= o + 1e-9, `marsh adds cover at ${x}, ${z}`)
+      if (c < o) thinned++
+    }
+  assert.ok(marshy > 50, `${marshy} marsh points`)
+  assert.ok(thinned > 0, `${thinned} of ${marshy} marsh points thinned`)
+})
+
+test('creeks hand off to rivers where their water begins, at its level; tributaries stop at the bank they join', () => {
+  const world = new World(INPUT)
+  const plain = new World({ seed: 11 })
+  const o = world.options.creeks
+  const p = createSample(8)
+  let mouths = 0
+  let tributaries = 0
+  for (let tz = -1; tz <= 1; tz++)
+    for (let tx = -1; tx <= 1; tx++) {
+      const tile = creekTile(world, tx, tz)
+      const segs = creekSegments(world, tx, tz)
+      for (let q = 0; q < tile.count; q++) {
+        const s = segs.subarray(q * SEGMENT_STRIDE, (q + 1) * SEGMENT_STRIDE)
+        const len = Math.hypot(s[8] - s[0], s[9] - s[1])
+        if (tile.end[q] === CreekEnd.Water && len > 1) {
+          const { rx, rz } = cells(world, tile, q)
+          if (plain.sample(rx * o.cellSize, rz * o.cellSize, p).river < 0.02) continue // runs into the sea
+          // Half a metre before the mouth the river's water has not begun; half a metre after it has, at the
+          // level the creek's water ends at.
+          const [dx, dz] = [(s[8] - s[0]) / len, (s[9] - s[1]) / len]
+          const before = plain.sample(s[8] - dx * 0.5, s[9] - dz * 0.5, p).waterLevel
+          assert.ok(Number.isNaN(before), `river water ${before} before the mouth`)
+          const after = plain.sample(s[8] + dx * 0.5, s[9] + dz * 0.5, p).waterLevel
+          assert.ok(Math.abs(after - s[12]) < 0.02, `creek ends at ${s[12]}, river at ${after}`)
+          mouths++
+        }
+        if (tile.side[q] && len > 0) {
+          const { N, rx, rz } = cells(world, tile, q)
+          const owner = creekTile(world, Math.floor(rx / N), Math.floor(rz / N))
+          const r = owner.index[(rz - Math.floor(rz / N) * N) * N + rx - Math.floor(rx / N) * N]
+          const gap = Math.hypot(owner.px[r] - s[8], owner.pz[r] - s[9])
+          assert.ok(Math.abs(gap - owner.width[r] / 2) < 1e-6, `tributary ends ${gap} m from the creek it joins`)
+          tributaries++
+        }
+      }
+    }
+  assert.ok(mouths >= 5, `${mouths} creek mouths on rivers`)
+  assert.ok(tributaries >= 5, `${tributaries} tributaries`)
+})

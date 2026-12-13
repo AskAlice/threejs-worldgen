@@ -1,7 +1,16 @@
 import { merge } from 'threejs-heightfield'
 import { BIOMES, GROUND_COLORS, GROUND_MATERIALS, type BiomeDef, type GroundMaterial } from './biomes.ts'
 import { coverAt, DEFAULT_COVER, type CoverOptions, type CoverSample, type LandUse } from './cover.ts'
-import { carveCreek, creekAt, DEFAULT_CREEKS, type CreekOptions, type CreekSample } from './creeks.ts'
+import {
+  carveCreek,
+  creekAt,
+  DEFAULT_CREEKS,
+  wetlandAt,
+  wetlandAtPoint,
+  type CreekOptions,
+  type CreekSample,
+  type WetlandSample
+} from './creeks.ts'
 import {
   cellular,
   clamp,
@@ -368,6 +377,10 @@ export interface WorldSample {
   river: number
   /** 0 … 1 wet ground of a creek channel here (1 in the channel, fading over its banks); 0 while creeks are off. */
   creek: number
+  /** 0 … 1 bed of a dry wash here (1 in the channel, fading over its banks); 0 while creeks are off. */
+  wash: number
+  /** 0 … 1 marsh here (wet hollows, the shores of ponds; see {@link World.wetlandAt}); 0 while creeks are off. */
+  marsh: number
   /** Water surface height (sea or river), or NaN where dry. */
   waterLevel: number
   /** Biome indices into `world.options.biomes`, strongest first (length `count`). */
@@ -390,6 +403,8 @@ export function createSample(maxBiomes = 8): WorldSample {
     valley: 0,
     river: 0,
     creek: 0,
+    wash: 0,
+    marsh: 0,
     waterLevel: NaN,
     biomes: new Int32Array(maxBiomes),
     weights: new Float32Array(maxBiomes),
@@ -768,14 +783,25 @@ export class World {
 
     if (this.modifierIndex.length) h = this.applyModifiers(sphere ? x : px, sphere ? y : 0, sphere ? z : pz, h)
 
-    // Creeks: cut the channel (its water joins any river water here) and mark its wet ground.
+    // Creeks: cut the channel (its water joins any river water here) and mark its wet ground or dry bed; marsh and
+    // pond water in hollows.
     out.creek = 0
+    out.wash = 0
+    out.marsh = 0
     if (o.creeks.enabled) {
-      const c = carveCreek(this, sphere ? x : px, sphere ? y : 0, sphere ? z : pz, h, spacing)
+      const bx = sphere ? x : px
+      const bz = sphere ? z : pz
+      const c = carveCreek(this, bx, sphere ? y : 0, bz, h, spacing)
       if (c) {
         h = c.height
         out.creek = c.wet
+        out.wash = c.wash
         if (c.surface > h && !(waterLevel >= c.surface)) waterLevel = c.surface
+      }
+      const w = wetlandAtPoint(this, bx, sphere ? y : 0, bz, spacing)
+      if (w) {
+        out.marsh = w.marsh
+        if (w.pond > h && !(waterLevel >= w.pond)) waterLevel = w.pond
       }
     }
 
@@ -1024,6 +1050,14 @@ export class World {
    */
   creekAt(x: number, z: number, out?: CreekSample): CreekSample {
     return creekAt(this, x, z, out)
+  }
+
+  /**
+   * Marsh (0…1) and pond water level (or NaN) at local (x, z), both 0/NaN while `creeks.enabled` is off. See
+   * `wetlandAt` in the creeks module.
+   */
+  wetlandAt(x: number, z: number, out?: WetlandSample): WetlandSample {
+    return wetlandAt(this, x, z, out)
   }
 
   /** The strongest biome at local (x, z). */
@@ -1385,9 +1419,12 @@ function sanitize(o: WorldOptions): WorldOptions {
   o.creeks.maxArea = positive(o.creeks.maxArea, o.creeks.sourceArea)
   o.creeks.minWidth = positive(o.creeks.minWidth, 0.01)
   o.creeks.maxWidth = positive(o.creeks.maxWidth, o.creeks.minWidth)
-  const rip = o.creeks.riparian
-  if (!(Array.isArray(rip) && rip.length === 2 && rip.every(Number.isFinite)))
-    o.creeks.riparian = [...DEFAULT_CREEKS.riparian]
+  for (const k of ['riparian', 'wash', 'marsh'] as const) {
+    const r = o.creeks[k]
+    if (!(Array.isArray(r) && r.length === 2 && r.every(Number.isFinite))) o.creeks[k] = [...DEFAULT_CREEKS[k]]
+  }
+  // Moisture ramps need some width.
+  for (const k of ['wash', 'marsh'] as const) o.creeks[k][1] = Math.max(o.creeks[k][1], o.creeks[k][0] + 1e-3)
   if (!o.continents.curve?.length) o.continents.curve = structuredClone(DEFAULT_WORLD.continents.curve)
   if (!o.biomes?.length) o.biomes = structuredClone(DEFAULT_WORLD.biomes)
   return o

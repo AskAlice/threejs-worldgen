@@ -16,7 +16,14 @@
  * @module
  */
 import type { UnderstoryNiche } from './biomes.ts'
-import { createCreekSample, creekAt, type CreekSample } from './creeks.ts'
+import {
+  createCreekSample,
+  createWetlandSample,
+  creekAt,
+  wetlandAt,
+  type CreekSample,
+  type WetlandSample
+} from './creeks.ts'
 import { cellular, clamp, fbm, hash01, hash4, seedOf, smoothstep, warp, type CellSample, type Vec3 } from './noise.ts'
 import { createSample, PLANE_Y, type World, type WorldSample } from './world.ts'
 import type { SharedWorld } from './worker-jobs.ts'
@@ -46,9 +53,11 @@ export interface CoverOptions {
   krummholz: number
   /**
    * Cover gained along creeks' riparian strips (with `creeks.enabled`), scaled by how open the biome is: gallery
-   * forest through grassland and dry country. The channel itself is bare.
+   * forest through grassland and dry country, a third of it along dry washes. The channel itself is bare.
    */
   riparian: number
+  /** Cover lost in marsh (with `creeks.enabled`: wet hollows, the shores of ponds); ponds themselves are bare. */
+  marsh: number
   /** Corridors of `world.landUse` clear tree crowns across their width (1), or are ignored (0). */
   corridors: number
   /** Farmland around the settlements of `world.landUse` (see {@link farmlandAt}). */
@@ -80,6 +89,7 @@ export const DEFAULT_COVER: CoverOptions = {
   cliffSlope: 1,
   krummholz: 150,
   riparian: 0.7,
+  marsh: 0.85,
   corridors: 1,
   farmland: { amount: 1, parcel: 160, maxSlope: 0.3, cover: { fields: 0, pasture: 0.04, orchard: 0.4 } }
 }
@@ -289,6 +299,7 @@ let scratch:
       q: Vec3
       cell: CellSample
       creek: CreekSample
+      wetland: WetlandSample
       use: LandUseSample
       farm: FarmlandSample
     }
@@ -314,6 +325,7 @@ export function coverAt(
     q: [0, 0, 0],
     cell: { distance: 0, point: [0, 0, 0], random: 0 },
     creek: createCreekSample(),
+    wetland: createWetlandSample(),
     use: createLandUseSample(),
     farm: createFarmlandSample()
   }
@@ -351,14 +363,18 @@ export function coverAt(
   // and woodlots without pushing the local target past 0 or 1 (which would change the biome's average); hangers
   // and riparian strips only add, in open biomes (riparian strips also where nothing else grows: gallery forest).
   const open = 1 - target
-  if (level === 0) creekAt(world, x, z, creek)
-  else creek.distance = Infinity
+  // Ponds: their water, and the wet shore within 25 cm of it, are bare.
+  let pond = NaN
+  if (level === 0) {
+    creekAt(world, x, z, creek)
+    pond = wetlandAt(world, x, z, scratch.wetland).pond
+  } else creek.distance = Infinity
   const riparian = creek.distance < Infinity ? smoothstep(creek.riparian, 0.4 * creek.riparian, creek.distance) : 0
   const local =
     target +
     4 * target * open * (c.moisture * wetter * (0.5 + open) + c.aspect * aspect * (1 - target / 2)) +
     c.hangers * smoothstep(0.02, 0.1, target) * smoothstep(c.hangerSlope, 2 * c.hangerSlope, slope) * open * open +
-    c.riparian * riparian * open
+    c.riparian * riparian * open * (0.35 + 0.65 * creek.running)
 
   // Uniform rank of the stand noise (Gaussian CDF of the fBm): forest where it is below the local target.
   const nx = sphere ? p[0] : x
@@ -391,8 +407,13 @@ export function coverAt(
     if (farmland) cover = c.farmland.cover[farmland]
     cleared = c.corridors > 0 ? landUse.at(x, z, scratch.use).cleared : 0
   }
-  cover *= treeline * smoothstep(c.cliffSlope, 0.8 * c.cliffSlope, slope) * (1 - s.river) * (1 - cleared)
-  if (s.waterLevel > h || creek.distance < creek.width / 2 + 1) cover = 0
+  cover *=
+    treeline *
+    smoothstep(c.cliffSlope, 0.8 * c.cliffSlope, slope) *
+    (1 - s.river) *
+    (1 - cleared) *
+    (1 - c.marsh * s.marsh)
+  if (s.waterLevel > h || pond > h - 0.25 || creek.distance < creek.width / 2 + 1) cover = 0
 
   // Stands: warped cells, so their borders are irregular.
   const size = Math.max(1, c.standSize)

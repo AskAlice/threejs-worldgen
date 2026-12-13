@@ -64,7 +64,7 @@ export interface ChunkData {
   colors: Float32Array
   /**
    * Per-vertex inputs for the shader's ground overrides: height above sea level (m), temperature (°C),
-   * river or creek wetness (0…1) and slope (rise/run).
+   * river, creek or marsh wetness (0…1) and slope (rise/run).
    */
   climate: Float32Array
   /** Biome debug-map colour (rgb, sRGB 0…1). */
@@ -279,7 +279,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       if (i >= 0 && j >= 0 && i < n && j < n) {
         const vi = j * n + i
         temp[vi] = s.temperature
-        river[vi] = Math.max(s.river, s.creek)
+        river[vi] = Math.max(s.river, s.creek, 0.6 * s.marsh)
         moisture[vi] = s.moisture
         biomeN[vi] = s.count
         for (let k = 0; k < s.count; k++) {

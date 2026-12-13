@@ -13,9 +13,11 @@ import {
   CreekTiles,
   createCreekSample,
   createSample,
+  createWetlandSample,
   creekLocal,
   creekSegments,
   hasCreekTile,
+  pondSquares,
   SEGMENT_STRIDE,
   type LocalFrame,
   type World,
@@ -77,7 +79,10 @@ export interface RiversSettings extends WaterAppearance, RiverFlowOptions {
   rapids: number
   /** Planets: distance (metres) from the tile frame's centre at which a new frame is centred on the camera. */
   reframeDistance: number
-  /** Draw the world's creeks (`creeks.enabled` in its options) as flowing ribbons in their channels, within `maxDistance`. */
+  /**
+   * Draw the world's creeks (`creeks.enabled` in its options) as flowing ribbons in their channels (not along dry
+   * washes), and their ponds, within `maxDistance`.
+   */
   creeks: boolean
   /** `foamWidth` of creek water, metres: creeks are a few decimetres deep, so the rivers' band would whiten them. */
   creekFoamWidth: number
@@ -483,14 +488,16 @@ export class Rivers {
   }
 
   /**
-   * Ribbon of every creek segment starting in creek tile (tx, tz): channel-wide quads at the creek's water surface
-   * (it tucks under the banks), in this.frame, with flow along the creek at the river speed for its slope.
+   * Ribbon of every running creek segment starting in creek tile (tx, tz): channel-wide quads at the creek's water
+   * surface (it tucks under the banks), in this.frame, with flow along the creek at the river speed for its slope.
+   * Then the tile's ponds: still, flat water on the lattice squares that touch them.
    */
   private creekGeometry(tx: number, tz: number): BufferGeometry | null {
     const s = this.settings
     const world = this.world
     const seg = creekSegments(world, tx, tz)
-    if (!seg.length) return null
+    const ponds = pondSquares(world, tx, tz)
+    if (!seg.length && !ponds.length) return null
     const sphere = world.options.surface === 'sphere'
     const R = world.options.radius
     const place = (x: number, z: number, h: number, out: [number, number, number]) => {
@@ -512,6 +519,7 @@ export class Rivers {
     for (let o = 0; o < seg.length; o += SEGMENT_STRIDE) {
       const len = Math.hypot(seg[o + 8] - seg[o], seg[o + 9] - seg[o + 1])
       if (len < 1e-6) continue // a creek ending in a pit
+      if (!(seg[o + 16] > 0 || seg[o + 17] > 0)) continue // a dry wash
       // Flow: down the segment, at the river speed for its slope (never quite still).
       const a = place(seg[o], seg[o + 1], seg[o + 4], _a)
       const b = place(seg[o + 8], seg[o + 9], seg[o + 12], _b)
@@ -536,6 +544,22 @@ export class Rivers {
         }
       }
       tris.push(base, base + 1, base + 2, base + 1, base + 3, base + 2)
+    }
+    for (let o = 0; o < ponds.length; o += 5) {
+      const base = pos.length / 3
+      for (const [x, z] of [
+        [ponds[o], ponds[o + 1]],
+        [ponds[o + 2], ponds[o + 1]],
+        [ponds[o], ponds[o + 3]],
+        [ponds[o + 2], ponds[o + 3]]
+      ]) {
+        const v = place(x, z, ponds[o + 4] + s.surfaceOffset, _a)
+        anchor ??= [v[0], v[1], v[2]]
+        pos.push(v[0] - anchor[0], v[1] - anchor[1], v[2] - anchor[2])
+        flows.push(0, 0)
+        local.push(v[0], v[2])
+      }
+      tris.push(base, base + 2, base + 1, base + 1, base + 2, base + 3)
     }
     if (!anchor) return null
     const geometry = new BufferGeometry()
@@ -902,6 +926,10 @@ export function waterAt(
       return out
     }
   }
+  if (river < o.minStrength && 'wetlandAt' in source && level === (source as World).wetlandAt(x, z, _w).pond) {
+    out.kind = 'pond' // still water in a hollow (worlds only)
+    return out
+  }
   if (river < o.minStrength) {
     out.kind = 'sea'
     return out
@@ -936,4 +964,5 @@ const _a: [number, number, number] = [0, 0, 0]
 const _b: [number, number, number] = [0, 0, 0]
 const _c: [number, number] = [0, 0]
 const _c2 = createCreekSample()
+const _w = createWetlandSample()
 const pick = (p: [number, number, number]): [number, number] => [p[0], p[2]]
