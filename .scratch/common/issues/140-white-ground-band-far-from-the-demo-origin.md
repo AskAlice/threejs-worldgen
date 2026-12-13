@@ -1,6 +1,6 @@
 # 140: White band on the ground far from the demo origin
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** [113 — Canopy shading at distance (T4)](113-canopy-shading-at-distance.md)
 
 Found while shooting [123 — Corridors and land use](123-corridors-and-land-use.md). On the scatter sandbox
@@ -31,3 +31,5 @@ terrain or ground materials. Local `y` is below sea level everywhere more than a
 - **2026-12-13** — Triaged by the forest coordinator: ready-for-agent, blocked by [113](113-canopy-shading-at-distance.md).
   The likely cause is in the terrain material, which 113 is changing right now (canopy shading); take this after 113
   lands so the two don't collide, and re-shoot first in case 113 changes the look.
+- **2026-12-13** — Unblocked by 113 (done, `1af2856a`). Claimed by the forest coordinator; one delegated agent takes 140 first, then 128
+  (both touch the terrain material).
