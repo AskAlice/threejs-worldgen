@@ -1,6 +1,6 @@
 # 142: `?cam=` and `__DEMO_SHOT__.setCamera` misplace the camera on SurfaceControls pages
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Found while shooting [common 137](137-far-flora-impostors-read-fuller-than-their-meshes.md). `installDemoShot`'s
@@ -29,3 +29,4 @@ directly.
 ## Comments
 
 - **2026-12-13** — Filed from common 137 (forest coordinator's delegated agent).
+- **2026-12-13** — Claimed by a delegated agent (own worktree, pushes to `main`).
