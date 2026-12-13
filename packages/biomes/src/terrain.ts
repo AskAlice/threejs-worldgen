@@ -236,6 +236,7 @@ export class WorldTerrain {
       this.sendWorld()
     }
     this.syncGround()
+    this.apply() // the look uniforms and the canopy clipmap
     this.unsubscribe = world.onChange((_, region) => {
       this.syncGround()
       this.invalidate(region)

@@ -88,7 +88,8 @@ test('WorldTerrain built on a worker pool draws exactly what it draws built on t
   const main = new WorldTerrain({ world, camera, ...settings })
   await settle(main)
   const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 2 })
-  const pooled = new WorldTerrain({ world, camera, pool, ...settings })
+  // Chunk scheduling only: no canopy cover jobs on the pool.
+  const pooled = new WorldTerrain({ world, camera, pool, ...settings, canopy: { enabled: false } })
   await settle(pooled)
   const expected = drawnGeometry(main)
   assert.ok(Object.keys(expected).length > 4)
@@ -115,7 +116,15 @@ test('WorldTerrain drops waiting chunk jobs once the camera has left those chunk
     count: 1,
     jobsPerWorker: 1
   })
-  const terrain = new WorldTerrain({ world, camera, pool, resolution: 9, rootSize: 512, viewDistance: 600 })
+  const terrain = new WorldTerrain({
+    world,
+    camera,
+    pool,
+    resolution: 9,
+    rootSize: 512,
+    viewDistance: 600,
+    canopy: { enabled: false } // chunk jobs only
+  })
   terrain.update()
   assert.ok(terrain.stats.building > 1, 'several chunks wait at the start')
   await Promise.resolve() // the pool hands out the first job
@@ -140,7 +149,15 @@ test('WorldTerrain on a busy pool rebuilds every chunk a world change made stale
   camera.updateMatrixWorld()
   // One job at a time, so the stale rebuilds wait across frames while their chunks keep drawing.
   const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 1, jobsPerWorker: 1 })
-  const terrain = new WorldTerrain({ world, camera, pool, resolution: 9, rootSize: 512, viewDistance: 600 })
+  const terrain = new WorldTerrain({
+    world,
+    camera,
+    pool,
+    resolution: 9,
+    rootSize: 512,
+    viewDistance: 600,
+    canopy: { enabled: false } // chunk jobs only
+  })
   await settle(terrain)
   world.set({ seed: 4 })
   await settle(terrain)
