@@ -24,8 +24,8 @@ make the same bump by hand), then check that every package still builds before m
 
 **Type:** bug
 
-- [ ] No published package has one of these as a runtime dependency (`npm ls --omit=dev`)
-- [ ] `npm audit` reports no high or critical advisories
+- [x] No published package has one of these as a runtime dependency (`npm ls --omit=dev`)
+- [x] `npm audit` reports no high or critical advisories
 - [ ] PR #92 is rebased and merged, or closed with the bump done here; every package builds with the tsup version chosen
 - [ ] Typecheck, `npm test` and `npm run build:site` pass
 
@@ -40,3 +40,4 @@ make the same bump by hand), then check that every package still builds before m
 > **Agent brief.** Verified 2026-12-10: `npm audit --omit=dev` reports 0 vulnerabilities, so no published package ships one at runtime (first box can be ticked once re-run in the PR). Full `npm audit` still reports 6 (cross-spawn critical, vite + markdown-it high, typedoc + minimatch moderate, esbuild low). PR #92 is still open.
 > Desired: `npm audit fix` for cross-spawn/vite/markdown-it; move typedoc forward (not the suggested downgrade); decide tsup 9 (rebase #92 or bump by hand) and confirm every package builds.
 > Out of scope: runtime dependency changes.
+- **2026-12-13** — `npm audit fix` (804a394f): vite 8.4.2, cross-spawn 7.1.2, markdown-it 14.3.3. tsup bumped by hand to ^9.0.0 (esbuild ^0.28.2); `npm run build` builds every package, typecheck and check-manifests pass. `npm audit --omit=dev` reports 0. Left: 2 moderate (minimatch through typedoc 0.28.20, the latest release; the only offered fix is a downgrade to typedoc 0.23.25).
