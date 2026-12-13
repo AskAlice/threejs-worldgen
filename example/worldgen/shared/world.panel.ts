@@ -163,7 +163,8 @@ export const panels: PanelSpec = {
       skip: {
         seed: 'the world seed (showcase folder)',
         frame: 'tangent frame, set by the demo',
-        origin: 'floating origin, moved by the demo'
+        origin: 'floating origin, moved by the demo',
+        ...tuples('tileReach')
       },
       ranges: { maxDistance: [200, 2000, 20], tileSize: [24, 192, 8], buildBudget: [1, 16, 0.5], ...voxel }
     }
