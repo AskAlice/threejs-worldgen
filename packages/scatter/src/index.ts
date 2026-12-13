@@ -30,7 +30,16 @@ export { poissonDisk } from './poisson.ts'
 export { selectLod } from './lod.ts'
 export { directionToFrame, frameDirection, octDecode, octEncode } from './octahedral.ts'
 export type { Vec3Tuple } from './octahedral.ts'
-export { DEFAULT_IMPOSTOR, bakeImpostor } from './impostor.ts'
-export type { Impostor, ImpostorOptions, ImpostorSurface } from './impostor.ts'
+export { DEFAULT_IMPOSTOR, bakeImpostor, impostorBounds } from './impostor.ts'
+export type { Impostor, ImpostorOptions, ImpostorPixels, ImpostorSurface } from './impostor.ts'
+export {
+  IMPOSTOR_BAKE_VERSION,
+  createLazyImpostor,
+  impostorCacheKey,
+  impostorStats,
+  indexedDBImpostorCache,
+  requestImpostor
+} from './impostor-cache.ts'
+export type { ImpostorCache, ImpostorSource, LazyImpostorOptions } from './impostor-cache.ts'
 export { fbm2, hash, hashString, mulberry32, valueNoise2 } from './random.ts'
 export { scatterFadeMask, scatterParamsNode } from './nodes.ts'

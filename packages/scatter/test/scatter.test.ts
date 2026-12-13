@@ -699,6 +699,41 @@ test('stationary scatter finishes pending tiles, skips settled scans and honours
   material.dispose()
 })
 
+test('the last mesh level crossfades into the impostor slab when it has a fade (common 116)', () => {
+  const camera = new PerspectiveCamera()
+  camera.position.set(0, 0, 0)
+  const geometry = new BoxGeometry()
+  const material = new MeshBasicNodeMaterial()
+  material.maskNode = scatterFadeMask()
+  const scatter = Scatter.create({
+    camera,
+    tileSize: 20,
+    refreshDistance: 1,
+    layers: [
+      {
+        name: 'box',
+        spacing: 4,
+        lods: [{ distance: 30, geometry, material, fade: 10 }],
+        impostor: {
+          distance: 80,
+          geometry: new BoxGeometry(),
+          material: new MeshBasicNodeMaterial(),
+          castShadow: false
+        }
+      }
+    ]
+  })
+  const [mesh, impostor] = scatter.object.children as Mesh[]
+  const p = (impostor.geometry as InstancedBufferGeometry).getAttribute('scatterPosition').array
+  const count = (impostor.geometry as InstancedBufferGeometry).instanceCount
+  const far = Array.from({ length: count }, (_, n) => Math.hypot(p[n * 4], p[n * 4 + 1], p[n * 4 + 2]))
+  assert.ok(Math.min(...far) >= 19 && Math.min(...far) < 21, 'the impostor draws from the band start')
+  assert.ok((mesh as InstancedMesh).count > 0)
+  assert.deepEqual(mesh.userData.scatterFade.toArray(), [-1e9, 1, 20, 10])
+  assert.deepEqual(impostor.userData.scatterFade.toArray(), [20, 10, 1e9, 1])
+  assert.equal(impostor.userData.scatterCamera, mesh.userData.scatterCamera)
+})
+
 test('crossfading levels both draw instances in the fade band, with their positions for scatterFadeMask (common 114)', () => {
   const camera = new PerspectiveCamera()
   camera.position.set(0, 0, 0)

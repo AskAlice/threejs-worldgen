@@ -8,10 +8,14 @@ import {
   type Renderer
 } from 'three/webgpu'
 import {
-  bakeImpostor,
+  createLazyImpostor,
   hash,
   hashString,
+  type ImpostorCache,
   type ImpostorOptions,
+  impostorBounds,
+  impostorCacheKey,
+  indexedDBImpostorCache,
   type PlacementRules,
   type RuleSpec,
   type ScatterLayer
@@ -60,15 +64,20 @@ export interface VegetationOptions {
    * `density` split between its variants) added to its params, and the rule multiplies the two the same way.
    */
   density?: ((species: string, x: number, z: number) => number) | RuleSpec | null
-  /**
-   * An initialised WebGPURenderer: when given, far levels are baked octahedral impostors now. Without it the layers
-   * start without impostors; bake them later (after the first frame) with {@link bakeVegetationImpostors}.
-   */
+  /** @deprecated Impostors bake when first drawn now (see {@link VegetationOptions.impostors}); a renderer only turns them on. */
   renderer?: Renderer | null
   /**
-   * End distances of the full mesh (T0), far mesh (T1) and impostor for a 15 m tree. Each species scales them by its
-   * size, so ferns switch level sooner than redwoods: the mesh levels by ×0.12…×1 (no tree draws its full mesh past the
-   * first distance), the impostor by ×0.12…×3.
+   * Far level: octahedral impostors, each baked the first time it is drawn (one bake a frame) and kept in
+   * `impostorCache` for the next visit; it dithers in once baked. Default: true when `renderer` is given. Without them
+   * the far mesh draws out to the last `lodDistances` (or attach them later with {@link bakeVegetationImpostors}).
+   */
+  impostors?: boolean
+  /** Where baked impostors are kept between visits. Default: IndexedDB where there is one; null bakes every visit. */
+  impostorCache?: ImpostorCache | null
+  /**
+   * End distances of the full mesh (T0), far mesh (T1) and impostor (T2) for a 15 m tree. Each species scales them by
+   * its size (×0.12…×1, see {@link vegetationTierDistances}), so ferns switch level sooner than tall trees and no tree
+   * draws a level past the distance given. Without impostors the far mesh ends at the last distance, scaled ×0.12…×3.
    */
   lodDistances?: [full: number, far: number, impostor: number]
   /** Triangle budget of a tree's far mesh (T1); see `TreeDetailOptions.maxTriangles`. Rocks drop two detail steps. */
@@ -78,6 +87,11 @@ export interface VegetationOptions {
    * the far mesh, ending at the full mesh's distance. 0 switches at that distance.
    */
   crossfade?: number
+  /**
+   * Width (metres, for a 15 m tree; scaled like the mesh distances) of the dithered crossfade from the far mesh to the
+   * impostor, ending at the far mesh's distance. Default 20; 0 switches.
+   */
+  impostorCrossfade?: number
   /** @deprecated Ignored: a tree's far mesh is sized by {@link VegetationOptions.farTriangles}. */
   simplifiedDetail?: number
   /** Impostor bake settings. */
@@ -102,6 +116,39 @@ export function vegetationLodScale(size: number): number {
 }
 
 /**
+ * End distances of the levels of a species `size` metres tall: `[full mesh, far mesh, impostor]` with impostors (each
+ * `lodDistances` × min(1, k)), `[full mesh, far mesh, 0]` without (the far mesh to the last distance × k).
+ */
+export function vegetationTierDistances(
+  size: number,
+  lodDistances: readonly [number, number, number] = DEFAULT_LOD_DISTANCES,
+  impostors = true
+): [number, number, number] {
+  const k = vegetationLodScale(size)
+  const kMesh = Math.min(1, k)
+  const [full, far, last] = lodDistances
+  return impostors ? [full * kMesh, far * kMesh, last * kMesh] : [full * kMesh, last * k, 0]
+}
+
+/** Bump when what the bake materials draw changes in a way their factories' source (hashed into the key) misses. */
+const TREES_BAKE_VERSION = 1
+const BAKE_CODE = String([createBarkMaterial, createLeafMaterial, createFruitMaterial, createRockMaterial])
+let defaultCache: ImpostorCache | null | undefined
+
+/** A cheap fingerprint of a geometry (a few thousand samples of its attributes), for impostor cache keys. */
+function geometryKey(g: BufferGeometry): number {
+  let h = 0x811c9dc5
+  for (const name of ['position', 'normal', 'uv', 'color', 'cardRandom']) {
+    const a = g.getAttribute(name)?.array
+    if (!a) continue
+    const step = Math.max(1, Math.floor(a.length / 4096))
+    for (let i = 0; i < a.length; i += step) h = Math.imul(h ^ Math.round(a[i] * 4096), 0x01000193)
+    h = Math.imul(h ^ a.length, 0x01000193)
+  }
+  return h >>> 0
+}
+
+/**
  * Builds scatter layers for a set of species: a few generated variants each, with a full mesh, a simplified mesh and
  * (with a renderer) a baked impostor, plus placement rules. Variants of a species share one blue-noise point set, so
  * they never overlap; give several species the same `group` to make them share one too (a mixed canopy).
@@ -119,7 +166,11 @@ export function vegetationLodScale(size: number): number {
  */
 export async function createVegetationLayers(options: VegetationOptions): Promise<ScatterLayer[]> {
   const seed = options.seed ?? 1
-  const [nearD, midD, farD] = options.lodDistances ?? DEFAULT_LOD_DISTANCES
+  const lodDistances = options.lodDistances ?? DEFAULT_LOD_DISTANCES
+  const impostors = options.impostors ?? !!options.renderer
+  const cache =
+    options.impostorCache !== undefined ? options.impostorCache : (defaultCache ??= indexedDBImpostorCache())
+  const impostorOptions = { size: 1024, ...options.impostor }
   const layers: ScatterLayer[] = []
   let totalVariants = 0
   for (const sp of options.species) {
@@ -146,16 +197,41 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const tree: TreeParams = youngTree({ ...DEFAULT_TREE_PARAMS, ...preset, ...(sp.params as Partial<TreeParams>) })
     const rock: RockParams = { ...rocks[sp.name as keyof typeof rocks], ...(sp.params as Partial<RockParams>) }
     const size = isRock ? rock.size : tree.height
-    const k = vegetationLodScale(size)
-    const kMesh = Math.min(1, k)
+    const kMesh = Math.min(1, vegetationLodScale(size))
+    const [nearD, farMeshD] = vegetationTierDistances(size, lodDistances, false)
+    const [, midD, impostorD] = vegetationTierDistances(size, lodDistances, true)
     const mo = { weather: options.weather }
     await yieldIfNeeded(`Generating ${sp.name} materials…`)
-    const materialsFor = (o: typeof mo & { calm?: boolean; cutout?: boolean }): Material | Material[] =>
+    const materialsFor = (
+      o: typeof mo & { calm?: boolean; cutout?: boolean; bake?: boolean }
+    ): Material | Material[] =>
       isRock
         ? createRockMaterial(o)
         : [createBarkMaterial(tree, o), createLeafMaterial(tree, o), createFruitMaterial(tree, o)]
     const material = materialsFor(mo)
-    const toBake: [ScatterLayer, BufferGeometry][] = []
+    // Baked from clear-weather, unvaried copies; the live weather and each instance's colour shift and thinning are
+    // applied on top (applyImpostorWeather), as on the meshes, so nothing is baked in twice or frozen at bake time.
+    // Bake targets have no MSAA, so the leaves cut out (common 137).
+    const bakeSource = (full: BufferGeometry) => {
+      const zero = float(0)
+      const bakeMaterials = materialsFor({
+        calm: true,
+        cutout: true,
+        bake: true,
+        weather: { wetness: zero, snow: zero, burn: zero, damage: zero }
+      })
+      const mats = Array.isArray(bakeMaterials) ? bakeMaterials : [bakeMaterials]
+      const foliage = new Set(mats.slice(1))
+      return {
+        object: new Group().add(new Mesh(full, mats.length > 1 ? mats : mats[0])),
+        mask: (m: Material) => impostorFoliageMask(foliage.has(m)),
+        dispose: () => {
+          for (const m of mats) m.dispose() // only ever cloned by the bake (never rendered themselves)
+        }
+      }
+    }
+    // The cache slot is the variant (what it looks like); the key is the code that draws it.
+    const slot = impostorCacheKey(sp.name, isRock ? rock : tree, seed, impostorOptions)
     const share = sp.density / variants
     const userDensity = options.density
     const density = !userDensity
@@ -196,103 +272,82 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         colorVariation: sp.colorVariation ?? 0.12,
         lods: [
           {
-            distance: nearD * kMesh,
+            distance: nearD,
             geometry: full,
             material,
             castShadow: layerCastShadow,
             fade: isRock ? 0 : (options.crossfade ?? 8) * kMesh
           },
           // The far mesh casts too (trees 07): the full mesh ends at ~40 m, well inside a sun's shadow range.
-          { distance: farD * k, geometry: simple, material, castShadow: layerCastShadow }
+          { distance: farMeshD, geometry: simple, material, castShadow: layerCastShadow }
         ],
         impostor: null,
         castShadow: layerCastShadow,
         receiveShadow: true
       })
+      const layer = layers[layers.length - 1]
+      const attach = () => {
+        const impostor = createLazyImpostor({
+          bounds: impostorBounds(new Mesh(full)),
+          impostor: impostorOptions,
+          build: () => bakeSource(full),
+          cache: cache
+            ? {
+                store: cache,
+                name: `trees/${sp.name}#${v}/${slot}`,
+                key: impostorCacheKey(TREES_BAKE_VERSION, BAKE_CODE, geometryKey(full))
+              }
+            : undefined
+        })
+        applyImpostorWeather(impostor.material, impostor.surface, { ...mo, rock: isRock, params: tree })
+        // New lods array: a Scatter holds a shallow copy of the layer and must not see half a change.
+        layer.lods = [
+          layer.lods[0],
+          {
+            ...layer.lods[1],
+            distance: midD,
+            fade: isRock ? 0 : (options.impostorCrossfade ?? 20) * kMesh
+          }
+        ]
+        layer.impostor = {
+          distance: impostorD,
+          geometry: impostor.geometry,
+          material: impostor.material,
+          castShadow: false
+        }
+      }
+      if (impostors) attach()
+      else pendingImpostors.set(layer, attach)
       completed++
-      toBake.push([layers[layers.length - 1], full])
       await yieldIfNeeded(`Growing ${sp.name} (${completed}/${total})…`, completed)
     }
-    // Bakes this species' impostors; the layers are only changed by the caller, all at once (see bakeVegetationImpostors).
-    const bake = async (renderer: Renderer): Promise<BakedLevel[]> => {
-      // Baked from clear-weather copies; the live weather is applied on top (applyImpostorWeather), as on the meshes,
-      // so it is not baked in twice or frozen at bake time.
-      // Bake targets have no MSAA, so the leaves cut out (common 137).
-      const clear = {
-        calm: true,
-        cutout: true,
-        weather: { wetness: float(0), snow: float(0), burn: float(0), damage: float(0) }
-      }
-      const bakeMaterials = materialsFor(clear)
-      const mats = Array.isArray(bakeMaterials) ? bakeMaterials : [bakeMaterials]
-      const foliage = new Set(mats.slice(1))
-      const apply: BakedLevel[] = []
-      try {
-        for (const [layer, full] of toBake) {
-          const group = new Group().add(new Mesh(full, mats.length > 1 ? mats : mats[0]))
-          const baked = await bakeImpostor(renderer, group, { size: 1024, ...options.impostor }, (m) =>
-            impostorFoliageMask(foliage.has(m))
-          )
-          applyImpostorWeather(baked.material, baked.surface, { ...mo, rock: isRock, params: tree })
-          apply.push({
-            apply: () => {
-              // New lods array: a Scatter holds a shallow copy of the layer and must not see half a change.
-              layer.lods = [layer.lods[0], { ...layer.lods[1], distance: midD * kMesh }]
-              layer.impostor = {
-                distance: farD * k,
-                geometry: baked.geometry,
-                material: baked.material,
-                castShadow: false
-              }
-            },
-            dispose: () => {
-              baked.geometry.dispose()
-              baked.material.dispose() // also frees the atlas render targets
-            }
-          })
-        }
-      } finally {
-        for (const m of mats) m.dispose() // only ever cloned by the bake (never rendered themselves)
-      }
-      return apply
-    }
-    if (options.renderer) for (const b of await bake(options.renderer)) b.apply()
-    else for (const [layer] of toBake) pendingBakes.set(layer, bake)
   }
   return layers
 }
 
-interface BakedLevel {
-  apply(): void
-  dispose(): void
-}
-const pendingBakes = new WeakMap<ScatterLayer, (renderer: Renderer) => Promise<BakedLevel[]>>()
+const pendingImpostors = new WeakMap<ScatterLayer, () => void>()
 
 /**
- * Bakes the far impostor level of layers made by {@link createVegetationLayers} without a `renderer`, so the bake can
- * wait until after the first frame. The layers are updated in place, all at once when every bake is done; pass them
- * to the scatter again (`scatter.set({ layers })`) to use the impostors. Returns whether anything was baked.
- * `cancelled` is checked between species: once it returns true (the layers were disposed), the bake stops, frees what
- * it made and leaves the layers alone.
+ * Gives layers made by {@link createVegetationLayers} without impostors their far impostor level (baked when first
+ * drawn, see {@link VegetationOptions.impostors}). The layers change in place; pass them to the scatter again
+ * (`scatter.set({ layers })`). Returns whether any layer changed; nothing changes once `cancelled` returns true.
+ * @deprecated Pass `impostors: true` to createVegetationLayers instead.
  */
 export async function bakeVegetationImpostors(
   layers: readonly ScatterLayer[],
-  renderer: Renderer,
+  _renderer?: Renderer,
   cancelled: () => boolean = () => false
 ): Promise<boolean> {
-  const bakes = new Set(layers.map((l) => pendingBakes.get(l)).filter((f) => !!f))
-  for (const l of layers) pendingBakes.delete(l)
-  const done: BakedLevel[] = []
-  for (const bake of bakes) {
-    if (cancelled()) break
-    done.push(...(await bake(renderer)))
+  let changed = false
+  for (const l of layers) {
+    const attach = pendingImpostors.get(l)
+    pendingImpostors.delete(l)
+    if (attach && !cancelled()) {
+      attach()
+      changed = true
+    }
   }
-  if (cancelled()) {
-    for (const b of done) b.dispose()
-    return false
-  }
-  for (const b of done) b.apply()
-  return done.length > 0
+  return changed
 }
 
 /**

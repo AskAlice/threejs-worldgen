@@ -37,7 +37,8 @@ import {
   streetTrees,
   treeUniforms,
   type LeafShape,
-  type SpeciesName
+  type SpeciesName,
+  vegetationTierDistances
 } from '../src/index.ts'
 
 const NAMES: SpeciesName[] = [
@@ -1122,4 +1123,44 @@ test('vegetation LOD comes from camera distance only; impostors wait for bakeVeg
   scatter.update(1e9)
   assert.notEqual(levels(), near, 'camera moved: levels change')
   scatter.dispose()
+})
+
+test('tier distances: impostors cap every level at the distance given, without them the far mesh reaches ×3 (common 116)', () => {
+  const d: [number, number, number] = [40, 120, 1500]
+  assert.deepEqual(vegetationTierDistances(15, d), [40, 120, 1500], 'a 15 m tree hands off at the distances given')
+  assert.deepEqual(vegetationTierDistances(45, d), [40, 120, 1500], 'taller trees never draw a level further')
+  const fern = vegetationTierDistances(0.9, d)
+  assert.ok(Math.abs(fern[2] - 1500 * 0.12) < 1e-9, 'small plants end sooner (×0.12 at least)')
+  assert.ok(fern[0] < fern[1] && fern[1] < fern[2])
+  assert.deepEqual(vegetationTierDistances(45, [40, 120, 420], false), [40, 1260, 0], 'no impostor: far mesh ×3')
+})
+
+test('impostor layers: a lazy far level from creation, T1 crossfades into it (common 116)', async () => {
+  const [oak, rock] = await createVegetationLayers({
+    species: [
+      { name: 'oak', density: 0.8 },
+      { name: 'boulder', density: 0.2 }
+    ],
+    variants: 1,
+    impostors: true,
+    impostorCache: null,
+    lodDistances: [40, 120, 1500]
+  })
+  const [, mid, far] = vegetationTierDistances(species.oak.height, [40, 120, 1500])
+  assert.ok(oak.impostor, 'the impostor exists before any bake')
+  assert.equal(oak.impostor.castShadow, false)
+  assert.equal(oak.impostor.distance, far)
+  assert.equal(oak.lods[1].distance, mid)
+  assert.ok(Math.abs((oak.lods[1].fade ?? 0) - 20 * Math.min(1, species.oak.height / 15)) < 1e-9)
+  assert.equal(rock.lods[1].fade, 0, 'rock materials have no fade mask: they switch')
+  // Old pages: no impostors until bakeVegetationImpostors attaches them (lazily baked too).
+  const [late] = await createVegetationLayers({
+    species: [{ name: 'oak', density: 1 }],
+    variants: 1,
+    impostorCache: null
+  })
+  assert.equal(late.impostor, null)
+  assert.equal(await bakeVegetationImpostors([late]), true)
+  assert.ok(late.impostor)
+  assert.equal(await bakeVegetationImpostors([late]), false, 'attached once')
 })

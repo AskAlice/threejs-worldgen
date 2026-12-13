@@ -156,6 +156,11 @@ export interface MaterialOptions {
   weather?: WeatherInputs
   /** No wind sway. Impostor bakes use it, so they never have to zero the shared wind uniform. */
   calm?: boolean
+  /**
+   * For an impostor bake: no per-instance hue / saturation shift or crown thinning, which `applyImpostorWeather`
+   * applies to each impostor instance instead (baked in as well, they would apply twice).
+   */
+  bake?: boolean
 }
 
 type Weather = Record<keyof WeatherInputs, any>
@@ -229,6 +234,7 @@ function instanceRandoms() {
 
 /** TSL: per-instance hue / saturation shift (`hueVariation`, `saturationVariation`), scaled by `amount`. */
 function varied(color: any, p: TreeParams, amount: any = 1): any {
+  if (amount === 0) return color
   const r = instanceRandoms()
   return saturation(
     hue(
@@ -384,7 +390,7 @@ export function createBarkMaterial(
       .mul(float(1).sub(basalRough.mul(float(1).sub(ridges))))
   }
   // Green plants vary like foliage; wood only a little.
-  let color: any = tinted(varied(vertexColor().rgb.mul(detail), p, GREEN.includes(p.kind) ? 1 : 0.3))
+  let color: any = tinted(varied(vertexColor().rgb.mul(detail), p, options.bake ? 0 : GREEN.includes(p.kind) ? 1 : 0.3))
   let rough: any = mix(float(0.96), float(0.84), ridges)
   if (!GREEN.includes(p.kind) && p.height > 2.2) {
     const mossH = Math.min(1.4, Math.max(0.32, p.height * 0.07))
@@ -488,6 +494,29 @@ function getLeafTextureSet(shape: LeafShape | LeafStyle, style?: LeafStyle): Lea
   return set
 }
 
+const leafThinness = new Map<string, number>()
+
+/** Mean thinness of a tree's leaves (`1 - surface.g`, as the leaf back-light uses it), weighted by coverage. */
+function meanLeafThinness(p: TreeParams): number {
+  const shape = p.leafShape === 'none' ? 'broad' : p.leafShape
+  const key = `${shape}:${p.leafStyle}`
+  let t = leafThinness.get(key)
+  if (t === undefined) {
+    const set = getLeafTextureSet(shape, p.leafStyle)
+    const a = set.albedo.image.data as Uint8Array
+    const s = set.surface.image.data as Uint8Array
+    let sum = 0
+    let weight = 0
+    for (let i = 3; i < a.length; i += 4) {
+      sum += a[i] * Math.max(0.05, 1 - s[i - 2] / 255)
+      weight += a[i]
+    }
+    t = weight ? sum / weight : 1
+    leafThinness.set(key, t)
+  }
+  return t
+}
+
 /**
  * The procedurally drawn card texture for a leaf shape (cached; shared by all leaf materials, never disposed).
  * Alpha is coverage, RGB is dilated botanical detail multiplied by the leaf colour.
@@ -531,7 +560,7 @@ export function createLeafMaterial(
     .add(0.5)
     .clamp(0, 1)
 
-  const base = varied(vertexColor().rgb.mul(sample.rgb), p)
+  const base = varied(vertexColor().rgb.mul(sample.rgb), p, options.bake ? 0 : 1)
   const albedo = scorched(base, w) // untinted: the back-lit glow below never had the instance tint
   const leafRough = mix(float(0.38), float(0.84), surf.r)
   const ridgeWorld = normalize(normalWorldGeometry).y.mul(0.22).add(surf.b.sub(0.6).mul(0.55)).sub(0.14)
@@ -556,7 +585,7 @@ export function createLeafMaterial(
     tint: sssTint,
     strength: sssStrength
   }).mul(u.sunColor)
-  const thin = min(instanceRandoms().b.mul(p.densityVariation).add(leafLoss(w)), 1.01)
+  const thin = options.bake ? leafLoss(w) : min(instanceRandoms().b.mul(p.densityVariation).add(leafLoss(w)), 1.01)
   m.positionNode = dropped(
     positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06), options.calm)),
     thin
@@ -582,7 +611,11 @@ export function createFruitMaterial(
   const w = weatherOf(options)
   const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.45, metalness: 0 })
   m.name = 'fruit'
-  const look = weathered(mix(tinted(varied(vertexColor().rgb, p)), vec3(0.03, 0.025, 0.02), w.burn), 0.45, w)
+  const look = weathered(
+    mix(tinted(varied(vertexColor().rgb, p, options.bake ? 0 : 1)), vec3(0.03, 0.025, 0.02), w.burn),
+    0.45,
+    w
+  )
   m.colorNode = look.color
   m.roughnessNode = specularAARoughnessNode(look.roughness, 0.4)
   m.positionNode = dropped(positionLocal.add(windOffset(p.height, 0.01, options.calm)), w.damage.add(w.burn.mul(0.5)))
@@ -705,7 +738,8 @@ export function applyImpostorWeather(
   material.colorNode = vec4(look.color, alpha)
   material.roughnessNode = specularAARoughnessNode(look.roughness, 0.35)
   if (!options.rock) {
-    const sssStrength = float((options.translucency ?? 0.5) * 0.72)
+    // The leaves' back-light scales with their thinness, which the atlas does not keep: its mean stands in.
+    const sssStrength = float((options.translucency ?? 0.5) * 0.72 * meanLeafThinness(p))
       .mul(float(1).sub(w.burn))
       .mul(float(1).sub(look.cover.mul(0.9)))
       .mul(foliage)
