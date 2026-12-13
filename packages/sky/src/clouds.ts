@@ -52,8 +52,7 @@ import {
   texture3D,
   uniform,
   vec3,
-  vec4,
-  viewportDepthTexture
+  vec4
 } from 'three/tsl'
 import { FarDomeMaterial, domeDirection } from './atmosphere.ts'
 import type { SkyState } from './observer.ts'
@@ -65,7 +64,7 @@ import {
   ensureCloudVolumeAsync,
   getCachedCloudVolume
 } from './cloud-noise.ts'
-import { merge } from 'threejs-heightfield'
+import { merge, sceneDepthTexture } from 'threejs-heightfield'
 import { hash3, hexToLinear, mulberry32, seedOf, smoothstep as smooth, type DeepPartial, type Vec3 } from './util.ts'
 
 /** One cloud genus. Plain JSON. */
@@ -456,7 +455,7 @@ export function cloudColorNode(
     const sceneInfo = sceneOcclusion
       ? (() => {
           const sz = Fn((builder: any) => {
-            const ds = viewportDepthTexture().x
+            const ds = sceneDepthTexture().x
             return builder.renderer?.logarithmicDepthBuffer
               ? logarithmicDepthToViewZ(ds, cameraNear, cameraFar).negate()
               : perspectiveDepthToViewZ(ds, cameraNear, cameraFar).negate()

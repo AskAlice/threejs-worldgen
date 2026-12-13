@@ -3,10 +3,6 @@ import {
   BufferAttribute,
   Color,
   CustomBlending,
-  DepthFormat,
-  DepthStencilFormat,
-  DepthTexture,
-  FloatType,
   OneFactor,
   OneMinusSrcAlphaFactor,
   type Data3DTexture,
@@ -15,8 +11,6 @@ import {
   MeshBasicNodeMaterial,
   NormalBlending,
   Sphere,
-  UnsignedInt248Type,
-  UnsignedIntType,
   Vector3,
   type Camera,
   type ComputeNode,
@@ -66,9 +60,9 @@ import {
   vec2,
   vec3,
   vec4,
-  viewportDepthTexture,
   viewportSharedTexture
 } from 'three/tsl'
+import { sceneDepthTexture } from 'threejs-heightfield'
 import { CountingSort } from 'three/addons/gpgpu/CountingSort.js'
 import { blackbodyNode } from './blackbody.ts'
 import { CurveUniforms } from './curves.ts'
@@ -914,79 +908,17 @@ function randomDirection(a: any, b: any): any {
   return vec3(s.mul(phi.cos()), z, s.mul(phi.sin()))
 }
 
-const _floatDepthTextures = new WeakMap<object, DepthTexture>()
-const floatDepthTexture = (renderer: object) => {
-  let tex = _floatDepthTextures.get(renderer)
-  if (!tex) {
-    tex = new DepthTexture(1, 1, FloatType)
-    _floatDepthTextures.set(renderer, tex)
-  }
-  return tex
-}
-
-function attachAdaptiveDepthFormat(node: any, renderer: any): any {
-  if (!node || typeof node.getTextureForReference !== 'function') return node
-  const origGet = node.getTextureForReference.bind(node)
-  node.getTextureForReference = function (reference: any = null) {
-    const tex = origGet(reference)
-    if (reference && tex?.isDepthTexture) {
-      let fmt: number = DepthFormat
-      let typ: number = UnsignedIntType
-      if (reference.isRenderTarget) {
-        if (reference.depthTexture) {
-          fmt = reference.depthTexture.format
-          typ = reference.depthTexture.type
-        } else if (reference.stencilBuffer) {
-          fmt = DepthStencilFormat
-          typ = UnsignedInt248Type
-        }
-      } else {
-        const hasStencil = renderer.stencil === true
-        fmt = hasStencil ? DepthStencilFormat : DepthFormat
-        typ = renderer.reversedDepthBuffer === true ? FloatType : hasStencil ? UnsignedInt248Type : UnsignedIntType
-      }
-      if (tex.format !== fmt || tex.type !== typ) {
-        tex.format = fmt
-        tex.type = typ
-        tex.needsUpdate = true
-      }
-    }
-    return tex
-  }
-  if (typeof node.clone === 'function') {
-    const origClone = node.clone.bind(node)
-    node.clone = function () {
-      return attachAdaptiveDepthFormat(origClone(), renderer)
-    }
-  }
-  return node
-}
-
-const sampleViewportDepth = viewportDepthTexture as (
-  uvNode?: Parameters<typeof viewportDepthTexture>[0],
-  levelNode?: Parameters<typeof viewportDepthTexture>[1] | null,
-  depthTexture?: DepthTexture | null
-) => ReturnType<typeof viewportDepthTexture>
-
 /**
  * Raw opaque-scene depth at `uv` (default: this fragment), safe under reversed float depth: the copy's format follows
  * the target being drawn (a `RenderPipeline` pass is `depth32float`, the canvas `depth24plus`), so it never fails to copy.
  */
-export const sceneDepthAt = (uv: any = screenUV) =>
-  Fn((builder: any) => {
-    const r = builder.renderer
-    const useFloatDepth = r.reversedDepthBuffer === true && r.backend?.isWebGPUBackend === true
-    const depthNode = useFloatDepth ? sampleViewportDepth(uv, null, floatDepthTexture(r)) : viewportDepthTexture(uv)
-    if (r.backend?.isWebGPUBackend === true) attachAdaptiveDepthFormat(depthNode, r)
-    return depthNode.x
-  })()
+export const sceneDepthAt = (uv: any = screenUV) => sceneDepthTexture(uv).x
 
 /** View-space z of the opaque scene behind the current fragment (plain, reversed, and logarithmic depth). */
 const sceneViewZ = () =>
   Fn((builder: any) => {
-    const r = builder.renderer
     const d = sceneDepthAt()
-    const viewZ = r.logarithmicDepthBuffer
+    const viewZ = builder.renderer.logarithmicDepthBuffer
       ? logarithmicDepthToViewZ(d, cameraNear, cameraFar)
       : perspectiveDepthToViewZ(d, cameraNear, cameraFar)
     // Guard unpopulated (0) and sky/far depth (0 in reversed, 1 in standard/log) so particles in front of the sky stay visible.

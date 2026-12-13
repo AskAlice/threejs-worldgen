@@ -56,9 +56,9 @@ import {
   vec3,
   varying,
   vec4,
-  viewZToLogarithmicDepth,
-  viewportDepthTexture
+  viewZToLogarithmicDepth
 } from 'three/tsl'
+import { sceneDepthTexture } from 'threejs-heightfield'
 import { moonCoverage, moonRadiance } from './moon.ts'
 import { createNightLightUniforms, nightLightsNode } from './night-lights.ts'
 import type { SkyState } from './observer.ts'
@@ -300,7 +300,7 @@ function buildAtmosphereNode(
       const alt = length(o).sub(R)
       altBlend = smoothstep(u.atmosphereHeight.mul(0.22), u.atmosphereHeight.mul(0.6), alt)
       const sceneZ = Fn((builder: any) => {
-        const dSample = viewportDepthTexture().x
+        const dSample = sceneDepthTexture().x
         return builder.renderer?.logarithmicDepthBuffer
           ? logarithmicDepthToViewZ(dSample, cameraNear, cameraFar).negate()
           : perspectiveDepthToViewZ(dSample, cameraNear, cameraFar).negate()

@@ -77,13 +77,12 @@ import {
   vec2,
   vec3,
   vec4,
-  viewportDepthTexture,
   viewportSharedTexture
 } from 'three/tsl'
 import { FFT_CASCADES, FFT_SIZE, type FftOcean } from './fft.ts'
 import type { WaterPrepass } from './prepass.ts'
 import { MAX_WAVES, crestSharpness, type Wave } from './waves.ts'
-import { createVoxelUniforms, voxelNormal, voxelizeMaterial } from 'threejs-heightfield'
+import { createVoxelUniforms, sceneDepthTexture, voxelNormal, voxelizeMaterial } from 'threejs-heightfield'
 
 /** How water looks: colour, clarity, reflections, foam and ripples. Shared by oceans, lakes and rivers. */
 export interface WaterAppearance {
@@ -706,7 +705,7 @@ const CONTACT_TAPS: readonly [x: number, y: number, weight: number][] = [
  * base copies the framebuffer. `depth.base` must be used in the material (it is: the own-pixel read).
  */
 const createSceneDepth = () => {
-  const base = viewportDepthTexture()
+  const base = sceneDepthTexture()
   const read = (uv: any) => {
     const t = base.sample(uv) as any
     t.updateBeforeType = NodeUpdateType.NONE
