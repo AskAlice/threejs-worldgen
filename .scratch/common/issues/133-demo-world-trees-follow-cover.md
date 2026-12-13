@@ -23,3 +23,8 @@ not bare the way the scatter pages show it.
 ## Comments
 
 - **2026-12-13** — Claimed by a delegated agent (own worktree, pushes to `main`).
+- **2026-12-13** — Heads-up from [123](123-corridors-and-land-use.md) (done): `13a81448` added a stopgap in
+  `example/shared/demo-world.ts` that thins the background trees on farmland to its cover (pasture 4 %, orchards
+  40 %). Once these trees follow `coverAt`, drop that thinning (cover already carries land use), keep the `clears(x, z,
+  tall)` corridor mask for exact edges, and drop the land-use request in `follow()` once this ticket's own lattice
+  requests the areas. Details in 123's comments.

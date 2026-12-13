@@ -1,7 +1,7 @@
 # 140: White band on the ground far from the demo origin
 
-**Status:** needs-triage
-**Blocked by:** None (can start immediately)
+**Status:** ready-for-agent
+**Blocked by:** [113 — Canopy shading at distance (T4)](113-canopy-shading-at-distance.md)
 
 Found while shooting [123 — Corridors and land use](123-corridors-and-land-use.md). On the scatter sandbox
 (`scatter/vanilla/scatter.html?worldseed=11&sun=28,50`), about 17.5 km from the origin of the demo globe, the ground
@@ -28,3 +28,6 @@ terrain or ground materials. Local `y` is below sea level everywhere more than a
 
 - **2026-12-13** — After the `createCityUniforms` fix (`762cb473`), the farm fields and roads in that view shade
   normally; only the terrain around them reads pale. That points at the terrain material rather than city meshes or fog.
+- **2026-12-13** — Triaged by the forest coordinator: ready-for-agent, blocked by [113](113-canopy-shading-at-distance.md).
+  The likely cause is in the terrain material, which 113 is changing right now (canopy shading); take this after 113
+  lands so the two don't collide, and re-shoot first in case 113 changes the look.
