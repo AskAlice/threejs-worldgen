@@ -231,6 +231,34 @@ test('the visual FFT slows with the distance to the nearest sea in view and stop
   ocean.dispose()
 })
 
+test('the visual FFT pauses while every draw of the sea is hidden', () => {
+  const camera = new PerspectiveCamera(50, 1.5, 0.1, 1e6)
+  camera.position.set(0, 10, 0)
+  camera.lookAt(0, 0, -10)
+  camera.updateMatrixWorld()
+  const ocean = new Ocean({ camera })
+  const displacement = ocean['fftMaps']!.displacement[0]
+  // What WebGPURenderer does per draw: the mesh's onBeforeRender, where isOccluded holds that pass's last query.
+  const draw = (hidden: boolean) =>
+    ocean.object.onBeforeRender({ isOccluded: () => hidden } as any, null!, camera, null!, null!, null!)
+  const run = (...hidden: boolean[]) => {
+    const before = displacement.version
+    for (let i = 0; i < 60; i++) {
+      ocean.update(1 / 60)
+      for (const h of hidden) draw(h)
+    }
+    return displacement.version - before
+  }
+  assert.equal(run(false), 30)
+  assert.ok(run(true) <= 1, 'stops once a frame drew nothing')
+  assert.equal(ocean.stats.occluded, true)
+  assert.equal(run(true, false), 30, 'any pass that drew some of it counts')
+  run(true)
+  assert.equal(run(), 0, 'no draws since: the last answer stands')
+  assert.equal(run(false), 30)
+  ocean.dispose()
+})
+
 test('the FFT is not re-synthesised while the whole view is above the horizon', () => {
   const camera = new PerspectiveCamera(50, 1.5, 0.1, 1000)
   camera.position.y = 40

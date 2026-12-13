@@ -105,6 +105,8 @@ export interface OceanStats {
   vertices: number
   /** Whether any of the sea can fall inside the camera's view (false: looking above the horizon, or up from below the surface). */
   inView: boolean
+  /** Whether every draw of the surface last frame was hidden (the renderer's occlusion query found no sample drawn). */
+  occluded: boolean
   /** Visual FFT updates per second this frame (see `fftRate`): Infinity for every frame, 0 while no sea is in view. */
   fftRate: number
 }
@@ -172,7 +174,15 @@ export class Ocean {
   /** Shader uniforms (for advanced tweaks). */
   readonly uniforms: WaterUniforms = createWaterUniforms()
   /** Live counters, refreshed by {@link Ocean.update}. */
-  readonly stats: OceanStats = { altitude: 0, innerRadius: 0, extent: 0, vertices: 0, inView: true, fftRate: 0 }
+  readonly stats: OceanStats = {
+    altitude: 0,
+    innerRadius: 0,
+    extent: 0,
+    vertices: 0,
+    inView: true,
+    occluded: false,
+    fftRate: 0
+  }
   /** Camera the grid follows. Can be swapped at any time. */
   camera: Camera
   /** World providing sea level and planet radius, or `null` to use the `seaLevel`/`radius` settings. */
@@ -191,6 +201,9 @@ export class Ocean {
   private waveKey = ''
   private fft: FftOcean | null = null
   private fftTime = 0
+  /** Draws of the surface since the last update, and how many of them its occlusion query found hidden. */
+  private draws = 0
+  private hiddenDraws = 0
   private fftMaps: FftMaps | null = null
   private materialFft: FftMaps | null | undefined = undefined
   /** Per cascade, the float64 grid origin added to the shader's patch coordinates (x at 2c, z at 2c + 1). */
@@ -241,6 +254,14 @@ export class Ocean {
     this.object.name = 'Ocean'
     this.object.frustumCulled = false // vertices move in the shader; the grid always surrounds the camera
     this.object.matrixAutoUpdate = false
+    // WebGPURenderer runs an occlusion query on each draw (either backend) and reports the last result here: while
+    // terrain, or a material's discard, hides all of the sea, the visual FFT pauses.
+    this.object.occlusionTest = true
+    this.object.onBeforeRender = (renderer) => {
+      this.draws++
+      if ((renderer as { isOccluded?: (object: Mesh) => boolean }).isOccluded?.(this.object)) this.hiddenDraws++
+    }
+    this.object.onAfterRender = (renderer) => endOcclusionQuery(renderer, this.object)
     this.set(input)
     if (scene) {
       scene.add(this.object)
@@ -418,6 +439,10 @@ export class Ocean {
     }
     setWavePhases(u, ph)
     this.stats.inView = this.seaInView(altitude, rs)
+    if (this.draws > 0) {
+      this.stats.occluded = this.hiddenDraws === this.draws
+      this.draws = this.hiddenDraws = 0
+    }
     this.stats.fftRate = this.fftRateNow(altitude, sea)
     if (s.waveModel === 'fft' && this.fft && this.fftMaps) {
       const off = this.fftOffset
@@ -471,11 +496,12 @@ export class Ocean {
   }
 
   /**
-   * Visual FFT updates per second this frame (Infinity: every frame): `fftRate`, none while no sea is in view, and
-   * fewer while the nearest sea in view is so far that the fastest crests move less than a pixel (at 4K) between them.
+   * Visual FFT updates per second this frame (Infinity: every frame): `fftRate`, none while no sea is in view or the
+   * last frame drew none of it, and fewer while the nearest sea in view is so far that the fastest crests move less
+   * than a pixel (at 4K) between them.
    */
   private fftRateNow(altitude: number, sea: number): number {
-    if (!this.stats.inView) return 0
+    if (!this.stats.inView || this.stats.occluded) return 0
     const s = this.settings
     const most = s.fftRate > 0 ? s.fftRate : Number.POSITIVE_INFINITY
     const camera = this.camera as Camera & { isPerspectiveCamera?: boolean; fov?: number; zoom?: number }
@@ -635,6 +661,25 @@ const cross3 = (a: number[], b: number[]) => [
 const NDC = [-1, -1, 1, -1, -1, 1, 1, 1, 0, -1, 0, 1, -1, 0, 1, 0]
 /** Screen rows the visual FFT rate assumes (4K), so a crest's step between updates stays under a pixel there. */
 const PIXEL_ROWS = 2160
+
+/**
+ * Ends `object`'s occlusion query right after its draw. three r186's WebGPU backend leaves it open until the next
+ * draw, and a framebuffer copy in between (a later material sampling the viewport) ends the render pass with the
+ * query still open: a validation error that drops the whole frame.
+ */
+function endOcclusionQuery(renderer: unknown, object: Object3D): void {
+  const r = renderer as {
+    backend?: { isWebGPUBackend?: boolean; get(key: object): any }
+    _currentRenderContext?: object | null
+  }
+  if (!r.backend?.isWebGPUBackend || !r._currentRenderContext) return
+  const data = r.backend.get(r._currentRenderContext)
+  if (data.lastOcclusionObject !== object || typeof data.currentPass?.endOcclusionQuery !== 'function') return
+  data.currentPass.endOcclusionQuery()
+  data.occlusionQueryIndex++
+  data.lastOcclusionObject = null
+}
+
 const _v = new Vector3()
 const _x = new Vector3()
 const _y = new Vector3()
