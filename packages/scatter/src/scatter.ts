@@ -54,9 +54,10 @@ export interface ScatterLOD {
   /** Overrides the layer's `castShadow` for this level (e.g. `false` for far levels). */
   castShadow?: boolean
   /**
-   * Width (metres) of a dithered crossfade into the next mesh level, ending at `distance`: over the last `fade`
-   * metres both levels draw and each instance's pixels move from this level to the next one with its distance.
-   * Both levels' materials need `maskNode = scatterFadeMask()`. Default 0 = switch at `distance` (with hysteresis).
+   * Width (metres) of a dithered crossfade into the next level (the impostor after the last mesh level), ending at
+   * `distance`: over the last `fade` metres both levels draw and each instance's pixels move from this level to the
+   * next one with its distance. Both levels' materials need `maskNode = scatterFadeMask()` (impostor materials from
+   * `bakeImpostor` have it). Default 0 = switch at `distance` (with hysteresis).
    */
   fade?: number
 }
@@ -1080,13 +1081,25 @@ export class Scatter {
     const meshes: Pool['meshes'] = []
     let matrices: InstancedBufferAttribute | null = null
     let position: InstancedBufferAttribute | null = null
+    // Crossfade band of the level: (fade-in start, width, fade-out start, width), see scatterFadeMask().
+    const fades = this.fades[li]
+    const fadeIn = level > 0 ? fades[level - 1] : 0
+    const fadeOut = fades[level] ?? 0
+    const band = new Vector4(
+      fadeIn > 0 ? layer.lods[level - 1].distance - fadeIn : -1e9,
+      fadeIn || 1,
+      fadeOut > 0 ? lod.distance - fadeOut : 1e9,
+      fadeOut || 1
+    )
     if (impostor) {
       position = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
       const geometry = shareGeometry(lod.geometry, new InstancedBufferGeometry())
       geometry.setAttribute('scatterPosition', position)
       geometry.setAttribute('scatterParams', params)
       geometry.instanceCount = 0
-      meshes.push(new Mesh(geometry, lod.material))
+      const mesh = new Mesh(geometry, lod.material)
+      mesh.userData = { scatterCamera: this.cameraLocal, scatterFade: band }
+      meshes.push(mesh)
     } else {
       // One InstancedMesh per material group, never a material array: three.js draws every object with a single
       // override material in shadow passes, keyed by object, so the groups of a multi-material mesh would share one
@@ -1100,16 +1113,7 @@ export class Scatter {
         : [{ material: lod.material, start: 0, count: Infinity }]
       matrices = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16)
       // Crossfading levels also carry each instance's base position for scatterFadeMask().
-      const fades = this.fades[li]
-      const fadeIn = level > 0 ? fades[level - 1] : 0
-      const fadeOut = fades[level]
       if (fadeIn > 0 || fadeOut > 0) position = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
-      const band = new Vector4(
-        fadeIn > 0 ? layer.lods[level - 1].distance - fadeIn : -1e9,
-        fadeIn || 1,
-        fadeOut > 0 ? lod.distance - fadeOut : 1e9,
-        fadeOut || 1
-      )
       for (const part of parts) {
         if (!part.material) continue
         // A per-part wrapper sharing the level's buffers, plus the pool's shared per-instance attributes.
@@ -1264,9 +1268,9 @@ function distancesOf(layer: ScatterLayer): number[] {
   return d
 }
 
-/** Crossfade width ending at each mesh level's distance; 0 when it switches (and for the last mesh level). */
+/** Crossfade width ending at each mesh level's distance; 0 when it switches (and for a last mesh level without impostor). */
 function fadesOf(layer: ScatterLayer): number[] {
-  return layer.lods.map((l, i) => (i + 1 < layer.lods.length ? Math.max(0, l.fade ?? 0) : 0))
+  return layer.lods.map((l, i) => (i + 1 < layer.lods.length || layer.impostor ? Math.max(0, l.fade ?? 0) : 0))
 }
 
 let scatterIds = 0

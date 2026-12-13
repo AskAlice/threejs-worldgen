@@ -13,22 +13,28 @@ export function scatterParamsNode(): Node<'vec4'> {
 }
 
 /**
- * TSL: whether a fragment survives the dithered crossfade between two mesh levels of a scatter (`ScatterLOD.fade`).
- * Set it as `maskNode` on every material of both levels. Each instance fades by its own distance from the camera; the
- * near level keeps exactly the pixels the far level drops, so the pair never shows a hole, and shadows fade with it.
- * `true` on geometry without the crossfade's `scatterPosition` attribute (levels that don't fade, hand-placed meshes).
+ * TSL: whether a fragment survives the dithered crossfade between two levels of a scatter (`ScatterLOD.fade`).
+ * Set it as `maskNode` on every material of both levels (impostor materials from `bakeImpostor` have it). Each
+ * instance fades by its own distance from the camera; the near level keeps exactly the pixels the far level drops, so
+ * the pair never shows a hole, and shadows fade with it. `true` on geometry without the crossfade's
+ * `scatterPosition` attribute (levels that don't fade, hand-placed meshes).
+ * @param keep Optional share (0..1) of the pixels to keep on top, dithered with the same pattern (a fade-in).
  */
-export function scatterFadeMask(): Node<'bool'> {
+export function scatterFadeMask(keep?: Node<'float'>): Node<'bool'> {
   // Per drawn pool: the camera in scatter space and the band (fade-in start, width, fade-out start, width).
   const camera = uniform(new Vector3()).onObjectUpdate(({ object }: any) => object?.userData.scatterCamera)
   const band = uniform(new Vector4(-1e9, 1, 1e9, 1)).onObjectUpdate(({ object }: any) => object?.userData.scatterFade)
   return Fn((builder: any) => {
-    if (!builder.geometry?.hasAttribute('scatterPosition')) return bool(true)
+    if (!builder.geometry?.hasAttribute('scatterPosition')) return keep ? ign().lessThan(keep) : bool(true)
     const d = varying(attribute('scatterPosition', 'vec4').xyz.distance(camera))
     const fadeIn = d.sub(band.x).div(band.y).saturate()
     const fadeOut = d.sub(band.z).div(band.w).saturate()
-    // Interleaved gradient noise: an even spread of thresholds over every few pixels.
-    const t = fract(fract(screenCoordinate.x.mul(0.06711056).add(screenCoordinate.y.mul(0.00583715))).mul(52.9829189))
-    return t.lessThan(fadeIn).and(t.greaterThanEqual(fadeOut))
+    const t = ign()
+    return t.lessThan(keep ? fadeIn.min(keep) : fadeIn).and(t.greaterThanEqual(fadeOut))
   })() as any
+}
+
+/** TSL: interleaved gradient noise, an even spread of 0..1 thresholds over every few pixels. */
+function ign() {
+  return fract(fract(screenCoordinate.x.mul(0.06711056).add(screenCoordinate.y.mul(0.00583715))).mul(52.9829189))
 }
