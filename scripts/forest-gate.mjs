@@ -6,7 +6,7 @@
 // Needs a GPU, so it is not part of `npm test`.
 //
 //   npm run gate:forest -- [--base http://host:port/demo/] [--shots DIR] [--only text] [--backend webgpu|webgl]
-//                          [--enforce] [--record] [--no-lock]
+//                          [--enforce] [--record] [--no-lock] [--lock-wait S]
 //
 // Exits 1 when a page fails to load, a view logs an error the baseline's `knownErrors` for its page and backend does
 // not list, or a metric that is over its budget is also worse than the view's entry in
@@ -16,7 +16,9 @@
 // for every view but only fail with --enforce, since most pages are under them today (common 106). --record writes this
 // run's numbers and errors as the baseline (merged per view, so --only records just those). Without --base it starts
 // its own Vite dev server. It takes the shared GPU lock (flock on $GPU_LOCK, default
-// ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock. One Chrome at a time, ~5 minutes.
+// ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock, waiting up to --lock-wait S or $GPU_LOCK_WAIT seconds
+// (default 900). A lock still busy after the wait exits 75 (EX_TEMPFAIL: retry later) with
+// `forest-gate: GPU lock busy for N s`, so it never reads as a failed gate (1). One Chrome at a time, ~5 minutes.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os'
@@ -82,12 +84,18 @@ const has = (k) => args.includes(k)
 
 // Re-run under the shared GPU lock: the NVIDIA driver wedges when several headless WebGPU Chromes run at once.
 const LOCK = process.env.GPU_LOCK ?? join(homedir(), '.cache/threejs-worldgen-coord/gpu.lock')
+/** Exit status when the lock wait times out (sysexits EX_TEMPFAIL); 1 stays "the gate failed". */
+const LOCK_BUSY = 75
 if (!has('--no-lock') && !process.env.FOREST_GATE_LOCKED) {
   if (spawnSync('flock', ['--version']).status === 0 && existsSync(dirname(LOCK))) {
-    const r = spawnSync('flock', ['-w', '900', LOCK, process.execPath, fileURLToPath(import.meta.url), ...args], {
+    const wait = flag('--lock-wait', process.env.GPU_LOCK_WAIT ?? '900')
+    const gate = [process.execPath, fileURLToPath(import.meta.url), ...args]
+    const r = spawnSync('flock', ['-w', wait, '-E', String(LOCK_BUSY), LOCK, ...gate], {
       stdio: 'inherit',
       env: { ...process.env, FOREST_GATE_LOCKED: '1' }
     })
+    if (r.status === LOCK_BUSY)
+      console.error(`forest-gate: GPU lock busy for ${wait} s (${LOCK}); retry, or wait longer with --lock-wait S`)
     process.exit(r.status ?? 1)
   }
   console.warn(`forest-gate: no flock or no ${dirname(LOCK)}, running without the GPU lock`)
