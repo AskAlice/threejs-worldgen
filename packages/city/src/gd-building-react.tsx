@@ -31,7 +31,7 @@ export interface GdBuildingAssetsState {
 
 /**
  * Load `manifest.json` and the per-asset GLBs for `type` with a persistent cache across type switches,
- * configuring texture anisotropy from the active R3F renderer.
+ * configuring texture anisotropy from the active R3F renderer. An empty `type` loads nothing.
  */
 export function useGdBuildingAssets(
   type: string,
@@ -47,7 +47,14 @@ export function useGdBuildingAssets(
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
 
+  const wanted = type !== ''
   useEffect(() => {
+    // `<GdBuilding assets={…}>` passes no type: fetching the manifest then is wasted, and the root-absolute default
+    // URL 404s on any page not served from the site root (city 66).
+    if (!wanted) {
+      setLoading(false)
+      return
+    }
     let cancelled = false
     setError(null)
     loadGdAssetManifest(manifestUrl)
@@ -63,7 +70,7 @@ export function useGdBuildingAssets(
     return () => {
       cancelled = true
     }
-  }, [manifestUrl])
+  }, [manifestUrl, wanted])
 
   useEffect(() => {
     if (!manifest || !type) return
