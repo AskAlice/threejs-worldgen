@@ -84,28 +84,44 @@ biome can shape the ground: dunes, mesa terraces, tundra hummocks, flattened wet
 
 ## Forest cover (planned)
 
-Not in this release yet. Each biome gets a canopy-cover target: the share of land under tree crowns, averaged over a
+Partly in this release: the cover field with its biome, moisture, aspect, slope, altitude and stand terms. The rows
+marked *planned* below, and the graded edges, come later.
+
+```ts
+import { CoverLattice } from 'threejs-biomes'
+
+const c = world.coverAt(x, z) // { cover, target, moisture, aspect, slope, stand, treeline }
+const lattice = new CoverLattice({ world, pool }) // pool: the page's WorldWorkers; level 0 = 16 m, level 1 = 32 m
+await lattice.request(cameraX, cameraZ, 1500) // builds missing 1 km tiles as `biomes.cover` jobs, nearest first
+lattice.at(x, z) // bilinear read; NaN where no tile is built yet
+```
+
+`coverAt` is pure and seeded: every worker and every call gets the same value, and the lattice holds exactly that
+value at its points, the same on both sides of a tile edge. `cover` is the share of ground under tree crowns (0–1),
+`target` the biome's, `stand` an id per stand and `treeline` the altitude factor.
+
+Each biome has a canopy-cover target (`cover` in its `BiomeDef`): the share of land under tree crowns, averaged over a
 few kilometres. Examples are 85% for temperate deciduous forest, 75% for taiga, 15% for temperate grassland and 5% for
-cold steppe, on land nobody farms or builds on. A seeded cover field places that much forest per biome, following the terrain. It shifts forest from one
-spot to another, so each biome still averages its target. Every weight will be an option; the values below are the
-defaults.
+cold steppe, on land nobody farms or builds on. The seeded cover field places that much forest per biome, following
+the terrain. It shifts forest from one spot to another, so each biome still averages its target. Every weight is an
+option (`cover` in the world options, defaults in `DEFAULT_COVER`).
 
 | Input | Effect on forest |
 |---|---|
 | Moisture | Wetter ground gets more forest. This is the strongest term in dry biomes. |
 | Aspect | Shaded, pole-facing slopes get more forest and sun-facing slopes stay more open, more so in dry biomes. |
-| Creeks, rivers, valleys | Riparian strips 20–80 m wide follow the channels, even through steppe and savanna. |
+| Creeks, rivers, valleys | *Planned.* Riparian strips 20–80 m wide follow the channels, even through steppe and savanna. |
 | Slope | Forest grows normally up to about 35°. In open biomes, steep hillsides and ravines stay wooded (land too steep to farm). Cliffs over about 45° stay bare rock. |
-| Altitude | Forest fades to krummholz over the last ~150 m below the biome's treeline, then stops. |
-| Ridges, exposed crests | Trees are thinner and wind-shaped. |
+| Altitude | Forest fades to krummholz over the last ~150 m below the treeline (`rules.treelineTemperature`), then stops. |
+| Ridges, exposed crests | *Planned.* Trees are thinner and wind-shaped. |
 | Patch scale | Stands are 0.5–200 ha with irregular edges. Clearings take 5–30% of forest biomes. |
-| Roads, rail, power lines | Corridors are cleared to zero cover across their width: highway 40 m, road 20 m, rail 25 m, power line 40 m (kept as grass and low scrub). Tracks are 6 m and stay under a closed canopy. They cut through riparian strips. |
-| Settlements, farmland | Farmland is the best land within each settlement's farming radius. Fields stop at steep or wet ground, and woodlots and hedgerows stay. Urban land keeps 5–10% cover (street trees, parks), suburban 20–30% (gardens). The rest is wilderness at its biome's target. |
+| Roads, rail, power lines | *Planned.* Corridors are cleared to zero cover across their width: highway 40 m, road 20 m, rail 25 m, power line 40 m (kept as grass and low scrub). Tracks are 6 m and stay under a closed canopy. They cut through riparian strips. |
+| Settlements, farmland | *Planned.* Farmland is the best land within each settlement's farming radius. Fields stop at steep or wet ground, and woodlots and hedgerows stay. Urban land keeps 5–10% cover (street trees, parks), suburban 20–30% (gardens). The rest is wilderness at its biome's target. |
 
-Natural edges grade over 10–30 m: younger, shorter trees, then a shrub belt, then a tall-grass fringe. Edges against
-fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix blends
-across an ecotone 50–200 m wide. The species come from each biome's scatter table, in its proportions. The terms are
-defined in the repository's `CONTEXT.md`.
+*Planned:* natural edges grade over 10–30 m: younger, shorter trees, then a shrub belt, then a tall-grass fringe. Edges
+against fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix
+blends across an ecotone 50–200 m wide. The species come from each biome's scatter table, in its proportions. The terms
+are defined in the repository's `CONTEXT.md`.
 
 ## World options
 
