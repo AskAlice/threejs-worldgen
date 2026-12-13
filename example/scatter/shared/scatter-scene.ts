@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { CoverLattice, createCoverSample, createSample, type World } from 'threejs-biomes'
+import { CoverLattice, createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import type { Scatter, ScatterStats } from 'threejs-scatter'
 import {
@@ -335,20 +335,16 @@ export function createSightClearance(cam: { pos: V3; target: V3 } | null): Sight
 const COVER_MARGIN = 400
 
 /**
- * The world's cover field around the camera: 16 m lattice tiles built on the page's worker pool, read bilinearly;
- * `coverAt` on this thread only where a tile has not arrived yet.
+ * The world's cover field around the camera: 16 m lattice tiles built on the page's worker pool, read bilinearly
+ * (computed on this thread, to the same values, only where a tile has not arrived yet).
  */
 export function createCoverReader(world: World) {
   const lattice = new CoverLattice({ world, pool: worldWorkers() })
-  const sample = createCoverSample()
   let lastX = NaN
   let lastZ = NaN
   let last = Promise.resolve()
   return {
-    at(x: number, z: number): number {
-      const c = lattice.at(x, z)
-      return c === c ? c : world.coverAt(x, z, sample).cover
-    },
+    at: (x: number, z: number): number => lattice.sample(x, z),
     /** Keeps the tiles within `reach` (+ a margin) of (x, z) built; cheap every frame. Resolves once they are. */
     follow(x: number, z: number, reach: number): Promise<void> {
       if (Math.hypot(x - lastX, z - lastZ) < 64) return last
