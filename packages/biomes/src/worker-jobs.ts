@@ -26,7 +26,8 @@ export const CHUNK_JOB = jobKind<ChunkJob, ChunkJobResult>('biomes.chunk')
 // One World per shared settings object; replacing or deleting the share lets the old one be collected.
 const worlds = new WeakMap<object, World>()
 
-function sharedWorld(shared: ReadonlyMap<string, unknown>, key: string): World {
+/** The world shared under `key` (see {@link SharedWorld}), one `World` per shared settings object. For job handlers. */
+export function sharedWorld(shared: ReadonlyMap<string, unknown>, key: string): World {
   const s = shared.get(key) as SharedWorld | undefined
   if (!s) throw new Error(`threejs-biomes: no world shared under '${key}'`)
   let world = worlds.get(s)
