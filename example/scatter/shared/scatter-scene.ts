@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu'
 import { CoverLattice, createSample, type World } from 'threejs-biomes'
+import { SettlementLandUse } from 'threejs-city'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import type { Scatter, ScatterStats } from 'threejs-scatter'
 import {
@@ -387,7 +388,8 @@ function canopyMix(world: World): Map<string, number>[] {
 
 /**
  * Per-species density: trees follow the cover field (`cover`), split by the biome mix; shrubs, understory and rocks
- * by biome weights with moisture/aridity/elevation fallbacks; nothing on water or in the sight clearance.
+ * by biome weights with moisture/aridity/elevation fallbacks; nothing on water, in the sight clearance or in the
+ * world's land-use clearings (corridors, farmland).
  */
 export function createVegDensity(
   world: World,
@@ -402,6 +404,8 @@ export function createVegDensity(
     }
   }
   const mixes = canopyMix(world)
+  // Corridor strips and farmland at their exact edges (the 16 m cover lattice blurs them).
+  const landUse = world.landUse instanceof SettlementLandUse ? world.landUse : null
 
   const vegSample = createSample(8)
   const checkSample = createSample(8)
@@ -458,6 +462,7 @@ export function createVegDensity(
     )
     if (!isSmall && distCorridor < sightClearance.corridorRadius) return 0
     if (hasCamOverride && isSmall && distCorridor < 2.1) return 0
+    if (landUse?.clears(x, z, !isSmall)) return 0
 
     if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7)) return 0
 

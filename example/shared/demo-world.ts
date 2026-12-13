@@ -30,7 +30,13 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createSample, type TerrainInput, type World, type WorldInput, type WorldTerrain } from 'threejs-biomes'
 import { Grass, presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
-import { NetworkTiles, type CorridorDrawOptions, type PopulationInput } from 'threejs-city'
+import {
+  FarmlandTiles,
+  NetworkTiles,
+  SettlementLandUse,
+  type CorridorDrawOptions,
+  type PopulationInput
+} from 'threejs-city'
 import type { Props } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { Sky, shadowFocus, type SkyInput } from 'threejs-sky'
@@ -569,6 +575,10 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let grass: Grass | null = null
   let props: Props | null = null
   let network: NetworkTiles | null = null
+  let landUse: SettlementLandUse | null = null
+  let farmland: FarmlandTiles | null = null
+  let landUseRadius = 0 // the background trees' reach (stage 6); pages that scatter their own trees request their own
+  const landUseAt = [Number.NaN, Number.NaN]
   let vehicles: Fleet | null = null
   let pipeline: THREE.RenderPipeline | null = null
   let bloomPass: ReturnType<typeof bloom> | null = null
@@ -592,6 +602,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       vehicles.object.removeFromParent()
     }
     network?.dispose() // and its pylons, `props`
+    farmland?.dispose()
+    landUse?.dispose()
     grass?.dispose()
     scatter?.dispose()
     if (scatterLayers.length) disposeLayers(scatterLayers)
@@ -817,6 +829,12 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     origin = world ? world.frame.origin : ([0, DEMO_GLOBE_RADIUS, 0] as [number, number, number])
     planetCenter = sphere ? [-origin[0], -origin[1], -origin[2]] : [0, -6.371e6, 0]
     radius = world && sphere ? world.options.radius || DEMO_GLOBE_RADIUS : DEMO_GLOBE_RADIUS
+    // Land use of the settlement network drawn in stage 8: its corridors clear the cover field, farmland replaces it.
+    const population = { seed: options.seed ?? 11, ...options.props?.population }
+    if (enabled.city && enabled.terrain && world) {
+      landUse = new SettlementLandUse(world, { population, pool: worldWorkers() })
+      world.landUse = landUse
+    }
 
     // ---- 2. Weathering ----
     if (enabled.weathering) {
@@ -1072,9 +1090,12 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         }
         return vegSample
       }
+      const vegLandUse = landUse
+      landUseRadius = (treesOpts.maxDistance ?? 360) + 400
+      await vegLandUse?.request(camera.position.x, camera.position.z, landUseRadius)
       const density = (name: string, x: number, z: number): number => {
         const isTall = !TALL_TREE_REGEX.test(name)
-        if (isExcluded(x, z, isTall)) return 0
+        if (isExcluded(x, z, isTall) || vegLandUse?.clears(x, z, isTall)) return 0
         sampleVegAt(x, z)
         const isAquatic = name === 'reed' || name === 'mangrove' || name === 'lilyPad'
         if (!isAquatic) {
@@ -1276,7 +1297,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         world,
         camera,
         pool: worldWorkers(),
-        population: { seed: options.seed ?? 11, ...netOpts.population },
+        population,
         draw: { clear: clearRadius > 0 ? [clearCenter[0], clearCenter[1], clearRadius + 12] : null, ...netOpts.draw },
         pylonDistance: netOpts.pylonDistance,
         props: {
@@ -1289,6 +1310,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       })
       props = network.pylons
       ;(globalThis as { __DEMO_NETWORK__?: NetworkTiles }).__DEMO_NETWORK__ = network // for captures
+      farmland = new FarmlandTiles({ world, camera, pool: worldWorkers(), scene })
     }
     await yieldToMain()
     checkAborted()
@@ -1472,6 +1494,16 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
   // Shadows centre on the camera (the sky's default), never the orbit target: common 105.
   function follow(_target?: THREE.Vector3, dt = 0) {
+    // Land-use areas follow the camera on the pool, so the trees' clearing mask never builds one on this thread.
+    if (
+      landUse &&
+      landUseRadius > 0 &&
+      !(Math.hypot(camera.position.x - landUseAt[0], camera.position.z - landUseAt[1]) < 128)
+    ) {
+      landUseAt[0] = camera.position.x
+      landUseAt[1] = camera.position.z
+      landUse.request(landUseAt[0], landUseAt[1], landUseRadius).catch(console.error)
+    }
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
       const groundElevation = world ? world.height(camera.position.x, camera.position.z) : undefined
       updateGlobeClipPlanes(camera, planetCenter, radius, baseMinNear, undefined, groundElevation)
