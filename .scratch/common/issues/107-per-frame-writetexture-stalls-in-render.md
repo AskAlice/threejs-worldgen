@@ -1,6 +1,6 @@
 # 107: Per-frame `writeTexture` stalls inside `renderer.render`
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 Parent: [common 106](106-every-demo-above-30-fps.md). On heightfield (12 fps), grass `r3f` (3 fps), mpm (5 fps) and gallery (20 fps), 70–95 % of main-thread time is native `GPUQueue.writeTexture`. It's called from three's `_updateBindings → updateTexture → _copyBufferToTexture` under `demo-world.ts:render`. Gallery issues about 63 calls per frame and uploads only 15 MB/s, so each call is stalling rather than copying a lot of data.
@@ -9,9 +9,9 @@ Something in the shared demo world marks a DataTexture `needsUpdate` every frame
 
 ## Acceptance
 
-- [ ] Log every texture updated per frame on heightfield.html (name, size, caller), e.g. wrap `texture.needsUpdate` setters
-- [ ] Only textures whose data changed are uploaded; static ones once
-- [ ] heightfield, gallery and grass r3f: `writeTexture` < 1 ms/frame in the CPU profile; fps re-measured
+- [x] Log every texture updated per frame on heightfield.html (name, size, caller), e.g. wrap `texture.needsUpdate` setters
+- [x] Only textures whose data changed are uploaded; static ones once
+- [x] heightfield, gallery and grass r3f: `writeTexture` < 1 ms/frame in the CPU profile; fps re-measured
 
 ## Comments
 
@@ -49,3 +49,37 @@ Something in the shared demo world marks a DataTexture `needsUpdate` every frame
   for coastal views is the GPU FFT in water 88.
   Forest gate **before** (vsync 60 fps, main@60e74731): 387–407 KB/frame upload at every view, inland ground to
   orbit, on both backends; 24/24 ok.
+
+- **2026-12-13** — Root cause 3, and the after numbers. Half-float maps (half the bytes) made heightfield slower
+  (55 vs 65 fps uncapped), and so did staging buffers mapped at creation (the wait moved into `submit`): both
+  dropped. On heightfield and grass r3f the camera is within ~22 m of terrain below sea level, but that terrain lies
+  under the demo world's clearing mask (`applyWaterClearMask` discards the sea there) or behind hills. So no sea is
+  drawn, yet the FFT kept updating at 26–30 Hz.
+  3. The ocean mesh now runs the renderer's occlusion query. While every draw of the surface last frame passed no
+     sample, `stats.occluded` is set and `fftRateNow` returns 0 (`packages/water/src/ocean.ts`, `fftRateNow`; the
+     counters are in the mesh's `onBeforeRender`). three r186 leaves the query open across a framebuffer copy, which
+     dropped the gallery's frames; the ocean closes its own query (`endOcclusionQuery`, filed as water 90).
+  **After**, per-frame texture upload (`?texlog`, load 20–23): heightfield **0** KB/frame (was 265), scatter ground 0
+  (184), scatter-r3f ground 0 (100), scatter orbit 5.4 (78: some sea in view, rate scaled by distance), gallery 0
+  (718), grass r3f 0 (172). No texture is uploaded per frame on these pages. Sky, weathering, the survey and the
+  grass map still upload only on change.
+  CPU profile, `writeTexture` ms/frame, before → after: heightfield 9.5 → **0**, gallery 7.9 → **0**,
+  grass r3f 4.3 → **0**.
+  fps, better of 2 runs each. Vsync 60 (the real case; main@60e74731 on its own server vs main@0972df4a, load
+  15–20): heightfield 48.6 → 60 (p95 50 → 16.8 ms), gallery 40.7 → 41.1, grass r3f 60 → 60. Uncapped rAF (load
+  19–30): heightfield 66.8 → 52.7, gallery 42.5 → 83.5 (the other run 39.5), grass r3f 107 → 105.5.
+  The uncapped heightfield and gallery runs that upload nothing settle at steady ~27 ms frames, with the main thread
+  waiting in `submit` or `setIndexBuffer`. This also happens with the occlusion query off and the FFT stopped, so it is
+  not the query. At vsync heightfield holds 60 fps. Gallery sits at 40–41 fps at vsync both before and after. The
+  intermediate state (distance rate only, FFT uploading) measured 50.5 fps there, so with no per-frame upload the
+  gallery loses what it gained from dropping the double update. Filed as common 145.
+  Forest gate **after** (vsync, main@0972df4a, load 16–22 on 48 cores): 40/40 ok. Upload per frame is 1–17 KB at
+  ground, treetop, 500 m, 30 km and orbit, 54–95 KB at 5 km (sea in view, distance-scaled rate), and 13–32 KB on the
+  gallery views, against 387–843 KB in the baseline. Main-thread ms fell on 39 of 40 views (gallery WebGPU overview
+  13.3 → 7.0). Baseline re-recorded in `scripts/forest-gate.baseline.json`. It was merged per metric, keeping the
+  better of the old baseline and this run, so the gpuMB rise on some gallery views (from other work landed since
+  04269a78, within tolerance) is not baked in.
+  Screens: the same-commit A/B with the query on and off differs only in edge, foliage and HUD noise (1.4 % of pixels
+  over 24/255, no regional change). Shots, logs and profiles are in the coordinator's `shots/fix-107` folder.
+  Still open elsewhere: GPU FFT for coastal views (water 88), the gallery frame time with no uploads (common 145),
+  and the upstream report for the three bug (water 90).

@@ -7,6 +7,14 @@ Parent: [common 106](../../../common/issues/106-every-demo-above-30-fps.md). `Oc
 
 ## Acceptance
 
-- [ ] Skip `fft.update` + upload when the ocean is not visible (frustum/horizon) or far below the camera's view
+- [x] Skip `fft.update` + upload when the ocean is not visible (frustum/horizon) or far below the camera's view
 - [ ] Update at most every other frame (or a fixed 30 Hz) without visible stepping; or move the FFT to a WebGPU compute pass (WebGL fallback keeps CPU)
 - [ ] Ragdoll steady JS/frame drops by ≥ 3 ms; water page keeps its look (before/after capture)
+
+## Comments
+
+- **2026-12-13** — From common 107. The first box is done: the visual FFT now re-synthesises and uploads only while
+  some sea is drawn. It stops above the horizon (`stats.inView`) and while every draw is hidden by terrain or a
+  discard (occlusion query, `stats.occluded`). Otherwise it slows with the distance to the nearest sea in view
+  (`stats.fftRate`; the longest wave moves at most a 4K pixel between updates). It still runs at `fftRate` (30 Hz)
+  on coastal views, where each upload stalls the main thread 5–10 ms. The GPU compute FFT remains the fix there.
