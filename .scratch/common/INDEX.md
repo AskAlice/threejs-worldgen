@@ -66,6 +66,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [137: Far flora impostors read fuller than the meshes they replace](issues/137-far-flora-impostors-read-fuller-than-their-meshes.md) — needs-triage
 - [138: Place understory and forest-floor flora on the forest pages by canopy light](issues/138-place-understory-by-canopy-light.md) — ready-for-agent (after 133)
 - [139: Near forest-floor pieces: fallen branches, cones and leaf clumps](issues/139-near-forest-floor-pieces.md) — needs-triage
+- [142: `?cam=` and `setCamera` misplace the camera on SurfaceControls pages](issues/142-cam-param-misplaces-surface-controls-camera.md) — resolved
 - [144: Pages build fails on a scatter doc link to an unexported function](issues/144-pages-build-fails-on-a-scatter-typedoc-link.md) — resolved
 - [146: CI fails on main: format drift in trees materials.ts](issues/146-ci-fails-on-a-trees-format-drift.md) — resolved
 - [145: Gallery runs slower when nothing is uploaded per frame (main thread waits in `setIndexBuffer`)](issues/145-gallery-slower-when-nothing-uploads-per-frame.md) — needs-triage

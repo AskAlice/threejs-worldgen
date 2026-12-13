@@ -1,6 +1,6 @@
 # 142: `?cam=` and `__DEMO_SHOT__.setCamera` misplace the camera on SurfaceControls pages
 
-**Status:** in-progress
+**Status:** resolved
 **Blocked by:** None (can start immediately)
 
 Found while shooting [common 137](137-far-flora-impostors-read-fuller-than-their-meshes.md). `installDemoShot`'s
@@ -20,13 +20,26 @@ directly.
 
 ## Acceptance
 
-- [ ] On a SurfaceControls page, `setCamera(pos, target)` and `?cam=` put the camera at `pos` (render space at call
+- [x] On a SurfaceControls page, `setCamera(pos, target)` and `?cam=` put the camera at `pos` (render space at call
       time) looking at `target`: focus = `target + origin`, distance = `|pos - target|`, and azimuth/elevation from
-      `pos - target` in the local frame at the focus
-- [ ] `getCamera()` then `setCamera(...)` with its output reproduces the view (unit test with a stub world, or a
-      headless shot pair)
+      `pos - target` in the local frame at the focus. New `SurfaceControls.lookFrom(position, focus)` (planet-centred)
+      does the frame maths; `setCamera` adds the origin and calls it. Tests "sphere/plane: setCamera(pos, target) puts
+      the camera at pos looking at a target away from the focus" (`example/demo-shot.test.ts`); headless, 96 m from the
+      start focus on both pages: focus off its up 2e-12 m, camera 7e-12 m from `pos - target`, view dot 1.0
+      (`shots/common-142/{vanilla,r3f}-away.png`, daylight coast instead of under the sea)
+- [x] `getCamera()` then `setCamera(...)` with its output reproduces the view (unit test with a stub world, or a
+      headless shot pair). `getCamera` now reports the focus (`[0, 0, 0]`) as the target. Tests "sphere/plane: ?cam=
+      from getCamera() on a fresh load reproduces the view"; headless pair (orbit + zoom, `getCamera`, reload with
+      `?clean&cam=`): focus 0 m, camera 8e-12 m, rotation 0 on vanilla and R3F
+      (`shots/common-142/{vanilla,r3f}-{A,B}.png`, `result.json`)
 
 ## Comments
 
 - **2026-12-13** — Filed from common 137 (forest coordinator's delegated agent).
 - **2026-12-13** — Claimed by a delegated agent (own worktree, pushes to `main`).
+- **2026-12-13** — Resolved (shots under `~/.cache/threejs-worldgen-coord/shots/common-142/`). Also fixed: the R3F
+  terrain page applied `?cam=` when its controls mounted, before its initial (coast) view replaced it; it now applies
+  the URL view again after that view, so one `?cam=` frames the same shot on both pages (`vanilla-B` vs `r3f-B`
+  mean pixel difference 1.3/255). Known limit: `?cam=` is relative to the page's start focus, so a `getCamera()` taken
+  after the focus moved (a pan, or a `setCamera` to another target) reproduces in the same session but not from the
+  URL on a fresh load.
