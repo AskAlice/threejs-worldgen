@@ -1031,6 +1031,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
           resolution: 48,
           maxDistance: waterOpts.riverMaxDistance ?? 1800,
           buildBudget: 3,
+          pool: worldWorkers(),
           onProgress: (f, d) => report(0.62 + f * 0.1, d)
         })
         checkAborted()
@@ -1590,7 +1591,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     follow,
     setSun,
     setNight,
-    setWeather
+    setWeather,
+    extras: { world, rivers } // for captures (creek and river stats)
   })
 
   return {

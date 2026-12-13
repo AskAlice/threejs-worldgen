@@ -8,7 +8,19 @@ import {
   type MeshBasicNodeMaterial,
   type Object3D
 } from 'three/webgpu'
-import { createSample, type LocalFrame, type World, type WorldSample } from 'threejs-biomes'
+import {
+  CreekTiles,
+  createCreekSample,
+  createSample,
+  creekLocal,
+  creekSegments,
+  hasCreekTile,
+  SEGMENT_STRIDE,
+  type LocalFrame,
+  type World,
+  type WorldSample,
+  type WorldWorkers
+} from 'threejs-biomes'
 import {
   Clock,
   hookScene,
@@ -64,6 +76,8 @@ export interface RiversSettings extends WaterAppearance, RiverFlowOptions {
   rapids: number
   /** Planets: distance (metres) from the tile frame's centre at which a new frame is centred on the camera. */
   reframeDistance: number
+  /** Draw the world's creeks (`creeks.enabled` in its options) as flowing ribbons in their channels, within `maxDistance`. */
+  creeks: boolean
 }
 
 /** Partial settings accepted by {@link Rivers.create}, {@link Rivers.set} and `<Rivers>`. */
@@ -86,6 +100,8 @@ export interface RiversOptions extends RiversInput {
   prepass?: WaterPrepass | null
   /** Optional progress callback invoked during initial time-sliced river tile warmup. */
   onProgress?: (fraction: number, detail: string) => void
+  /** The page's shared worker pool: creek tiles are routed there. Without one they route on this thread. */
+  pool?: WorldWorkers
 }
 
 /** Live counters of {@link Rivers}. */
@@ -98,6 +114,8 @@ export interface RiversStats {
   triangles: number
   /** Tiles waiting to be (re)built. */
   pending: number
+  /** Creek tiles (1 km) with a creek ribbon mesh. */
+  creeks: number
 }
 
 /** Default rivers: greenish, fairly clear water. */
@@ -120,6 +138,7 @@ export const DEFAULT_RIVERS: RiversSettings = {
   flowPeriod: 2,
   rapids: 2.5,
   reframeDistance: 20_000,
+  creeks: true,
   minStrength: 0.02,
   flowSpeed: 1,
   minFlowSpeed: 0.15,
@@ -157,7 +176,7 @@ export class Rivers {
   /** Shader uniforms (for advanced tweaks). */
   readonly uniforms: WaterUniforms = createWaterUniforms()
   /** Live counters, refreshed by {@link Rivers.update}. */
-  readonly stats: RiversStats = { tiles: 0, meshes: 0, triangles: 0, pending: 0 }
+  readonly stats: RiversStats = { tiles: 0, meshes: 0, triangles: 0, pending: 0, creeks: 0 }
   /** Camera the tiles follow. */
   camera: Camera
   /** The world. */
@@ -187,6 +206,9 @@ export class Rivers {
   private clock = new Clock()
   private sunCache = { light: null, searched: false } as Parameters<typeof updateSun>[3]
   private unhook = () => {}
+  private pool: WorldWorkers | undefined
+  private creekTiles: CreekTiles | null = null
+  private creekMeshes = new Map<string, Tile>()
 
   /** Creates rivers and builds the tiles nearest the camera so the first frame has water. */
   static async create(options: RiversOptions): Promise<Rivers> {
@@ -220,10 +242,12 @@ export class Rivers {
     renderer: _renderer,
     prepass = null,
     onProgress: _onProgress,
+    pool,
     ...input
   }: RiversOptions) {
     this.camera = camera
     this.world = world
+    this.pool = pool
     this.frame = world.frame
     this.prepass = prepass
     this.object.name = 'Rivers'
@@ -263,7 +287,8 @@ export class Rivers {
         this.materialPrepass = this.prepass
         this.material?.dispose()
         this.material = createWaterMaterial(this.uniforms, 'flow', s.environment, this.prepass)
-        for (const t of this.tiles.values()) if (t.mesh) t.mesh.material = this.material
+        for (const t of [...this.tiles.values(), ...this.creekMeshes.values()])
+          if (t.mesh) t.mesh.material = this.material
       }
     }
     return this
@@ -374,10 +399,12 @@ export class Rivers {
       }
     }
 
+    this.updateCreeks(px, py, pz, cy, key, frameNo, performance.now() + Math.max(1, budget / 2))
+
     updateSun(this.uniforms, s.sun, this.object, this.sunCache)
     let meshes = 0,
       triangles = 0
-    for (const t of this.tiles.values())
+    for (const t of [...this.tiles.values(), ...this.creekMeshes.values()])
       if (t.mesh) {
         meshes++
         triangles += (t.mesh.geometry.index?.count ?? 0) / 3
@@ -386,13 +413,132 @@ export class Rivers {
     this.stats.meshes = meshes
     this.stats.triangles = triangles
     this.stats.pending = pending.filter((t) => t.built !== key).length
+    this.stats.creeks = [...this.creekMeshes.values()].filter((t) => t.mesh).length
+  }
+
+  /**
+   * Creek ribbons: one mesh per creek tile within `maxDistance`, built once the tile and its neighbours (where its
+   * creeks run on) are routed, on the pool if there is one, until `deadline`.
+   */
+  private updateCreeks(px: number, py: number, pz: number, cy: number, key: string, frameNo: number, deadline: number) {
+    const s = this.settings
+    const world = this.world
+    const on = s.creeks && world.options.creeks?.enabled && Math.abs(cy) < s.maxDistance
+    if (!on || !creekLocal(world, px, py, pz, _c)) {
+      for (const t of this.creekMeshes.values()) this.removeMesh(t)
+      this.creekMeshes.clear()
+      return
+    }
+    if (!this.creekTiles || this.creekTiles.world !== world) {
+      this.creekTiles?.dispose()
+      this.creekTiles = new CreekTiles({ world, pool: this.pool })
+    }
+    const [x, z] = _c
+    const ts = this.creekTiles.tileSize
+    this.creekTiles.request(x, z, s.maxDistance + ts).catch((err) => console.error(err))
+    for (let tz = Math.floor((z - s.maxDistance) / ts); tz <= Math.floor((z + s.maxDistance) / ts); tz++)
+      for (let tx = Math.floor((x - s.maxDistance) / ts); tx <= Math.floor((x + s.maxDistance) / ts); tx++) {
+        const id = `${tx},${tz}`
+        let tile = this.creekMeshes.get(id)
+        if (!tile) this.creekMeshes.set(id, (tile = { ix: tx, iz: tz, built: '', mesh: null, seen: 0, dist: 0 }))
+        tile.seen = frameNo
+        if (tile.built === key || performance.now() > deadline) continue
+        let ready = true
+        for (let k = 0; k < 9 && ready; k++) ready = hasCreekTile(world, tx + (k % 3) - 1, tz + Math.floor(k / 3) - 1)
+        if (!ready) continue
+        this.removeMesh(tile)
+        const geometry = this.creekGeometry(tx, tz)
+        tile.built = key
+        if (!geometry) continue
+        const mesh = new Mesh(geometry, this.material!)
+        mesh.name = `Creek tile ${id}`
+        mesh.renderOrder = 1
+        const [ax, ay, az] = geometry.userData.anchor as [number, number, number]
+        mesh.position.set(ax, ay, az)
+        mesh.updateMatrix()
+        mesh.matrixAutoUpdate = false
+        this.object.add(mesh)
+        tile.mesh = mesh
+      }
+    for (const [id, tile] of this.creekMeshes) {
+      if (tile.seen === frameNo) continue
+      this.removeMesh(tile)
+      this.creekMeshes.delete(id)
+    }
+  }
+
+  /**
+   * Ribbon of every creek segment starting in creek tile (tx, tz): channel-wide quads at the creek's water surface
+   * (it tucks under the banks), in this.frame, with flow along the creek at the river speed for its slope.
+   */
+  private creekGeometry(tx: number, tz: number): BufferGeometry | null {
+    const s = this.settings
+    const world = this.world
+    const seg = creekSegments(world, tx, tz)
+    if (!seg.length) return null
+    const sphere = world.options.surface === 'sphere'
+    const R = world.options.radius
+    const place = (x: number, z: number, h: number, out: [number, number, number]) => {
+      if (!sphere) {
+        out[0] = x
+        out[1] = h
+        out[2] = z
+        return out
+      }
+      const p = world.frame.basePoint(x, z, _p)
+      const k = (R + h) / Math.hypot(p[0], p[1], p[2])
+      return worldToFrame(this.frame, p[0] * k, p[1] * k, p[2] * k, out)
+    }
+    const pos: number[] = []
+    const flows: number[] = []
+    const local: number[] = []
+    const tris: number[] = []
+    let anchor: [number, number, number] | null = null
+    for (let o = 0; o < seg.length; o += SEGMENT_STRIDE) {
+      const len = Math.hypot(seg[o + 8] - seg[o], seg[o + 9] - seg[o + 1])
+      if (len < 1e-6) continue // a creek ending in a pit
+      // Flow: down the segment, at the river speed for its slope (never quite still).
+      const a = place(seg[o], seg[o + 1], seg[o + 4], _a)
+      const b = place(seg[o + 8], seg[o + 9], seg[o + 12], _b)
+      const slope = Math.max(1e-6, (seg[o + 4] - seg[o + 12]) / len)
+      const dl = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1
+      const [fx, fz] = riverFlow(((a[0] - b[0]) / dl) * slope, ((a[2] - b[2]) / dl) * slope, 0, 0, 1, s)
+      const base = pos.length / 3
+      for (let e = 0; e < 2; e++) {
+        const j = o + 8 * e
+        const half = seg[j + 5] / 2
+        for (const side of [-1, 1]) {
+          const v = place(
+            seg[j] - seg[j + 3] * half * side,
+            seg[j + 1] + seg[j + 2] * half * side,
+            seg[j + 4] + s.surfaceOffset,
+            _a
+          )
+          anchor ??= [v[0], v[1], v[2]]
+          pos.push(v[0] - anchor[0], v[1] - anchor[1], v[2] - anchor[2])
+          flows.push(fx, fz)
+          local.push(v[0], v[2])
+        }
+      }
+      tris.push(base, base + 1, base + 2, base + 1, base + 3, base + 2)
+    }
+    if (!anchor) return null
+    const geometry = new BufferGeometry()
+    geometry.setAttribute('position', new Float32BufferAttribute(pos, 3))
+    geometry.setAttribute('aFlow', new Float32BufferAttribute(flows, 2))
+    geometry.setAttribute('aLocal', new Float32BufferAttribute(local, 2))
+    geometry.setIndex(tris)
+    geometry.computeBoundingSphere()
+    geometry.userData.anchor = anchor
+    return geometry
   }
 
   private setFrame(frame: LocalFrame) {
     this.frame = frame
     this.frameId++
-    for (const t of this.tiles.values()) this.removeMesh(t)
+    for (const t of [...this.tiles.values(), ...this.creekMeshes.values()]) this.removeMesh(t)
     this.tiles.clear()
+    this.creekMeshes.clear()
     this.job = null
   }
 
@@ -517,8 +663,10 @@ export class Rivers {
   /** Removes the rivers from the scene and frees their GPU resources. */
   dispose(): void {
     this.unhook()
-    for (const t of this.tiles.values()) if (t.mesh) t.mesh.geometry.dispose()
+    for (const t of [...this.tiles.values(), ...this.creekMeshes.values()]) if (t.mesh) t.mesh.geometry.dispose()
     this.tiles.clear()
+    this.creekMeshes.clear()
+    this.creekTiles?.dispose()
     for (const r of this.retired) r.geometry.dispose()
     this.retired = []
     this.material?.dispose()
@@ -728,6 +876,16 @@ export function waterAt(
     river = s.river
   out.level = level
   out.depth = Math.max(0, level - s.elevation)
+  if (river < o.minStrength && s.creek > 0 && 'creekAt' in source) {
+    // A creek channel (worlds only: their creeks live in the world's own coordinates).
+    const c = (source as World).creekAt(x, z, _c2)
+    if (c.distance < c.width / 2) {
+      out.kind = 'creek'
+      const slope = Math.max(1e-6, c.slope)
+      ;[out.flowX, out.flowZ] = riverFlow(-c.flowX * slope, -c.flowZ * slope, 0, 0, 1, o)
+      return out
+    }
+  }
   if (river < o.minStrength) {
     out.kind = 'sea'
     return out
@@ -758,4 +916,8 @@ export function waterAt(
 const _v = new Vector3()
 const _l: [number, number, number] = [0, 0, 0]
 const _p: [number, number, number] = [0, 0, 0]
+const _a: [number, number, number] = [0, 0, 0]
+const _b: [number, number, number] = [0, 0, 0]
+const _c: [number, number] = [0, 0]
+const _c2 = createCreekSample()
 const pick = (p: [number, number, number]): [number, number] => [p[0], p[2]]

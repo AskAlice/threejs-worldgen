@@ -517,8 +517,8 @@ function toModifierPoint(
 
 /** Water at a point, from {@link waterAt} or {@link hydrologyWaterAt}. */
 export interface WaterSample {
-  /** What kind of water is here. */
-  kind: 'none' | 'sea' | 'lake' | 'river'
+  /** What kind of water is here (`creek`: a `threejs-biomes` creek channel, see `World.creekAt`). */
+  kind: 'none' | 'sea' | 'lake' | 'river' | 'creek'
   /** Water surface height (frame-local y), or NaN where dry. */
   level: number
   /** Water depth (surface minus ground), metres; 0 where dry. */
