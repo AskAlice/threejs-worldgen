@@ -1,10 +1,11 @@
+import { detectWebGPU } from '../../shared/demo-world-config'
 import * as T from 'three/webgpu'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { CrowdHumanoidRenderer, Ragdoll, RagdollCloth } from 'threejs-ragdoll'
 import { createArchitecture } from '../shared/rooftop-architecture'
 import { RooftopSimulation, DURATION, LENGTH, PIVOT, RADIUS, STEP } from '../shared/rooftop-sim'
 
-const renderer = new T.WebGPURenderer({ antialias: true })
+const renderer = new T.WebGPURenderer({ antialias: true, forceWebGL: !(await detectWebGPU(location.search)) })
 await renderer.init()
 document.body.append(renderer.domElement)
 renderer.shadowMap.enabled = true
