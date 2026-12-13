@@ -4,6 +4,7 @@ import {
   DEFAULT_APPEARANCE,
   HAIR_STYLES,
   OUTFIT_PRESETS,
+  RANDOM_OUTFITS,
   type AppearanceOptions,
   type HairStyle,
   type OutfitPreset
@@ -167,7 +168,7 @@ export function resolveAppearance(input: Partial<AppearanceOptions> = {}): Resol
     opts.outfit === 'capsules'
       ? 'capsules'
       : opts.outfit === 'random'
-        ? OUTFIT_PRESETS[Math.floor(rand() * OUTFIT_PRESETS.length)]
+        ? RANDOM_OUTFITS[Math.floor(rand() * RANDOM_OUTFITS.length)]
         : OUTFIT_PRESETS.includes(opts.outfit)
           ? opts.outfit
           : OUTFIT_PRESETS[0]

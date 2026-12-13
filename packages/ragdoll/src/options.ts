@@ -1,5 +1,8 @@
+/** Keep seeded fantasy crowds stable when adding modern, opt-in uniforms. */
+export const RANDOM_OUTFITS = ['villager', 'ranger', 'knight', 'mage'] as const
+
 /** Outfit presets, in deterministic order. */
-export const OUTFIT_PRESETS = ['villager', 'ranger', 'knight', 'mage', 'courier'] as const
+export const OUTFIT_PRESETS = [...RANDOM_OUTFITS, 'courier'] as const
 
 /** One of the procedural outfit presets. */
 export type OutfitPreset = (typeof OUTFIT_PRESETS)[number]

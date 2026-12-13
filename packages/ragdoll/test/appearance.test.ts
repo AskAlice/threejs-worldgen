@@ -115,7 +115,7 @@ test('determinism: identical seeds give bit-identical geometry and traits; diffe
   assert.ok(skins.size >= 12, `skin tone variety (${skins.size})`)
   assert.ok(hairs.size >= 8, `hair colour variety (${hairs.size})`)
   assert.ok(primaries.size >= 8, `outfit colour variety (${primaries.size})`)
-  assert.equal(outfits.size, OUTFIT_PRESETS.length, 'random outfit covers all 4 fantasy presets')
+  assert.deepEqual(outfits, new Set(['villager', 'ranger', 'knight', 'mage']), 'courier uniforms are opt-in')
   assert.equal(skirts.size, 2, 'villager seeds include both trousers and skirt')
   assert.equal(beards.size, 2, 'seeds include both bearded and clean-shaven')
 })
