@@ -25,3 +25,8 @@ network on every createDemoWorld page, scatter rule specs). It also blocks the 5
   shows a reload burst at 12:32). Every later run's own server failed to start ("Found another Vite dev process"), so
   the harness talked to the orphan. A bisect with a fresh server per commit loaded `city.html` on all six commits it
   tested between `3db5d95e` and `1f47a594` (ready at 61–69 s, no CDP timeout). Closing; 61 is unblocked.
+- **2026-12-13** — Correction to the cause above: the orphaned server was real, but it isn't what timed out. A third
+  soak on a fresh server (`fca30c19`) failed the same way. The soaks passed `--measureMs 60000`–`240000` to my capture
+  harness, which runs the whole measure inside one `Runtime.evaluate` and gives each evaluate 60 s, so any measure of
+  60 s or more reports `CDP timeout: Runtime.evaluate` and `ready=false@0s` whatever the page does. The bisect used
+  `--measureMs 5000`, which is why it passed. Still not a page bug; stays wontfix.
