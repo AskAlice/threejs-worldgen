@@ -232,3 +232,9 @@ test('facade and roof TSL materials construct with procedural normalNode bumps a
   roofMat.dispose()
   detailMat.dispose()
 })
+
+test('city uniforms start in fair weather (no damage until weather is set)', () => {
+  // Users that never apply weather (FarmlandTiles' fields) drew black holes: Vector4's default w (damage) is 1.
+  const u = createCityUniforms()
+  for (const w of [u.wallWeather, u.roofWeather, u.roadWeather]) assert.deepEqual(w.value.toArray(), [0, 0, 0, 0])
+})

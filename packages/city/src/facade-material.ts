@@ -66,12 +66,13 @@ export function createCityUniforms() {
     ),
     /** Pattern size multiplier (bricks, planks, tiles). */
     patternScale: uniform(1),
+    // Fair weather until set (`new Vector4()` is (0, 0, 0, 1): fully damaged).
     /** Wall weather: wetness, snow, burn, damage. */
-    wallWeather: uniform(new Vector4()),
+    wallWeather: uniform(new Vector4(0, 0, 0, 0)),
     /** Roof weather: wetness, snow, burn, damage. */
-    roofWeather: uniform(new Vector4()),
+    roofWeather: uniform(new Vector4(0, 0, 0, 0)),
     /** Road weather: wetness, snow, burn, damage. */
-    roadWeather: uniform(new Vector4())
+    roadWeather: uniform(new Vector4(0, 0, 0, 0))
   }
 }
 
