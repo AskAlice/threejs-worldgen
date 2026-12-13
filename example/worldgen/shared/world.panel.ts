@@ -33,7 +33,8 @@ export const panels: PanelSpec = {
       skip: {
         origin: 'floating origin, moved by the demo every frame',
         jobsPerWorker: 'worker pool tuning, fixed at creation',
-        keepAlive: 'worker pool tuning, fixed at creation'
+        keepAlive: 'worker pool tuning, fixed at creation',
+        ...tuples('canopy.levels')
       },
       choices: { debug: ['none', 'biomes', 'lod', 'splat'] },
       ranges: {
