@@ -201,7 +201,8 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
             castShadow: layerCastShadow,
             fade: isRock ? 0 : (options.crossfade ?? 8) * kMesh
           },
-          { distance: farD * k, geometry: simple, material, castShadow: false }
+          // The far mesh casts too (trees 07): the full mesh ends at ~40 m, well inside a sun's shadow range.
+          { distance: farD * k, geometry: simple, material, castShadow: layerCastShadow }
         ],
         impostor: null,
         castShadow: layerCastShadow,

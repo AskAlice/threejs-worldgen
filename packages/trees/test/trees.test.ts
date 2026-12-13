@@ -232,6 +232,8 @@ test('createVegetationLayers: variants share a group, LODs scale with size, dens
   assert.equal(oak.tilt, species.oak.leanVariation)
   assert.ok(fern.lods[1].distance < oak.lods[1].distance, 'small plants switch LOD sooner')
   assert.equal(layers[4].align, 1, 'rocks follow the slope')
+  assert.equal(oak.lods[1].castShadow, true, 'the far mesh casts, so shadows last past the full mesh (trees 07)')
+  assert.equal(fern.lods[1].castShadow, false, 'small plants cast at no level')
   const d = oak.density as (x: number, z: number) => number
   assert.equal(d(-5, 0), 0)
   assert.ok(Math.abs(d(5, 0) - 0.3) < 1e-9)
