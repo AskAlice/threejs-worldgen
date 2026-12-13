@@ -8,6 +8,7 @@ import { Box3, Vector3, type Object3D, type Mesh, type BufferGeometry } from 'th
 
 export { sceneDepthTexture } from './depth.ts'
 export { merge, resolve } from './merge.ts'
+export { fillDepressions, flowAccumulation, flowReceivers } from './routing.ts'
 export { subscribeScene } from './scene.ts'
 export {
   DEFAULT_VOXEL,
