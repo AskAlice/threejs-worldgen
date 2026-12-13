@@ -25,7 +25,7 @@ export interface FarmlandTilesOptions {
   look?: Partial<FarmlandLook>
   /** Fields are drawn within this distance of the camera, metres (default 2500). */
   distance?: number
-  /** Side of a square of fields, metres (default 1024). */
+  /** Side of a square of fields, metres (default 512: one square's mesh stays under ~230 KB, added one per frame). */
   size?: number
   /** Above this height over the ground the fields are hidden and unloaded, metres (default 8000). */
   maxAltitude?: number
@@ -88,7 +88,7 @@ export class FarmlandTiles {
     this.pool = options.pool?.size ? options.pool : null
     this.look = { ...DEFAULT_FARMLAND_LOOK, ...options.look }
     this.distance = options.distance ?? 2500
-    this.size = options.size ?? 1024
+    this.size = options.size ?? 512
     this.maxAltitude = options.maxAltitude ?? 8000
     this.jobs = options.jobs ?? 2
     this.material = createFieldMaterial(this.uniforms, this.look)

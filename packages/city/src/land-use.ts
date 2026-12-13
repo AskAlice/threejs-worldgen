@@ -351,8 +351,8 @@ export type FarmlandLook = Pick<
   step: number
 }
 
-/** Default {@link FarmlandLook}: `DEFAULT_FARM`'s fields on a 16 m grid. */
-export const DEFAULT_FARMLAND_LOOK: FarmlandLook = { ...DEFAULT_FARM, step: 16 }
+/** Default {@link FarmlandLook}: `DEFAULT_FARM`'s fields on a 20 m grid. */
+export const DEFAULT_FARMLAND_LOOK: FarmlandLook = { ...DEFAULT_FARM, step: 20 }
 
 /** Request of {@link FARMLAND_JOB}: the fields of one square of farmland (`x`, `z` in `size` units). */
 export interface FarmlandJob {
