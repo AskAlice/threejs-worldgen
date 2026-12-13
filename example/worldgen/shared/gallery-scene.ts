@@ -894,9 +894,8 @@ const SMALL_GALLERY_FLORA = /^(sagebrush|rabbitbrush|creosote|yucca|savannahGras
 export const GALLERY_VEGETATION = {
   species: GALLERY_SPECIES,
   variants: 1,
-  simplifiedDetail: 0.25,
   castShadow: true,
-  lodDistances: [45, 115, 240],
+  lodDistances: [40, 120, 240],
   impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 }
 } satisfies Partial<VegetationOptions>
 

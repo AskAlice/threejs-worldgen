@@ -784,9 +784,10 @@ export async function createSurfaceRuntime(
     species: VEGETATION_SPECIES,
     variants: 1,
     seed: numericSeed,
-    simplifiedDetail: 0.25,
     castShadow: true,
-    lodDistances: [75, 210, 560],
+    // Full mesh to 40 m, crossfading into the far mesh to 120 m (common 114); `?crossfade=0` switches without it.
+    lodDistances: [40, 120, 560],
+    crossfade: Number(new URLSearchParams(globalThis.location?.search).get('crossfade') ?? 8),
     impostor: { mode: 'octahedral', frames: 4, size: 128, hemisphere: true, alphaTest: 0.5 },
     density: biomeDensity,
     onProgress: (done, total, d) =>

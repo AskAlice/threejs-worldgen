@@ -9,7 +9,7 @@ import {
   createRockMaterial,
   createVegetationLayers,
   generateRock,
-  generateTree,
+  generateTreeLevels,
   rocks,
   species,
   treeUniforms,
@@ -92,12 +92,15 @@ export async function buildLineup(
   const totalItems = Math.max(1, names.length + rockList.length)
   let x = 0
   let sliceStart = performance.now()
+  // `?lineup=far`: each species' far mesh (T1) in the full mesh's place, for side-by-side shots.
+  const far = new URLSearchParams(globalThis.location?.search).get('lineup') === 'far'
   for (let idx = 0; idx < names.length; idx++) {
     const name = names[idx]
     onProgress(idx / totalItems, `Generating ${name} preset (${idx + 1}/${names.length})…`)
     const p = species[name]
-    const tree = generateTree(p, 1)
-    const width = tree.bounds.max.x - tree.bounds.min.x
+    const levels = generateTreeLevels(p, 1, far ? [1, { maxTriangles: 3000 }] : [1])
+    const tree = levels[levels.length - 1]
+    const width = levels[0].bounds.max.x - levels[0].bounds.min.x
     x += width / 2 + 2
     // One single-material mesh per part: a material array would share one shadow render object between parts.
     const plant = new THREE.Group()
@@ -109,6 +112,7 @@ export async function buildLineup(
       plant.add(part)
     })
     plant.position.set(x, 0, 0)
+    plant.name = name
     group.add(plant)
     x += width / 2 + 2
     if (performance.now() - sliceStart >= 12) {
@@ -436,12 +440,16 @@ export function createVegDensity(
   }
 }
 
-/** Every createVegetationLayers option the panel edits; a change regenerates (and re-bakes) all layers. */
+/**
+ * Every createVegetationLayers option the panel edits; a change regenerates (and re-bakes) all layers. `?crossfade=0`
+ * switches full and far meshes without the dithered crossfade (to compare the pop).
+ */
 export function vegetationOptions(impostors: boolean) {
   return {
     seed: 3,
     variants: 1,
-    simplifiedDetail: 0.25,
+    farTriangles: 3000,
+    crossfade: Number(new URLSearchParams(globalThis.location?.search).get('crossfade') ?? 8),
     castShadow: true,
     impostors,
     // 512 / 4 = 128 px per view: same 16-view bake as before, 4× the texels per view.
@@ -457,7 +465,8 @@ export const VEGETATION_PANEL = {
   ranges: {
     seed: [1, 100, 1],
     variants: [1, 6, 1],
-    simplifiedDetail: [0.05, 1, 0.05],
+    farTriangles: [500, 6000, 100],
+    crossfade: [0, 20, 0.5],
     frames: [2, 16, 1],
     size: [128, 2048, 128],
     alphaTest: [0, 1, 0.01],
@@ -478,10 +487,11 @@ export async function buildVegetationLayers(
     species: SPECIES.map((s) => ({ ...s, variants: s.variants ?? veg.variants, density: veg.density[s.name] })),
     variants: veg.variants,
     seed: veg.seed,
-    simplifiedDetail: veg.simplifiedDetail,
+    farTriangles: veg.farTriangles,
+    crossfade: veg.crossfade,
     castShadow: veg.castShadow,
     renderer: veg.impostors ? renderer : null,
-    lodDistances: [45, 115, 340],
+    lodDistances: [40, 120, 340],
     impostor: veg.impostor as VegetationImpostor,
     density,
     onProgress

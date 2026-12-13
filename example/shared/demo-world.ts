@@ -1098,7 +1098,6 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         species: speciesList,
         variants: treesOpts.variants ?? 1,
         seed: numSeed,
-        simplifiedDetail: 0.35,
         castShadow: treesOpts.castShadow ?? true,
         density,
         weather: weatherUniforms ?? undefined,
