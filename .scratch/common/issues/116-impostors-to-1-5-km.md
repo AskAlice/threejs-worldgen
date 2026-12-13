@@ -12,3 +12,9 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Bake octahedral 
 - [ ] Lighting on impostors matches the meshes at the hand-off distance
 - [ ] Ground under stands is darker
 - [ ] Gate 110 passes on both backends
+
+## Comments
+
+- **2026-12-13** — 114 and 115 are done, so this is unblocked, but the coordinator is holding it until
+  [137](137-far-flora-impostors-read-fuller-than-their-meshes.md) lands: both change `packages/scatter/src/impostor.ts`
+  and the impostor bake, and 137's findings (atlas size, crown thinning) feed this ticket.
