@@ -18,10 +18,11 @@ the lattice either. The live site stayed on the last green deploy.
 ## Acceptance
 
 - [x] `buildTileHeights` exported from `threejs-scatter`; `npx typedoc` finishes with no warnings
-- [ ] Pages run on the fix is green
+- [x] Pages run on the fix is green
 
 ## Comments
 
 - **2026-12-13** — Found while checking Pages for common 134. Fixed by re-exporting `buildTileHeights` from
   `packages/scatter/src/index.ts`; typedoc locally: 0 warnings; scatter tests 27/27, typecheck, check:options,
   check:manifests pass.
+- **2026-12-13** — Pages green again on `64f47913` (first run after the fix); live `assets/glb/` serves real glTF.
