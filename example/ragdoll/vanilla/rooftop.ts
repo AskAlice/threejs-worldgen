@@ -12,7 +12,7 @@ renderer.shadowMap.enabled = true
 renderer.shadowMap.type = T.PCFShadowMap
 renderer.toneMapping = T.ACESFilmicToneMapping
 const scene = new T.Scene()
-const camera = new T.PerspectiveCamera(43, 1, 0.04, 900)
+const camera = new T.PerspectiveCamera(43, 1, 0.15, 900)
 const controls = new OrbitControls(camera, renderer.domElement)
 controls.enabled = false
 const architecture = createArchitecture(scene)
@@ -40,7 +40,12 @@ for (const m of [ball, cable, collar, pivot, boom]) {
 const up = new T.Vector3(0, 1, 0),
   dir = new T.Vector3(),
   offset = new T.Vector3()
+let needsDraw = true
+controls.addEventListener('change', () => {
+  needsDraw = true
+})
 function resize() {
+  needsDraw = true
   camera.aspect = innerWidth / innerHeight
   camera.updateProjectionMatrix()
   renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5, Math.sqrt(2200000 / (innerWidth * innerHeight))))
@@ -57,6 +62,7 @@ let paused = false,
   mode = 0,
   remainder = 0
 function replay() {
+  needsDraw = true
   sim.reset()
   coat?.redress()
   remainder = 0
@@ -74,6 +80,7 @@ speed.addEventListener('click', () => {
   speed.textContent = rate + '× speed'
 })
 view.addEventListener('click', () => {
+  needsDraw = true
   mode = (mode + 1) % 3
   controls.enabled = mode === 2
   view.textContent = ['Follow', 'Wide', 'Orbit'][mode]
@@ -138,7 +145,11 @@ renderer.setAnimationLoop(() => {
     dt += STEP
   }
   if (!paused && sim.time >= DURATION) replay()
-  draw(dt)
+  // Display refresh can outpace the fixed step, especially at quarter speed.
+  if (dt > 0 || needsDraw) {
+    draw(dt)
+    needsDraw = false
+  }
 })
 addEventListener(
   'pagehide',

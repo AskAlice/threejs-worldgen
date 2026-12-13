@@ -19,5 +19,9 @@ test('the crowd climbs real treads and only a swinging ball sends the player ove
       assert.ok(p.z > 6 && p.y < -3)
     } else assert.ok(sim.impactTime === null && p.y > 0.8 && p.z < 6)
     assert.ok(sim.crowd.some((w) => w.bodies[0].position.z > -1))
+    if (!swing) {
+      assert.ok(sim.crowd.every((w) => w.bodies[0].position.z > -1))
+      assert.ok(sim.crowd[0].bodies[0].position.x < -2 && sim.crowd[1].bodies[0].position.x > 2)
+    }
   }
 })
