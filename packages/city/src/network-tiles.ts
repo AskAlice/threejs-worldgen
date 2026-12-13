@@ -48,8 +48,10 @@ export interface NetworkTilesOptions {
   draw?: Partial<CorridorDrawOptions>
   /** Rings of regions and of trunk tiles loaded around the camera's own (default 1 and 1). */
   rings?: { local?: number; trunk?: number }
-  /** No new regions load while the camera is higher than this above the ground, metres (default 60 000). */
+  /** Above this height over the ground the network is hidden and unloaded (roads are below a pixel), metres (default 20 000). */
   maxAltitude?: number
+  /** Network jobs on the pool at once (default 2), so terrain and other systems keep the rest of the workers. */
+  jobs?: number
   /** Pylons are placed within this distance of the camera, metres (default 6000; cables are thin past that). */
   pylonDistance?: number
   /** Pylon and cable settings (weather, night, look) for the `Props` that draws them. */
@@ -66,6 +68,7 @@ interface Tile {
   priority: number
   wanted: number
   pending: boolean
+  submitted: boolean
   result?: NetworkJobResult
   mesh?: Mesh
 }
@@ -101,13 +104,16 @@ export class NetworkTiles {
   private readonly population: PopulationInput
   private readonly rings: { local: number; trunk: number }
   private readonly maxAltitude: number
+  private readonly jobs: number
   private readonly pylonDistance: number
   private readonly material = corridorMaterial()
   private readonly tiles = new Map<string, Tile>()
   private readonly shareKey = `city.world#${++shares}`
   private frame = 0
-  private dirty = false
+  private inflight = 0
+  private rehash = false
   private pylonAt = new Vector3(Number.NaN, 0, 0)
+  private pylonFrame = -Infinity
   private unhook = () => {}
   private unsubscribe: () => void
 
@@ -120,7 +126,8 @@ export class NetworkTiles {
     this.corridors = new CorridorHash(this.network.options.network.widths)
     this.draw = { ...DEFAULT_CORRIDOR_DRAW, ...options.draw }
     this.rings = { local: options.rings?.local ?? 1, trunk: options.rings?.trunk ?? 1 }
-    this.maxAltitude = options.maxAltitude ?? 60_000
+    this.maxAltitude = options.maxAltitude ?? 20_000
+    this.jobs = options.jobs ?? 2
     this.pylonDistance = options.pylonDistance ?? 6000
     this.object.name = 'NetworkTiles'
     this.pylons = new Props({ ...options.props, placements: [] })
@@ -148,8 +155,9 @@ export class NetworkTiles {
   update(): void {
     this.frame++
     const p = this.camera.position
-    const altitude = p.y - this.network.grid.frame.height(p.x, p.z)
-    if (altitude <= this.maxAltitude) {
+    const high = p.y - this.network.grid.frame.height(p.x, p.z) > this.maxAltitude
+    this.object.visible = !high
+    if (!high) {
       const n = this.network
       const want = (level: 'local' | 'trunk', center: string, ring: number) => {
         for (const cell of n.grid.disk(center, ring)) {
@@ -160,21 +168,23 @@ export class NetworkTiles {
       }
       want('local', n.regionAt(p.x, p.z), this.rings.local)
       want('trunk', n.trunkRegionAt(p.x, p.z), this.rings.trunk)
-      // Keep what the camera just left for a second, then drop it (cancelling its job if it has not started).
-      for (const [key, t] of this.tiles)
-        if (this.frame - t.wanted > 60) {
-          if (t.pending) this.pool?.cancel(t.jobKey)
-          this.drop(key, t)
-        }
-      if (!this.pool) this.buildOne()
     }
-    if (this.dirty) {
-      this.dirty = false
+    // Keep what the camera just left for a second, then drop it (cancelling its job if it has not started).
+    for (const [key, t] of this.tiles)
+      if (this.frame - t.wanted > 60) {
+        if (t.submitted) this.pool?.cancel(t.jobKey)
+        this.drop(key, t)
+      }
+    if (this.pool) this.submitNearest()
+    else if (!high) this.buildOne()
+    if (this.rehash) {
+      this.rehash = false
       this.corridors.clear()
       for (const t of this.tiles.values()) if (t.result) this.corridors.add(t.result.links)
-      this.pylonAt.set(Number.NaN, 0, 0)
     }
-    if (!(Math.hypot(p.x - this.pylonAt.x, p.z - this.pylonAt.z) < this.pylonDistance * 0.25)) this.placePylons(p)
+    // Pylons follow the camera, and new tiles, at most twice a second (each change rebuilds the props).
+    const moved = !(Math.hypot(p.x - this.pylonAt.x, p.z - this.pylonAt.z) < this.pylonDistance * 0.25)
+    if (moved && this.frame - this.pylonFrame >= 30) this.placePylons(p)
   }
 
   /** The corridor at local `[x, z]` among the loaded links (see {@link CorridorSample}). */
@@ -198,35 +208,44 @@ export class NetworkTiles {
     const t = this.tiles.get(key)
     if (t) {
       t.wanted = this.frame
-      t.priority = distance
-      // Same key while waiting: the pool only re-prioritises (the promise is already handled).
-      if (t.pending && this.pool) void this.pool.run(NETWORK_JOB, t.job, this.jobOptions(t))
+      t.priority = distance * (level === 'trunk' ? 0.25 : 1) // trunk tiles first: they are few and cover far
       return
     }
-    const tile: Tile = {
+    this.tiles.set(key, {
       key,
       jobKey: `${this.shareKey}@${this.world.version}:${key}`,
       job: { world: this.shareKey, population: this.population, level, region, draw: this.draw },
-      priority: distance,
+      priority: distance * (level === 'trunk' ? 0.25 : 1),
       wanted: this.frame,
-      pending: true
-    }
-    this.tiles.set(key, tile)
-    if (this.pool) this.submit(tile)
+      pending: true,
+      submitted: false
+    })
   }
 
-  // Trunk tiles go first: they are few and cover far.
-  private jobOptions(t: Tile) {
-    return { key: t.jobKey, priority: t.priority * (t.job.level === 'trunk' ? 0.25 : 1) }
+  // Up to `jobs` at once, nearest first, behind whatever else waits on the pool (its priorities are ranks or metres).
+  private submitNearest() {
+    while (this.inflight < this.jobs) {
+      let best: Tile | null = null
+      for (const t of this.tiles.values())
+        if (t.pending && !t.submitted && (!best || t.priority < best.priority)) best = t
+      if (!best) return
+      this.submit(best)
+    }
   }
 
   private submit(t: Tile) {
-    ;(this.pool as WorldWorkers).run(NETWORK_JOB, t.job, this.jobOptions(t)).then(
+    t.submitted = true
+    this.inflight++
+    ;(this.pool as WorldWorkers).run(NETWORK_JOB, t.job, { key: t.jobKey, priority: 1e6 + t.priority }).then(
       (r) => {
+        this.inflight--
         if (this.tiles.get(t.key) === t && t.pending) this.loaded(t, r)
       },
       (err) => {
-        if (!isJobCancelled(err) && this.tiles.get(t.key) === t) {
+        this.inflight--
+        if (this.tiles.get(t.key) !== t) return
+        t.submitted = false
+        if (!isJobCancelled(err)) {
           t.pending = false
           console.warn('NetworkTiles: region build failed', err)
         }
@@ -244,7 +263,8 @@ export class NetworkTiles {
   private loaded(t: Tile, r: NetworkJobResult) {
     t.pending = false
     t.result = r
-    this.dirty = true
+    this.corridors.add(r.links)
+    this.pylonAt.set(Number.NaN, 0, 0)
     const rb = r.ribbons
     if (!rb?.index.length) return
     const g = new BufferGeometry()
@@ -266,7 +286,7 @@ export class NetworkTiles {
       t.mesh.geometry.dispose()
       t.mesh.removeFromParent()
     }
-    if (t.result) this.dirty = true
+    if (t.result) this.rehash = true
     this.tiles.delete(key)
   }
 
