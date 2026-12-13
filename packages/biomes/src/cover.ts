@@ -15,6 +15,7 @@
  *
  * @module
  */
+import type { UnderstoryNiche } from './biomes.ts'
 import { createCreekSample, creekAt, type CreekSample } from './creeks.ts'
 import { cellular, clamp, fbm, hash01, hash4, seedOf, smoothstep, warp, type CellSample, type Vec3 } from './noise.ts'
 import { createSample, PLANE_Y, type World, type WorldSample } from './world.ts'
@@ -432,6 +433,32 @@ function erf(x: number): number {
 }
 
 // --- lattices ---------------------------------------------------------------------------------
+
+/**
+ * Light reaching the forest floor through canopy cover `cover` (0 open … 1 closed), as a share of full sun: a closed
+ * canopy lets about a tenth through.
+ */
+export function canopyLight(cover: number): number {
+  return 1 - 0.9 * clamp(cover, 0, 1)
+}
+
+/**
+ * How densely (0…1) understory of a niche grows under canopy cover `cover`, from the light the canopy lets through
+ * ({@link canopyLight}); scale it by the entry's own probability (`BiomeDef.understory`). Open ground, with no forest
+ * around, grows none: it is grassland's.
+ *
+ * - `shade` (ferns, herbs, fungi, deadfall): wherever there is forest, at full density under closed canopy.
+ * - `shrub` (hazel, rhododendron): densest at medium cover and stand edges, ~15 % of that under closed canopy.
+ * - `edge` (saplings, pioneers): densest at stand edges, clearings and corridors, ~5 % under closed canopy.
+ */
+export function understoryDensity(cover: number, niche: UnderstoryNiche): number {
+  const light = canopyLight(cover)
+  if (niche === 'shade') return smoothstep(0.75, 0.45, light)
+  const wooded = smoothstep(0.98, 0.85, light)
+  return niche === 'shrub'
+    ? wooded * (0.15 + 0.85 * smoothstep(0.1, 0.45, light))
+    : wooded * (0.05 + 0.95 * smoothstep(0.35, 0.8, light))
+}
 
 /** Cells per side of a cover lattice tile; a tile holds `(COVER_CELLS + 1)²` values, edges shared with neighbours. */
 export const COVER_CELLS = 64

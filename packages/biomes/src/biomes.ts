@@ -47,6 +47,18 @@ export interface ScatterEntry {
   cluster: number
 }
 
+/**
+ * Where an understory plant grows under the canopy (see `understoryDensity`): `shade` plants (ferns, herbs, fungi,
+ * deadfall) fill the forest floor even under closed canopy; `shrub`s grow densest at medium cover and thin out under
+ * closed canopy; `edge` plants (saplings, pioneers) need light, so they crowd stand edges and clearings.
+ */
+export type UnderstoryNiche = 'shade' | 'shrub' | 'edge'
+
+/** A forest understory or floor plant: placed like a {@link ScatterEntry}, thinned by the canopy light of its niche. */
+export interface UnderstoryEntry extends ScatterEntry {
+  niche: UnderstoryNiche
+}
+
 /** Grass a biome grows (a `threejs-grass` preset name, or `null` for none). */
 export interface BiomeGrass {
   /** `threejs-grass` preset name, or `null` for bare ground. */
@@ -99,6 +111,11 @@ export interface BiomeDef {
    * the cover field puts trees, near the camera (see `ChunkData.floor`). Default {@link DEFAULT_FLOOR}.
    */
   floor?: string
+  /**
+   * Understory and forest-floor plants growing under this biome's trees, from `threejs-trees` (`'sapling'`: young
+   * trees of the biome's canopy species). Their density follows the canopy light (`understoryDensity`). Default none.
+   */
+  understory?: UnderstoryEntry[]
 }
 
 /** Forest floor of biomes that set no `floor`: broadleaf leaf litter. */
@@ -113,6 +130,13 @@ const s = (species: string, spacing: number, probability: number, cluster = 0.3)
   cluster
 })
 const g = (preset: string | null, coverage = 1, height = 1): BiomeGrass => ({ preset, coverage, height })
+const u = (
+  species: string,
+  spacing: number,
+  probability: number,
+  niche: UnderstoryNiche,
+  cluster = 0.5
+): UnderstoryEntry => ({ species, spacing, probability, cluster, niche })
 
 /** The 20 built-in biomes (see WORLDGEN.md). Copy and edit, or pass your own to the world. */
 export const BIOMES: readonly BiomeDef[] = [
@@ -196,6 +220,14 @@ export const BIOMES: readonly BiomeDef[] = [
       s('scrubOak', 16, 0.2, 0.7),
       s('fern', 3, 0.35, 0.7),
       s('boulder', 25, 0.2, 0.5)
+    ],
+    understory: [
+      u('forestHerb', 1.6, 0.5, 'shade', 0.7),
+      u('fungi', 7, 0.25, 'shade', 0.8),
+      u('deadfall', 14, 0.35, 'shade'),
+      u('stump', 16, 0.25, 'shade'),
+      u('hazel', 5, 0.55, 'shrub', 0.6),
+      u('sapling', 5, 0.5, 'edge', 0.6)
     ]
   },
   {
@@ -213,7 +245,16 @@ export const BIOMES: readonly BiomeDef[] = [
     grass: g('perennialRyegrass', 0.6, 0.7),
     cover: 0.9,
     farmland: { fields: 0.15, pasture: 0.5, orchard: 0.1 },
-    scatter: [s('redwood', 10, 0.8, 0.5), s('fir', 8, 0.6, 0.5), s('fern', 2.5, 0.6, 0.6), s('boulder', 15, 0.35, 0.5)]
+    scatter: [s('redwood', 10, 0.8, 0.5), s('fir', 8, 0.6, 0.5), s('fern', 2.5, 0.6, 0.6), s('boulder', 15, 0.35, 0.5)],
+    understory: [
+      u('forestHerb', 1.6, 0.4, 'shade', 0.7),
+      u('treeFern', 7, 0.3, 'shade', 0.6),
+      u('fungi', 6, 0.35, 'shade', 0.8),
+      u('deadfall', 12, 0.5, 'shade'),
+      u('stump', 16, 0.3, 'shade'),
+      u('rhododendron', 6, 0.45, 'shrub', 0.7),
+      u('sapling', 5, 0.4, 'edge', 0.6)
+    ]
   },
   {
     id: 'taiga',
@@ -230,7 +271,14 @@ export const BIOMES: readonly BiomeDef[] = [
     grass: g('fineFescue', 0.45, 0.7),
     cover: 0.75,
     farmland: { fields: 0.15, pasture: 0.25, orchard: 0 },
-    scatter: [s('spruce', 6, 0.85, 0.5), s('pine', 7, 0.5, 0.5), s('birch', 10, 0.3, 0.7), s('rock', 14, 0.2, 0.4)]
+    scatter: [s('spruce', 6, 0.85, 0.5), s('pine', 7, 0.5, 0.5), s('birch', 10, 0.3, 0.7), s('rock', 14, 0.2, 0.4)],
+    understory: [
+      u('bilberry', 1.4, 0.6, 'shade', 0.7),
+      u('fungi', 7, 0.3, 'shade', 0.8),
+      u('deadfall', 12, 0.45, 'shade'),
+      u('stump', 14, 0.3, 'shade'),
+      u('sapling', 5, 0.5, 'edge', 0.6)
+    ]
   },
   {
     id: 'tundra',
@@ -405,6 +453,14 @@ export const BIOMES: readonly BiomeDef[] = [
       s('palm', 7, 0.6, 0.5),
       s('fern', 2.2, 0.7, 0.5),
       s('shrub', 4, 0.5, 0.5)
+    ],
+    understory: [
+      u('tropicalHerb', 2, 0.6, 'shade', 0.6),
+      u('understoryPalm', 4, 0.5, 'shade', 0.6),
+      u('treeFern', 6, 0.3, 'shrub', 0.6),
+      u('fungi', 8, 0.2, 'shade', 0.8),
+      u('deadfall', 14, 0.3, 'shade'),
+      u('sapling', 5, 0.4, 'edge', 0.6)
     ]
   },
   {
@@ -429,7 +485,8 @@ export const BIOMES: readonly BiomeDef[] = [
       s('savannahGrass', 3.2, 0.4, 0.6),
       s('baobab', 120, 0.2, 0.2),
       s('rock', 20, 0.15, 0.5)
-    ]
+    ],
+    understory: [u('deadfall', 18, 0.3, 'shade'), u('stump', 20, 0.2, 'shade'), u('sapling', 6, 0.4, 'edge', 0.6)]
   },
   {
     id: 'mediterranean',

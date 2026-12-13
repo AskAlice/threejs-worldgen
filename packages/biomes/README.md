@@ -137,6 +137,21 @@ against fields, roads, power lines and settlements are straight and abrupt. Wher
 blends across an ecotone 50–200 m wide. The species come from each biome's scatter table, in its proportions. The terms
 are defined in the repository's `CONTEXT.md`.
 
+### Forest floor and understory
+
+```ts
+import { canopyLight, understoryDensity } from 'threejs-biomes'
+
+canopyLight(cover) // share of the sun reaching the floor: 1 in the open, about 0.1 under closed canopy
+understoryDensity(cover, 'edge') // 0…1; scale by the entry's probability
+```
+
+The understory follows the light the canopy lets through. `shade` plants (herbs, ferns, fungi, deadfall) fill the
+floor wherever there is forest. `shrub`s grow densest at medium cover and thin out under closed canopy. `edge` plants
+(saplings, pioneers) crowd stand edges and clearings. Open land grows none of them. Each forest biome lists its plants
+in `understory`, as `threejs-trees` species with a niche. Near the camera the terrain paints the ground inside stands
+with the biome's `floor` colour: leaf litter, needle duff, or moss where the ground is wet.
+
 ## Creeks
 
 Off by default (`creeks.enabled`). Creeks are routed from the terrain on a 16 m lattice in 1 km tiles with a 512 m halo

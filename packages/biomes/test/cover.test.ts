@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  BIOMES,
   biomesJobs,
   buildCoverTile,
+  canopyLight,
   COVER_CELLS,
   COVER_JOB,
   CoverLattice,
@@ -11,6 +13,7 @@ import {
   World,
   WorldWorkers,
   type CoverJob,
+  understoryDensity,
   type WorldInput
 } from '../src/index.ts'
 import { channelWorker } from './channel-worker.ts'
@@ -247,4 +250,30 @@ test('stands are 0.5 to 200 hectares', () => {
   for (const [x, z] of grid(size, 20)) ids.add(world.coverAt(x, z).stand)
   const hectares = (size * size) / ids.size / 10_000
   assert.ok(hectares > 0.5 && hectares < 200, `${hectares} ha per stand`)
+})
+
+test('understory follows canopy light: shade plants under closed canopy, shrubs and pioneers where light gets in', () => {
+  for (let c = 0; c < 1; c += 0.05) assert.ok(canopyLight(c + 0.05) < canopyLight(c), 'more cover, less light')
+  assert.equal(canopyLight(0), 1)
+  // Open land is grassland's: no understory away from the forest.
+  for (const niche of ['shade', 'shrub', 'edge'] as const) assert.equal(understoryDensity(0, niche), 0, niche)
+  // Closed canopy: a full shade layer, sparse shrubs, almost no pioneers.
+  assert.ok(understoryDensity(1, 'shade') > 0.99)
+  assert.ok(understoryDensity(1, 'shrub') < 0.2)
+  assert.ok(understoryDensity(1, 'edge') < 0.1)
+  // Medium cover (stand edges, open woodland): shrubs at their densest.
+  assert.ok(understoryDensity(0.5, 'shrub') > 0.95)
+  // Edges and clearings (light gets in, forest around): pioneers many times denser than under closed canopy.
+  for (const c of [0.15, 0.3]) assert.ok(understoryDensity(c, 'edge') > 10 * understoryDensity(1, 'edge'), `${c}`)
+  // Every forest biome names its understory species with a niche.
+  for (const b of BIOMES.filter((b) => (b.cover ?? 0) >= 0.6 && b.id !== 'mangrove')) {
+    assert.ok(
+      b.understory?.some((e) => e.niche === 'shade'),
+      `${b.id} has a forest floor`
+    )
+    assert.ok(
+      b.understory?.some((e) => e.niche === 'edge'),
+      `${b.id} regenerates at its edges`
+    )
+  }
 })
