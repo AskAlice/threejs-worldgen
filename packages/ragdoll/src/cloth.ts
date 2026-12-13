@@ -94,6 +94,8 @@ export interface NedoClothOptions {
    * vertex. Pinned vertices follow their body exactly.
    */
   pins: Float32Array
+  /** Optional long-range stretch constraints, one (pinned vertex index, maximum length) pair per vertex. */
+  tethers?: Float32Array
   /** Starting positions (default `rest`). */
   start?: Float32Array
   material?: Partial<ClothMaterial>
@@ -233,6 +235,7 @@ export class NedoCloth {
       dir: instancedArray(4 * n, 'float'),
       normal: instancedArray(n, 'vec4')
     }
+    if (options.tethers) this.buf.tethers = instancedArray(options.tethers, 'vec2').toReadOnly()
     const b = this.buf
     const top = (k: keyof typeof T, i: any) => b.topo.element(int(i).add(T[k]))
     const W = (offset: number, i: any) => b.weights.element(int(i).add(offset))
@@ -609,7 +612,15 @@ export class NedoCloth {
 
     const end = Fn(() => {
       const i = int(instanceIndex)
-      const c = b.cand.element(i).xyz
+      const c = b.cand.element(i).xyz.toVar()
+      // Long-range attachment constraint. Use the moving pin directly so all threads can
+      // project independently, without reading a neighbour being written by this dispatch.
+      if (options.tethers) {
+        const tether = b.tethers.element(i)
+        const anchor = pinTarget(int(tether.x)).toVar()
+        const delta = c.sub(anchor).toVar()
+        c.assign(anchor.add(delta.mul(min(1, tether.y.div(max(length(delta), 1e-7))))))
+      }
       const p = b.x.element(i).xyz
       b.vel.element(int(n).add(i)).assign(b.vel.element(i))
       b.vel.element(i).assign(vec4(c.sub(p).div(u.dt), 0))
@@ -693,13 +704,14 @@ export class NedoCloth {
   }
 
   /** One NeDO time step of `dt` seconds against the bodies last set. Render the mesh after the last substep. */
-  advance(dt = this.physics.dt): void {
+  advance(dt = this.physics.dt, updateNormals = true): void {
     this.u.dt.value = dt
     const passes = this.passes
     passes.length = 0
     passes.push(...this.step)
     for (let i = 0; i < this.physics.iterations; i++) passes.push(...this.iterate)
-    passes.push(...this.finish)
+    passes.push(this.finish[0])
+    if (updateNormals) passes.push(this.finish[1])
     this.renderer.compute(passes)
     this.started = true
   }

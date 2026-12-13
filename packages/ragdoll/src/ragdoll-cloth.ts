@@ -37,6 +37,7 @@ interface Pattern {
   positions: Float32Array
   faces: Int32Array
   pinned: Uint8Array
+  columns: number
   anchor: number
 }
 
@@ -59,7 +60,7 @@ function cape(bodies: RagdollBody[], spacing: number, scale: number): Pattern {
     positions[3 * i + 2] = back - 0.05 * scale * (down / length) ** 2
   }
   const pinned = new Uint8Array(cols * rows).fill(1, 0, cols)
-  return { positions, faces: grid.faces, pinned, anchor: 2 }
+  return { positions, faces: grid.faces, pinned, columns: cols, anchor: 2 }
 }
 
 function waistPattern(bodies: RagdollBody[], spacing: number, scale: number, coat: boolean): Pattern {
@@ -97,7 +98,7 @@ function waistPattern(bodies: RagdollBody[], spacing: number, scale: number, coa
       else faces.push(a, d, e, a, e, b)
     }
   const pinned = new Uint8Array(around * rows).fill(1, 0, around)
-  return { positions, faces: Int32Array.from(faces), pinned, anchor: 0 }
+  return { positions, faces: Int32Array.from(faces), pinned, columns: around, anchor: 0 }
 }
 
 const _q = new Quaternion()
@@ -140,23 +141,33 @@ export class RagdollCloth {
       this.options.garment === 'cape'
         ? cape(bodies, spacing, scale)
         : waistPattern(bodies, spacing, scale, this.options.garment === 'coat')
-    const { positions, faces, pinned, anchor } = this.pattern
+    const { positions, faces, pinned, anchor, columns } = this.pattern
     const n = positions.length / 3
     const body = bodies[anchor]
     const inverse = body.restQuaternion.clone().invert()
     this.local = new Float32Array(3 * n)
     const pins = new Float32Array(4 * n)
+    const tethers = new Float32Array(2 * n)
     for (let i = 0; i < n; i++) {
       _p.fromArray(positions, 3 * i)
         .sub(body.restPosition)
         .applyQuaternion(inverse)
       _p.toArray(this.local, 3 * i)
+      // Each column runs from its pinned seam down to the hem. Accumulate its actual
+      // cut length, allowing 5% stretch even during a sudden change of direction.
+      tethers[2 * i] = i % columns
+      if (i >= columns) {
+        const prev = i - columns
+        const edge = _n.fromArray(this.local, 3 * prev).distanceTo(_p)
+        tethers[2 * i + 1] = tethers[2 * prev + 1] + 1.05 * edge
+      }
       pins.set([_p.x, _p.y, _p.z, pinned[i] ? anchor : -1], 4 * i)
     }
     this.cloth = new NedoCloth(renderer, {
       rest: positions,
       faces,
       pins,
+      tethers,
       start: this.placed(),
       material: this.options.material,
       physics: this.options.physics,
@@ -249,7 +260,7 @@ export class RagdollCloth {
     for (let s = 0; s < steps; s++) {
       this.pack(s / steps, (s + 1) / steps)
       this.cloth.setBodies(this.capsules, bodies.length, ground)
-      this.cloth.advance(dt / steps)
+      this.cloth.advance(dt / steps, s === steps - 1)
     }
     this.syncBefore()
   }
