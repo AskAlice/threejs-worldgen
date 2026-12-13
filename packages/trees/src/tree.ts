@@ -1,5 +1,6 @@
 import type { Box3, BufferGeometry } from 'three/webgpu'
 import { hash, mulberry32 } from 'threejs-scatter'
+import { generateFungi, generateHerb, generateLog, generateStump } from './floor.ts'
 import { addLeafCards, addTreeFruit } from './leaves.ts'
 import { growSkeleton, type TreeSkeleton } from './space-colonization.ts'
 import { DEFAULT_TREE_PARAMS, type TreeParams } from './species.ts'
@@ -103,7 +104,7 @@ export function generateTreeLevels(
   details: readonly (number | TreeLevel)[],
   options: Omit<TreeDetailOptions, 'detail' | 'maxTriangles'> = {}
 ): TreeGeometry[] {
-  const p: TreeParams = { ...DEFAULT_TREE_PARAMS, ...params }
+  const p = youngTree({ ...DEFAULT_TREE_PARAMS, ...params })
   const skeleton = p.kind === 'colonization' ? growSkeleton(p, mulberry32(hash(seed, 0x7ee5))) : null
   return details.map((level) => {
     const { detail: d = 1, maxTriangles } = typeof level === 'number' ? { detail: level } : level
@@ -125,6 +126,40 @@ export function generateTreeLevels(
     if (options.scale !== undefined && options.scale > 0) factor *= options.scale
     return factor === 1 ? built : scaleTreeGeometry(built, factor)
   })
+}
+
+/**
+ * A space-colonisation tree's params at its `age` (below 1: a sapling or young tree of the species, smaller,
+ * thinner, with fewer and coarser branches and a narrower crown), with `age` reset to 1. Other kinds, and mature
+ * trees, are returned as they are. {@link generateTree} applies it; use it to size a young tree before growing it.
+ */
+export function youngTree(params: TreeParams): TreeParams {
+  const age = params.age ?? 1
+  if (params.kind !== 'colonization' || !(age < 1)) return params
+  const f = 0.08 + 0.92 * Math.max(0, age)
+  const reach = Math.sqrt(f)
+  return {
+    ...params,
+    age: 1,
+    height: params.height * f,
+    trunkHeight: params.trunkHeight * f,
+    crownRadius: params.crownRadius * f * (0.75 + 0.25 * f),
+    crownHeight: params.crownHeight * f,
+    baseRadius: params.baseRadius * f ** 1.5,
+    tipRadius: params.tipRadius * Math.max(0.5, f),
+    rootFlare: params.rootFlare * f,
+    buttress: params.buttress * f,
+    propRoots: Math.round(params.propRoots * f),
+    attractionPoints: Math.max(80, Math.round(params.attractionPoints * f)),
+    segmentLength: params.segmentLength * reach,
+    killDistance: params.killDistance * reach,
+    influenceDistance: params.influenceDistance * reach,
+    scaffoldBranches: Math.round(params.scaffoldBranches * f),
+    crownTiers: params.crownTiers ? Math.max(2, Math.round(params.crownTiers * f)) : params.crownTiers,
+    leafSize: params.leafSize * (0.55 + 0.45 * f),
+    radialSegments: Math.max(4, Math.round(params.radialSegments * (0.5 + 0.5 * f))),
+    spacing: params.spacing * f
+  }
 }
 
 interface TreeParts {
@@ -176,6 +211,18 @@ function buildParts(
       break
     case 'lilyPad':
       generateLilyPads(p, rand, detail, trunk, fruit)
+      break
+    case 'log':
+      generateLog(p, rand, detail, trunk, fruit, counts)
+      break
+    case 'stump':
+      generateStump(p, rand, detail, trunk, fruit, counts)
+      break
+    case 'fungi':
+      generateFungi(p, rand, detail, trunk, fruit, counts)
+      break
+    case 'herb':
+      generateHerb(p, rand, detail, trunk, leaves, counts)
       break
     default: {
       addBranches(trunk, skeleton!, p, detail)

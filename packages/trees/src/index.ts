@@ -5,7 +5,7 @@
  *
  * @module threejs-trees
  */
-export { generateTree, generateTreeLevels, scaleTreeGeometry } from './tree.ts'
+export { generateTree, generateTreeLevels, scaleTreeGeometry, youngTree } from './tree.ts'
 export type { TreeDetailOptions, TreeGeometry, TreeLevel } from './tree.ts'
 export { DEFAULT_TREE_PARAMS, species, streetTrees } from './species.ts'
 export type { BarkStyle, CrownShape, LeafShape, SpeciesName, StreetTreeName, TreeKind, TreeParams } from './species.ts'
@@ -48,4 +48,5 @@ export type {
   TreePBRMaterialData
 } from './glb-materials.ts'
 export { bakeVegetationImpostors, createVegetationLayers, mergeTreeGeometry } from './layers.ts'
+export { createPlant, floraAssets } from './assets.ts'
 export type { VegetationOptions, VegetationSpecies } from './layers.ts'

@@ -28,7 +28,7 @@ export function bezier(a: Vec3, b: Vec3, c: Vec3, steps: number): Vec3[] {
 }
 
 /** A drooping curve from `start` in direction `dir`: each step bends down by `droop`. */
-function arch(start: Vec3, dir: Vec3, length: number, droop: number, steps: number): Vec3[] {
+export function arch(start: Vec3, dir: Vec3, length: number, droop: number, steps: number): Vec3[] {
   const pts: Vec3[] = [start]
   let d = normalize(dir)
   const step = length / steps
@@ -47,7 +47,7 @@ const GOLDEN = Math.PI * (3 - Math.sqrt(5))
  * (default `detail`) for how many fronds, stalks, blades or culms grow; far meshes keep `counts` at 1 so the outline
  * stays the same.
  */
-const segs = (n: number, detail: number, min = 3) => Math.max(min, Math.round(n * (0.4 + 0.6 * detail)))
+export const segs = (n: number, detail: number, min = 3) => Math.max(min, Math.round(n * (0.4 + 0.6 * detail)))
 
 /** Palm: a curved, ringed trunk and a crown of arching pinnate fronds. */
 export function generatePalm(
@@ -311,7 +311,7 @@ export function addFlowerHead(
 }
 
 /** Picks a palette colour (linear) with a little brightness variation. */
-function pick(colors: string[], rand: () => number): Vec3 {
+export function pick(colors: string[], rand: () => number): Vec3 {
   const c = linearColor(colors[Math.floor(rand() * colors.length) % colors.length] ?? '#ffffff')
   const v = 0.9 + 0.2 * rand()
   return [c[0] * v, c[1] * v, c[2] * v]

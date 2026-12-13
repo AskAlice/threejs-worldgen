@@ -2,7 +2,7 @@ import * as THREE from 'three/webgpu'
 import { createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName as GrassPresetName } from 'threejs-grass'
 import { propAssets } from 'threejs-props'
-import type { VegetationOptions, VegetationSpecies } from 'threejs-trees'
+import { floraAssets, type VegetationOptions, type VegetationSpecies } from 'threejs-trees'
 import { vehicleAssets } from 'threejs-vehicles'
 import {
   AssetRegistry,
@@ -149,7 +149,12 @@ const otherBox = new THREE.Box3()
 
 /** The gallery's state and behaviour, independent of how the page renders it. */
 export class Gallery {
-  readonly registry = new AssetRegistry().register(...propAssets(), ...vehicleAssets(), ...blenderAssets())
+  readonly registry = new AssetRegistry().register(
+    ...propAssets(),
+    ...vehicleAssets(),
+    ...blenderAssets(),
+    ...floraAssets()
+  )
   readonly filter: AssetFilter = {}
   readonly placed: SpawnPlan[] = []
   readonly entries: PlacedEntry[] = []

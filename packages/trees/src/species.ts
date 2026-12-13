@@ -47,6 +47,10 @@ export type TreeKind =
   | 'succulent'
   | 'bamboo'
   | 'lilyPad'
+  | 'log'
+  | 'stump'
+  | 'fungi'
+  | 'herb'
 
 /** Every parameter of a generated tree or plant. All lengths are metres. Plain JSON. */
 export interface TreeParams {
@@ -158,6 +162,12 @@ export interface TreeParams {
   leanVariation: number
   /** Per-instance crown thinning, 0..1: each instance drops a random share (up to this) of its leaf cards. */
   densityVariation: number
+  /**
+   * Age, 0..1 (default 1, mature). Space-colonisation trees below 1 grow as saplings and young trees of their
+   * species (0.15 is a sapling about a fifth of the mature height); deadfall and stumps read it as their decay stage
+   * (0 fresh, with bark and branch stubs; 1 rotten, sunk, mossy and fungus-covered).
+   */
+  age?: number
 }
 
 /** The species preset names. Other packages (biomes, worldgen) refer to these keys. */
@@ -201,6 +211,16 @@ export type SpeciesName =
   | 'pinyon'
   | 'scrubOak'
   | 'cottonwood'
+  | 'deadfall'
+  | 'stump'
+  | 'fungi'
+  | 'forestHerb'
+  | 'hazel'
+  | 'rhododendron'
+  | 'bilberry'
+  | 'treeFern'
+  | 'tropicalHerb'
+  | 'understoryPalm'
 
 /** Parameters every species starts from (a generic broadleaf tree). */
 export const DEFAULT_TREE_PARAMS: TreeParams = {
@@ -1324,6 +1344,219 @@ export const species: Record<SpeciesName, TreeParams> = {
     hueVariation: 0.1,
     saturationVariation: 0.14,
     leanVariation: 0.04
+  }),
+  // Forest floor and understory (common 125). Deadwood: `trunkHeight` is the log's length, `age` its decay.
+  deadfall: p({
+    kind: 'log',
+    height: 0.55,
+    trunkHeight: 7,
+    baseRadius: 0.3,
+    stems: 1,
+    age: 0.55,
+    radialSegments: 9,
+    leafShape: 'none',
+    leafDensity: 0,
+    leafColor: '#55702c',
+    barkColor: '#5b4b3d',
+    barkContrast: 0.7,
+    fruit: 0.5,
+    fruitSize: 0.16,
+    fruitColors: ['#c9a46b', '#8a5a32', '#ddd0b0'],
+    spacing: 9,
+    scaleRange: [0.6, 1.3],
+    hueVariation: 0.03,
+    leanVariation: 0,
+    densityVariation: 0
+  }),
+  stump: p({
+    kind: 'stump',
+    height: 0.6,
+    baseRadius: 0.3,
+    rootFlare: 0.55,
+    jitter: 0.5,
+    age: 0.4,
+    radialSegments: 10,
+    leafShape: 'none',
+    leafDensity: 0,
+    leafColor: '#55702c',
+    barkColor: '#54463a',
+    barkContrast: 0.75,
+    fruit: 0.7,
+    fruitSize: 0.14,
+    fruitColors: ['#c9a46b', '#8a5a32', '#ddd0b0'],
+    spacing: 8,
+    scaleRange: [0.7, 1.4],
+    hueVariation: 0.03,
+    leanVariation: 0,
+    densityVariation: 0
+  }),
+  fungi: p({
+    kind: 'fungi',
+    height: 0.12,
+    crownRadius: 0.12,
+    stems: 6,
+    leafShape: 'none',
+    leafDensity: 0,
+    barkColor: '#e3d8c2',
+    barkContrast: 0.15,
+    barkStyle: 'smooth',
+    fruit: 1,
+    fruitSize: 0.08,
+    fruitColors: ['#a8642c', '#8b5a2b', '#c49a62', '#b0291d'],
+    spacing: 1.5,
+    scaleRange: [0.6, 1.4],
+    hueVariation: 0.04,
+    leanVariation: 0.05,
+    densityVariation: 0
+  }),
+  forestHerb: p({
+    kind: 'herb',
+    height: 0.15,
+    trunkHeight: 0.13,
+    baseRadius: 0.004,
+    radialSegments: 3,
+    leafShape: 'blade',
+    leafSize: 0.22,
+    leafDensity: 9,
+    leafColor: '#4c7a2c',
+    leafColorVariation: 0.12,
+    barkColor: '#5f7d36',
+    spacing: 0.9,
+    scaleRange: [0.7, 1.3],
+    leanVariation: 0.05
+  }),
+  hazel: p({
+    height: 4.5,
+    trunkHeight: 0.5,
+    crownShape: 'vase',
+    crownRadius: 2.3,
+    crownHeight: 4.1,
+    crownLobes: 4,
+    stems: 7,
+    trunkLean: 0.32,
+    attractionPoints: 900,
+    segmentLength: 0.22,
+    killDistance: 0.42,
+    influenceDistance: 1.3,
+    tropism: [0, 0.14, 0],
+    jitter: 0.25,
+    baseRadius: 0.05,
+    tipRadius: 0.006,
+    rootFlare: 0,
+    radialSegments: 5,
+    leafSize: 0.45,
+    leafDensity: 2.2,
+    leafDepth: 3,
+    leafColor: '#4e7330',
+    barkColor: '#7a6552',
+    barkContrast: 0.25,
+    barkStyle: 'smooth',
+    spacing: 4,
+    scaleRange: [0.7, 1.2]
+  }),
+  rhododendron: p({
+    height: 2.6,
+    trunkHeight: 0.25,
+    crownShape: 'hemisphere',
+    crownRadius: 1.8,
+    crownHeight: 2.35,
+    stems: 5,
+    trunkLean: 0.5,
+    attractionPoints: 520,
+    segmentLength: 0.16,
+    killDistance: 0.3,
+    influenceDistance: 0.9,
+    jitter: 0.35,
+    baseRadius: 0.05,
+    tipRadius: 0.006,
+    rootFlare: 0,
+    radialSegments: 5,
+    leafSize: 0.4,
+    leafDensity: 2.6,
+    leafDepth: 3,
+    leafColor: '#2f5424',
+    leafColorVariation: 0.1,
+    barkColor: '#5a4a3f',
+    fruit: 0.3,
+    fruitSize: 0.13,
+    fruitColors: ['#c2417a', '#a33d8f', '#d96aa0'],
+    spacing: 3.2,
+    scaleRange: [0.7, 1.25]
+  }),
+  bilberry: p({
+    height: 0.35,
+    trunkHeight: 0.02,
+    crownShape: 'hemisphere',
+    crownRadius: 0.45,
+    crownHeight: 0.33,
+    stems: 6,
+    trunkLean: 0.6,
+    attractionPoints: 140,
+    segmentLength: 0.035,
+    killDistance: 0.07,
+    influenceDistance: 0.22,
+    jitter: 0.35,
+    baseRadius: 0.012,
+    tipRadius: 0.002,
+    rootFlare: 0,
+    radialSegments: 3,
+    leafSize: 0.1,
+    leafDensity: 2.4,
+    leafDepth: 3,
+    leafColor: '#4f7a2c',
+    barkColor: '#4b6a2f',
+    fruit: 0.5,
+    fruitSize: 0.012,
+    fruitColors: ['#24264f', '#2c2f63', '#1c1d3a'],
+    spacing: 0.9,
+    scaleRange: [0.7, 1.3]
+  }),
+  treeFern: p({
+    kind: 'palm',
+    height: 4.2,
+    baseRadius: 0.13,
+    trunkLean: 0.12,
+    radialSegments: 8,
+    leafShape: 'fern',
+    leafSize: 2.4,
+    leafDensity: 14,
+    leafColor: '#3f7a2a',
+    barkColor: '#4a3a2c',
+    barkContrast: 0.8,
+    barkStyle: 'fibrous',
+    spacing: 4.5,
+    scaleRange: [0.7, 1.3]
+  }),
+  tropicalHerb: p({
+    kind: 'herb',
+    height: 1.0,
+    trunkHeight: 1.1,
+    baseRadius: 0.018,
+    radialSegments: 3,
+    leafShape: 'blade',
+    leafSize: 0.9,
+    leafDensity: 7,
+    leafColor: '#2f6b24',
+    leafColorVariation: 0.1,
+    barkColor: '#4d7a2e',
+    spacing: 2.2,
+    scaleRange: [0.7, 1.3],
+    leanVariation: 0.05
+  }),
+  understoryPalm: p({
+    kind: 'palm',
+    height: 2.2,
+    baseRadius: 0.035,
+    trunkLean: 0.25,
+    radialSegments: 6,
+    leafShape: 'palm',
+    leafSize: 1.3,
+    leafDensity: 9,
+    leafColor: '#2f6a26',
+    barkColor: '#5a6b3a',
+    barkStyle: 'ringed',
+    spacing: 2.6,
+    scaleRange: [0.7, 1.3]
   })
 }
 

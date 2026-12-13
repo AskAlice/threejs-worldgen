@@ -25,6 +25,7 @@
     "prepublishOnly": "npm run build"
   },
   "dependencies": {
+    "threejs-biomes": "^0.1.0",
     "threejs-heightfield": "^0.1.0",
     "threejs-scatter": "^0.1.0",
     "threejs-sky": "^0.1.0"
