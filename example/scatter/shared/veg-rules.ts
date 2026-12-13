@@ -10,6 +10,9 @@ import { globeDrop } from '../../shared/globe-world.ts'
 
 export const SMALL_FLORA_RE =
   /^(?:fern|shrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|rock|boulder)(?:#|$)/
+const ROCK_RE = /^(?:rock|boulder)(?:#|$)/
+/** Marsh plants: tussocks (sedge) and wet scrub (willow, fern). */
+const MARSH_RE = /^(?:bunchgrass|savannahGrass|shrub|fern)(?:#|$)/
 
 function distToSegmentXZ(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const abx = bx - ax
@@ -32,9 +35,10 @@ export interface SightClearance {
 }
 
 /**
- * Per-species density: trees follow the cover field (`cover`), split by the biome mix; shrubs, understory and rocks
- * by biome weights with moisture/aridity/elevation fallbacks; nothing on water, in the sight clearance or in the
- * world's land-use clearings (corridors, farmland).
+ * Per-species density: trees follow the cover field (`cover`, which marsh thins); shrubs, understory and rocks by
+ * biome weights with moisture/aridity/elevation fallbacks; tussocks and wet scrub crowd marsh, where dry-country plants
+ * and rocks thin out; dry wash beds keep only their rocks; nothing on water, in the sight clearance or in the world's
+ * land-use clearings (corridors, farmland).
  */
 export function createVegDensity(
   world: World,
@@ -65,12 +69,20 @@ export function createVegDensity(
     }
     return vegSample
   }
-  const isWaterSafe = (x: number, z: number, bufferM: number, minAboveSea: number, minAboveWater: number): boolean => {
+  const isWaterSafe = (
+    x: number,
+    z: number,
+    bufferM: number,
+    minAboveSea: number,
+    minAboveWater: number,
+    allowWash: boolean
+  ): boolean => {
     sampleVegPoint(x, z)
     const localSea = world.options.seaLevel - globeDrop(x, z)
     if (vegSample.elevation < localSea + minAboveSea) return false
     if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + minAboveWater) return false
     if (vegSample.river > 0.22 || vegSample.creek > 0.5) return false // creek channels stay bare
+    if (vegSample.wash > 0.5 && !allowWash) return false // and dry wash beds, but for their rocks
     if (vegSample.temperature < world.options.ground.snowTemperature) return false
     if (vegSample.elevation > localSea + 4.5 && Number.isNaN(vegSample.waterLevel) && vegSample.river < 0.02) {
       return true
@@ -93,27 +105,8 @@ export function createVegDensity(
     return true
   }
 
-  return (name: string, x: number, z: number): number => {
-    const isSmall = SMALL_FLORA_RE.test(name)
-    const distCam = Math.hypot(x - sightClearance.camX, z - sightClearance.camZ)
-    if (distCam < sightClearance.smallRadius) return 0
-    if (!isSmall && distCam < sightClearance.tallRadius) return 0
-    const distCorridor = distToSegmentXZ(
-      x,
-      z,
-      sightClearance.camX,
-      sightClearance.camZ,
-      sightClearance.corridorEndX,
-      sightClearance.corridorEndZ
-    )
-    if (!isSmall && distCorridor < sightClearance.corridorRadius) return 0
-    if (hasCamOverride && isSmall && distCorridor < 2.1) return 0
-    if (landUse?.clears(x, z, !isSmall)) return 0
-
-    if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7)) return 0
-
-    // `isWaterSafe` already filled `vegSample` for `(x, z)`
-    if (!isSmall) return canopy.density(name, x, z, vegSample)
+  // Small flora's density from the biome mix, with moisture and aridity fallbacks (reads `vegSample`).
+  const small = (name: string): number => {
     let biomeW = 0
     for (let k = 0; k < vegSample.count; k++) {
       const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
@@ -133,6 +126,32 @@ export function createVegDensity(
       return Math.max(baseBiome, 0.24 + 0.36 * moist)
     }
     return Math.max(baseBiome, 0.35)
+  }
+
+  return (name: string, x: number, z: number): number => {
+    const isSmall = SMALL_FLORA_RE.test(name)
+    const distCam = Math.hypot(x - sightClearance.camX, z - sightClearance.camZ)
+    if (distCam < sightClearance.smallRadius) return 0
+    if (!isSmall && distCam < sightClearance.tallRadius) return 0
+    const distCorridor = distToSegmentXZ(
+      x,
+      z,
+      sightClearance.camX,
+      sightClearance.camZ,
+      sightClearance.corridorEndX,
+      sightClearance.corridorEndZ
+    )
+    if (!isSmall && distCorridor < sightClearance.corridorRadius) return 0
+    if (hasCamOverride && isSmall && distCorridor < 2.1) return 0
+    if (landUse?.clears(x, z, !isSmall)) return 0
+
+    if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7, ROCK_RE.test(name))) return 0
+
+    // `isWaterSafe` already filled `vegSample` for `(x, z)`
+    if (!isSmall) return canopy.density(name, x, z, vegSample)
+    if (vegSample.wash > 0.5) return 0.7 // cobbles and boulders in a dry wash bed
+    const base = small(name)
+    return MARSH_RE.test(name) ? Math.min(1, base + vegSample.marsh) : base * (1 - vegSample.marsh)
   }
 }
 

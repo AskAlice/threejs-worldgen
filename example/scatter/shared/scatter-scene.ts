@@ -525,15 +525,15 @@ export function grassOptions(world: World, sun: THREE.DirectionalLight | null) {
     const localSea = world.options.seaLevel - globeDrop(x, z)
     if (s.elevation < localSea + 0.65) return 0
     if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.55) return 0
-    if (s.river > 0.2 || s.creek > 0.5) return 0
+    if (s.river > 0.2 || s.creek > 0.5 || s.wash > 0.5) return 0 // creek channels and dry wash beds stay bare
     const seaFade = THREE.MathUtils.smoothstep(s.elevation, localSea + 0.65, localSea + 1.9)
     const waterFade = Number.isNaN(s.waterLevel)
       ? 1
       : THREE.MathUtils.smoothstep(s.elevation, s.waterLevel + 0.55, s.waterLevel + 1.4)
     const snowTemp = world.options.ground.snowTemperature
     const snowFade = THREE.MathUtils.smoothstep(s.temperature, snowTemp, snowTemp + 3.0)
-    // Richer cover on sunlit grassland/steppe/shrubland slopes, lighter understory wisps in deep forest.
-    let cov = 0.45
+    // Richer cover on sunlit grassland/steppe/shrubland slopes, lighter understory wisps in deep forest; lush in marsh.
+    let cov = 0.45 + 0.4 * s.marsh
     for (let k = 0; k < s.count; k++) {
       const b = world.options.biomes[s.biomes[k]]
       if (b?.grass.preset) cov += s.weights[k] * b.grass.coverage * 0.45
@@ -556,9 +556,11 @@ export function grassOptions(world: World, sun: THREE.DirectionalLight | null) {
       wSum += w
     }
     if (wSum <= 1e-4) return [1, 1, 1]
-    grassRgb[0] = r / wSum
-    grassRgb[1] = g / wSum
-    grassRgb[2] = b / wSum
+    // Marsh grass is a deeper, wetter green.
+    const m = s.marsh
+    grassRgb[0] = (r / wSum) * (1 - 0.2 * m)
+    grassRgb[1] = (g / wSum) * (1 + 0.08 * m)
+    grassRgb[2] = (b / wSum) * (1 - 0.25 * m)
     return grassRgb
   }
   return {

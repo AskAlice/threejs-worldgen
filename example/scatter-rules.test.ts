@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { CoverLattice, setLandUseFactory, type World } from 'threejs-biomes'
 import { SettlementLandUse, landUseFactory } from 'threejs-city'
-import { DEFAULT_PLACEMENT, buildScatterTile, type ScatterTileJob } from 'threejs-scatter'
+import { DEFAULT_PLACEMENT, INSTANCE_STRIDE, buildScatterTile, type ScatterTileJob } from 'threejs-scatter'
 import { createGlobeWorld } from './shared/globe-world.ts'
 import { VEG_COVER, VEG_RULES, VEG_WORLD } from './scatter/shared/veg-rules.ts'
 
@@ -78,4 +78,44 @@ test('worker tiles clear the land-use corridors the main thread clears', () => {
   world.landUse = new SettlementLandUse(world, { population: { seed: 11 } })
   const settled = buildBoth(world, tiles)
   assert.ok(settled < wild, `land use clears instances (${settled} of ${wild})`)
+})
+
+test('marsh and dry washes shape the sandbox scatter, the same in a worker as on the main thread', () => {
+  // Positions (x, z) of one species' instances in a tile.
+  const count = (world: World, x0: number, z0: number, species: string) => {
+    const job = tileJob(x0, z0)
+    job.groups = [
+      { key: 'k', layers: [{ ...DEFAULT_PLACEMENT, name: `${species}#0`, spacing: 2, density: veg(species, 1) }] }
+    ]
+    const [[data]] = buildScatterTile(job, VEG_RULES, new Map<string, unknown>([[VEG_WORLD, world]]))
+    const out: { x: number; z: number }[] = []
+    for (let o = 0; o < data.length; o += INSTANCE_STRIDE) out.push({ x: data[o + 12], z: data[o + 14] })
+    return out
+  }
+  const wet = createGlobeWorld({ creeks: { enabled: true } })
+  const dry = createGlobeWorld()
+  // A pond with a marsh shore at about (728, -440), and dry washes in the badlands at about (3264, 2272).
+  assert.ok(
+    buildBoth(wet, [
+      [704, -480],
+      [3232, 2240]
+    ]) > 0
+  )
+  // Marsh: more tussocks, fewer rocks than the same ground without creeks.
+  const tussocks = [count(wet, 704, -480, 'bunchgrass').length, count(dry, 704, -480, 'bunchgrass').length]
+  const rocks = [count(wet, 704, -480, 'rock').length, count(dry, 704, -480, 'rock').length]
+  assert.ok(tussocks[0] > tussocks[1], `tussocks ${tussocks[0]} in marsh vs ${tussocks[1]}`)
+  assert.ok(rocks[0] < rocks[1], `rocks ${rocks[0]} in marsh vs ${rocks[1]}`)
+  // A dry wash bed keeps its rocks and nothing else.
+  let bed = 0
+  for (const species of ['rock', 'sagebrush', 'creosote']) {
+    const instances = count(wet, 3232, 2240, species)
+    for (const d of instances) {
+      const s = wet.sample(d.x, d.z)
+      if (s.wash <= 0.5) continue
+      assert.equal(species, 'rock', `${species} in a dry wash bed`)
+      bed++
+    }
+  }
+  assert.ok(bed > 0, `${bed} rocks in dry wash beds`)
 })
