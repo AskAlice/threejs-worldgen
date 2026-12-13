@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { createSample, type World } from 'threejs-biomes'
+import { CoverLattice, createCoverSample, createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import type { Scatter, ScatterStats } from 'threejs-scatter'
 import {
@@ -19,18 +19,23 @@ import {
 import { globeDrop } from '../../shared/globe'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
+import { worldWorkers } from '../../shared/world-workers'
 
 // Shared scene of the threejs-scatter sandboxes (scatter.ts and scatter-r3f.tsx): 18 tree, shrub, understory and
-// rock species from threejs-trees streamed by threejs-scatter over the globe world, with biome- and water-aware
-// density, a clear overlook kept free of tall trees, and ambient biome-tinted threejs-grass. `?lineup` shows every
-// species preset in a row instead; `?cam=x,y,z,tx,ty,tz` overrides the view; `?noimpostors` turns off impostor baking.
+// rock species from threejs-trees streamed by threejs-scatter over the globe world, trees where the world's cover field
+// puts forest (threejs-biomes `coverAt`), shrubs and rocks by biome, all kept off water, a clear overlook kept free of
+// tall trees, and ambient biome-tinted threejs-grass. `?lineup` shows every species preset in a row instead;
+// `?cam=x,y,z,tx,ty,tz` overrides the view; `?noimpostors` turns off impostor baking; `?treeline=°C` sets the world's
+// treeline temperature (its mountains are below the default 2 °C treeline).
 
 export type V3 = [number, number, number]
 export type HeightFn = (x: number, z: number) => number
 
 /** `createDemoWorld` / `<DemoWorld>` options of the sandbox (both take the same ones). */
 export function worldOptions(lineup: boolean) {
+  const treeline = Number(new URLSearchParams(globalThis.location?.search).get('treeline') ?? NaN)
   return {
+    worldOptions: Number.isFinite(treeline) ? { rules: { treelineTemperature: treeline } } : undefined,
     omit: (lineup
       ? ['scatter', 'trees', 'grass', 'props', 'vehicles', 'water']
       : ['scatter', 'trees', 'grass', 'props', 'vehicles']) as DemoPackage[],
@@ -152,68 +157,63 @@ export function lineupView(width: number): { pos: V3; target: V3 } {
   return { pos: [width / 2, 30, 90], target: [width / 2, 10, 0] }
 }
 
+// Trees (all but SMALL_FLORA_RE) draw the cover field: `density` 1 keeps as many as the cover asks for, split between
+// them in each biome's proportions; lower it to thin a species out. They take no `cluster`: the cover field's stands
+// are the clumping.
 export const SPECIES: VegetationSpecies[] = [
   // Mixed temperate broadleaf & conifer woodland
   {
     name: 'oak',
-    density: 0.34,
+    density: 1,
     variants: 1,
-    group: 'broadleaf',
-    cluster: { scale: 120, threshold: 0.44, strength: 0.85 }
+    group: 'broadleaf'
   },
   {
     name: 'beech',
-    density: 0.24,
+    density: 1,
     variants: 1,
-    group: 'broadleaf',
-    cluster: { scale: 120, threshold: 0.46, strength: 0.85 }
+    group: 'broadleaf'
   },
   {
     name: 'birch',
-    density: 0.2,
+    density: 1,
     variants: 1,
-    group: 'broadleaf',
-    cluster: { scale: 95, threshold: 0.48, strength: 0.8 }
+    group: 'broadleaf'
   },
   {
     name: 'cottonwood',
-    density: 0.24,
+    density: 1,
     variants: 1,
     group: 'broadleaf',
-    maxSlope: 0.6,
-    cluster: { scale: 105, threshold: 0.44, strength: 0.8 }
+    maxSlope: 0.6
   },
   {
     name: 'spruce',
-    density: 0.52,
+    density: 1,
     variants: 1,
-    group: 'conifer',
-    cluster: { scale: 150, threshold: 0.5, strength: 0.9 }
+    group: 'conifer'
   },
   // Utah / semi-arid pinyon-juniper & scrub-oak woodland
   {
     name: 'pinyon',
-    density: 0.32,
+    density: 1,
     variants: 1,
     group: 'aridWoodland',
-    maxSlope: 0.75,
-    cluster: { scale: 95, threshold: 0.44, strength: 0.78 }
+    maxSlope: 0.75
   },
   {
     name: 'juniper',
-    density: 0.36,
+    density: 1,
     variants: 1,
     group: 'aridWoodland',
-    maxSlope: 0.75,
-    cluster: { scale: 85, threshold: 0.42, strength: 0.76 }
+    maxSlope: 0.75
   },
   {
     name: 'scrubOak',
-    density: 0.28,
+    density: 1,
     variants: 1,
     group: 'aridWoodland',
-    maxSlope: 0.75,
-    cluster: { scale: 78, threshold: 0.44, strength: 0.76 }
+    maxSlope: 0.75
   },
   // Plains & Utah steppe shrubs
   {
@@ -331,11 +331,73 @@ export function createSightClearance(cam: { pos: V3; target: V3 } | null): Sight
   return sc
 }
 
-/** Per-species density: biome weights, moisture/aridity/elevation fallbacks, water safety and the sight clearance. */
+/** Cover tiles are kept this far beyond the scatter's reach around the camera (they are 1 km wide). */
+const COVER_MARGIN = 400
+
+/**
+ * The world's cover field around the camera: 16 m lattice tiles built on the page's worker pool, read bilinearly;
+ * `coverAt` on this thread only where a tile has not arrived yet.
+ */
+export function createCoverReader(world: World) {
+  const lattice = new CoverLattice({ world, pool: worldWorkers() })
+  const sample = createCoverSample()
+  let lastX = NaN
+  let lastZ = NaN
+  let last = Promise.resolve()
+  return {
+    at(x: number, z: number): number {
+      const c = lattice.at(x, z)
+      return c === c ? c : world.coverAt(x, z, sample).cover
+    },
+    /** Keeps the tiles within `reach` (+ a margin) of (x, z) built; cheap every frame. Resolves once they are. */
+    follow(x: number, z: number, reach: number): Promise<void> {
+      if (Math.hypot(x - lastX, z - lastZ) < 64) return last
+      lastX = x
+      lastZ = z
+      last = lattice.request(x, z, reach + COVER_MARGIN)
+      return last
+    },
+    dispose: () => lattice.dispose()
+  }
+}
+export type CoverReader = ReturnType<typeof createCoverReader>
+
+/** Biome species the sandbox does not build, drawn as a similar one it does until common 126 places them. */
+const STAND_IN: Record<string, string> = {
+  maple: 'beech',
+  fir: 'spruce',
+  pine: 'spruce',
+  redwood: 'spruce',
+  olive: 'scrubOak',
+  cypress: 'juniper'
+}
+
+/** Per biome: each sandbox tree's share of that biome's trees (its scatter-table probabilities, as ratios). */
+function canopyMix(world: World): Map<string, number>[] {
+  const trees = new Set(SPECIES.map((s) => s.name).filter((n) => !SMALL_FLORA_RE.test(n)))
+  return world.options.biomes.map((b) => {
+    const mix = new Map<string, number>()
+    let total = 0
+    for (const e of b.scatter) {
+      const name = STAND_IN[e.species] ?? e.species
+      if (!trees.has(name)) continue
+      mix.set(name, (mix.get(name) ?? 0) + e.probability)
+      total += e.probability
+    }
+    for (const [k, v] of mix) mix.set(k, v / total)
+    return mix
+  })
+}
+
+/**
+ * Per-species density: trees follow the cover field (`cover`), split by the biome mix; shrubs, understory and rocks
+ * by biome weights with moisture/aridity/elevation fallbacks; nothing on water or in the sight clearance.
+ */
 export function createVegDensity(
   world: World,
   sightClearance: SightClearance,
-  hasCamOverride: boolean
+  hasCamOverride: boolean,
+  cover: (x: number, z: number) => number
 ): (name: string, x: number, z: number) => number {
   const bestSpecies: Record<string, number> = {}
   for (const b of world.options.biomes) {
@@ -343,6 +405,7 @@ export function createVegDensity(
       bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
     }
   }
+  const mixes = canopyMix(world)
 
   const vegSample = createSample(8)
   const checkSample = createSample(8)
@@ -403,6 +466,18 @@ export function createVegDensity(
     if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7)) return 0
 
     // `isWaterSafe` already filled `vegSample` for `(x, z)`
+    if (!isSmall) {
+      // This tree's share of the trees of the biomes here that have any (the page draws no palms, acacias, …).
+      let share = 0
+      let wooded = 0
+      for (let k = 0; k < vegSample.count; k++) {
+        const mix = mixes[vegSample.biomes[k]]
+        if (!mix?.size) continue
+        wooded += vegSample.weights[k]
+        share += vegSample.weights[k] * (mix.get(name) ?? 0)
+      }
+      return share > 0 ? (cover(x, z) * share) / wooded : 0
+    }
     let biomeW = 0
     for (let k = 0; k < vegSample.count; k++) {
       const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
@@ -411,22 +486,7 @@ export function createVegDensity(
     const baseBiome = biomeW > 0 ? Math.min(1, biomeW / (bestSpecies[name] || 1)) : 0
     const moist = THREE.MathUtils.clamp((vegSample.moisture - 0.15) / 0.65, 0, 1)
     const arid = 1 - moist
-    const elevAboveSea = vegSample.elevation - (world.options.seaLevel - globeDrop(x, z))
-    const upland = THREE.MathUtils.smoothstep(elevAboveSea, 10, 42)
-    const lowland = THREE.MathUtils.smoothstep(28, 6, elevAboveSea)
 
-    if (name === 'oak' || name === 'beech' || name === 'birch') {
-      return Math.max(baseBiome * 0.85, 0.22 + 0.38 * moist)
-    }
-    if (name === 'spruce') {
-      return Math.max(baseBiome * 0.9, 0.18 + 0.42 * upland + 0.22 * moist)
-    }
-    if (name === 'cottonwood') {
-      return Math.max(baseBiome, 0.14 + 0.28 * lowland + 0.2 * vegSample.valley)
-    }
-    if (name === 'pinyon' || name === 'juniper' || name === 'scrubOak') {
-      return Math.max(baseBiome, 0.16 + 0.36 * arid + 0.22 * upland)
-    }
     if (name === 'sagebrush' || name === 'rabbitbrush' || name === 'bunchgrass' || name === 'savannahGrass') {
       return Math.max(baseBiome, 0.26 + 0.44 * arid)
     }

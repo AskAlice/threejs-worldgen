@@ -19,7 +19,9 @@ import {
   buildLineup,
   buildVegetationLayers,
   camOverride,
+  createCoverReader,
   createLineupGround,
+  type CoverReader,
   createSightClearance,
   createVegDensity,
   describe,
@@ -71,14 +73,29 @@ function Forest({
   const veg = useSpec('createVegetationLayers', { defaults: VEGETATION, ...VEGETATION_PANEL }) as VegetationSettings
   const cam = useMemo(() => camOverride(params, false, height), [height])
   const sight = useMemo(() => createSightClearance(cam), [cam])
-  const density = useMemo(() => createVegDensity(world, sight, !!cam), [world, sight, cam])
+  // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them.
+  const [cover, setCover] = useState<CoverReader | null>(null)
+  useEffect(() => {
+    const reader = createCoverReader(world)
+    setCover(reader)
+    return () => reader.dispose()
+  }, [world])
+  const camera = useThree((s) => s.camera)
+  useFrame(() => void cover?.follow(camera.position.x, camera.position.z, scatterOptions.maxDistance))
+  const density = useMemo(() => cover && createVegDensity(world, sight, !!cam, cover.at), [world, sight, cam, cover])
 
   // Layers are (re)built, impostors baked, whenever a createVegetationLayers option changes (debounced).
   const [layers, setLayers] = useState<ScatterLayer[] | null>(null)
   const initial = layers === null
   const vegKey = JSON.stringify(veg)
   useEffect(() => {
+    if (!cover || !density) return
     let cancelled = false
+    const coverReady = cover.follow(
+      cam?.pos[0] ?? camera.position.x,
+      cam?.pos[2] ?? camera.position.z,
+      SCATTER_START.maxDistance
+    )
     const timer = setTimeout(
       async () => {
         const next = await buildVegetationLayers(
@@ -87,6 +104,7 @@ function Forest({
           density,
           initial ? (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.7, detail) : undefined
         )
+        await coverReady
         if (cancelled) disposeLayers(next)
         else setLayers(next)
       },

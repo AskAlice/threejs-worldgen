@@ -21,6 +21,7 @@ import {
   buildLineup,
   buildVegetationLayers,
   camOverride,
+  createCoverReader,
   createLineupGround,
   createSightClearance,
   createVegDensity,
@@ -53,6 +54,7 @@ const cam = camOverride(params, lineup, height)
 
 let scatter: Scatter | null = null
 let grass: Grass | null = null
+let cover: ReturnType<typeof createCoverReader> | null = null
 let vegetation: PanelClass | null = null
 
 if (lineup) {
@@ -66,7 +68,14 @@ if (lineup) {
 } else {
   const world = env.world!
   const sightClearance = createSightClearance(cam)
-  const vegDensity = createVegDensity(world, sightClearance, !!cam)
+  // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them.
+  cover = createCoverReader(world)
+  const coverReady = cover.follow(
+    cam?.pos[0] ?? camera.position.x,
+    cam?.pos[2] ?? camera.position.z,
+    SCATTER_START.maxDistance
+  )
+  const vegDensity = createVegDensity(world, sightClearance, !!cam, cover.at)
   const veg = vegetationOptions(!params.has('noimpostors'))
   const build = (reportInitial = false) =>
     buildVegetationLayers(
@@ -78,6 +87,7 @@ if (lineup) {
         : undefined
     )
   let layers: ScatterLayer[] = await build(true)
+  await coverReady
   scatter = await Scatter.createAsync({
     camera,
     scene,
@@ -130,6 +140,7 @@ if (lineup) {
   addEventListener('beforeunload', () => {
     grass?.dispose()
     scatter?.dispose()
+    cover?.dispose()
     disposeLayers(layers)
   })
 }
@@ -183,6 +194,7 @@ renderer.setAnimationLoop(() => {
   env.update(dt)
   keepAboveGround(camera, height, 1)
   setTreeEnvironment({ sun: env.sun })
+  if (scatter) void cover?.follow(camera.position.x, camera.position.z, scatter.settings.maxDistance)
   scatter?.update()
   grass?.update()
   env.render()
