@@ -132,14 +132,17 @@ export function installUploadLog(getRenderer: () => THREE.WebGPURenderer | null 
 
 type Methods = Record<string, (...a: unknown[]) => unknown>
 
-/** The first two stack frames outside three and this file, e.g. `water/src/material.ts:669 < water/src/ocean.ts:419`. */
+/**
+ * The first two stack frames outside three and this file, e.g. `uploadFft water/src/material.ts:502 < Ocean.update
+ * water/src/ocean.ts:354` (served line numbers: a dev server's transpiled TypeScript drifts from the source's).
+ */
 function caller(stack: string): string {
   const frames = stack
     .split('\n')
     .slice(1)
-    .map((l) => l.match(/\/(?:packages|example)\/([^?:)\s]+)[^:]*:(\d+)/))
-    .filter((m): m is RegExpMatchArray => !!m && !m[1].includes('upload-log'))
+    .map((l) => l.match(/at (?:(\S+) \()?.*\/(?:packages|example)\/([^?:)\s]+)[^:]*:(\d+)/))
+    .filter((m): m is RegExpMatchArray => !!m && !m[2].includes('upload-log'))
     .slice(0, 2)
-    .map((m) => `${m[1]}:${m[2]}`)
+    .map((m) => `${m[1] ? `${m[1]} ` : ''}${m[2]}:${m[3]}`)
   return frames.join(' < ') || '(three)'
 }
