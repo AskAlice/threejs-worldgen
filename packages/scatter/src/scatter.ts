@@ -469,11 +469,28 @@ export class Scatter {
     return isRule(terrain) ? resolveRule(this.rules?.height, terrain, this.shared) : createHeightSampler(terrain)
   }
 
-  /** Throws away all generated tiles; they are rebuilt (within the build budget) over the next frames. */
-  regenerate(): void {
+  /**
+   * Throws away generated tiles; they are rebuilt (within the build budget) over the next frames. With `around`
+   * (local x, z and radius, metres) only the tiles touching that circle go, for a density that changed there.
+   */
+  regenerate(around?: { x: number; z: number; radius: number }): void {
     this.lastUpdateMs = -Infinity
-    this.clearTiles()
     this.dirty = true
+    if (!around) {
+      this.clearTiles()
+      return
+    }
+    const { x, z, radius } = around
+    for (const [key, tile] of this.tiles) {
+      const x0 = tile.ix * tile.size
+      const z0 = tile.iz * tile.size
+      const dx = Math.max(x0 - x, 0, x - x0 - tile.size)
+      const dz = Math.max(z0 - z, 0, z - z0 - tile.size)
+      if (dx * dx + dz * dz >= radius * radius) continue
+      for (const group of this.groups) this.dropGroup(tile, group)
+      this.cancelJob(tile)
+      this.tiles.delete(key)
+    }
   }
 
   /** Moves the floating origin (and optionally updates the tangent frame). Rebuilds tiles only if `frame` changed. */

@@ -290,6 +290,29 @@ test('density function filters placements in local XZ coordinates and preserves 
   full.dispose()
 })
 
+test('regenerate rebuilds the tiles once a density function returns something else there', () => {
+  // A page clearing grass round something it places (common 127) keeps its density function and changes its answer.
+  let open = true
+  const grass = new Grass({
+    camera: new PerspectiveCamera(),
+    preset: 'kentuckyBluegrass',
+    tileSize: 20,
+    maxDistance: 25,
+    clumping: 0,
+    density: () => (open ? 1 : 0)
+  })
+  grass.update(Infinity)
+  const built = grass.stats.instances
+  assert.ok(built > 0)
+  open = false
+  grass.update(Infinity)
+  assert.equal(grass.stats.instances, built, 'built tiles keep their blades')
+  grass.regenerate()
+  grass.update(Infinity)
+  assert.equal(grass.stats.instances, 0)
+  grass.dispose()
+})
+
 test('sampleColor writes per-blade linear RGB tint to aColor attribute without rebuilding material', () => {
   const cam = new PerspectiveCamera()
   const tintFn = (x: number, z: number): [number, number, number] => [x >= 0 ? 1.2 : 0.6, 0.9, z >= 0 ? 0.8 : 0.4]

@@ -196,6 +196,40 @@ test('tiles outside the view leave the slabs of levels that cast no shadows; tur
   scatter.dispose()
 })
 
+test('regenerating around a point rebuilds only the tiles there: a new clearing empties, nothing else changes', () => {
+  // A page clears vegetation round something it places (common 127): its density returns 0 there from now on.
+  const clearing = { x: 0, z: 0, r: 0 }
+  let reads = 0
+  const layers = forest().map((l) => ({
+    ...l,
+    density: (x: number, z: number) => {
+      reads++
+      return Math.hypot(x - clearing.x, z - clearing.z) < clearing.r ? 0 : (l.density as number)
+    }
+  }))
+  const scatter = Scatter.create({ camera: camera(30, 30), terrain: hills, seed: 5, maxDistance: 340, layers })
+  scatter.update(Infinity)
+  const before = drawn(scatter)
+  const builtAll = reads
+  Object.assign(clearing, { x: -60, z: 40, r: 25 })
+  const inside = (k: string) => {
+    const [, x, , z] = k.split('|').map(Number)
+    return Math.hypot(x - clearing.x, z - clearing.z) < clearing.r
+  }
+  assert.ok(before.filter(inside).length > 20, 'trees and rocks stand where the clearing goes')
+
+  reads = 0
+  scatter.regenerate({ x: clearing.x, z: clearing.z, radius: clearing.r })
+  scatter.update(Infinity)
+  assert.deepEqual(
+    drawn(scatter),
+    before.filter((k) => !inside(k)),
+    'the clearing is empty, every other instance stays'
+  )
+  assert.ok(reads > 0 && reads < builtAll / 4, `rebuilt ${reads} of ${builtAll} density reads`)
+  scatter.dispose()
+})
+
 test('instance bases sit on the terrain, slopes included', () => {
   // Rolling hills to the west (bases read the tile's height lattice), rough steep ground to the east (exact heights).
   const ground = (x: number, z: number) =>

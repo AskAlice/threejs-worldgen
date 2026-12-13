@@ -274,6 +274,15 @@ export class Grass {
     return this
   }
 
+  /**
+   * Rebuilds every tile, keeping its old blades on screen until it is rebuilt. `terrain`, `density` and
+   * `sampleColor` are read when a tile builds; call this after one of them changed what it returns.
+   */
+  regenerate(): void {
+    this.lastUpdateMs = -Infinity
+    this.stream.resetCells()
+  }
+
   /** Swaps the terrain (mesh/group, ref to one, or height function) and regenerates all tiles. */
   setTerrain(terrain?: Terrain | ObjectRef<Object3D>): void {
     this.terrain = terrain
