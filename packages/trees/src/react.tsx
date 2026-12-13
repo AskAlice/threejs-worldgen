@@ -168,7 +168,14 @@ export function Forest({
       species: latest.current.species,
       variants,
       seed,
-      density: userDensity ? (name, x, z) => (latest.current.density ?? userDensity)(name, x, z) : null,
+      // A function is read through `latest`, so a new one applies without rebuilding; a rule spec is data.
+      density:
+        typeof userDensity === 'function'
+          ? (name, x, z) => {
+              const d = latest.current.density
+              return (typeof d === 'function' ? d : userDensity)(name, x, z)
+            }
+          : (userDensity ?? null),
       lodDistances,
       farTriangles,
       crossfade,

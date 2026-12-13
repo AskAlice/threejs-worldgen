@@ -13,6 +13,7 @@ import {
   hashString,
   type ImpostorOptions,
   type PlacementRules,
+  type RuleSpec,
   type ScatterLayer
 } from 'threejs-scatter'
 import { float } from 'three/tsl'
@@ -54,9 +55,11 @@ export interface VegetationOptions {
   seed?: number
   /**
    * Per-position density multiplier for each species, e.g. biome weights:
-   * `(name, x, z) => biomes.weights(x, z).forest`. Multiplies the species' own `density`.
+   * `(name, x, z) => biomes.weights(x, z).forest`. Multiplies the species' own `density`. Or a threejs-scatter
+   * `RuleSpec`, so tiles can build in workers: each layer gets it with `species` (the name) and `share` (the species'
+   * `density` split between its variants) added to its params, and the rule multiplies the two the same way.
    */
-  density?: ((species: string, x: number, z: number) => number) | null
+  density?: ((species: string, x: number, z: number) => number) | RuleSpec | null
   /**
    * An initialised WebGPURenderer: when given, far levels are baked octahedral impostors now. Without it the layers
    * start without impostors; bake them later (after the first frame) with {@link bakeVegetationImpostors}.
@@ -88,6 +91,15 @@ export interface VegetationOptions {
 }
 
 const DEFAULT_LOD_DISTANCES: [number, number, number] = [40, 120, 420]
+
+/**
+ * The LOD constant `k` of a species `size` metres tall (a tree's height, a rock's size): its levels end at
+ * `lodDistances` × `k` (×0.12…×3, 15 m = ×1), the mesh levels at most ×1. Distances only, so every system can pick a
+ * species' level from its camera distance alone.
+ */
+export function vegetationLodScale(size: number): number {
+  return Math.min(3, Math.max(0.12, size / 15))
+}
 
 /**
  * Builds scatter layers for a set of species: a few generated variants each, with a full mesh, a simplified mesh and
@@ -133,7 +145,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const tree: TreeParams = { ...DEFAULT_TREE_PARAMS, ...preset, ...(sp.params as Partial<TreeParams>) }
     const rock: RockParams = { ...rocks[sp.name as keyof typeof rocks], ...(sp.params as Partial<RockParams>) }
     const size = isRock ? rock.size : tree.height
-    const k = Math.min(3, Math.max(0.12, size / 15))
+    const k = vegetationLodScale(size)
     const kMesh = Math.min(1, k)
     const mo = { weather: options.weather }
     await yieldIfNeeded(`Generating ${sp.name} materials…`)
@@ -145,7 +157,11 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const toBake: [ScatterLayer, BufferGeometry][] = []
     const share = sp.density / variants
     const userDensity = options.density
-    const density = userDensity ? (x: number, z: number) => share * userDensity(sp.name, x, z) : share
+    const density = !userDensity
+      ? share
+      : typeof userDensity === 'function'
+        ? (x: number, z: number) => share * userDensity(sp.name, x, z)
+        : { rule: userDensity.rule, params: { ...(userDensity.params as object), species: sp.name, share } }
 
     for (let v = 0; v < variants; v++) {
       await yieldIfNeeded(`Growing ${sp.name} (${v + 1}/${variants})…`)

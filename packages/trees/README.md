@@ -80,7 +80,8 @@ import { Forest, Tree } from 'threejs-trees/react'
 | `growSkeleton(params, rand)` | The space-colonisation skeleton (nodes, parents, pipe-model radii). |
 | `generateRock(params, seed)` | Displaced icosphere (fBm lumps, Worley facets and cracks), flattened base, moss on top. |
 | `mergeTreeGeometry(tree)` | One geometry with groups 0 = bark, 1 = leaves, 2 = fruit. |
-| `createVegetationLayers(options)` | `ScatterLayer[]` for `threejs-scatter`. |
+| `createVegetationLayers(options)` | `ScatterLayer[]` for `threejs-scatter`. `density` may be a scatter `RuleSpec` (each layer adds `species` and `share` to its params) so tiles build in workers. |
+| `vegetationLodScale(size)` | A species' LOD constant `k` (×0.12…×3 of `lodDistances`, by height or rock size). |
 | `species`, `streetTrees`, `rocks` | Presets. `SpeciesName` keys: `oak beech maple birch spruce pine fir redwood acacia baobab palm jungleEmergent olive cypress mangrove deadSnag cactus shrub dwarfShrub thornShrub fern reed apple berryBush flowers tallGrassTuft succulent bamboo lilyPad`; `streetTrees`: mature 10–18 m street presets (`maple oak beech birch apple cypress`); rocks: `boulder rock pebble scree cliffChunk`. |
 | `createBarkMaterial`, `createLeafMaterial`, `createFruitMaterial`, `createRockMaterial` | TSL node materials. |
 | `drawLeafPBRTextures`, `drawBarkPBRTextures`, `getTreePBRMaterialData`, `createGLBTreeMaterials` | Deterministic GLB-ready PBR textures (alpha-masked leaf cards, vein normals, ORM roughness/AO, transmission/diffuse-transmission data, seamless species bark with birch lenticels) and standard `MeshPhysicalMaterial`s that survive glTF/GLB export. |

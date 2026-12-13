@@ -47,6 +47,6 @@ export type {
   GLBTreeMaterials,
   TreePBRMaterialData
 } from './glb-materials.ts'
-export { bakeVegetationImpostors, createVegetationLayers, mergeTreeGeometry } from './layers.ts'
+export { bakeVegetationImpostors, createVegetationLayers, mergeTreeGeometry, vegetationLodScale } from './layers.ts'
 export { createPlant, floraAssets } from './assets.ts'
 export type { VegetationOptions, VegetationSpecies } from './layers.ts'
