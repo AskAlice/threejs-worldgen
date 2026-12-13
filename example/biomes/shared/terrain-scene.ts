@@ -25,6 +25,7 @@ import {
 import { Scatter, disposeLayers } from 'threejs-scatter'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import { Lakes, Ocean, Rivers, WaterPrepass, computeHydrology } from 'threejs-water'
+import { exposeScatterForDebug } from '../../shared/demo-shot'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { afterFirstFrame, warmGrassAsync, warmTerrainAsync, yieldToMain, type LoaderTask } from '../../shared/loading'
 import { bakePlanetTextures } from '../../shared/planet-bake'
@@ -893,6 +894,7 @@ export async function createBiomesScene({
     warmupMs: 900,
     onProgress: (f, d) => tasks.flora.update(0.55 + f * 0.2, d)
   })
+  exposeScatterForDebug(floraScatter)
   if (params.impostors)
     afterFirstFrame(async () => {
       if (!disposed && (await bakeVegetationImpostors(scatterLayers, renderer, () => disposed)) && !disposed)
