@@ -1,6 +1,6 @@
 # 145: Gallery runs slower when nothing is uploaded per frame (main thread waits in `setIndexBuffer`)
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Parent: [common 106](106-every-demo-above-30-fps.md). Found by [common 107](107-per-frame-writetexture-stalls-in-render.md).
@@ -29,3 +29,11 @@ buffer earlier in the frame and kept the two processes working in parallel. Not 
 
 - [ ] Cause found (e.g. a Chrome trace of the GPU process, and draw / `setIndexBuffer` calls per frame on gallery)
 - [ ] Gallery holds ≥ 50 fps at vsync with no per-frame uploads, measured with the machine load noted
+
+## Comments
+
+- **2026-12-13** — Triaged by the forest coordinator. Related: [127](127-gallery-on-shared-world.md) moved the gallery onto
+  the shared world (shared forests and grass), and its overview view went from 52.7 to 40.4 fps (vanilla WebGL) and
+  53.7 to 42.7 (R3F WebGL), main thread ~15 to ~24 ms. Same page, same symptom (more draw work per frame), so this
+  ticket covers both: find where the main thread waits (draw / `setIndexBuffer` / pipeline switches per frame), cut
+  it, and get the gallery overview to ≥ 50 fps at vsync on both backends. Claimed; a delegated agent is on it.
