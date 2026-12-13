@@ -19,6 +19,7 @@ import {
   type DemoWorld as DemoWorldHandle
 } from './demo-world'
 import { globePivot } from './globe-pivot'
+import { urlSun } from './demo-shot'
 
 /** React context providing the active {@link DemoWorldHandle} once initialized. */
 export const DemoWorldContext = createContext<DemoWorldHandle | null>(null)
@@ -324,9 +325,13 @@ export function DemoWorld({
     loading
   ])
 
+  // A `?sun=` reference view (demo-shot.ts) wins over the props until they next change.
+  const sunFromUrl = useRef(typeof location === 'undefined' ? null : urlSun(location.search))
   useEffect(() => {
     if (!handle) return
-    handle.setSun(sunElevation, sunAzimuth)
+    const [elevation, azimuth] = sunFromUrl.current ?? [sunElevation, sunAzimuth]
+    sunFromUrl.current = null
+    handle.setSun(elevation, azimuth)
   }, [handle, sunElevation, sunAzimuth])
 
   useEffect(() => {

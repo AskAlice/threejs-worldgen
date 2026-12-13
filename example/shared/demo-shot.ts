@@ -62,16 +62,44 @@ export function exposeScatterForDebug(scatter: unknown): void {
   ;(w.__SCATTERS__ ??= []).push(scatter)
 }
 
+/** Comma-separated finite numbers of `name` in `params` if there are exactly `n` of them, else null. */
+function numbers(params: URLSearchParams, name: string, n: number): number[] | null {
+  const v = params.get(name)?.split(',').map(Number)
+  return v?.length === n && v.every(Number.isFinite) ? v : null
+}
+
+/** `?sun=elevation,azimuth` (degrees) of a query string, or null. */
+export function urlSun(search: string): [number, number] | null {
+  return numbers(new URLSearchParams(search), 'sun', 2) as [number, number] | null
+}
+
 /**
  * Installs `window.__DEMO_SHOT__` for deterministic screenshot framing and clean-chrome toggling
- * across both vanilla and React Three Fiber demo pages.
+ * across both vanilla and React Three Fiber demo pages. A later install keeps the fields it leaves unset from the
+ * earlier one, so an R3F page's camera bridge and `createDemoWorld` (which brings `setSun`) add up instead of
+ * replacing each other. Every install applies the URL's view, `?cam=x,y,z,tx,ty,tz` (world metres) and
+ * `?sun=elevation,azimuth` (degrees), so a reference view opens from its URL (forest gate, common 110).
  */
 export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShotTarget | null)): void {
   if (typeof window === 'undefined') return
-  const resolve = (): DemoShotTarget | null =>
-    typeof targetOrGetter === 'function' ? targetOrGetter() : targetOrGetter
+  const previous = (window as { __DEMO_SHOT__?: { target?: () => DemoShotTarget | null } }).__DEMO_SHOT__?.target
+  const resolve = (): DemoShotTarget | null => {
+    const own = typeof targetOrGetter === 'function' ? targetOrGetter() : targetOrGetter
+    const before = previous?.()
+    if (!own || !before) return own ?? before ?? null
+    return { ...before, ...Object.fromEntries(Object.entries(own).filter(([, v]) => v != null)) } as DemoShotTarget
+  }
 
   const api = {
+    target: resolve,
+    /** Applies `cam` and `sun` from a query string (see {@link installDemoShot}). */
+    applyView(search: string) {
+      const params = new URLSearchParams(search)
+      const cam = numbers(params, 'cam', 6)
+      if (cam) api.setCamera([cam[0], cam[1], cam[2]], [cam[3], cam[4], cam[5]])
+      const sun = urlSun(search)
+      if (sun) api.setSun(sun[0], sun[1])
+    },
     get camera() {
       return resolve()?.camera ?? null
     },
@@ -142,4 +170,5 @@ export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShot
   }
 
   Object.assign(window, { __DEMO_SHOT__: api })
+  api.applyView(location.search)
 }

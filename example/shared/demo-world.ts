@@ -521,6 +521,9 @@ function buildBiomeGrassTints(world: World, basePreset: PresetName): Float32Arra
 export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<DemoWorld> {
   const search = options.search ?? (typeof location !== 'undefined' ? location.search : '')
   applyCleanChromeFromSearch(search)
+  // `?worldseed=` pins the globe seed in a URL (forest gate reference views, common 110).
+  const urlSeed = new URLSearchParams(search).get('worldseed')
+  if (urlSeed) options = { ...options, seed: Number.isFinite(Number(urlSeed)) ? Number(urlSeed) : urlSeed }
   const enabled = resolveDemoPackages({
     omit: options.omit,
     search,
