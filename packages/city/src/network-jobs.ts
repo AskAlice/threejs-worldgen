@@ -1,5 +1,6 @@
 import { jobKind, sharedWorld, type JobHandler, type World } from 'threejs-biomes'
 import type { PropPlacement } from 'threejs-props'
+import { linkCrossings, type Crossing } from './crossings.ts'
 import { corridorPylons, corridorRibbons, type CorridorDrawOptions, type CorridorRibbons } from './network-draw.ts'
 import {
   buildLandUseArea,
@@ -22,14 +23,16 @@ export interface NetworkJob {
   level: 'local' | 'trunk'
   /** H3 cell of the region or tile. */
   region: string
-  /** Also build ribbons and pylons for the links this region draws (each link is drawn by its `from` end's). */
+  /** Also build ribbons, crossings and pylons for the links this region draws (each link is drawn by its `from` end's). */
   draw?: CorridorDrawOptions
 }
 
-/** Result of {@link NETWORK_JOB}: the region, plus its ribbons (buffers transferred) and pylons when asked. */
+/** Result of {@link NETWORK_JOB}: the region, plus its ribbons (buffers transferred), crossings and pylons when asked. */
 export interface NetworkJobResult extends RegionNetwork {
-  /** Ribbons of the links this region draws. */
+  /** Ribbons of the links this region draws (with their crossings' bridges, culverts and embankments). */
   ribbons?: CorridorRibbons
+  /** Where the links this region draws cross creeks: fords, culverts and bridges, link by link, in order along each. */
+  crossings?: Crossing[]
   /** Pylons of the power lines this region draws. */
   pylons?: PropPlacement[]
 }
@@ -45,10 +48,19 @@ export function runNetworkJob(world: World, job: NetworkJob): NetworkJobResult {
   const own = new Set(region.settlements.map((s) => s.cell))
   const drawn = region.links.filter((l) => own.has(l.from))
   const frame = engine.grid.frame
+  const draw = job.draw
+  // Each link's crossings just before it is drawn: both read the same creek tiles, still cached.
+  const crossings: Crossing[] = []
+  const ribbons = corridorRibbons(drawn, frame, draw, (l) => {
+    const c = l.type === 'powerline' ? [] : linkCrossings(l, world, frame, draw.surface[l.type], draw.crossings)
+    crossings.push(...c)
+    return c
+  })
   return {
     ...region,
-    ribbons: corridorRibbons(drawn, frame, job.draw),
-    pylons: corridorPylons(drawn, world, frame, seedOf(engine.options.seed), job.draw)
+    ribbons,
+    crossings,
+    pylons: corridorPylons(drawn, world, frame, seedOf(engine.options.seed), draw)
   }
 }
 

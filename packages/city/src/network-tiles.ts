@@ -14,6 +14,7 @@ import {
   abs,
   attribute,
   cameraPosition,
+  clamp,
   float,
   fract,
   fwidth,
@@ -29,7 +30,8 @@ import {
 import { isJobCancelled, type SharedWorld, type World, type WorldWorkers } from 'threejs-biomes'
 import { subscribeScene } from 'threejs-heightfield'
 import { Props, type PropPlacement, type PropsCreateOptions } from 'threejs-props'
-import { DEFAULT_CORRIDOR_DRAW, type CorridorDrawOptions } from './network-draw.ts'
+import type { Crossing } from './crossings.ts'
+import { DEFAULT_CORRIDOR_DRAW, FORD_WET, type CorridorDrawOptions } from './network-draw.ts'
 import { NETWORK_JOB, runNetworkJob, type NetworkJob, type NetworkJobResult } from './network-jobs.ts'
 import { CorridorHash, NetworkRegions, type CorridorSample } from './network-regions.ts'
 import type { PopulationInput } from './population-model.ts'
@@ -187,6 +189,13 @@ export class NetworkTiles {
     if (moved && this.frame - this.pylonFrame >= 30) this.placePylons(p)
   }
 
+  /** Fords, culverts and bridges of the loaded tiles' drawn links. */
+  get crossings(): Crossing[] {
+    const out: Crossing[] = []
+    for (const t of this.tiles.values()) if (t.result?.crossings) out.push(...t.result.crossings)
+    return out
+  }
+
   /** The corridor at local `[x, z]` among the loaded links (see {@link CorridorSample}). */
   corridorAt(x: number, z: number, out?: CorridorSample): CorridorSample {
     return this.corridors.at(x, z, out)
@@ -318,7 +327,10 @@ export class NetworkTiles {
 /** Share of its camera distance a ribbon vertex is drawn nearer (see `positionNode` in {@link corridorMaterial}). */
 const DEPTH_PULL = 0.004
 
-/** Asphalt with lane paint, gravel tracks and ballast with sleepers and rails, from the ribbons' `corridorKind`. */
+/**
+ * Asphalt with lane paint, gravel tracks and ballast with sleepers and rails, from the ribbons' `corridorKind`; and at
+ * crossings earth embankments, concrete (bridges, headwalls, pipe ends), dark culvert bores and wet fords.
+ */
 function corridorMaterial(): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({
     side: DoubleSide,
@@ -334,10 +346,17 @@ function corridorMaterial(): MeshStandardNodeMaterial {
   const aa = max(fwidth(a), 0.002)
   const line = (center: number, half: number) => float(1).sub(smoothstep(half, aa.add(half), abs(a.sub(center))))
   const dash = step(fract(along.div(12)), 0.45)
+  // One of each per kind: 0 highway, 1 road, 2 track (wetter up to 2 + FORD_WET in a ford), 3 rail, 4 fill, 5 concrete,
+  // 6 pipe.
+  const band = (k: number) => step(k - 0.5, kind).mul(float(1).sub(step(k + 0.5, kind)))
   const highway = float(1).sub(step(0.5, kind))
-  const road = step(0.5, kind).mul(float(1).sub(step(1.5, kind)))
-  const track = step(1.5, kind).mul(float(1).sub(step(2.5, kind)))
-  const rail = step(2.5, kind)
+  const road = band(1)
+  const track = band(2)
+  const rail = band(3)
+  const fill = band(4)
+  const concrete = band(5)
+  const pipe = step(5.5, kind)
+  const wet = track.mul(clamp(kind.sub(2).div(FORD_WET), 0, 1))
   const asphalt = vec3(0.045, 0.046, 0.05)
   const gravel = vec3(0.21, 0.17, 0.11)
   const ballast = vec3(0.15, 0.135, 0.12)
@@ -346,14 +365,21 @@ function corridorMaterial(): MeshStandardNodeMaterial {
     .mul(highway.add(road))
     .add(gravel.mul(track).mul(float(1).sub(line(0.45, 0.14).mul(0.35))))
     .add(ballast.mul(rail))
+    .add(vec3(0.12, 0.11, 0.065).mul(fill))
+    .add(vec3(0.34, 0.32, 0.29).mul(concrete))
+    .add(vec3(0.012, 0.012, 0.012).mul(pipe))
   const roadPaint = road.mul(line(0, 0.03).mul(dash))
   const highwayPaint = highway.mul(max(line(0, 0.015), max(line(0.5, 0.012).mul(dash), line(0.93, 0.012))))
   const sleepers = rail.mul(step(a, 0.42)).mul(step(fract(along.div(0.65)), 0.32))
   const rails = rail.mul(line(0.24, 0.022))
   const color = mix(
-    mix(mix(base, paint, max(roadPaint, highwayPaint)), vec3(0.24, 0.23, 0.21), sleepers),
-    vec3(0.32, 0.33, 0.35),
-    rails
+    mix(
+      mix(mix(base, paint, max(roadPaint, highwayPaint)), vec3(0.24, 0.23, 0.21), sleepers),
+      vec3(0.32, 0.33, 0.35),
+      rails
+    ),
+    vec3(0.035, 0.045, 0.045),
+    wet.mul(0.85)
   )
   // Coarse terrain levels far away sit metres off the true ground the ribbons follow: pull each vertex along its view
   // ray towards the camera (same pixel, nearer depth) by a share of its distance. ponytail: a fixed share; a hill
@@ -362,6 +388,6 @@ function corridorMaterial(): MeshStandardNodeMaterial {
   m.positionNode = positionLocal.add(toCamera.normalize().mul(length(toCamera).mul(DEPTH_PULL).add(0.25)))
   m.colorNode = color
   m.metalnessNode = rails.mul(0.6)
-  m.roughnessNode = float(0.92).sub(rails.mul(0.5))
+  m.roughnessNode = float(0.92).sub(rails.mul(0.5)).sub(wet.mul(0.8))
   return m
 }
