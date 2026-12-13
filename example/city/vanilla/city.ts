@@ -37,7 +37,7 @@ import {
 } from '../shared/city-scenery'
 
 // threejs-city demo: a settlement placed by the settlement planner (generatePopulation, then planCities) on a
-// DemoWorld (`omit: ['trees', 'scatter', 'props', 'vehicles']` because city renders its own street trees, farm props,
+// DemoWorld (`omit: ['trees', 'scatter', 'props', 'vehicles', 'city']` because city renders its own street trees, farm props,
 // Plains/Utah outskirts scatter, and ambient traffic) with weather-synced WorldTerrain, ambient grass, Sky + clouds + Ocean & Rivers.
 // Keys (they drive the panel): 1–6 class · R new seed · N night · W wet · S snow · B burn · D damage · G layout
 
@@ -68,7 +68,7 @@ const siteY = world.height(site.x, site.z)
 const siteR = site.radius || 500
 
 const env = await createDemoWorld({
-  omit: ['trees', 'scatter', 'props', 'vehicles'],
+  omit: ['trees', 'scatter', 'props', 'vehicles', 'city'],
   world,
   exposure: 0.85,
   near: 0.5,

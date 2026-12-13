@@ -73,7 +73,7 @@ export interface DemoWorldProps {
   trees?: DemoTreesOptions
   /** Background grass configuration overrides. */
   grass?: DemoGrassOptions
-  /** Contextual corridor props configuration. */
+  /** Settlement network overrides (roads, tracks, rail, and pylons along power lines). */
   props?: DemoPropsOptions
   /** Contextual vehicle flight configuration. */
   vehicles?: DemoVehiclesOptions
@@ -121,7 +121,7 @@ function HoldRender({ preview, target }: { preview: PreviewFrame | null; target:
 /**
  * React Three Fiber counterpart of {@link createDemoWorld}: instantiates the shared spherical-globe
  * environment (`biomes`, `terrain`, `sky`, `weathering`, `water`, `trees`, `grass`, `scatter`, `props`,
- * `vehicles`) omitting any packages listed in `omit`.
+ * `vehicles`, `city`) omitting any packages listed in `omit`.
  */
 export function DemoWorld({
   omit,

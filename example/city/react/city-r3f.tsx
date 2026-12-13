@@ -301,7 +301,7 @@ function Scene() {
   return (
     <>
       <DemoWorld
-        omit={['trees', 'scatter', 'props', 'vehicles']}
+        omit={['trees', 'scatter', 'props', 'vehicles', 'city']}
         world={world}
         night={night}
         sunElevation={sunAngles.elevation}

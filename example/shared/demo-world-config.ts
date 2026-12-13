@@ -9,7 +9,9 @@ export const DEMO_PACKAGES = [
   'grass',
   'scatter',
   'props',
-  'vehicles'
+  'vehicles',
+  /** The settlement network around the camera: roads, tracks, rail and power lines (`threejs-city`). */
+  'city'
 ] as const
 
 /** Package identifier accepted in `omit`. */
@@ -35,7 +37,8 @@ const URL_ESCAPE_FLAGS: Readonly<Record<string, readonly DemoPackage[]>> = {
   nograss: ['grass'],
   noscatter: ['scatter'],
   noprops: ['props'],
-  novehicles: ['vehicles']
+  novehicles: ['vehicles'],
+  nocity: ['city']
 }
 
 /**
@@ -67,6 +70,7 @@ export function resolveDemoPackages(options: ResolveDemoPackagesOptions = {}): R
     enabled.grass = false
     enabled.scatter = false
     enabled.props = false
+    enabled.city = false
   }
 
   // Background vegetation scatters trees through `threejs-scatter`.

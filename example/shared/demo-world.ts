@@ -30,8 +30,8 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { createSample, type TerrainInput, type World, type WorldInput, type WorldTerrain } from 'threejs-biomes'
 import { Grass, presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
-import { Props } from 'threejs-props'
-import { planPowerLine } from 'threejs-props'
+import { NetworkTiles, type CorridorDrawOptions, type PopulationInput } from 'threejs-city'
+import type { Props } from 'threejs-props'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { Sky, shadowFocus, type SkyInput } from 'threejs-sky'
 import {
@@ -75,6 +75,7 @@ import {
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
 import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from './demo-shot'
 import { globePivot } from './globe-pivot'
+import { worldWorkers } from './world-workers'
 import { createStageGate } from './stage-gate'
 import {
   afterFirstFrame,
@@ -161,16 +162,14 @@ export interface DemoGrassOptions extends Partial<GrassInput> {
   preset?: PresetName
 }
 
-/** Ambient roadside/corridor props configuration for {@link DemoWorldOptions.props}. */
+/** Settlement network for {@link DemoWorldOptions.props}: roads, tracks, rail and power lines around the camera. */
 export interface DemoPropsOptions {
-  /** Center `[x, z]` around which the distant powerline corridor runs (default `clearCenter`). */
-  center?: readonly [number, number]
-  /** Lateral offset from `center`, metres (default `Math.max(240, clearRadius + 160)`). */
-  offset?: number
-  /** Support spacing along the corridor, metres (default `260`). */
-  spacing?: number
-  /** Corridor structure kind (default `'pylon'`). */
-  kind?: 'pylon' | 'power-pole'
+  /** Population and network settings (default seed: the demo's `seed`). */
+  population?: PopulationInput
+  /** How corridors are drawn (they skip `clearRadius` around `clearCenter`). */
+  draw?: Partial<CorridorDrawOptions>
+  /** Pylons are placed within this distance of the camera, metres (default 6000). */
+  pylonDistance?: number
 }
 
 /** Ambient vehicle configuration for {@link DemoWorldOptions.vehicles}. */
@@ -259,7 +258,7 @@ export interface DemoWorldOptions {
   trees?: DemoTreesOptions
   /** Background `Grass` overrides. */
   grass?: DemoGrassOptions
-  /** Contextual `Props` overrides. */
+  /** Settlement network overrides (roads, tracks, rail, and pylons along power lines; package `'city'`). */
   props?: DemoPropsOptions
   /** Contextual `Fleet` overrides. */
   vehicles?: DemoVehiclesOptions
@@ -320,7 +319,10 @@ export interface DemoWorld {
   readonly scatter: Scatter | null
   readonly scatterLayers: ScatterLayer[]
   readonly grass: Grass | null
+  /** Pylons and cables of the settlement network's power lines. */
   readonly props: Props | null
+  /** Roads, tracks, rail and power lines built around the camera on the page's worker pool (`corridorAt` reads them). */
+  readonly network: NetworkTiles | null
   readonly vehicles: Fleet | null
   readonly pipeline: THREE.RenderPipeline | null
   readonly bloomPass: ReturnType<typeof bloom> | null
@@ -516,7 +518,7 @@ function buildBiomeGrassTints(world: World, basePreset: PresetName): Float32Arra
 
 /**
  * Instantiates the shared spherical-globe outdoor world (`biomes`, `terrain`, `sky`, `weathering`,
- * `water`, `trees`, `grass`, `scatter`, `props`, `vehicles`) with any showcased package(s) excluded via `omit`.
+ * `water`, `trees`, `grass`, `scatter`, `props`, `vehicles`, `city`) with any showcased package(s) excluded via `omit`.
  */
 export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<DemoWorld> {
   const search = options.search ?? (typeof location !== 'undefined' ? location.search : '')
@@ -566,6 +568,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let scatterLayers: ScatterLayer[] = []
   let grass: Grass | null = null
   let props: Props | null = null
+  let network: NetworkTiles | null = null
   let vehicles: Fleet | null = null
   let pipeline: THREE.RenderPipeline | null = null
   let bloomPass: ReturnType<typeof bloom> | null = null
@@ -588,7 +591,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       vehicles.dispose()
       vehicles.object.removeFromParent()
     }
-    props?.dispose()
+    network?.dispose() // and its pylons, `props`
     grass?.dispose()
     scatter?.dispose()
     if (scatterLayers.length) disposeLayers(scatterLayers)
@@ -1264,33 +1267,27 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     report(0.95, 'Placing horizon details…')
     await compileStage()
 
-    // ---- 8. Contextual Horizon Props ----
-    if (enabled.props && world) {
-      const propsOpts = options.props ?? {}
-      const [pcx, pcz] = propsOpts.center ?? clearCenter
-      const off = propsOpts.offset ?? Math.max(240, clearRadius + 160)
-      const placements = planPowerLine(
-        [
-          [pcx - 480, pcz - off],
-          [pcx + 480, pcz - off - 90]
-        ],
+    // ---- 8. Settlement network: roads, tracks, rail, and pylons along power lines ----
+    // Draped on the terrain, so pages without it (their own ground) go without.
+    if (enabled.city && enabled.terrain && world) {
+      const netOpts = options.props ?? {}
+      network = new NetworkTiles({
         world,
-        {
-          seed: options.seed ?? 11,
-          spacing: propsOpts.spacing ?? 260,
-          kind: propsOpts.kind ?? 'pylon'
-        }
-      ).filter((p) => !isExcluded(p.x, p.z, false))
-      if (placements.length >= 2) {
-        props = new Props({
-          placements,
+        camera,
+        pool: worldWorkers(),
+        population: { seed: options.seed ?? 11, ...netOpts.population },
+        draw: { clear: clearRadius > 0 ? [clearCenter[0], clearCenter[1], clearRadius + 12] : null, ...netOpts.draw },
+        pylonDistance: netOpts.pylonDistance,
+        props: {
           states: weatherState,
           night: currentNight,
-          cables: { thickness: off > 380 ? 0 : 0.085, segments: 24, color: '#242628' },
-          look: weatherLook ?? undefined,
-          scene
-        })
-      }
+          cables: { thickness: 0.085, segments: 24, color: '#242628' },
+          look: weatherLook ?? undefined
+        },
+        scene
+      })
+      props = network.pylons
+      ;(globalThis as { __DEMO_NETWORK__?: NetworkTiles }).__DEMO_NETWORK__ = network // for captures
     }
     await yieldToMain()
     checkAborted()
@@ -1618,6 +1615,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     scatterLayers,
     grass,
     props,
+    network,
     vehicles,
     pipeline,
     bloomPass,

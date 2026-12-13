@@ -45,6 +45,7 @@ test('resolveDemoPackages handles URL escape hatches and dependency propagation'
   assert.equal(noWorld.grass, false)
   assert.equal(noWorld.trees, false)
   assert.equal(noWorld.props, false)
+  assert.equal(noWorld.city, false)
   assert.equal(noWorld.sky, true)
   assert.equal(noWorld.vehicles, true)
 
