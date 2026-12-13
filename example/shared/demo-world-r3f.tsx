@@ -47,8 +47,8 @@ export interface DemoWorldProps {
   clearCenter?: readonly [number, number]
   /** Protected radius around `clearCenter`, metres. */
   clearRadius?: number
-  /** Custom planar exclusion predicate for background vegetation/props. */
-  exclude?: (x: number, z: number) => boolean
+  /** Custom planar exclusion predicate for background vegetation/props (`tall`: trees). */
+  exclude?: (x: number, z: number, tall: boolean) => boolean
   /** @deprecated Ignored: sun shadows always centre on the camera (common 105). */
   target?: readonly [number, number, number]
   /** Shadow orthographic half-extent, metres (default `110`). */
@@ -257,7 +257,7 @@ export function DemoWorld({
       planetScale,
       clearCenter,
       clearRadius,
-      exclude: (x, z) => excludeRef.current?.(x, z) ?? false,
+      exclude: (x, z, tall) => excludeRef.current?.(x, z, tall) ?? false,
       target: snap.target,
       sky: skyConfig,
       terrain: snap.terrain,

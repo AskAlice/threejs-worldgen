@@ -88,21 +88,21 @@ export interface ExclusionOptions {
   clearCenter?: readonly [number, number]
   /** Radial clearance (metres) around `clearCenter` kept free of background vegetation/props (default `0`). */
   clearRadius?: number
-  /** Custom planar predicate returning `true` wherever background scenery should be kept out. */
-  exclude?: (x: number, z: number) => boolean
-  /** Initial camera position `[x, y, z]` kept clear of tall trees when `includeCameraClearance` is true. */
+  /** Custom planar predicate returning `true` wherever background scenery should be kept out (`tall`: trees). */
+  exclude?: (x: number, z: number, tall: boolean) => boolean
+  /** Initial camera position `[x, y, z]` kept clear of tall trees (`tall`). */
   cameraPos?: readonly [number, number, number]
   /** Radial clearance (metres) around `cameraPos` for tall trees (default `12`). */
   cameraClearance?: number
 }
 
 /**
- * Builds a fast planar exclusion predicate `(x, z, includeCameraClearance?) => boolean` so surrounding
- * trees, grass, scatter, and props never encroach on a demo's primary stage, roads, buildings, or camera.
+ * Builds a fast planar exclusion predicate `(x, z, tall?) => boolean` so surrounding trees, grass, scatter, and props
+ * never encroach on a demo's primary stage, roads, buildings, or camera. `tall` (trees) also keeps them off the camera.
  */
 export function createExclusionPredicate(
   options: ExclusionOptions = {}
-): (x: number, z: number, includeCameraClearance?: boolean) => boolean {
+): (x: number, z: number, tall?: boolean) => boolean {
   const cx = options.clearCenter?.[0] ?? 0
   const cz = options.clearCenter?.[1] ?? 0
   const clearR = Math.max(0, options.clearRadius ?? 0)
@@ -113,18 +113,18 @@ export function createExclusionPredicate(
   const camClear = Math.max(0, options.cameraClearance ?? 12)
   const camClear2 = camClear * camClear
 
-  return (x: number, z: number, includeCameraClearance = false): boolean => {
+  return (x: number, z: number, tall = false): boolean => {
     if (clearR2 > 0) {
       const dx = x - cx
       const dz = z - cz
       if (dx * dx + dz * dz < clearR2) return true
     }
-    if (includeCameraClearance && camClear2 > 0 && camX !== undefined && camZ !== undefined) {
+    if (tall && camClear2 > 0 && camX !== undefined && camZ !== undefined) {
       const dx = x - camX
       const dz = z - camZ
       if (dx * dx + dz * dz < camClear2) return true
     }
-    if (customExclude?.(x, z)) return true
+    if (customExclude?.(x, z, tall)) return true
     return false
   }
 }

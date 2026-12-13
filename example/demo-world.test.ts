@@ -72,7 +72,7 @@ test('createExclusionPredicate guards focus stage, custom mask, and camera lens'
   assert.equal(excluded(160, -50, false), false)
   // Custom mask hit
   assert.equal(excluded(-600, -600, false), true)
-  // Camera lens only blocks when includeCameraClearance is true (tall trees)
+  // Camera lens only blocks tall trees
   assert.equal(excluded(205, 202, false), false)
   assert.equal(excluded(205, 202, true), true)
 })

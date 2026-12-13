@@ -247,8 +247,8 @@ export interface DemoWorldOptions {
   clearCenter?: readonly [number, number]
   /** Radius (m) around `clearCenter` kept free of background vegetation & props (default: derived from `flatPad`). */
   clearRadius?: number
-  /** Planar exclusion predicate returning `true` wherever background scenery should not spawn. */
-  exclude?: (x: number, z: number) => boolean
+  /** Planar exclusion predicate returning `true` wherever background scenery should not spawn (`tall`: trees). */
+  exclude?: (x: number, z: number, tall: boolean) => boolean
   /** Overrides for streaming `WorldTerrain`. */
   terrain?: TerrainInput
   /** Optional hook to adjust `terrain.material` (e.g. micro-texture) before `weathering` wraps it. */
