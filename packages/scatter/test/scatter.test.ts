@@ -30,6 +30,7 @@ import {
   placeTile,
   poissonDisk,
   resolveLayer,
+  scatterFadeMask,
   selectLod
 } from '../src/index.ts'
 
@@ -652,6 +653,96 @@ test('stationary scatter finishes pending tiles, skips settled scans and honours
   camera.position.y = 200
   scatter.update(Infinity)
   assert.equal(scatter.stats.visible, 0)
+  scatter.dispose()
+  geometry.dispose()
+  material.dispose()
+})
+
+test('crossfading levels both draw instances in the fade band, with their positions for scatterFadeMask (common 114)', () => {
+  const camera = new PerspectiveCamera()
+  camera.position.set(0, 0, 0)
+  const geometry = new BoxGeometry()
+  const material = new MeshBasicNodeMaterial()
+  material.maskNode = scatterFadeMask()
+  const scatter = Scatter.create({
+    camera,
+    tileSize: 20,
+    refreshDistance: 1,
+    layers: [
+      {
+        name: 'box',
+        spacing: 4,
+        lods: [
+          { distance: 30, geometry, material, fade: 10 },
+          { distance: 80, geometry, material }
+        ]
+      }
+    ]
+  })
+  const [near, far] = scatter.object.children as InstancedMesh[]
+  const at = (mesh: InstancedMesh) => {
+    const m = mesh.instanceMatrix.array
+    const p = mesh.geometry.getAttribute('scatterPosition').array
+    return Array.from({ length: mesh.count }, (_, n) => {
+      assert.deepEqual([p[n * 4], p[n * 4 + 1], p[n * 4 + 2]], [m[n * 16 + 12], m[n * 16 + 13], m[n * 16 + 14]])
+      return Math.hypot(p[n * 4], p[n * 4 + 1], p[n * 4 + 2])
+    })
+  }
+  const dn = at(near)
+  const df = at(far)
+  // The near level draws to the band end (+ one refresh step), the far level from the band start (- one step).
+  assert.ok(Math.max(...dn) < 31 && Math.min(...df) >= 19)
+  const both = dn.filter((d) => d >= 19).length
+  assert.ok(both > 0 && both === df.filter((d) => d < 31).length, 'band instances are in both pools')
+  assert.equal(scatter.stats.visible, near.count + far.count)
+  // (fade-in start, width, fade-out start, width): the near level fades out over 20-30 m, the far level in.
+  assert.deepEqual(near.userData.scatterFade.toArray(), [-1e9, 1, 20, 10])
+  assert.deepEqual(far.userData.scatterFade.toArray(), [20, 10, 1e9, 1])
+  assert.equal(near.userData.scatterCamera, far.userData.scatterCamera)
+
+  // The mask builds on WebGPU and WebGL2: per-instance distance in the vertex stage, a discard in the fragment stage.
+  const globalObj = globalThis as Record<string, unknown>
+  const hadImageBitmap = 'ImageBitmap' in globalObj
+  if (!hadImageBitmap) globalObj.ImageBitmap = class {}
+  try {
+    for (const [forceWebGL, Builder] of [
+      [false, WGSLNodeBuilder],
+      [true, GLSLNodeBuilder]
+    ] as const) {
+      const stub = new WebGPURenderer({ forceWebGL, canvas: { addEventListener() {} } as unknown as HTMLCanvasElement })
+      // A plain mesh over the pool's geometry: instancing needs a device's limits, the mask does not.
+      const builder = new Builder(new Mesh(near.geometry, material), stub) as unknown as {
+        camera: PerspectiveCamera
+        build(): void
+        vertexShader: string
+        fragmentShader: string
+      }
+      builder.camera = camera
+      builder.build()
+      assert.match(builder.vertexShader, /scatterPosition/)
+      assert.match(builder.fragmentShader, /discard/)
+    }
+  } finally {
+    if (!hadImageBitmap) delete globalObj.ImageBitmap
+  }
+
+  // Without a fade the levels switch at the distance and carry no positions.
+  scatter.set({
+    layers: [
+      {
+        name: 'box',
+        spacing: 4,
+        lods: [
+          { distance: 30, geometry, material },
+          { distance: 80, geometry, material }
+        ]
+      }
+    ]
+  })
+  scatter.update(Infinity)
+  const [a, b] = scatter.object.children as InstancedMesh[]
+  assert.equal(a.geometry.getAttribute('scatterPosition'), undefined)
+  assert.equal(scatter.stats.visible, a.count + b.count)
   scatter.dispose()
   geometry.dispose()
   material.dispose()

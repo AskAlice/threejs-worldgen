@@ -7,6 +7,7 @@ import {
   Matrix4,
   Mesh,
   Vector3,
+  Vector4,
   type BufferGeometry,
   type Camera,
   type Material,
@@ -33,6 +34,12 @@ export interface ScatterLOD {
   material: Material | Material[]
   /** Overrides the layer's `castShadow` for this level (e.g. `false` for far levels). */
   castShadow?: boolean
+  /**
+   * Width (metres) of a dithered crossfade into the next mesh level, ending at `distance`: over the last `fade`
+   * metres both levels draw and each instance's pixels move from this level to the next one with its distance.
+   * Both levels' materials need `maskNode = scatterFadeMask()`. Default 0 = switch at `distance` (with hysteresis).
+   */
+  fade?: number
 }
 
 /**
@@ -252,6 +259,8 @@ export class Scatter {
   private frame = 0
   private dirty = true
   private settledCamera = new Vector3(NaN, NaN, NaN)
+  /** Camera in the scatter's local space, read by crossfading pools' `scatterFadeMask()`. */
+  private cameraLocal = new Vector3()
   private lastRefresh = new Vector3(Infinity, 0, 0)
   private lastUpdateMs = -Infinity
   private unhook = () => {}
@@ -435,6 +444,7 @@ export class Scatter {
     this.object.updateMatrixWorld(true)
     const camWorld = this.camera.getWorldPosition(_v)
     const cam = this.worldToLocal(camWorld, _camLocal)
+    this.cameraLocal.copy(cam)
     // Streaming depends only on local position. A budget-limited pass must resume even at rest.
     if (!this.dirty && this.settledCamera.equals(cam)) return 0
     this.settledCamera.set(NaN, NaN, NaN)
@@ -564,10 +574,14 @@ export class Scatter {
     this.lastRefresh.copy(cam)
     this.dirty = false
     const layerDistances = s.layers.map(distancesOf)
+    const layerFades = s.layers.map(fadesOf)
     const counts = s.layers.map((_, i) => new Int32Array(layerDistances[i].length))
+    // Instances this close to a crossfade band go into both pools: the GPU fades them by their exact distance, which
+    // moves at most `refreshDistance` before the next refresh.
+    const pad = s.refreshDistance
     let instances = 0
 
-    // Pass 1: pick levels (with hysteresis) and count.
+    // Pass 1: pick levels (with hysteresis) and count. Inside a crossfade band the level is stored as `near + BOTH`.
     for (const tile of this.tiles.values()) {
       for (const group of this.groups) {
         const tg = tile.groups.get(group.key)
@@ -576,6 +590,7 @@ export class Scatter {
           const data = tg.data[k]
           const lod = tg.lod[k]
           const dists = layerDistances[li]
+          const fades = layerFades[li]
           const c = counts[li]
           instances += lod.length
           for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) {
@@ -583,7 +598,19 @@ export class Scatter {
             const dy = data[o + 13] - cam.y
             const dz = data[o + 14] - cam.z
             const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
-            const level = selectLod(d, dists, lod[n], s.lodHysteresis)
+            const plain = selectLod(d, dists)
+            let near = -1
+            if (plain >= 0 && fades[plain] > 0 && d >= dists[plain] - fades[plain] - pad) near = plain
+            else if (plain > 0 && fades[plain - 1] > 0 && d < dists[plain - 1] + pad) near = plain - 1
+            if (near >= 0) {
+              lod[n] = near + BOTH
+              c[near]++
+              c[near + 1]++
+              continue
+            }
+            let level = selectLod(d, dists, lod[n] >= BOTH ? lod[n] - BOTH : lod[n], s.lodHysteresis)
+            // No hysteresis across a crossfade: its band already keeps the switch from flickering.
+            if (level !== plain && fades[Math.min(level, plain)] > 0) level = plain
             lod[n] = level
             if (level >= 0) c[level]++
           }
@@ -611,7 +638,13 @@ export class Scatter {
           const data = tg.data[k]
           const lod = tg.lod[k]
           const w = writers[li]
-          for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) if (lod[n] >= 0) w[lod[n]]?.(data, o)
+          for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) {
+            const level = lod[n]
+            if (level >= BOTH) {
+              w[level - BOTH]?.(data, o)
+              w[level - BOTH + 1]?.(data, o)
+            } else if (level >= 0) w[level]?.(data, o)
+          }
         })
       }
     }
@@ -659,14 +692,28 @@ export class Scatter {
           }))
         : [{ material: lod.material, start: 0, count: Infinity }]
       const matrices = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16)
+      // Crossfading levels also carry each instance's base position for scatterFadeMask().
+      const fades = fadesOf(layer)
+      const fadeIn = level > 0 ? fades[level - 1] : 0
+      const fadeOut = fades[level]
+      const position =
+        fadeIn > 0 || fadeOut > 0 ? new InstancedBufferAttribute(new Float32Array(capacity * 4), 4) : null
+      const band = new Vector4(
+        fadeIn > 0 ? layer.lods[level - 1].distance - fadeIn : -1e9,
+        fadeIn || 1,
+        fadeOut > 0 ? lod.distance - fadeOut : 1e9,
+        fadeOut || 1
+      )
       for (const part of parts) {
         if (!part.material) continue
         // A per-part wrapper sharing the level's buffers, plus the pool's shared per-instance attributes.
         const geometry = shareGeometry(lod.geometry, new BufferGeometryClass(), false)
         geometry.setDrawRange(part.start, part.count)
         geometry.setAttribute('scatterParams', params)
+        if (position) geometry.setAttribute('scatterPosition', position)
         const mesh = new InstancedMesh(geometry, part.material, 0)
         mesh.instanceMatrix = matrices
+        if (position) mesh.userData = { scatterCamera: this.cameraLocal, scatterFade: band }
         meshes.push(mesh)
       }
     }
@@ -743,12 +790,19 @@ function writer(pool: Pool): PoolWriter {
   if (!mesh) return () => {}
   const m = mesh.instanceMatrix.array as Float32Array
   const par = mesh.geometry.getAttribute('scatterParams').array as Float32Array
+  const pos = mesh.geometry.getAttribute('scatterPosition')?.array as Float32Array | undefined
   return (data, o) => {
     const w = n * 16
     for (let k = 0; k < 16; k++) m[w + k] = data[o + k]
     par[n * 4] = data[o + 16]
     par[n * 4 + 1] = data[o + 18]
     par[n * 4 + 2] = data[o + 19]
+    if (pos) {
+      pos[n * 4] = data[o + 12]
+      pos[n * 4 + 1] = data[o + 13]
+      pos[n * 4 + 2] = data[o + 14]
+      pos[n * 4 + 3] = data[o + 17]
+    }
     n++
   }
 }
@@ -764,11 +818,8 @@ function finishPool(pool: Pool, count: number) {
   if (!first) return
   // The instance buffers are shared by all of the pool's meshes: upload them once.
   upload(first.geometry.getAttribute('scatterParams') as InstancedBufferAttribute)
-  if (pool.impostor) {
-    upload(first.geometry.getAttribute('scatterPosition') as InstancedBufferAttribute)
-  } else {
-    upload((first as InstancedMesh).instanceMatrix)
-  }
+  upload(first.geometry.getAttribute('scatterPosition') as InstancedBufferAttribute | undefined)
+  if (!pool.impostor) upload((first as InstancedMesh).instanceMatrix)
   for (const mesh of pool.meshes) {
     if (pool.impostor) (mesh.geometry as InstancedBufferGeometry).instanceCount = count
     else (mesh as InstancedMesh).count = count
@@ -781,6 +832,11 @@ function distancesOf(layer: ScatterLayer): number[] {
   const d = layer.lods.map((l) => l.distance)
   if (layer.impostor) d.push(layer.impostor.distance)
   return d
+}
+
+/** Crossfade width ending at each mesh level's distance; 0 when it switches (and for the last mesh level). */
+function fadesOf(layer: ScatterLayer): number[] {
+  return layer.lods.map((l, i) => (i + 1 < layer.lods.length ? Math.max(0, l.fade ?? 0) : 0))
 }
 
 function lastDistance(layer: ScatterLayer): number {
@@ -820,7 +876,8 @@ function renderKey(l: ScatterLayer): string {
     d.distance,
     idOf(d.geometry),
     (Array.isArray(d.material) ? d.material : [d.material]).map(idOf),
-    d.castShadow
+    d.castShadow,
+    d.fade
   ]
   return JSON.stringify([l.lods.map(lod), l.impostor && lod(l.impostor), l.castShadow, l.receiveShadow])
 }
@@ -861,3 +918,6 @@ const _fz = new Vector3()
  * above the limit keeps every pool on the vertex-attribute path.
  */
 const MIN_CAPACITY = 1100
+
+/** Offset of a stored level that sits in a crossfade band: `near + BOTH` draws levels `near` and `near + 1`. */
+const BOTH = 64

@@ -100,7 +100,7 @@ Layer fields (all but `name` have defaults):
 | `tilt` | `0` | Max random lean, radians. |
 | `sink` | `0` | Metres pushed into the ground. |
 | `colorVariation` | `0` | Per-instance brightness in `scatterParams.y`; multiply `scatterParamsNode().y` into your `colorNode` (before any weather, so snow stays white). |
-| `lods` | `[]` | `{ distance, geometry, material, castShadow? }[]`, nearest first; `material` may be an array for geometry groups. |
+| `lods` | `[]` | `{ distance, geometry, material, castShadow?, fade? }[]`, nearest first; `material` may be an array for geometry groups. `fade` (metres) dithers each instance into the next mesh level over the last `fade` metres before `distance`; set `maskNode = scatterFadeMask()` on both levels' materials. |
 | `impostor` | `null` | Far level drawn after the meshes (from `bakeImpostor`). |
 | `castShadow` / `receiveShadow` | `true` | |
 
@@ -113,6 +113,7 @@ Everything is plain JSON except `terrain`, `camera`, `scene`, a function `densit
 | `Scatter` | The streamer: `create`, `set`, `reset`, `update(budgetMs?)`, `query`, `setTerrain`, `regenerate`, `dispose`, `.object`, `.stats`. |
 | `bakeImpostor(renderer, object, { mode, frames, size, hemisphere, alphaTest }, mask?)` | Renders `object` from `frames × frames` octahedral directions (or one side view, `mode: 'billboard'`) into colour and surface atlases and returns `{ texture, normalTexture, surface, material, geometry, bounds, options, dispose }`. The material is lit, alpha-tested and picks the nearest view in TSL. The surface atlas carries the normal, the material's roughness and the bake's `mask`, and `surface` (`color`, `alpha`, `normal`, `roughness`, `mask`) exposes them for re-shading, e.g. weather that matches the mesh levels. |
 | `scatterParamsNode()` | TSL `vec4` per instance: yaw, brightness tint, random 0..1. Every pooled mesh carries it, so materials can vary per instance. |
+| `scatterFadeMask()` | TSL `bool` for `material.maskNode`: drops the pixels a crossfading level (`fade`) hands to the other one, by each instance's camera distance; shadows fade with it. `true` everywhere else. |
 | `placeTile`, `poissonDisk`, `clusterFactor`, `groupSeed`, `INSTANCE_STRIDE` | The pure placement functions (usable in a worker). |
 | `selectLod`, `octEncode`, `octDecode`, `frameDirection`, `directionToFrame` | Pure LOD and octahedral math. |
 | `disposeLayers(layers)` | Frees every geometry, material and texture of a set of layers. |
