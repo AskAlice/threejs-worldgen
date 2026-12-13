@@ -20,14 +20,14 @@ make the same bump by hand), then check that every package still builds before m
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Type:** bug
 
 - [x] No published package has one of these as a runtime dependency (`npm ls --omit=dev`)
 - [x] `npm audit` reports no high or critical advisories
-- [ ] PR #92 is rebased and merged, or closed with the bump done here; every package builds with the tsup version chosen
-- [ ] Typecheck, `npm test` and `npm run build:site` pass
+- [x] PR #92 is rebased and merged, or closed with the bump done here; every package builds with the tsup version chosen
+- [x] Typecheck, `npm test` and `npm run build:site` pass
 
 ## Comments
 
@@ -41,3 +41,4 @@ make the same bump by hand), then check that every package still builds before m
 > Desired: `npm audit fix` for cross-spawn/vite/markdown-it; move typedoc forward (not the suggested downgrade); decide tsup 9 (rebase #92 or bump by hand) and confirm every package builds.
 > Out of scope: runtime dependency changes.
 - **2026-12-13** — `npm audit fix` (804a394f): vite 8.4.2, cross-spawn 7.1.2, markdown-it 14.3.3. tsup bumped by hand to ^9.0.0 (esbuild ^0.28.2); `npm run build` builds every package, typecheck and check-manifests pass. `npm audit --omit=dev` reports 0. Left: 2 moderate (minimatch through typedoc 0.28.20, the latest release; the only offered fix is a downgrade to typedoc 0.23.25).
+- **2026-12-13** — Closed. CI run 49091702062 and the Pages run (`build:site`) succeeded on main at `609a14d5`; PR #92 closed as superseded.
