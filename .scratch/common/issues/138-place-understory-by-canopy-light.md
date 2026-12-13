@@ -1,6 +1,6 @@
 # 138: Place understory and forest-floor flora on the forest pages by canopy light
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** [133 — Demo world background trees follow the cover field](133-demo-world-trees-follow-cover.md)
 
 Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Split from [125 — Floor and understory flora](125-floor-and-understory-flora.md):
@@ -26,3 +26,4 @@ species, `youngTree` / `TreeParams.age` < 1). Nothing places them yet.
 ## Comments
 
 - **2026-12-13** — Filed from 125 (133 had not landed on `main` when 125's other parts were pushed).
+- **2026-12-13** — Unblocked by 133 (resolved on main, `1f47a594`). Claimed by a delegated agent (own worktree, pushes to `main`).
