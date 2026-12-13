@@ -7,25 +7,34 @@
 // Needs a GPU, so it is not part of `npm test`.
 //
 //   npm run gate:forest -- [--base http://host:port/demo/] [--shots DIR] [--only text] [--backend webgpu|webgl]
-//                          [--enforce] [--record] [--no-lock] [--lock-wait S]
+//                          [--enforce] [--record [--runs N]] [--no-lock] [--lock-wait S]
 //
 // Exits 1 when a page fails to load, a view logs an error the baseline's `knownErrors` for its page and backend does
 // not list, or a metric that is over its budget is also worse than the view's entry in
 // scripts/forest-gate.baseline.json by more than TOLERANCE (after one re-measure that keeps each metric's better value,
 // for load bursts from other processes; while the machine's 1-minute load is at or above its core count, regressions
 // are only reported). The absolute budgets (60/30 fps, 1/2 ms main thread, 256 KB upload, 290/110 MB GPU) are reported
-// for every view but only fail with --enforce, since most pages are under them today (common 106). --record writes this
-// run's numbers and errors as the baseline (merged per view, so --only records just those). Without --base it starts
-// its own Vite dev server. It takes the shared GPU lock (flock on $GPU_LOCK, default
+// for every view but only fail with --enforce, since most pages are under them today (common 106).
+//
+// --record writes the run's numbers and errors as the baseline, merged per view (so --only records just those). It
+// loads every page --runs N times (default 2, one pass after the other) and keeps per view the better fps and the worse
+// main thread, upload and GPU memory: the gallery reads about 460 or 800 KB of upload per frame from one measurement to
+// the next on the same commit, and a baseline from the low reading fails the next high one (common 143). A pass measured
+// while the 1-minute load was at or above the core count is not recorded; a view with no other pass keeps its previous
+// entry (or stays absent), gets a `skip` line, and is named in the closing summary. The run then exits 75 (retry later:
+// re-record those views with --only once the machine is quiet), unless a view failed (1).
+//
+// Without --base it starts its own Vite dev server. It takes the shared GPU lock (flock on $GPU_LOCK, default
 // ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock, waiting up to --lock-wait S or $GPU_LOCK_WAIT seconds
 // (default 900). A lock still busy after the wait exits 75 (EX_TEMPFAIL: retry later) with
-// `forest-gate: GPU lock busy for N s`, so it never reads as a failed gate (1). One Chrome at a time, ~5 minutes.
+// `forest-gate: GPU lock busy for N s`, so it never reads as a failed gate (1). One Chrome at a time, ~5 minutes a pass.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { recordViews } from './forest-gate-record.mjs'
 import { findWorkingChrome, screenshotPage } from './photorealism/capture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -108,17 +117,17 @@ const has = (k) => args.includes(k)
 
 // Re-run under the shared GPU lock: the NVIDIA driver wedges when several headless WebGPU Chromes run at once.
 const LOCK = process.env.GPU_LOCK ?? join(homedir(), '.cache/threejs-worldgen-coord/gpu.lock')
-/** Exit status when the lock wait times out (sysexits EX_TEMPFAIL); 1 stays "the gate failed". */
-const LOCK_BUSY = 75
+/** Exit status for "retry later" (sysexits EX_TEMPFAIL): the lock wait timed out, or --record skipped busy views. */
+const TEMPFAIL = 75
 if (!has('--no-lock') && !process.env.FOREST_GATE_LOCKED) {
   if (spawnSync('flock', ['--version']).status === 0 && existsSync(dirname(LOCK))) {
     const wait = flag('--lock-wait', process.env.GPU_LOCK_WAIT ?? '900')
     const gate = [process.execPath, fileURLToPath(import.meta.url), ...args]
-    const r = spawnSync('flock', ['-w', wait, '-E', String(LOCK_BUSY), LOCK, ...gate], {
+    const r = spawnSync('flock', ['-w', wait, '-E', String(TEMPFAIL), LOCK, ...gate], {
       stdio: 'inherit',
       env: { ...process.env, FOREST_GATE_LOCKED: '1' }
     })
-    if (r.status === LOCK_BUSY)
+    if (r.status === TEMPFAIL)
       console.error(`forest-gate: GPU lock busy for ${wait} s (${LOCK}); retry, or wait longer with --lock-wait S`)
     process.exit(r.status ?? 1)
   }
@@ -128,6 +137,8 @@ if (!has('--no-lock') && !process.env.FOREST_GATE_LOCKED) {
 const SHOTS = flag('--shots', join(tmpdir(), 'forest-gate'))
 const ONLY = flag('--only')
 const ENFORCE = has('--enforce')
+const RECORD = has('--record')
+const RUNS = RECORD ? Math.max(1, Number(flag('--runs', '2')) || 1) : 1
 const backends = flag('--backend') ? [flag('--backend')] : BACKENDS
 
 // Installed before any page script: counts GPU upload bytes and records WebGPU device loss (three.js already logs
@@ -408,12 +419,13 @@ if (vram) console.log(`GPU memory in use before the run: ${vram.trim().replaceAl
 if (loadavg()[0] >= BUSY_LOAD)
   console.log(
     `Machine busy (1-minute load ${loadavg()[0].toFixed(0)}, ${BUSY_LOAD} cores): regressions are reported, not failed` +
-      (has('--record') ? '; a baseline recorded now is loose.' : '.')
+      (RECORD ? '; views measured at this load are not recorded.' : '.')
   )
 const started = Date.now()
 const results = []
 
-for (const page of PAGES) {
+// --record's passes: every page RUNS times, each pass after the last, so a pass's readings come from fresh page loads.
+for (const page of Array.from({ length: RUNS }, () => PAGES).flat()) {
   for (const backend of backends) {
     const views = page.views.filter((v) => !ONLY || `${page.id} ${v.name} ${backend}`.includes(ONLY))
     if (!views.length) continue
@@ -490,20 +502,19 @@ for (const page of PAGES) {
 await vite?.server.close()
 const failed = results.filter((r) => r.status !== 'ok')
 writeFileSync(join(SHOTS, 'results.json'), JSON.stringify(results, null, 2))
-if (has('--record')) {
+let skipped = []
+if (RECORD) {
   const head = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim()
-  const views = { ...baseline.views }
+  const merged = recordViews(baseline.views, results, BUSY_LOAD)
+  const views = merged.views
+  skipped = merged.skipped
+  for (const s of skipped)
+    console.log(
+      `skip ${s.key.padEnd(30)} measured at load ${s.loads.join(', ')} (≥ ${BUSY_LOAD} cores): ` +
+        (s.kept ? 'kept its previous entry' : 'left out, no previous entry')
+    )
   const knownErrors = { ...baseline.knownErrors }
   for (const r of results) knownErrors[pageBackend(r.key)] = []
-  for (const r of results)
-    if (r.fps != null)
-      views[r.key] = {
-        fps: r.fps,
-        mainMs: r.mainMs,
-        uploadKB: r.uploadKB,
-        gpuMB: r.gpuMB,
-        errors: r.errors.length
-      }
   for (const r of results) knownErrors[pageBackend(r.key)].push(...(r.errors ?? []))
   for (const k in knownErrors) knownErrors[k] = [...new Set(knownErrors[k])].sort()
   writeFileSync(
@@ -516,4 +527,9 @@ console.log(
   `\n${results.length - failed.length}/${results.length} views passed in ${((Date.now() - started) / 1000).toFixed(0)} s; ` +
     `shots and results.json in ${SHOTS}`
 )
-process.exit(failed.length ? 1 : 0)
+if (skipped.length)
+  console.log(
+    `--record skipped ${skipped.length} view(s) measured at load ≥ ${BUSY_LOAD}: ${skipped.map((s) => s.key).join(', ')}; ` +
+      're-record them with --only once the machine is quiet'
+  )
+process.exit(failed.length ? 1 : skipped.length ? TEMPFAIL : 0)
