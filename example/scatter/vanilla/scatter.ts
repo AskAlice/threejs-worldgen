@@ -25,11 +25,11 @@ import {
   createCoverReader,
   createLineupGround,
   createSightClearance,
-  createVegDensity,
   describe,
   grassOptions,
   lineupView,
   overlookView,
+  vegScatter,
   vegetationOptions,
   worldOptions
 } from '../shared/scatter-scene'
@@ -76,13 +76,14 @@ if (lineup) {
     cam?.pos[2] ?? camera.position.z,
     SCATTER_START.maxDistance
   )
-  const vegDensity = createVegDensity(world, sightClearance, !!cam, cover.at)
+  // Density and terrain as rules: tiles build on the world worker pool (same instances as on this thread).
+  const vegData = vegScatter(world, sightClearance, !!cam, cover)
   const veg = vegetationOptions(!params.has('noimpostors'))
   const build = (reportInitial = false) =>
     buildVegetationLayers(
       veg,
       renderer,
-      vegDensity,
+      vegData.density,
       reportInitial
         ? (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.7, detail)
         : undefined
@@ -92,7 +93,7 @@ if (lineup) {
   scatter = await Scatter.createAsync({
     camera,
     scene,
-    terrain: height,
+    ...vegData.settings,
     layers,
     ...SCATTER_START,
     warmupMs: 900,

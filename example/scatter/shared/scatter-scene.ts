@@ -1,8 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { CoverLattice, createSample, type World } from 'threejs-biomes'
-import { SettlementLandUse } from 'threejs-city'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
-import type { Scatter, ScatterStats } from 'threejs-scatter'
+import type { RuleSpec, Scatter, ScatterInput, ScatterStats } from 'threejs-scatter'
 import {
   createBarkMaterial,
   createFruitMaterial,
@@ -21,6 +20,9 @@ import { globeDrop } from '../../shared/globe'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
 import { worldWorkers } from '../../shared/world-workers'
+import { SMALL_FLORA_RE, type SightClearance, VEG_COVER, VEG_RULES, VEG_WORLD, type VegParams } from './veg-rules'
+
+export type { SightClearance }
 
 // Shared scene of the threejs-scatter sandboxes (scatter.ts and scatter-r3f.tsx): 18 tree, shrub, understory and
 // rock species from threejs-trees streamed by threejs-scatter over the globe world, trees where the world's cover field
@@ -56,8 +58,6 @@ export function worldOptions(lineup: boolean) {
   } satisfies Partial<DemoWorldOptions>
 }
 
-const SMALL_FLORA_RE =
-  /^(?:fern|shrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|rock|boulder)(?:#|$)/
 const TALL_TREE_RE =
   /^(?!fern(?:#|$)|shrub(?:#|$)|sagebrush(?:#|$)|rabbitbrush(?:#|$)|creosote(?:#|$)|yucca(?:#|$)|savannahGrass(?:#|$)|bunchgrass(?:#|$)|rock(?:#|$)|boulder(?:#|$)).*/
 
@@ -77,15 +77,6 @@ export function camOverride(
   const absY = cy < hCam + 0.5 ? hCam + cy : cy
   const absTy = ty < hTgt + 0.5 ? hTgt + ty : ty
   return { pos: [cx, absY, cz], target: [tx, absTy, tz] }
-}
-
-function distToSegmentXZ(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
-  const abx = bx - ax
-  const abz = bz - az
-  const len2 = abx * abx + abz * abz
-  if (len2 < 1e-6) return Math.hypot(px - ax, pz - az)
-  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (pz - az) * abz) / len2))
-  return Math.hypot(px - (ax + t * abx), pz - (az + t * abz))
 }
 
 /** Every species in a row (plus rocks), for inspecting the presets. `width` is the row's length. */
@@ -293,17 +284,6 @@ export const SPECIES: VegetationSpecies[] = [
   { name: 'rock', density: 0.22, variants: 1 }
 ]
 
-/** Where tall trees (and, closer in, everything) are kept away from: around the camera and along its first sightline. */
-export interface SightClearance {
-  camX: number
-  camZ: number
-  corridorEndX: number
-  corridorEndZ: number
-  tallRadius: number
-  smallRadius: number
-  corridorRadius: number
-}
-
 /** The overlook the default view searches around, and the direction it looks. */
 const OVERLOOK = { x: 87, z: 21, dirX: -Math.SQRT1_2, dirZ: Math.SQRT1_2 }
 
@@ -359,146 +339,30 @@ export function createCoverReader(world: World) {
 }
 export type CoverReader = ReturnType<typeof createCoverReader>
 
-/** Biome species the sandbox does not build, drawn as a similar one it does until common 126 places them. */
-const STAND_IN: Record<string, string> = {
-  maple: 'beech',
-  fir: 'spruce',
-  pine: 'spruce',
-  redwood: 'spruce',
-  olive: 'scrubOak',
-  cypress: 'juniper'
-}
-
-/** Per biome: each sandbox tree's share of that biome's trees (its scatter-table probabilities, as ratios). */
-function canopyMix(world: World): Map<string, number>[] {
-  const trees = new Set(SPECIES.map((s) => s.name).filter((n) => !SMALL_FLORA_RE.test(n)))
-  return world.options.biomes.map((b) => {
-    const mix = new Map<string, number>()
-    let total = 0
-    for (const e of b.scatter) {
-      const name = STAND_IN[e.species] ?? e.species
-      if (!trees.has(name)) continue
-      mix.set(name, (mix.get(name) ?? 0) + e.probability)
-      total += e.probability
-    }
-    for (const [k, v] of mix) mix.set(k, v / total)
-    return mix
-  })
-}
-
 /**
- * Per-species density: trees follow the cover field (`cover`), split by the biome mix; shrubs, understory and rocks
- * by biome weights with moisture/aridity/elevation fallbacks; nothing on water, in the sight clearance or in the
- * world's land-use clearings (corridors, farmland).
+ * The sandbox's vegetation as data: `density` for `buildVegetationLayers` and the `Scatter` settings (rules, terrain,
+ * worker pool) that build its tiles on the world worker pool from it, or on this thread where there are no workers.
  */
-export function createVegDensity(
-  world: World,
-  sightClearance: SightClearance,
-  hasCamOverride: boolean,
-  cover: (x: number, z: number) => number
-): (name: string, x: number, z: number) => number {
-  const bestSpecies: Record<string, number> = {}
-  for (const b of world.options.biomes) {
-    for (const entry of b.scatter) {
-      bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
-    }
-  }
-  const mixes = canopyMix(world)
-  // Corridor strips and farmland at their exact edges (the 16 m cover lattice blurs them).
-  const landUse = world.landUse instanceof SettlementLandUse ? world.landUse : null
-
-  const vegSample = createSample(8)
-  const checkSample = createSample(8)
-  let lastVegX = NaN
-  let lastVegZ = NaN
-  const sampleVegPoint = (x: number, z: number) => {
-    if (x !== lastVegX || z !== lastVegZ) {
-      lastVegX = x
-      lastVegZ = z
-      world.sample(x, z, vegSample)
-    }
-    return vegSample
-  }
-  const isWaterSafe = (x: number, z: number, bufferM: number, minAboveSea: number, minAboveWater: number): boolean => {
-    sampleVegPoint(x, z)
-    const localSea = world.options.seaLevel - globeDrop(x, z)
-    if (vegSample.elevation < localSea + minAboveSea) return false
-    if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + minAboveWater) return false
-    if (vegSample.river > 0.22) return false
-    if (vegSample.temperature < world.options.ground.snowTemperature) return false
-    if (vegSample.elevation > localSea + 4.5 && Number.isNaN(vegSample.waterLevel) && vegSample.river < 0.02) {
-      return true
-    }
-    if (bufferM > 0) {
-      for (const [ox, oz] of [
-        [bufferM, 0],
-        [-bufferM, 0],
-        [0, bufferM],
-        [0, -bufferM]
-      ]) {
-        world.sample(x + ox, z + oz, checkSample)
-        const nSea = world.options.seaLevel - globeDrop(x + ox, z + oz)
-        if (checkSample.elevation < nSea + minAboveSea * 0.8) return false
-        if (!Number.isNaN(checkSample.waterLevel) && checkSample.elevation <= checkSample.waterLevel + minAboveWater)
-          return false
-        if (checkSample.river > 0.25) return false
-      }
-    }
-    return true
-  }
-
-  return (name: string, x: number, z: number): number => {
-    const isSmall = SMALL_FLORA_RE.test(name)
-    const distCam = Math.hypot(x - sightClearance.camX, z - sightClearance.camZ)
-    if (distCam < sightClearance.smallRadius) return 0
-    if (!isSmall && distCam < sightClearance.tallRadius) return 0
-    const distCorridor = distToSegmentXZ(
-      x,
-      z,
-      sightClearance.camX,
-      sightClearance.camZ,
-      sightClearance.corridorEndX,
-      sightClearance.corridorEndZ
-    )
-    if (!isSmall && distCorridor < sightClearance.corridorRadius) return 0
-    if (hasCamOverride && isSmall && distCorridor < 2.1) return 0
-    if (landUse?.clears(x, z, !isSmall)) return 0
-
-    if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7)) return 0
-
-    // `isWaterSafe` already filled `vegSample` for `(x, z)`
-    if (!isSmall) {
-      // This tree's share of the trees of the biomes here that have any (the page draws no palms, acacias, …).
-      let share = 0
-      let wooded = 0
-      for (let k = 0; k < vegSample.count; k++) {
-        const mix = mixes[vegSample.biomes[k]]
-        if (!mix?.size) continue
-        wooded += vegSample.weights[k]
-        share += vegSample.weights[k] * (mix.get(name) ?? 0)
-      }
-      return share > 0 ? (cover(x, z) * share) / wooded : 0
-    }
-    let biomeW = 0
-    for (let k = 0; k < vegSample.count; k++) {
-      const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
-      if (entry) biomeW += vegSample.weights[k] * entry.probability
-    }
-    const baseBiome = biomeW > 0 ? Math.min(1, biomeW / (bestSpecies[name] || 1)) : 0
-    const moist = THREE.MathUtils.clamp((vegSample.moisture - 0.15) / 0.65, 0, 1)
-    const arid = 1 - moist
-
-    if (name === 'sagebrush' || name === 'rabbitbrush' || name === 'bunchgrass' || name === 'savannahGrass') {
-      return Math.max(baseBiome, 0.26 + 0.44 * arid)
-    }
-    if (name === 'creosote' || name === 'yucca') {
-      return Math.max(baseBiome, 0.12 + 0.34 * arid * THREE.MathUtils.smoothstep(vegSample.temperature, 11, 22))
-    }
-    if (name === 'fern' || name === 'shrub') {
-      return Math.max(baseBiome, 0.24 + 0.36 * moist)
-    }
-    return Math.max(baseBiome, 0.35)
-  }
+export function vegScatter(world: World, sight: SightClearance, camOverride: boolean, cover: CoverReader) {
+  const pool = worldWorkers()
+  const share = () =>
+    pool?.share(VEG_WORLD, { options: world.options, version: world.version, landUse: world.landUse?.data })
+  share()
+  // ponytail: tiles built before an edit keep the old world; regenerate the scatter if the sandbox ever edits it live.
+  world.onChange(share)
+  const trees = SPECIES.map((s) => s.name).filter((n) => !SMALL_FLORA_RE.test(n))
+  const params: Omit<VegParams, 'species' | 'share'> = { sight, camOverride, trees }
+  const density: RuleSpec = { rule: 'veg', params }
+  const settings = {
+    rules: VEG_RULES,
+    shared: new Map<string, unknown>([
+      [VEG_WORLD, world],
+      [VEG_COVER, cover.at]
+    ]),
+    pool: pool?.size ? pool : null,
+    terrain: { rule: 'world' }
+  } satisfies ScatterInput & { terrain: RuleSpec }
+  return { density, settings }
 }
 
 /**
@@ -540,7 +404,7 @@ export const VEGETATION_PANEL = {
 export async function buildVegetationLayers(
   veg: VegetationSettings,
   renderer: THREE.WebGPURenderer | null,
-  density: (name: string, x: number, z: number) => number,
+  density: ((name: string, x: number, z: number) => number) | RuleSpec,
   onProgress?: (done: number, total: number, detail: string) => void
 ) {
   const t = performance.now()

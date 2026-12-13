@@ -24,11 +24,11 @@ import {
   createLineupGround,
   type CoverReader,
   createSightClearance,
-  createVegDensity,
   describe,
   grassOptions,
   lineupView,
   overlookView,
+  vegScatter,
   vegetationOptions,
   worldOptions,
   type V3,
@@ -83,14 +83,15 @@ function Forest({
   }, [world])
   const camera = useThree((s) => s.camera)
   useFrame(() => void cover?.follow(camera.position.x, camera.position.z, scatterOptions.maxDistance))
-  const density = useMemo(() => cover && createVegDensity(world, sight, !!cam, cover.at), [world, sight, cam, cover])
+  // Density and terrain as rules: tiles build on the world worker pool (same instances as on this thread).
+  const vegData = useMemo(() => cover && vegScatter(world, sight, !!cam, cover), [world, sight, cam, cover])
 
   // Layers are (re)built, impostors baked, whenever a createVegetationLayers option changes (debounced).
   const [layers, setLayers] = useState<ScatterLayer[] | null>(null)
   const initial = layers === null
   const vegKey = JSON.stringify(veg)
   useEffect(() => {
-    if (!cover || !density) return
+    if (!cover || !vegData) return
     let cancelled = false
     const coverReady = cover.follow(
       cam?.pos[0] ?? camera.position.x,
@@ -102,7 +103,7 @@ function Forest({
         const next = await buildVegetationLayers(
           veg,
           gl,
-          density,
+          vegData.density,
           initial ? (done, total, detail) => floraTask.update((total > 0 ? done / total : 1) * 0.7, detail) : undefined
         )
         await coverReady
@@ -115,7 +116,7 @@ function Forest({
       cancelled = true
       clearTimeout(timer)
     }
-  }, [vegKey, density, gl])
+  }, [vegKey, vegData, gl])
   // The replaced layers are freed once <Scatter> has swapped them out.
   useEffect(() => {
     if (!layers) return
@@ -152,10 +153,10 @@ function Forest({
     }
   }, [grass])
 
-  if (!layers) return null
+  if (!layers || !vegData) return null
   return (
     <>
-      <Scatter ref={setScatter} terrain={height} layers={layers} {...scatterOptions} />
+      <Scatter ref={setScatter} {...vegData.settings} layers={layers} {...scatterOptions} />
       {aimed && <Grass ref={setGrass} {...grassProps} />}
     </>
   )

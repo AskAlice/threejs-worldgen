@@ -1,5 +1,5 @@
 import { WorldWorkers } from 'threejs-biomes'
-import WorldWorker from 'threejs-city/worker?worker'
+import WorldWorker from './world-worker?worker'
 
 let pool: WorldWorkers | undefined
 
