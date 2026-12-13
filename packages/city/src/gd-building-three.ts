@@ -9,7 +9,7 @@
  * procedural hip / gable / mansard-cap roof meshes.
  */
 import * as THREE from 'three'
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
+import { type GLTF, GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import {
   buildGdRoofGeometries,
   disposeGdRoofGeometries,
@@ -264,17 +264,20 @@ export interface GdBuildingAssets {
   dispose: () => void
 }
 
-/** Shared cache across multiple {@link loadGdBuildingAssets} calls so clutter and modules never fetch twice. */
+/** Shared cache across multiple {@link loadGdBuildingAssets} calls so clutter, modules and textures never load twice. */
 export interface GdAssetCache {
   modules: Map<string, Promise<GdLoadedModule>>
   extraMaterials: Map<string, Promise<Map<string, THREE.Material>>>
+  /** One texture per image file, sampler and transform, shared by every module that uses it. */
+  textures?: Map<string, THREE.Texture>
 }
 
 /** Create a reusable asset cache for loading multiple building types efficiently. */
 export function createGdAssetCache(): GdAssetCache {
   return {
     modules: new Map(),
-    extraMaterials: new Map()
+    extraMaterials: new Map(),
+    textures: new Map()
   }
 }
 
@@ -298,6 +301,39 @@ function joinAssetUrl(baseUrl: string, relPath: string): string {
   const cleanBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`
   const cleanRel = relPath.startsWith('/') ? relPath.slice(1) : relPath
   return `${cleanBase}${cleanRel}`
+}
+
+/**
+ * Points a loaded module's materials at one shared texture per image file, sampler and transform. Module GLBs share
+ * their texture files (4309 references to 552 files), and GLTFLoader makes a new texture, so a new GPU upload, per GLB:
+ * the city demo's module buildings ran an 8 GB GPU out of memory.
+ */
+function shareModuleTextures(gltf: GLTF, url: string, shared: Map<string, THREE.Texture>): void {
+  const { json, associations } = gltf.parser
+  const base = new URL(url, 'file:///')
+  gltf.scene.traverse((obj) => {
+    const mesh = obj as THREE.Mesh
+    if (!mesh.isMesh) return
+    for (const mat of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
+      const slots = mat as unknown as Record<string, unknown>
+      for (const key in slots) {
+        const tex = slots[key] as THREE.Texture | null
+        if (!tex?.isTexture) continue
+        const index = associations.get(tex)?.textures
+        const def = index === undefined ? undefined : json.textures?.[index]
+        const uri = json.images?.[def?.source ?? def?.extensions?.EXT_texture_webp?.source]?.uri
+        if (typeof uri !== 'string') continue
+        const { offset: o, repeat: r } = tex
+        const id = `${new URL(uri, base).href}|${def.sampler}|${tex.colorSpace}|${tex.channel}|${o.x},${o.y},${r.x},${r.y},${tex.rotation}`
+        const kept = shared.get(id)
+        if (!kept) shared.set(id, tex)
+        else if (kept !== tex) {
+          slots[key] = kept
+          tex.dispose()
+        }
+      }
+    }
+  })
 }
 
 /** Fetch and parse `scripts/blender/assets/glb/manifest.json` (served at `/assets/glb/manifest.json`). */
@@ -550,6 +586,8 @@ export async function loadGdBuildingAssets(
     }
     const url = joinAssetUrl(baseUrl, entry.file)
     const promise = loader.loadAsync(url).then((gltf) => {
+      cache.textures ??= new Map()
+      shareModuleTextures(gltf, url, cache.textures)
       const { parts, materials } = extractModulePartsFromScene(gltf.scene, anisotropy)
       const exportCellWidth = isClutter ? 1.0 : (entry.cellSize?.[0] ?? typeSpec.cell[0])
       const exportFloorHeight = isClutter ? 1.0 : (entry.cellSize?.[1] ?? typeSpec.cell[1])
