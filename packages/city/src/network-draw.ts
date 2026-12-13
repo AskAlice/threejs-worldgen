@@ -182,14 +182,14 @@ function channelUnder(c: Crossing, hw: number, side: number): [number, number] {
   return [Math.min(c.along + c.half, Math.max(c.along - c.half, at)), (c.width / 2 + 0.5) / sin]
 }
 
-// 0…1: how far into a ford's water the edge on `side` is at `along`.
+// 0…1: how far into a ford's water the edge on `side` is at `along` (dry washes stay dry).
 function fordWet(cr: readonly Crossing[], along: number, hw: number, side: number): number {
   let wet = 0
   for (const c of cr) {
     if (c.type !== 'ford') continue
     const [at, ext] = channelUnder(c, hw, side)
     const d = Math.abs(along - at) - (ext - 0.5)
-    wet = Math.max(wet, d <= 0 ? 1 : d >= 1.5 ? 0 : 1 - d / 1.5)
+    wet = Math.max(wet, (d <= 0 ? 1 : d >= 1.5 ? 0 : 1 - d / 1.5) * c.running)
   }
   return wet
 }

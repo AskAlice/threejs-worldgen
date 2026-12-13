@@ -58,6 +58,8 @@ export interface Crossing {
   flowZ: number
   /** Creek width, metres. */
   width: number
+  /** 1 where the creek runs, 0 in a dry wash (no water; its surface is its bed). */
+  running: number
   /** Highest creek water under the crossing, and the creek's bed where the centre line crosses it, local y. */
   surface: number
   bed: number
@@ -190,6 +192,7 @@ export function linkCrossings(
       flowX,
       flowZ,
       width,
+      running: c.running,
       surface: water,
       bed,
       height,
