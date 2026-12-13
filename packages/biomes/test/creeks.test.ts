@@ -7,6 +7,7 @@ import {
   creekTile,
   CreekTiles,
   createSample,
+  farmlandAt,
   SEGMENT_STRIDE,
   World,
   WorldWorkers,
@@ -392,6 +393,26 @@ test('marsh thins cover; ponds and marsh are the same whichever tile is built fi
     }
   assert.ok(marshy > 50, `${marshy} marsh points`)
   assert.ok(thinned > 0, `${thinned} of ${marshy} marsh points thinned`)
+
+  // Land use farms everywhere it can, but never a parcel whose centre is marsh.
+  const farmed = new World(WET)
+  farmed.landUse = {
+    data: null,
+    at: (_x, _z, out) => ((out.farming = 1), (out.cleared = 0), out),
+    request: async () => {}
+  }
+  let fields = 0
+  let marshCentres = 0
+  for (let z = -1024; z < 1024; z += 32)
+    for (let x = 0; x < 2048; x += 32) {
+      const f = farmlandAt(farmed, x, z)
+      if (f.kind) fields++
+      const [x0, z0, x1, z1] = f.parcel
+      if (farmed.wetlandAt((x0 + x1) / 2, (z0 + z1) / 2).marsh <= 0.5) continue
+      marshCentres++
+      assert.equal(f.kind, null, `farmland on marsh at ${x}, ${z}`)
+    }
+  assert.ok(fields > 100 && marshCentres > 0, `${fields} farmed points, ${marshCentres} on marsh parcels`)
 })
 
 test('creeks hand off to rivers where their water begins, at its level; tributaries stop at the bank they join', () => {

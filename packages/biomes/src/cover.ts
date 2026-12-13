@@ -200,14 +200,14 @@ export function createFarmlandSample(): FarmlandSample {
 
 // Per world: parcel key → kind index + 1 (0 = wild), for the land use and world version it was found with.
 const farmMemo = new WeakMap<World, { landUse: LandUse; version: number; kinds: Map<number, number> }>()
-let farmScratch: { s: WorldSample; n: WorldSample; use: LandUseSample } | undefined
+let farmScratch: { s: WorldSample; n: WorldSample; use: LandUseSample; wet: WetlandSample } | undefined
 
 /**
  * The farmland parcel at local (x, z). Parcels are a world-anchored grid of `farmland.parcel` metres, each square one
  * field or split into two or three strips. A parcel is farmed when its seeded random is below the farming pressure
- * of `world.landUse` at its centre times how good the land is there (flat, dry land; nothing on water) times the
- * biomes' farmland mix (`BiomeDef.farmland`), so the best land near settlements is farmed first; its kind is drawn
- * from that mix. Everything is decided at the parcel's centre, so a parcel is all one kind, with hard edges.
+ * of `world.landUse` at its centre times how good the land is there (flat, dry land; nothing on water or marsh)
+ * times the biomes' farmland mix (`BiomeDef.farmland`), so the best land near settlements is farmed first; its kind is
+ * drawn from that mix. Everything is decided at the parcel's centre, so a parcel is all one kind, with hard edges.
  */
 export function farmlandAt(
   world: World,
@@ -254,14 +254,16 @@ export function farmlandAt(
 
 // Kind index + 1 of the parcel centred at local (cx, cz), or 0 if it stays wild.
 function farmKind(world: World, cx: number, cz: number, r: number, pick: number): number {
-  farmScratch ??= { s: createSample(32), n: createSample(32), use: createLandUseSample() }
-  const { s, n, use } = farmScratch
+  farmScratch ??= { s: createSample(32), n: createSample(32), use: createLandUseSample(), wet: createWetlandSample() }
+  const { s, n, use, wet } = farmScratch
   const o = world.options
   const f = o.cover.farmland
   const farming = (world.landUse as LandUse).at(cx, cz, use).farming
   if (!(farming > 0)) return 0
   rawSample(world, cx, cz, s)
   if (s.waterLevel > s.elevation || s.river > 0.2) return 0
+  // Marsh and ponds stay wild (the 16 m sample above is too coarse to see them).
+  if (wetlandAt(world, cx, cz, wet).marsh > 0.5) return 0
   const dx =
     (rawSample(world, cx + SLOPE_STEP, cz, n).elevation - rawSample(world, cx - SLOPE_STEP, cz, n).elevation) / 16
   const dz =
