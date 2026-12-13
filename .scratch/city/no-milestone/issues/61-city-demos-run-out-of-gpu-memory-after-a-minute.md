@@ -21,3 +21,10 @@ targets). Not yet measured on WebGL2.
 ## Comments
 
 - **2026-12-13** — Filed by the forest coordinator from the common 131 fix report (noted there on main; no ticket existed).
+- **2026-12-13** — Likely already fixed by `d4e264d1` (common 134; the 131 note that prompted this ticket was written
+  before it and didn't link it). Cause found there: serving `assets/glb/` switches the city's Blender buildings to GD
+  module GLBs, which reference 552 texture files 4309 times, and GLTFLoader uploaded a texture per GLB. A/B on
+  `7d2d26a2`: city-r3f without `glb/` passed (49 fps, 0 errors); with it, `VK_ERROR_OUT_OF_DEVICE_MEMORY` and ~39k
+  errors about 60 s in, GPU memory of the page's process climbing ~170 MB/s to 7.3 GB. `shareModuleTextures`
+  (`packages/city/src/gd-building-three.ts`) keeps one texture per file, sampler and transform; after it both city
+  pages logged 0 errors over ~70 s. The 5-minute flat-memory soak this ticket asks for is queued on the GPU lock.
