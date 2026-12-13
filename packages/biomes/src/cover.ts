@@ -24,7 +24,19 @@ import {
   type CreekSample,
   type WetlandSample
 } from './creeks.ts'
-import { cellular, clamp, fbm, hash01, hash4, seedOf, smoothstep, warp, type CellSample, type Vec3 } from './noise.ts'
+import {
+  cellular,
+  clamp,
+  fbm,
+  hash01,
+  hash4,
+  seedOf,
+  smoothstep,
+  visibleOctaves,
+  warp,
+  type CellSample,
+  type Vec3
+} from './noise.ts'
 import { createSample, PLANE_Y, type World, type WorldSample } from './world.ts'
 import type { SharedWorld } from './worker-jobs.ts'
 import { isJobCancelled, jobKind, type WorldWorkers } from './world-workers.ts'
@@ -351,19 +363,7 @@ export function coverAt(
   const pole = sphere && p[1] < 0 ? -1 : 1
   const aspect = slope > 0 ? ((pole * dz) / slope) * smoothstep(0.05, 0.35, slope) : 0
 
-  // Moisture counts against the climate biomes' own moisture (override biomes such as coast or peaks have none).
-  let target = 0
-  let climate = 0
-  let wetter = 0
-  for (let i = 0; i < s.count; i++) {
-    const b = o.biomes[s.biomes[i]]
-    target += s.weights[i] * (b.cover ?? 0)
-    if (b.placement !== 'climate') continue
-    climate += s.weights[i]
-    wetter += s.weights[i] * (s.moisture - b.moisture)
-  }
-  target = clamp(target * c.amount, 0, 1)
-  if (climate > 0) wetter /= climate
+  const { target, wetter } = climateTerms(world, s)
 
   // Terrain moves the target around. Moisture and aspect are symmetric, scaled by 4T(1 − T) so they move clearings
   // and woodlots without pushing the local target past 0 or 1 (which would change the biome's average); hangers
@@ -382,28 +382,20 @@ export function coverAt(
     c.hangers * smoothstep(0.02, 0.1, target) * smoothstep(c.hangerSlope, 2 * c.hangerSlope, slope) * open * open +
     c.riparian * riparian * open * (0.35 + 0.65 * creek.running)
 
-  // Uniform rank of the stand noise (Gaussian CDF of the fBm): forest where it is below the local target.
-  const nx = sphere ? p[0] : x
-  const ny = sphere ? p[1] : PLANE_Y
-  const nz = sphere ? p[2] : z
-  const noise = fbm(seed + 40, nx, ny, nz, {
-    frequency: 1 / c.patchScale,
-    octaves: PATCH_OCTAVES,
-    lacunarity: 2,
-    gain: 0.5
-  })
+  // Uniform rank of the stand noise (Gaussian CDF of the fBm): forest where it is below the local target. On a planet
+  // the noise lives on the sphere, not on the frame's tangent plane, so cover does not depend on where the frame is
+  // and the planet bake (`meanCoverAt`) reads the same stands.
+  const k = sphere ? o.radius / Math.hypot(p[0], p[1], p[2]) : 1
+  const nx = sphere ? p[0] * k : x
+  const ny = sphere ? p[1] * k : PLANE_Y
+  const nz = sphere ? p[2] * k : z
+  const noise = fbm(seed + 40, nx, ny, nz, standNoise(c))
   const rank = 0.5 * (1 + erf(noise / PATCH_SIGMA / Math.SQRT2))
   const edge = Math.max(1e-4, c.edge)
   // The edge is symmetric, so a biome still averages its target; the last factor keeps target-0 land bare.
   let cover = smoothstep(-edge, edge, local - rank) * smoothstep(0, edge, local)
 
-  // Treeline: metres below the altitude where it is `treelineTemperature`, on high ground only (as the alpine biome;
-  // cold lowlands are taiga or tundra, whose targets already say how much grows there).
-  const r = o.rules
-  const lapse = Math.max(1e-3, o.climate.lapseRate)
-  const below = ((s.temperature - r.treelineTemperature) / lapse) * 1000
-  const high = smoothstep(r.alpineMinHeight * 0.7, r.alpineMinHeight, h - o.seaLevel)
-  const treeline = 1 - high * (1 - (c.krummholz > 0 ? smoothstep(0, c.krummholz, below) : below > 0 ? 1 : 0))
+  const treeline = treelineAt(world, s)
   // Land use: farmland parcels replace the wild cover, corridors clear it (hard edges both). Only on lattices no
   // coarser than a parcel: a coarser cell resolves neither parcels nor corridors, and reading land use there builds
   // the settlement network out to the far canopy's ~185 km, in every worker at once (common 140: a level-5 tile took
@@ -446,6 +438,88 @@ export function coverAt(
   out.farmland = farmland
   out.cleared = cleared
   return out
+}
+
+const climateOut = { target: 0, wetter: 0 }
+
+// The biomes' blended cover target (× `cover.amount`), and how much wetter the ground is than the climate biomes'
+// own moisture (override biomes such as coast or peaks have none). Returns a shared object.
+function climateTerms(world: World, s: WorldSample): { target: number; wetter: number } {
+  const o = world.options
+  let target = 0
+  let climate = 0
+  let wetter = 0
+  for (let i = 0; i < s.count; i++) {
+    const b = o.biomes[s.biomes[i]]
+    target += s.weights[i] * (b.cover ?? 0)
+    if (b.placement !== 'climate') continue
+    climate += s.weights[i]
+    wetter += s.weights[i] * (s.moisture - b.moisture)
+  }
+  climateOut.target = clamp(target * o.cover.amount, 0, 1)
+  climateOut.wetter = climate > 0 ? wetter / climate : 0
+  return climateOut
+}
+
+// Treeline: metres below the altitude where it is `treelineTemperature`, on high ground only (as the alpine biome;
+// cold lowlands are taiga or tundra, whose targets already say how much grows there). `s` has raw elevation.
+function treelineAt(world: World, s: WorldSample): number {
+  const o = world.options
+  const r = o.rules
+  const kr = o.cover.krummholz
+  const lapse = Math.max(1e-3, o.climate.lapseRate)
+  const below = ((s.temperature - r.treelineTemperature) / lapse) * 1000
+  const high = smoothstep(r.alpineMinHeight * 0.7, r.alpineMinHeight, s.elevation - o.seaLevel)
+  return 1 - high * (1 - (kr > 0 ? smoothstep(0, kr, below) : below > 0 ? 1 : 0))
+}
+
+const standNoise = (c: CoverOptions) => ({
+  frequency: 1 / c.patchScale,
+  octaves: PATCH_OCTAVES,
+  lacunarity: 2,
+  gain: 0.5
+})
+
+/**
+ * Mean canopy cover over ground about `footprint` metres across, for maps whose texels are too coarse to resolve
+ * stands (the planet bake, `bakePlanetMaps`). `s` is the world sample at planet-centred point (x, y, z) (raw
+ * elevation). It is {@link coverAt}'s cover with the stand noise's octaves finer than the footprint averaged out:
+ * forest where the noise is below the rank threshold, so the mean is the chance that the unresolved octaves (Gaussian)
+ * keep it there. Over a texel much larger than a stand it is the local target; over a fine one, `coverAt`'s stands.
+ *
+ * ponytail: leaves out what varies below a map texel and needs more samples (the slope terms: aspect, hangers and
+ * cliffs; creeks; land use, which would need every settlement on the planet). Add them if a bake ever resolves them.
+ */
+export function meanCoverAt(world: World, s: WorldSample, x: number, y: number, z: number, footprint: number): number {
+  const o = world.options
+  const c = o.cover
+  const { target, wetter } = climateTerms(world, s)
+  const open = 1 - target
+  const local = target + 4 * target * open * c.moisture * wetter * (0.5 + open)
+  const edge = Math.max(1e-4, c.edge)
+  const k = o.radius / (Math.hypot(x, y, z) || 1)
+  const opts = standNoise(c)
+  const minWavelength = 2 * footprint
+  const noise = fbm(seedOf(o.seed) + 40, x * k, y * k, z * k, opts, minWavelength)
+  // Variance share of the octaves the footprint drops (each octave's amplitude is `gain` times the last's).
+  const kept = visibleOctaves(opts, minWavelength)
+  let all = 0
+  let dropped = 0
+  for (let i = 0, v = 1; i < PATCH_OCTAVES; i++, v *= opts.gain * opts.gain) {
+    all += v
+    if (i >= kept) dropped += v
+  }
+  const sigma = PATCH_SIGMA * Math.sqrt(dropped / all)
+  let cover: number
+  if (sigma < 1e-4) cover = smoothstep(-edge, edge, local - 0.5 * (1 + erf(noise / PATCH_SIGMA / Math.SQRT2)))
+  else {
+    // rank < local ⇔ noise < σ·Φ⁻¹(local); Φ⁻¹ by Tukey's lambda approximation (|error| < 0.01).
+    const p = clamp(local, 1e-4, 1 - 1e-4)
+    const threshold = PATCH_SIGMA * 4.91 * (p ** 0.14 - (1 - p) ** 0.14)
+    cover = 0.5 * (1 + erf((threshold - noise) / sigma / Math.SQRT2))
+  }
+  cover *= smoothstep(0, edge, local) * treelineAt(world, s) * (1 - s.river) * (1 - c.marsh * s.marsh)
+  return s.waterLevel > s.elevation ? 0 : cover
 }
 
 // World sample at local (x, z) with raw elevation (above the base surface, no frame curvature); `point` gets the

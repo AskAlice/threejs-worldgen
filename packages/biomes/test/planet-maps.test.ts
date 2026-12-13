@@ -9,6 +9,7 @@ import {
   createPlanetTextures,
   createSample,
   earthLike,
+  meanCoverAt,
   WorldWorkers
 } from '../src/index.ts'
 import { biomesJobs } from '../src/worker-jobs.ts'
@@ -150,6 +151,9 @@ test('bakePlanetMapsAsync with createWorker matches bakePlanetMaps byte-for-byte
     onProgress: (f) => seen.push(f)
   })
   assert.equal(made, 3)
+  // The bands agree on the canopy cover too (albedo alpha), and there is some to agree on.
+  const cover = new Set(Array.from({ length: 48 * 80 }, (_, p) => res.albedo[p * 4 + 3]))
+  assert.ok(cover.size > 20, `expected varied cover, got ${cover.size} levels`)
   assert.deepEqual(res.albedo, sync.albedo)
   assert.deepEqual(res.surfaceMask, sync.surfaceMask)
   assert.equal(seen[seen.length - 1], 1)
@@ -187,5 +191,44 @@ test('PLANET_BAKE_VERSION is bumped whenever the baked bytes change', () => {
   })
   const hash = createHash('sha256').update(albedo).update(surfaceMask).digest('hex').slice(0, 16)
   // If this fails because you changed the bake on purpose: bump PLANET_BAKE_VERSION and update both values here.
-  assert.deepEqual({ version: PLANET_BAKE_VERSION, hash }, { version: 1, hash: '40b1ab7e76090c06' })
+  assert.deepEqual({ version: PLANET_BAKE_VERSION, hash }, { version: 2, hash: '14c89b1171833954' })
+})
+
+test('albedo alpha is the canopy cover over each texel: meanCoverAt at its centre, none at sea', () => {
+  const R = 60_000
+  const world = new World(earthLike({ seed: 7, radius: R }))
+  const width = 96
+  const height = 48
+  const { albedo, surfaceMask } = bakePlanetMaps(world, { width, height })
+  const s = createSample()
+  let land = 0
+  let same = 0
+  let forest = 0
+  for (let j = 0; j < height; j++) {
+    const lat = ((j + 0.5) / height - 0.5) * Math.PI
+    for (let i = 0; i < width; i++) {
+      const lon = ((i + 0.5) / width - 0.5) * 2 * Math.PI
+      const p = [Math.cos(lat) * Math.sin(lon) * R, Math.sin(lat) * R, Math.cos(lat) * Math.cos(lon) * R] as const
+      const a = albedo[(j * width + i) * 4 + 3]
+      if (surfaceMask[(j * width + i) * 4] > 250) {
+        assert.equal(a, 0, 'no forest at sea')
+        continue
+      }
+      world.sampleAt(
+        p[0],
+        p[1],
+        p[2],
+        s,
+        Math.min(20, Math.max(2, ((2 * Math.PI) / width) * R * Math.max(0.25, Math.cos(lat)) * 0.25))
+      )
+      const c = Math.round(meanCoverAt(world, s, p[0], p[1], p[2], (Math.PI / height) * R) * 255)
+      // Never more than the field's cover (coasts blend it out, and the bake's rock takes it away).
+      assert.ok(a <= c + 1, `texel ${i}, ${j}: alpha ${a} > cover ${c}`)
+      land++
+      if (Math.abs(a - c) <= 1) same++
+      if (a > 160) forest++
+    }
+  }
+  assert.ok(same > 0.7 * land, `${same} of ${land} land texels hold meanCoverAt`)
+  assert.ok(forest > 0.05 * land, `expected forests from orbit, got ${forest} of ${land} land texels`)
 })

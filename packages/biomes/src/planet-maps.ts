@@ -9,6 +9,7 @@ import {
   SRGBColorSpace
 } from 'three/webgpu'
 import { GROUND_MATERIALS } from './biomes.ts'
+import { meanCoverAt } from './cover.ts'
 import { clamp, fbm, lerp, seedOf, smoothstep } from './noise.ts'
 import { createSample, hexToRgb, type World } from './world.ts'
 import { defaultWorkerCount, jobKind, WorldWorkers } from './world-workers.ts'
@@ -16,8 +17,9 @@ import { defaultWorkerCount, jobKind, WorldWorkers } from './world-workers.ts'
 /**
  * Version of the {@link bakePlanetMaps} output. Bump it whenever the baked bytes change, so caches keyed on it
  * (the demos' IndexedDB cache) miss; `planet-maps.test.ts` pins a fingerprint of the output to this number.
+ * 2: albedo alpha holds canopy cover, and the RGB is the ground under it.
  */
-export const PLANET_BAKE_VERSION = 1
+export const PLANET_BAKE_VERSION = 2
 
 /** Options for {@link bakePlanetMaps}. */
 export interface PlanetMapOptions {
@@ -33,7 +35,10 @@ export interface PlanetMapData {
   width: number
   /** Texture height in pixels. */
   height: number
-  /** sRGB albedo bytes (`RGBA`, `flipY = false`: row 0 = south pole, col 0 = antimeridian `lon = −180°`). */
+  /**
+   * Albedo bytes (`RGBA`, `flipY = false`: row 0 = south pole, col 0 = antimeridian `lon = −180°`): sRGB ground
+   * colour under the trees, and in `A` (linear) the mean canopy cover over the texel (`meanCoverAt`; 0 at sea).
+   */
   albedo: Uint8ClampedArray<ArrayBuffer>
   /**
    * Linear PBR surface mask bytes (`RGBA`, `flipY = false`):
@@ -60,8 +65,6 @@ const SHELF_OCEAN = hexToRgb('#1b7785')
 const TROPICAL_REEF = hexToRgb('#30a59f')
 const SEA_ICE_COLOR = hexToRgb('#dfeaf4')
 const SEA_ICE_CRACK = hexToRgb('#19334d')
-const RAINFOREST_DEEP = hexToRgb('#183619')
-const TAIGA_DEEP = hexToRgb('#223929')
 const ARID_DUNE = hexToRgb('#c6a472')
 const ARID_OCHRE = hexToRgb('#a6784d')
 const ROCK_HEX = hexToRgb('#645e57')
@@ -89,6 +92,8 @@ interface PlanetBakeContext {
   readonly temp: Float32Array
   readonly moist: Float32Array
   readonly river: Float32Array
+  /** Mean canopy cover over the texel (`meanCoverAt`). */
+  readonly cover: Float32Array
   readonly baseR: Float32Array
   readonly baseG: Float32Array
   readonly baseB: Float32Array
@@ -163,6 +168,7 @@ function createPlanetBakeContext(
     temp: new Float32Array(count),
     moist: new Float32Array(count),
     river: new Float32Array(count),
+    cover: new Float32Array(count),
     baseR: new Float32Array(count),
     baseG: new Float32Array(count),
     baseB: new Float32Array(count),
@@ -192,9 +198,11 @@ function bakePlanetSampleRows(ctx: PlanetBakeContext, jStart: number, jEnd: numb
     temp,
     moist,
     river,
+    cover,
     baseR,
     baseG,
     baseB,
+    dyMeters,
     sample0
   } = ctx
   for (let j = jStart; j < jEnd; j++) {
@@ -214,6 +222,8 @@ function bakePlanetSampleRows(ctx: PlanetBakeContext, jStart: number, jEnd: numb
       temp[idx] = sample.temperature
       moist[idx] = sample.moisture
       river[idx] = sample.river
+      // One footprint for every texel (the row height), so the cover's detail does not band with latitude.
+      cover[idx] = meanCoverAt(world, sample, nx * R, ny * R, nz * R, dyMeters)
 
       // Sample base biome ground mix without `overrides` so `sandBand` never draws artificial
       // shoreline outlines from orbit; slope rock, riverbanks and snow are added in pass 2.
@@ -243,6 +253,7 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
     temp,
     moist,
     river,
+    cover,
     baseR,
     baseG,
     baseB,
@@ -337,18 +348,10 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
       let lg = baseG[idx]
       let lb = baseB[idx]
 
-      // Enrich rainforest canopies, boreal taiga, and arid subtropical dune fields.
-      const tropicalLush =
-        smoothstep(17, 25, t) * smoothstep(0.56, 0.85, m) * smoothstep(800, 120, Math.max(0, h - sea))
-      const borealDark = smoothstep(-7, 2, t) * smoothstep(10, 4, t) * smoothstep(0.38, 0.72, m)
+      // Arid subtropical dune fields. Forest is not in the RGB: alpha holds its cover, and the terrain material lays
+      // its canopy colour over this ground (as it does near the camera), so the two match from orbit to the ground.
       const desertBelt = smoothstep(0.34, 0.14, m) * smoothstep(6, 22, t)
       const duneTone = clamp(0.5 + fine * 1.9, 0, 1)
-      lr = lerp(lr, RAINFOREST_DEEP[0], tropicalLush * 0.58)
-      lg = lerp(lg, RAINFOREST_DEEP[1], tropicalLush * 0.58)
-      lb = lerp(lb, RAINFOREST_DEEP[2], tropicalLush * 0.58)
-      lr = lerp(lr, TAIGA_DEEP[0], borealDark * 0.5)
-      lg = lerp(lg, TAIGA_DEEP[1], borealDark * 0.5)
-      lb = lerp(lb, TAIGA_DEEP[2], borealDark * 0.5)
       lr = lerp(lr, lerp(ARID_DUNE[0], ARID_OCHRE[0], duneTone), desertBelt * 0.52)
       lg = lerp(lg, lerp(ARID_DUNE[1], ARID_OCHRE[1], duneTone), desertBelt * 0.52)
       lb = lerp(lb, lerp(ARID_DUNE[2], ARID_OCHRE[2], duneTone), desertBelt * 0.52)
@@ -392,7 +395,8 @@ function bakePlanetShadeRows(ctx: PlanetBakeContext, jStart: number, jEnd: numbe
       albedo[p] = clamp(Math.round(outR * 255), 0, 255)
       albedo[p + 1] = clamp(Math.round(outG * 255), 0, 255)
       albedo[p + 2] = clamp(Math.round(outB * 255), 0, 255)
-      albedo[p + 3] = 255
+      // Canopy cover; none on the bake's own rock (its stand-in for the cliffs that clear forest on the ground).
+      albedo[p + 3] = clamp(Math.round(cover[idx] * landFactor * (1 - rockWeight) * 255), 0, 255)
 
       // PBR Surface Mask: R=water specular mask, G=roughness, B=elevNorm, A=snow/ice.
       const liquidWater = clamp(waterFactor * (1 - seaIce) + landFactor * riverWater * 0.75, 0, 1)

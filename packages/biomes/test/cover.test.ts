@@ -8,14 +8,16 @@ import {
   COVER_CELLS,
   COVER_JOB,
   CoverLattice,
+  coverAt,
   coverSpacing,
   createCreekSample,
   createSample,
+  meanCoverAt,
   riparianStrip,
+  understoryDensity,
   World,
   WorldWorkers,
   type CoverJob,
-  understoryDensity,
   type WorldInput
 } from '../src/index.ts'
 import { channelWorker } from './channel-worker.ts'
@@ -387,4 +389,69 @@ test('canopy lattice levels keep running creeks open as well, with no creek rout
       open++
     }
   assert.ok(open >= 20, `${open} level-1 points by running creeks`)
+})
+
+// Planet bake (common 128): `meanCoverAt` is the cover a map texel holds. Slope terms, creeks and land use are left
+// out of it (sub-texel), so they are off here.
+const noSlopeTerms = { aspect: 0, hangers: 0, cliffSlope: 1e9, riparian: 0 }
+
+/** A planet world, and its sample and sphere point under local (x, z) as the planet bake takes them. */
+function planetAt(R: number) {
+  const world = new World({ seed: 11, surface: 'sphere', radius: R, origin: [20, 30], cover: noSlopeTerms })
+  const s = createSample(8)
+  const at = (x: number, z: number) => {
+    const p = world.frame.basePoint(x, z)
+    const k = R / Math.hypot(p[0], p[1], p[2])
+    world.sampleAt(p[0] * k, p[1] * k, p[2] * k, s, 16)
+    return [p[0] * k, p[1] * k, p[2] * k] as const
+  }
+  return { world, s, at }
+}
+
+test('meanCoverAt over a footprint finer than the stands is coverAt: planet cover is anchored to the sphere', () => {
+  const { world, s, at } = planetAt(50_000)
+  let forest = 0
+  for (const [x, z] of grid(12_000, 397)) {
+    const [px, py, pz] = at(x, z)
+    const c = coverAt(world, x, z, undefined, 1).cover
+    assert.ok(Math.abs(meanCoverAt(world, s, px, py, pz, 1) - c) < 1e-9, `at ${x}, ${z}`)
+    if (c > 0.5) forest++
+  }
+  assert.ok(forest > 50, `expected forest in this corner of seed 11, got ${forest}`)
+  // Another frame origin reads the same stands at the same place on the planet.
+  const other = new World({ seed: 11, surface: 'sphere', radius: 50_000, origin: [20.02, 30.03], cover: noSlopeTerms })
+  const f = other.frame
+  let partial = 0
+  for (const [x, z] of grid(3000, 173)) {
+    const [lx, lz] = f.localOf(world.frame.basePoint(x, z))
+    const c = coverAt(world, x, z, undefined, 1).cover
+    assert.ok(Math.abs(coverAt(other, lx, lz, undefined, 1).cover - c) < 1e-6, `at ${x}, ${z}`)
+    if (c > 0.05 && c < 0.95) partial++
+  }
+  assert.ok(partial > 5, `expected stand edges here, got ${partial}`)
+})
+
+test('meanCoverAt over a map texel follows the mean of coverAt under it', () => {
+  const { world, s, at } = planetAt(50_000)
+  const F = 400
+  const pairs: [number, number][] = []
+  for (const [cx, cz] of grid(60_000, 5000)) {
+    const [px, py, pz] = at(cx, cz)
+    let g = 0
+    for (const [x, z] of grid(F, F / 10)) g += coverAt(world, cx + x + F / 20, cz + z + F / 20, undefined, 1).cover
+    pairs.push([meanCoverAt(world, s, px, py, pz, F), g / 100])
+  }
+  const bake = mean(pairs.map((p) => p[0]))
+  const ground = mean(pairs.map((p) => p[1]))
+  let xy = 0
+  let xx = 0
+  let yy = 0
+  for (const [a, b] of pairs) {
+    xy += (a - bake) * (b - ground)
+    xx += (a - bake) ** 2
+    yy += (b - ground) ** 2
+  }
+  const corr = xy / Math.sqrt(xx * yy)
+  assert.ok(Math.abs(bake - ground) < 0.03, `mean cover ${bake} baked vs ${ground} on the ground`)
+  assert.ok(corr > 0.8, `texel cover should follow the ground's, correlation ${corr}`)
 })

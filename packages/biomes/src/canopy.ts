@@ -24,7 +24,10 @@ import type { WorldWorkers } from './world-workers.ts'
 
 /** Distant canopy settings (`WorldTerrain` option `canopy`). */
 export interface CanopyOptions {
-  /** Draw distant forest from the cover field. Needs a worker pool (cover tiles build there); off without one. */
+  /**
+   * Draw distant forest from the cover field. The clipmap needs a worker pool (cover tiles build there); without one
+   * only the planet maps' baked cover (`WorldTerrain.setPlanetMaps`) draws it.
+   */
   enabled: boolean
   /**
    * Cover lattice level of each clipmap level, fine to coarse (1 = 32 m, 3 = 128 m, 5 = 512 m points). Fixed at
@@ -45,6 +48,13 @@ export interface CanopyOptions {
   floor: number
   /** Most cover data written per frame, KB (64 lattice points squared are 8 KB). */
   uploadKB: number
+  /**
+   * Camera altitude where the planet maps' baked cover starts to replace the clipmap's, metres (with planet maps;
+   * they also take over past the clipmap's reach at any altitude).
+   */
+  mapStart: number
+  /** Camera altitude where only the planet maps' cover is left, metres. */
+  mapEnd: number
 }
 
 /** Default {@link CanopyOptions}: canopy from 0.6 to 1.4 km (where WebGL2 impostors end; see common 109). */
@@ -57,7 +67,9 @@ export const DEFAULT_CANOPY: CanopyOptions = {
   relief: 1.1,
   height: 18,
   floor: 0.82,
-  uploadKB: 64
+  uploadKB: 64,
+  mapStart: 10_000,
+  mapEnd: 30_000
 }
 
 /**

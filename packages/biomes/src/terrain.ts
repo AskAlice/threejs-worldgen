@@ -292,6 +292,9 @@ export class WorldTerrain {
     this.uniforms.canopyRelief.value = c.relief
     this.uniforms.canopyHeight.value = c.height
     this.uniforms.canopyFloor.value = c.floor
+    this.uniforms.canopyOn.value = c.enabled ? 1 : 0
+    this.uniforms.canopyMapStart.value = c.mapStart
+    this.uniforms.canopyMapEnd.value = c.mapEnd
     if (c.enabled !== !!this.canopy) this.setCanopy(c.enabled)
     if (before.resolution !== o.resolution || before.rootSize !== o.rootSize || before.skirt !== o.skirt) this.clear()
     if (before.origin.join() !== o.origin.join()) this.placeMeshes()
@@ -497,6 +500,7 @@ export class WorldTerrain {
     this.canopy?.dispose()
     this.canopy = null
     u.canopyCover.value = this.blankCanopy
+    u.canopyFar.value = 0
     if (!on || !this.pool?.size) return
     const c = this.options.canopy
     const canopy = new CanopyCover(this.world, this.pool, c.levels, c.size)

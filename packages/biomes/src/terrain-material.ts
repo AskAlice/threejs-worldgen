@@ -233,8 +233,14 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
     canopyStart: uniform(600),
     /** Distance where the canopy is complete, metres. */
     canopyEnd: uniform(1400),
-    /** Distance where the canopy is gone again (the coarsest level's reach), metres. */
+    /** Distance where the live cover clipmap ends (the coarsest level's reach), metres; 0 without one. */
     canopyFar: uniform(0),
+    /** 1 = draw distant canopy (from the clipmap, and from the planet maps' cover where they take over). */
+    canopyOn: uniform(1),
+    /** Camera altitude where the planet maps' cover starts to replace the clipmap's, metres. */
+    canopyMapStart: uniform(10_000),
+    /** Camera altitude where only the planet maps' cover is left, metres. */
+    canopyMapEnd: uniform(30_000),
     /** Relief of the canopy bumps, × `canopyHeight`. */
     canopyRelief: uniform(1.1),
     /** Canopy height for the relief, metres. */
@@ -1083,9 +1089,16 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     vec2(dot(canopyVertical, u.canopyEast), dot(canopyVertical, u.canopyNorth).negate()).mul(u.canopyRadius),
     sphereFrame
   )
-  const canopyRamp = smoothstep(u.canopyStart, u.canopyEnd, camDist).mul(
-    smoothstep(u.canopyFar, u.canopyFar.mul(0.6), camDist)
+  // Hand-off to the planet maps (T5; common 128): their albedo alpha is the cover baked per texel (`meanCoverAt`).
+  // They take over where the clipmap ends (it reaches ~100 km) and, as the camera climbs from `canopyMapStart` to
+  // `canopyMapEnd`, everywhere; the clipmap's cover and the baked cover are the same field, so only stand detail
+  // finer than a map texel fades. With no clipmap (no worker pool) the maps carry it all.
+  const camAlt = distance(cameraPosition, u.planetCenter).sub(u.planetRadius)
+  const liveReach = select(u.canopyFar.greaterThan(0), smoothstep(u.canopyFar, u.canopyFar.mul(0.6), camDist), 0)
+  const mapHandoff = u.usePlanetMaps.mul(
+    max(smoothstep(u.canopyMapStart, max(u.canopyMapEnd, u.canopyMapStart.add(1)), camAlt), liveReach.oneMinus())
   )
+  const canopyRamp = smoothstep(u.canopyStart, u.canopyEnd, camDist).mul(max(liveReach, mapHandoff)).mul(u.canopyOn)
   // Stand edges wander by up to ~a cell, so the bilinear lattice reads as irregular edges, not 32 m stairs.
   const edgeWarp = Fn(() => {
     const out = vec2(0).toVar()
@@ -1102,7 +1115,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     const w = s.g.mul(smoothstep(lv.w, lv.w.mul(0.6), reach))
     canopyCover = mix(canopyCover, s.r.div(max(s.g, 1 / 255)), w)
   }
-  canopyCover = canopyCover.mul(submerge.oneMinus())
+  canopyCover = mix(canopyCover, albedoTex.a, mapHandoff).mul(submerge.oneMinus())
   const toCamera = normalize(cameraPosition.sub(positionWorld))
   const viewUp = clamp(dot(toCamera, canopyVertical), 0.05, 1)
   const sunUp = clamp(dot(u.sunDirection, canopyVertical), 0, 1)
@@ -1133,7 +1146,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const floorTint = mix(float(1), u.canopyFloor, canopyCover.mul(smoothstep(140, 240, camDist))).mul(
     mix(float(1), gapLit.mul(0.5).add(0.5), canopyRamp)
   )
-  color = mix(color.mul(floorTint), canopyAlbedo, canopyMix)
+  // Forest over a ground colour; the orbital map below gets the same (its RGB is the ground under the trees).
+  const withCanopy = (ground: Node<'vec3'>) => mix(ground.mul(floorTint), canopyAlbedo, canopyMix)
+  color = withCanopy(color)
   const canopyRelief = smoothstep(0.1, 0.9, canopyCover)
     .add(crownNoise.x.mul(0.25).mul(canopyCover))
     .mul(u.canopyHeight.mul(u.canopyRelief))
@@ -1149,8 +1164,9 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const ridgeLit = smoothstep(-0.08, 0.45, dot(normalWorldGeometry, u.sunDirection))
   const ridgeAccent = float(1).add(ridge.mul(0.18).mul(ridgeLit).mul(macroCavityStrength))
   color = color.mul(cavityAO).mul(ridgeAccent)
-  const mapLum = albedoTex.rgb.dot(vec3(0.2126, 0.7152, 0.0722))
-  const orbitalAlbedo = mix(vec3(mapLum), albedoTex.rgb, 1.18).mul(u.brightness).mul(0.95)
+  const mapRgb = withCanopy(albedoTex.rgb)
+  const mapLum = mapRgb.dot(vec3(0.2126, 0.7152, 0.0722))
+  const orbitalAlbedo = mix(vec3(mapLum), mapRgb, 1.18).mul(u.brightness).mul(0.95)
   color = mix(color, orbitalAlbedo.mul(mix(farMod, vec3(1), maskTex.r)), planetBlend)
 
   const ndotl = dot(bodyDir, u.sunDirection)

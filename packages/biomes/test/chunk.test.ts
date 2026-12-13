@@ -414,3 +414,37 @@ test('near chunks carry the forest floor: biome litter colour and the canopy cov
   }
   assert.ok(err < 0.03, `planet floor cover should follow coverAt in the frame, mean error ${err}`)
 })
+
+// Forest from orbit (common 128): the vertex data the canopy is shaded from must not step where two cube faces meet.
+test('chunks on neighbouring cube faces agree on every vertex they share: position, climate, colour, canopy, floor', () => {
+  const world = new World({ seed: 11, surface: 'sphere', radius: 50_000, origin: [0, 45] })
+  const n = settings.resolution
+  const last = 2 ** 9 - 1
+  // +z face's east edge is +x face's west edge (u = x / z = 1 there, u = -z / x = -1 here; v = y / |x| on both).
+  let shared = 0
+  for (const y of [255, 256]) {
+    const a = buildChunk(world, { face: 4, level: 9, x: last, y }, settings)
+    const b = buildChunk(world, { face: 0, level: 9, x: 0, y }, settings)
+    for (let v = 0; v < n * n; v++) {
+      const pa = worldPos(a, v)
+      for (let w = 0; w < n * n; w++) {
+        const pb = worldPos(b, w)
+        if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) > 0.01) continue
+        shared++
+        for (let c = 0; c < 4; c++) {
+          assert.equal(a.floor[v * 4 + c], b.floor[w * 4 + c], `floor ${c} at vertex ${v}`)
+          assert.equal(a.canopy[v * 4 + c], b.canopy[w * 4 + c], `canopy ${c} at vertex ${v}`)
+        }
+        for (let c = 0; c < 3; c++) {
+          assert.equal(a.climate[v * 4 + c], b.climate[w * 4 + c], `climate ${c} at vertex ${v}`)
+          assert.equal(a.colors[v * 3 + c], b.colors[w * 3 + c], `colour ${c} at vertex ${v}`)
+          // Slope and normals come from each face's own grid neighbours: equal to a fraction of a percent.
+          assert.ok(Math.abs(a.normals[v * 3 + c] - b.normals[w * 3 + c]) < 1e-3, `normal ${c} at vertex ${v}`)
+        }
+        const slope = a.climate[v * 4 + 3]
+        assert.ok(Math.abs(slope - b.climate[w * 4 + 3]) < 0.01 * slope + 1e-4, `slope at vertex ${v}`)
+      }
+    }
+  }
+  assert.equal(shared, 2 * n, 'one column of each chunk lies on the face edge')
+})
