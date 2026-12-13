@@ -2,10 +2,16 @@ import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_CLOTH, HAIR_STYLES, OUTFIT_PRESETS } f
 import type { PanelSpec } from '../../shared/panel'
 
 // Panel manifest of the ragdoll sandboxes (ragdoll.ts and ragdoll-r3f.tsx); checked by scripts/options-coverage.mjs.
+export const playerDefaults = {
+  ...DEFAULT_RAGDOLL,
+  appearance: { outfit: 'courier', seed: 7, hair: 'cropped' }
+} satisfies typeof DEFAULT_RAGDOLL
+export const coatDefaults = { ...DEFAULT_RAGDOLL_CLOTH, color: 0xcc4a22 }
+
 export const panels: PanelSpec = {
   'threejs-ragdoll': {
     Ragdoll: {
-      defaults: DEFAULT_RAGDOLL,
+      defaults: playerDefaults,
       ranges: {
         height: [1.2, 2.2, 0.01],
         mass: [30, 150, 1],
@@ -30,7 +36,7 @@ export const panels: PanelSpec = {
       }
     },
     RagdollCloth: {
-      defaults: DEFAULT_RAGDOLL_CLOTH,
+      defaults: coatDefaults,
       skip: {
         garment: 'the sandbox folder picks it (with none)',
         color: 'a hex number; set in code'

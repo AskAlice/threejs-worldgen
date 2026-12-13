@@ -5,7 +5,8 @@ import { button, useControls } from 'leva'
 import { Ragdoll, RagdollCloth, type RagdollImpl } from 'threejs-ragdoll/react'
 import { createGlobeWorld } from '../../shared/globe'
 import { DemoWorld, View, mount, useHud, useSpec } from '../../shared/r3f-shared'
-import { panels } from '../shared/ragdoll.panel'
+import { SandboxWalk } from '../shared/locomotion'
+import { panels, coatDefaults } from '../shared/ragdoll.panel'
 import {
   CURVES,
   DEFAULT_DROP,
@@ -32,6 +33,7 @@ function Sandbox() {
   const options = useSpec('Ragdoll', spec.Ragdoll)
   const clothOptions = useSpec('RagdollCloth', spec.RagdollCloth)
   const [ragdoll, setRagdoll] = useState<RagdollImpl | null>(null)
+  const walk = useMemo(() => new SandboxWalk(), [])
   const drops = useRef(0)
   const rest = useRef(0)
   const latest = useRef<DropSettings>(DEFAULT_DROP)
@@ -42,6 +44,7 @@ function Sandbox() {
   }
   const shove = () => {
     if (!ragdoll) return
+    ragdoll.sim.kinematic = false
     const forward = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize()
     ragdoll.applyImpulse(
       'chest',
@@ -53,6 +56,10 @@ function Sandbox() {
     pose: { value: DEFAULT_DROP.pose, options: Object.keys(POSES) },
     garment: { value: DEFAULT_DROP.garment, options: [...GARMENTS] },
     curve: { value: DEFAULT_DROP.curve, options: [...CURVES] },
+    walkBlend: { value: DEFAULT_DROP.walkBlend, min: 0, max: 1, step: 0.01 },
+    'walk (W)': button(() => {
+      if (ragdoll) walk.start(ragdoll)
+    }),
     dropHeight: { value: DEFAULT_DROP.dropHeight, min: 0.2, max: 12, step: 0.1 },
     redrop: { value: DEFAULT_DROP.redrop, min: 0, max: 10, step: 0.1 },
     'drop again (space)': button(() => again()),
@@ -75,12 +82,16 @@ function Sandbox() {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return
       if (e.code === 'Space') again()
+      else if (e.code === 'KeyW' && ragdoll) walk.start(ragdoll)
       else if (e.code === 'KeyH') shove()
     }
     addEventListener('keydown', onKey)
     return () => removeEventListener('keydown', onKey)
   })
 
+  useFrame((_, dt) => {
+    if (ragdoll) walk.update(ragdoll, dt, X, Z, height, settings.walkBlend)
+  }, -1)
   useFrame((_, dt) => {
     if (!ragdoll) return
     rest.current = ragdoll.sim.settled ? rest.current + dt : 0
@@ -97,7 +108,7 @@ function Sandbox() {
     <>
       <Ragdoll ref={setRagdoll} terrain={height} target={target} {...options} />
       {webgpu && settings.garment !== 'none' && (
-        <RagdollCloth ragdoll={ragdoll} {...clothOptions} garment={settings.garment} />
+        <RagdollCloth ragdoll={ragdoll} {...clothOptions} color={coatDefaults.color} garment={settings.garment} />
       )}
     </>
   )

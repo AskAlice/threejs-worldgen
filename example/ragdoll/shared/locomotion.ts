@@ -31,3 +31,21 @@ export function sampleGait(
   )
   ragdoll.place(hips, rotation, pose, velocity.set(0, 0, speed))
 }
+
+/** Walk across the dry patch, then leave the current pose and velocity to the solver. */
+export class SandboxWalk {
+  private distance = 0
+
+  start(ragdoll: Ragdoll) {
+    this.distance = 0
+    ragdoll.sim.kinematic = true
+  }
+
+  update(ragdoll: Ragdoll, dt: number, x: number, z: number, height: (x: number, z: number) => number, blend: number) {
+    if (!ragdoll.sim.kinematic) return
+    const speed = 1.3 * blend
+    this.distance += Math.min(dt, 0.1) * speed
+    sampleGait(ragdoll, x, z - 2, this.distance, height, blend, speed)
+    if (this.distance >= 4) ragdoll.sim.kinematic = false
+  }
+}

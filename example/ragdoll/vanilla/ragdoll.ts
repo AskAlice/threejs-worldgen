@@ -1,9 +1,10 @@
 import { Vector3 } from 'three/webgpu'
-import { DEFAULT_RAGDOLL, DEFAULT_RAGDOLL_CLOTH, Ragdoll, RagdollCloth } from 'threejs-ragdoll'
+import { Ragdoll, RagdollCloth } from 'threejs-ragdoll'
 import { createPanel, specOptions } from '../../shared/panel'
 import { createGlobeWorld } from '../../shared/globe'
 import { createDemoWorld } from '../../shared/shared'
-import { panels } from '../shared/ragdoll.panel'
+import { SandboxWalk } from '../shared/locomotion'
+import { panels, playerDefaults, coatDefaults } from '../shared/ragdoll.panel'
 import {
   CURVES,
   DEFAULT_DROP,
@@ -43,14 +44,14 @@ const controls = env.controls!
 env.setShadowExtent(8)
 
 const spec = panels['threejs-ragdoll']
-const options = structuredClone(DEFAULT_RAGDOLL)
+const options = structuredClone(playerDefaults)
 const ragdoll = new Ragdoll(options, { terrain: env.height })
 scene.add(ragdoll.object)
 
 const settings = { ...DEFAULT_DROP }
 // NeDO cloth (learned-optimizer garment simulation) runs in WebGPU compute: none on the WebGL fallback.
 const webgpu = (renderer as any).backend?.isWebGPUBackend === true
-const clothOptions = structuredClone(DEFAULT_RAGDOLL_CLOTH)
+const clothOptions = structuredClone(coatDefaults)
 let cloth: RagdollCloth | null = null
 const dress = () => {
   if (cloth) {
@@ -62,18 +63,21 @@ const dress = () => {
   cloth = new RagdollCloth(renderer, ragdoll, { ...clothOptions, garment: settings.garment })
   scene.add(cloth.object)
 }
+const walk = new SandboxWalk()
 let drops = 0
 let rest = 0
 const again = () => {
   drop(ragdoll, drops++, settings, env.height, x, z)
   rest = 0
 }
-const shove = () =>
+const shove = () => {
+  ragdoll.sim.kinematic = false
   ragdoll.applyImpulse(
     'chest',
     new Vector3(0, 60, 0).addScaledVector(camera.getWorldDirection(new Vector3()).setY(0).normalize(), 160),
     ragdoll.sim.bodies[2].position
   )
+}
 again()
 dress()
 
@@ -101,7 +105,7 @@ const gui = createPanel(
           name: 'drop',
           target: settings,
           choices: { pose: Object.keys(POSES), garment: [...GARMENTS], curve: [...CURVES] },
-          ranges: { dropHeight: [0.2, 12, 0.1], redrop: [0, 10, 0.1] },
+          ranges: { walkBlend: [0, 1, 0.01], dropHeight: [0.2, 12, 0.1], redrop: [0, 10, 0.1] },
           onChange: ([key]) => {
             if (key === 'pose') ragdoll.setTarget(poseOf(settings.pose))
             if (key === 'garment') dress()
@@ -114,10 +118,12 @@ const gui = createPanel(
   { title: 'threejs-ragdoll' }
 )
 gui.add({ 'drop again (space)': again }, 'drop again (space)')
+gui.add({ 'walk (W)': () => walk.start(ragdoll) }, 'walk (W)')
 gui.add({ 'shove (H)': shove }, 'shove (H)')
 const onKey = (e: KeyboardEvent) => {
   if (e.target instanceof HTMLInputElement) return
   if (e.code === 'Space') again()
+  else if (e.code === 'KeyW') walk.start(ragdoll)
   else if (e.code === 'KeyH') shove()
 }
 addEventListener('keydown', onKey)
@@ -132,7 +138,10 @@ renderer.setAnimationLoop(() => {
   last = now
   const t0 = performance.now()
   const frozen = ragdoll.sim.time >= FREEZE
-  if (!frozen) ragdoll.update(dt)
+  if (!frozen) {
+    walk.update(ragdoll, dt, x, z, env.height, settings.walkBlend)
+    ragdoll.update(dt)
+  }
   physicsMs += (performance.now() - t0 - physicsMs) * 0.1
   const t1 = performance.now()
   if (!frozen) cloth?.update(dt)

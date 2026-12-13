@@ -272,7 +272,7 @@ export class Ragdoll {
    * physics, and this only moves the capsules.
    */
   update(dt = 1 / 60): void {
-    if (this.sim.world) {
+    if (this.sim.world || this.sim.kinematic) {
       this.sync()
       return
     }

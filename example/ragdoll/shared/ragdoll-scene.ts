@@ -48,10 +48,11 @@ export type PoseName = keyof typeof POSES
 export const CURVES = ['constant', ...(Object.keys(STRENGTH_PRESETS) as StrengthPreset[])] as const
 
 /** Garments the sandbox can dress the ragdoll in (NeDO cloth; WebGPU only). */
-export const GARMENTS = ['cape', 'skirt', 'none'] as const
+export const GARMENTS = ['coat', 'cape', 'skirt', 'none'] as const
 
 /** The sandbox's own settings (the `sandbox` folder of the panel). */
 export interface DropSettings {
+  walkBlend: number
   pose: PoseName
   /** NeDO cloth on the ragdoll. */
   garment: (typeof GARMENTS)[number]
@@ -63,7 +64,14 @@ export interface DropSettings {
 }
 
 /** The sandbox defaults. */
-export const DEFAULT_DROP: DropSettings = { pose: 'tuck', garment: 'cape', curve: 'brace', dropHeight: 3, redrop: 2.5 }
+export const DEFAULT_DROP: DropSettings = {
+  walkBlend: 1,
+  pose: 'tuck',
+  garment: 'coat',
+  curve: 'brace',
+  dropHeight: 3,
+  redrop: 2.5
+}
 
 /** The pose `name` for `ragdoll`'s bodies. */
 export function poseOf(name: PoseName) {
@@ -92,6 +100,7 @@ export function drop(
   x = 0,
   z = 0
 ) {
+  ragdoll.sim.kinematic = false
   const ground = height(x, z)
   const yaw = rand(n * 4) * Math.PI * 2
   const tilt = (0.6 + rand(n * 4 + 1) * 0.9) * (rand(n * 4 + 2) < 0.5 ? -1 : 1)
