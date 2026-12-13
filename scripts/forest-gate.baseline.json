@@ -1,48 +1,48 @@
 {
   "recorded": "2026-12-13",
-  "commit": "ec74dedb",
+  "commit": "270c37be",
   "views": {
     "scatter|ground|webgpu": {
       "fps": 60,
-      "mainMs": 8.54,
+      "mainMs": 6.97,
       "uploadKB": 392.9,
-      "gpuMB": 430,
-      "errors": 1486
+      "gpuMB": 438,
+      "errors": 0
     },
     "scatter|treetop|webgpu": {
       "fps": 60,
-      "mainMs": 5.35,
-      "uploadKB": 390.8,
-      "gpuMB": 434,
-      "errors": 884
+      "mainMs": 5.91,
+      "uploadKB": 392.9,
+      "gpuMB": 454,
+      "errors": 0
     },
     "scatter|500m|webgpu": {
       "fps": 60,
-      "mainMs": 3.96,
+      "mainMs": 4.3,
       "uploadKB": 387.1,
-      "gpuMB": 434,
-      "errors": 1082
+      "gpuMB": 454,
+      "errors": 0
     },
     "scatter|5km|webgpu": {
       "fps": 60,
-      "mainMs": 3.33,
-      "uploadKB": 389.3,
-      "gpuMB": 464,
-      "errors": 1224
+      "mainMs": 3.53,
+      "uploadKB": 387.1,
+      "gpuMB": 484,
+      "errors": 0
     },
     "scatter|30km|webgpu": {
       "fps": 60,
-      "mainMs": 2.86,
+      "mainMs": 2.77,
       "uploadKB": 387.1,
-      "gpuMB": 464,
-      "errors": 1180
+      "gpuMB": 484,
+      "errors": 0
     },
     "scatter|orbit|webgpu": {
       "fps": 60,
-      "mainMs": 2.65,
+      "mainMs": 2.5,
       "uploadKB": 387.1,
-      "gpuMB": 464,
-      "errors": 1228
+      "gpuMB": 484,
+      "errors": 0
     },
     "scatter|ground|webgl": {
       "fps": 57.7,
@@ -88,45 +88,45 @@
     },
     "scatter-r3f|ground|webgpu": {
       "fps": 60,
-      "mainMs": 6.99,
+      "mainMs": 6.17,
       "uploadKB": 392.9,
-      "gpuMB": 412,
-      "errors": 1707
+      "gpuMB": 426,
+      "errors": 0
     },
     "scatter-r3f|treetop|webgpu": {
       "fps": 60,
-      "mainMs": 5.63,
+      "mainMs": 5.15,
       "uploadKB": 390.8,
-      "gpuMB": 416,
-      "errors": 1264
+      "gpuMB": 450,
+      "errors": 0
     },
     "scatter-r3f|500m|webgpu": {
       "fps": 60,
-      "mainMs": 4.47,
+      "mainMs": 3.59,
       "uploadKB": 387.1,
-      "gpuMB": 416,
-      "errors": 1119
+      "gpuMB": 450,
+      "errors": 0
     },
     "scatter-r3f|5km|webgpu": {
       "fps": 60,
-      "mainMs": 4.01,
-      "uploadKB": 387.1,
-      "gpuMB": 448,
-      "errors": 1222
+      "mainMs": 3.14,
+      "uploadKB": 389.3,
+      "gpuMB": 480,
+      "errors": 0
     },
     "scatter-r3f|30km|webgpu": {
       "fps": 60,
-      "mainMs": 3.43,
+      "mainMs": 2.88,
       "uploadKB": 387.1,
-      "gpuMB": 448,
-      "errors": 1222
+      "gpuMB": 480,
+      "errors": 0
     },
     "scatter-r3f|orbit|webgpu": {
       "fps": 60,
-      "mainMs": 3.39,
+      "mainMs": 2.78,
       "uploadKB": 387.1,
-      "gpuMB": 448,
-      "errors": 1600
+      "gpuMB": 480,
+      "errors": 0
     },
     "scatter-r3f|ground|webgl": {
       "fps": 60,
@@ -172,27 +172,9 @@
     }
   },
   "knownErrors": {
-    "scatter|webgpu": [
-      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
-      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
-      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error.",
-      "rendering: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
-      "rendering: WebGPU: too many warnings, no more warnings will be reported to the console for this GPUDevice.",
-      "rendering: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
-      "rendering: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error."
-    ],
+    "scatter|webgpu": [],
     "scatter|webgl": [],
-    "scatter-r3f|webgpu": [
-      "THREE.WebGPURenderer: Async render pipeline creation failed (renderPipeline_#): Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (mul",
-      "THREE.WebGPURenderer: Async render pipeline creation failed (renderPipeline_#): [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
-      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
-      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
-      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error.",
-      "rendering: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
-      "rendering: WebGPU: too many warnings, no more warnings will be reported to the console for this GPUDevice.",
-      "rendering: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
-      "rendering: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error."
-    ],
+    "scatter-r3f|webgpu": [],
     "scatter-r3f|webgl": []
   }
 }
