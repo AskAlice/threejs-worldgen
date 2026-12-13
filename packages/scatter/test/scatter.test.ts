@@ -18,6 +18,7 @@ import {
   type InstancedMesh,
   type Renderer
 } from 'three/webgpu'
+import { modelWorldMatrix, modelWorldMatrixInverse } from 'three/tsl'
 import {
   DEFAULT_IMPOSTOR,
   INSTANCE_STRIDE,
@@ -378,6 +379,46 @@ test('bakeImpostor: the surface carries normal, roughness and mask, and the mate
   // The baked roughness (the source material's) lights the impostor, instead of one constant for every material.
   assert.equal(impostor.material.roughnessNode, impostor.surface.roughness)
   impostor.dispose()
+})
+
+test('bakeImpostor: the quad faces the camera in its own object space, so a framed or shifted scatter still draws it', async () => {
+  // A Scatter on a planet tangent frame or a floating origin is a rotated / moved Group, and `scatterPosition` is in
+  // its local space. The camera (`cameraPosition`, world) has to be brought into that space before the quad is turned
+  // towards it, and the object-space normal out of it before lighting (common 132: every impostor drew edge-on).
+  const renderer = {
+    autoClear: true,
+    getRenderTarget: () => null,
+    setRenderTarget() {},
+    getClearColor: (c: unknown) => c,
+    getClearAlpha: () => 1,
+    setClearColor() {},
+    clear() {},
+    compileAsync: async () => {},
+    render() {}
+  } as unknown as Renderer
+  for (const mode of ['octahedral', 'billboard'] as const) {
+    const impostor = await bakeImpostor(renderer, new Mesh(new BoxGeometry(), new MeshStandardNodeMaterial()), {
+      mode,
+      size: 64,
+      frames: 4
+    })
+    type NodeLike = { isNode?: boolean; id: number; getChildren(): Iterable<NodeLike> }
+    const uses = (root: unknown, target: unknown) => {
+      const seen = new Set<number>()
+      const walk = (n: NodeLike | undefined): boolean => {
+        if (!n?.isNode || seen.has(n.id)) return false
+        seen.add(n.id)
+        if (n.id === (target as NodeLike).id) return true
+        for (const c of n.getChildren()) if (walk(c)) return true
+        return false
+      }
+      return walk(root as NodeLike)
+    }
+    const m = impostor.material
+    assert.ok(uses(m.positionNode, modelWorldMatrixInverse), `${mode}: camera taken into object space`)
+    assert.ok(uses(m.normalNode, modelWorldMatrix), `${mode}: object-space normal turned to world`)
+    impostor.dispose()
+  }
 })
 
 test('bakeImpostor: WebGPU/WebGL2 orientation parity, mipmapped atlases, dilation passes and 3-frame blending', async () => {

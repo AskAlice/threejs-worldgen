@@ -42,6 +42,8 @@ import {
   Loop,
   max,
   min,
+  modelWorldMatrix,
+  modelWorldMatrixInverse,
   normalize,
   normalWorld,
   positionGeometry,
@@ -109,8 +111,9 @@ export interface ImpostorSurface {
   /** Baked coverage (alpha-tested against `options.alphaTest`). */
   alpha: Node<'float'>
   /**
-   * World-space normal of the surface pixel shown (the mesh's `normalWorld` at that pixel, turned by the instance's
-   * `scatterParams.x` yaw). It does not change with the view, so weather driven by it (snow on upward faces) is the
+   * Normal of the surface pixel shown (the mesh's `normalWorld` at that pixel, turned by the instance's
+   * `scatterParams.x` yaw), in the impostor mesh's local space: world space unless the Scatter has a `frame` (then up
+   * is the frame's up). It does not change with the view, so weather driven by it (snow on upward faces) is the
    * same at every view and matches the mesh levels.
    */
   normal: Node<'vec3'>
@@ -449,7 +452,7 @@ function createDilateMaterial(
 }
 
 /**
- * The impostor material. Per instance it reads `scatterPosition` (xyz = world base position, w = uniform scale) and
+ * The impostor material. Per instance it reads `scatterPosition` (xyz = base position in the mesh's local space, w = uniform scale) and
  * `scatterParams` (x = yaw in radians, y = brightness tint), which `Scatter` fills for impostor LODs.
  */
 function createImpostorMaterial(albedo: Texture, normals: Texture, o: ImpostorOptions, bounds: Sphere) {
@@ -464,7 +467,9 @@ function createImpostorMaterial(albedo: Texture, normals: Texture, o: ImpostorOp
   const unrot = (v: any) => vec3(v.x.mul(c).sub(v.z.mul(s)), v.y, v.z.mul(c).add(v.x.mul(s)))
 
   const center = aPos.xyz.add(rot(vec3(bounds.center.x, bounds.center.y, bounds.center.z).mul(aPos.w)))
-  const toCamRaw = cameraPosition.sub(center)
+  // `scatterPosition` is in the mesh's local space, which a Scatter on a tangent frame or floating origin rotates and
+  // moves away from world space: face the camera in that space, or the quads turn edge-on (common 132).
+  const toCamRaw = modelWorldMatrixInverse.mul(vec4(cameraPosition, 1)).xyz.sub(center)
   const toCam = billboard ? normalize(vec3(toCamRaw.x, 0, toCamRaw.z).add(vec3(0, 0, 1e-5))) : normalize(toCamRaw)
   const view = basisNode(toCam)
   const v = (node: any, name: string): any => varying(node, name)
@@ -552,7 +557,7 @@ function createImpostorMaterial(albedo: Texture, normals: Texture, o: ImpostorOp
     mask
   }
   material.colorNode = vec4(surface.color, surface.alpha)
-  material.normalNode = cameraViewMatrix.mul(vec4(n, 0)).xyz.normalize()
+  material.normalNode = cameraViewMatrix.mul(modelWorldMatrix.mul(vec4(n, 0))).xyz.normalize()
   material.roughnessNode = surface.roughness
   return { material, surface }
 }
