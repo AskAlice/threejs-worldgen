@@ -6,8 +6,8 @@ import {
   bakePlanetMapsAsync,
   createPlanetTextures
 } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { cacheGet, cachedBake, settingsHash } from './bake-cache.ts'
+import { worldWorkers } from './world-workers.ts'
 
 type Size = { width: number; height: number }
 const PREVIEW: Size = { width: 512, height: 256 }
@@ -18,7 +18,7 @@ const keyOf = (world: World, s: Size) =>
 
 const bakeCached = (world: World, size: Size, onProgress?: (f: number, d: string) => void) =>
   cachedBake<PlanetMapData>(keyOf(world, size), () =>
-    bakePlanetMapsAsync(world, { ...size, createWorker: () => new TerrainWorker(), onProgress })
+    bakePlanetMapsAsync(world, { ...size, pool: worldWorkers(), onProgress })
   )
 
 /**

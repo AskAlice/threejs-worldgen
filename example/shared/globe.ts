@@ -1,8 +1,8 @@
 import * as THREE from 'three/webgpu'
 import { earthLike, World, WorldTerrain, type TerrainInput, type WorldInput, type HeightModifier } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import type { AtmosphereOptions, CloudOptions, Sky } from 'threejs-sky'
 import { clipPlanes } from 'threejs-sky'
+import { worldWorkers } from './world-workers'
 
 /**
  * Shared spherical globe radius for all demos (metres):
@@ -143,7 +143,6 @@ export function createGlobeTerrain(
   scene?: THREE.Object3D,
   options: TerrainInput = {}
 ): WorldTerrain {
-  const canWorker = typeof Worker !== 'undefined'
   return new WorldTerrain({
     world,
     camera,
@@ -155,7 +154,7 @@ export function createGlobeTerrain(
     receiveShadow: true,
     castShadow: false,
     buildBudget: 6,
-    createWorker: canWorker ? () => new TerrainWorker() : undefined,
+    pool: worldWorkers(),
     material: { detail: 1, detailScale: 1.2, detailDistance: 240, bump: 1.0, ...options.material },
     ...options
   })

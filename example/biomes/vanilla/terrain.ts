@@ -1,12 +1,12 @@
 import * as THREE from 'three/webgpu'
 import { World, WorldTerrain, SurfaceControls, type WorldInput } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { setTreeEnvironment } from 'threejs-trees'
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel } from '../../shared/panel'
 import { applyCleanChromeFromSearch, installDemoShot } from '../../shared/demo-shot'
 import { createShaderWarmupDismiss, getDemoLoader, yieldToMain, yieldToPaint } from '../../shared/loading'
 import { detectWebGPU } from '../../shared/demo-world-config'
+import { worldWorkers } from '../../shared/world-workers'
 import {
   MAP_MODES,
   PANEL,
@@ -80,7 +80,7 @@ const terrain = await WorldTerrain.create({
   world,
   camera,
   scene,
-  createWorker: () => new TerrainWorker(),
+  pool: worldWorkers(),
   origin: controls.origin,
   ...TERRAIN_INPUT
 })

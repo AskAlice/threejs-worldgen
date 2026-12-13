@@ -9,7 +9,6 @@ import { Canvas, extend, useFrame, useThree, type CameraProps, type ThreeToJSXEl
 import { OrbitControls } from '@react-three/drei'
 import { folder, levaStore, useControls } from 'leva'
 import { WorldTerrain as WorldTerrainImpl, type TerrainInput, type World } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky as SkyImpl, type CloudOptions } from 'threejs-sky'
 import {
   createGlobeWorld,
@@ -27,6 +26,7 @@ import { worldGround } from './world-ground'
 import { applyCleanChromeFromSearch, installDemoShot, type DemoShotControlsLike } from './demo-shot'
 import { getDemoLoader, warmTerrainAsync, type LoaderTask } from './loading'
 import { detectWebGPU } from './demo-world-config'
+import { worldWorkers } from './world-workers'
 
 declare module '@react-three/fiber' {
   interface ThreeElements extends ThreeToJSXElements<typeof THREE> {}
@@ -414,7 +414,6 @@ export function GlobeTerrain({
   }, [effElev, sunAzimuth])
 
   useEffect(() => {
-    const canWorker = typeof Worker !== 'undefined'
     const t = new WorldTerrainImpl({
       world,
       camera,
@@ -425,7 +424,7 @@ export function GlobeTerrain({
       receiveShadow: true,
       castShadow: false,
       buildBudget: 6,
-      createWorker: canWorker ? () => new TerrainWorker() : undefined,
+      pool: worldWorkers(),
       material: { detail: 1, detailScale: 1.2, detailDistance: 240, bump: 1.0, ...terrainOptions.material },
       ...terrainOptions
     })

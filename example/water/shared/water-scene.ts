@@ -23,7 +23,6 @@ import {
   type LocalFrame,
   type PlanetTextures
 } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { Sky } from 'threejs-sky'
 import {
   StateField,
@@ -53,6 +52,7 @@ import { Scatter, disposeLayers } from 'threejs-scatter'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { bakePlanetTextures } from '../../shared/planet-bake'
+import { worldWorkers } from '../../shared/world-workers'
 
 // Shared by the water sandboxes (water.ts and water-r3f.tsx): a spherical earthLike globe (default, zoomed on a
 // coastal river mouth with WeatherAtmosphere + WeatherClouds + baked planet bathymetry) or `?surface=plane` (a flat
@@ -580,7 +580,7 @@ export async function createWaterEnvironment({
     world,
     camera,
     scene,
-    createWorker: () => new TerrainWorker(),
+    pool: worldWorkers(),
     origin,
     rootSize: planet ? 4096 : 2048,
     viewDistance: planet ? 60_000 : 6_000,

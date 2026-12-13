@@ -12,7 +12,6 @@ import {
   seedOf,
   type PlanetTextures
 } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { createPlanetNightLightsTexture, generatePlanetPopulationAsync, renderPlanetNightLights } from 'threejs-city'
 import { Fauna } from 'threejs-fauna'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
@@ -42,6 +41,7 @@ import {
 } from '../../shared/globe'
 import { installDemoFpsCounter, keepAboveGround } from '../../shared/shared'
 import { exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
+import { worldWorkers } from '../../shared/world-workers'
 import {
   afterFirstFrame,
   getDemoLoader,
@@ -603,8 +603,7 @@ export async function createSurfaceRuntime(
   const terrain = await WorldTerrain.create({
     world,
     camera,
-    createWorker: () => new TerrainWorker(),
-    workers: 2,
+    pool: worldWorkers(),
     buildBudget: 14,
     origin: world.frame.origin,
     viewDistance: 240_000,
@@ -1045,8 +1044,7 @@ export async function createOrbitRuntime(
   const terrain = await WorldTerrain.create({
     world,
     camera,
-    createWorker: () => new TerrainWorker(),
-    workers: 2,
+    pool: worldWorkers(),
     origin: controls.origin
   })
   scene.add(terrain.object)
@@ -1085,7 +1083,7 @@ export async function createOrbitRuntime(
     width: mapW,
     height: mapH,
     budgetMs: 12,
-    createWorker: typeof Worker === 'function' ? () => new TerrainWorker() : undefined,
+    pool: worldWorkers(),
     onProgress: (f, d) => orbitTask.update(0.3 + f * 0.4, d)
   })
   const planetTex = createPlanetTextures(baked)

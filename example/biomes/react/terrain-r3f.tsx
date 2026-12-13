@@ -3,11 +3,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useControls } from 'leva'
 import { SurfaceControls, WorldTerrain, useWorld, type WorldInput, type WorldTerrainImpl } from 'threejs-biomes/react'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { setTreeEnvironment } from 'threejs-trees'
 import { mount, useHud, useOptions } from '../../shared/r3f-shared'
 import { changed, type SchemaOptions } from '../../shared/leva-options'
 import { getDemoLoader } from '../../shared/loading'
+import { worldWorkers } from '../../shared/world-workers'
 import {
   MAP_MODES,
   PANEL,
@@ -36,7 +36,7 @@ const TASKS = {
   flora: loader.task('flora', 25, 'Preparing biome flora…')
 }
 const mapCtx = (document.getElementById('map') as HTMLCanvasElement).getContext('2d')!
-const createWorker = () => new TerrainWorker()
+const pool = worldWorkers()
 
 /** Calls `apply` with just what changed in `values` since the last call (after `delay` ms of quiet). */
 function useEdits(values: Record<string, any>, apply: (edit: Record<string, any>) => void, delay = 0) {
@@ -211,7 +211,7 @@ function Biomes() {
         <WorldTerrain
           ref={setTerrain}
           world={world}
-          createWorker={createWorker}
+          pool={pool}
           {...TERRAIN_INPUT}
           {...terrainValues}
           origin={controls.origin}

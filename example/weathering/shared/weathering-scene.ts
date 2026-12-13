@@ -28,7 +28,6 @@ import {
   earthLike,
   type LocalFrame
 } from 'threejs-biomes'
-import TerrainWorker from 'threejs-biomes/worker?worker'
 import { createPlanetNightLightsTexture, generatePlanetPopulationAsync, renderPlanetNightLights } from 'threejs-city'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
 import type { Scatter } from 'threejs-scatter'
@@ -54,6 +53,7 @@ import {
 import type { SchemaOptions } from '../../shared/leva-options'
 import { DEMO_GLOBE_RADIUS } from '../../shared/globe'
 import { keepAboveGround } from '../../shared/shared'
+import { worldWorkers } from '../../shared/world-workers'
 import {
   afterFirstFrame,
   warmGrassAsync,
@@ -210,7 +210,7 @@ export async function createEnvironment({
     world,
     camera,
     scene,
-    createWorker: () => new TerrainWorker(),
+    pool: worldWorkers(),
     origin: sphereControls?.origin,
     buildBudget: 32,
     jobsPerWorker: 8,
@@ -295,7 +295,7 @@ export async function createEnvironment({
       width: mapW,
       height: mapH,
       budgetMs: 12,
-      createWorker: typeof Worker === 'function' ? () => new TerrainWorker() : undefined,
+      pool: worldWorkers(),
       onProgress: (f, d) => mapsTask.update(f * 0.45, d)
     })
     const tex = createPlanetTextures(baked)
