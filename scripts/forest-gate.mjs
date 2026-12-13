@@ -8,8 +8,8 @@
 //   npm run gate:forest -- [--base http://host:port/demo/] [--shots DIR] [--only text] [--backend webgpu|webgl]
 //                          [--enforce] [--record] [--no-lock]
 //
-// Exits 1 when a page fails to load, a view logs an error its baseline entry does not list in `knownErrors`, or a
-// metric that is over its budget is also worse than the view's entry in scripts/forest-gate.baseline.json by more than
+// Exits 1 when a page fails to load, a view logs an error the baseline's `knownErrors` for its page and backend does not
+// list, or a metric that is over its budget is also worse than the view's entry in scripts/forest-gate.baseline.json by more than
 // TOLERANCE (one re-measure first, for load bursts from other processes). The absolute budgets (60/30 fps, 1/2 ms main
 // thread, 256 KB upload, 290/110 MB GPU) are reported for every view but only fail with --enforce, since most pages are
 // under them today (common 106). --record writes this run's numbers and errors as the baseline (merged per view, so
@@ -309,22 +309,24 @@ async function measure(b) {
   }
 }
 
-/** An error's first line without addresses, so repeats and baseline entries compare equal. */
+/** An error's first line without addresses and object ids, so repeats and baseline entries compare equal. */
 const signature = (e) =>
   e
     .split('\n')[0]
     .replace(/\b0x[0-9a-f]+/gi, '0x')
+    .replace(/\b(renderPipeline|computePipeline)_\w+/g, '$1_#')
+    .replace(/_\d+\b/g, '_#')
     .slice(0, 200)
 
 /** Failures of a view: errors and baseline regressions always; absolute budgets with --enforce. */
-function check(r, base) {
+function check(r, base, knownErrors = []) {
   const fail = []
   const over = []
   const budget = BUDGET[r.backend]
   if (r.error) fail.push(r.error)
-  const known = r.errors.filter((e) => base?.knownErrors?.some((k) => e.includes(k)))
-  if (r.errors.length > known.length) fail.push(`${r.errors.length - known.length} new console/GPU error(s)`)
-  if (r.fps == null) return { fail, over }
+  const fresh = r.errors.filter((e) => !knownErrors.some((k) => e.includes(k)))
+  if (fresh.length) fail.push(`${fresh.length} new console/GPU error(s)`)
+  if (r.fps == null) return { fail, over, fresh }
   if (r.fps < budget.fps * FPS_SLACK) over.push(`fps ${r.fps} < ${budget.fps}`)
   for (const k of ['mainMs', 'uploadKB', 'gpuMB'])
     if (r[k] != null && r[k] > budget[k]) over.push(`${k} ${r[k]} > ${budget[k]}`)
@@ -338,7 +340,7 @@ function check(r, base) {
     }
   }
   if (ENFORCE) fail.push(...over)
-  return { fail, over }
+  return { fail, over, fresh }
 }
 
 async function startVite() {
@@ -346,17 +348,24 @@ async function startVite() {
   const server = await createServer({
     root: join(ROOT, 'example'),
     logLevel: 'warn',
-    server: { host: '0.0.0.0', port: 5390 }
+    server: { host: '0.0.0.0', port: 5390, forwardConsole: false }
   })
   await server.listen()
   return { server, base: server.resolvedUrls.local[0].replace('localhost', '127.0.0.1') }
 }
 
 const baseline = existsSync(BASELINE) ? JSON.parse(readFileSync(BASELINE, 'utf8')) : { views: {} }
+/** Errors are listed per page and backend: which view logs a page's first error depends on the views run (--only). */
+const pageBackend = (key) => key.replace(/\|[^|]+\|/, '|')
 const vite = flag('--base') ? null : await startVite()
 const base = (flag('--base') ?? vite.base).replace(/\/?$/, '/')
 const bin = findWorkingChrome()
 mkdirSync(SHOTS, { recursive: true })
+// Other processes' VRAM: a lost WebGPU device or WebGL context below is usually the card running out of memory.
+const vram = spawnSync('nvidia-smi', ['--query-gpu=name,memory.used,memory.total', '--format=csv,noheader'], {
+  encoding: 'utf8'
+}).stdout
+if (vram) console.log(`GPU memory in use before the run: ${vram.trim().replaceAll('\n', '; ')}`)
 const started = Date.now()
 const results = []
 
@@ -408,7 +417,7 @@ for (const page of PAGES) {
         ...(await b.evalJs('window.__FG__.gpuErrors.splice(0)').catch(() => []))
       ].map(signature)
       results.push(rec)
-      const { fail, over } = check(rec, baseline.views[key])
+      const { fail, over, fresh } = check(rec, baseline.views[key], baseline.knownErrors?.[pageBackend(key)])
       rec.status = fail.length ? 'FAIL' : 'ok'
       rec.fail = fail
       rec.over = over
@@ -418,7 +427,7 @@ for (const page of PAGES) {
           (fail.length ? `  ✗ ${fail.join('; ')}` : '') +
           (over.length && !ENFORCE ? `  (over budget: ${over.join(', ')})` : '')
       )
-      for (const e of [...new Set(rec.errors)].slice(0, 3)) console.log(`       ${e}`)
+      for (const e of [...new Set(fresh)].slice(0, 3)) console.log(`       ${e}`)
     }
     await b.close()
   }
@@ -430,6 +439,8 @@ writeFileSync(join(SHOTS, 'results.json'), JSON.stringify(results, null, 2))
 if (has('--record')) {
   const head = spawnSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).stdout.trim()
   const views = { ...baseline.views }
+  const knownErrors = { ...baseline.knownErrors }
+  for (const r of results) knownErrors[pageBackend(r.key)] = []
   for (const r of results)
     if (r.fps != null)
       views[r.key] = {
@@ -437,12 +448,13 @@ if (has('--record')) {
         mainMs: r.mainMs,
         uploadKB: r.uploadKB,
         gpuMB: r.gpuMB,
-        errors: r.errors.length,
-        knownErrors: [...new Set(r.errors)]
+        errors: r.errors.length
       }
+  for (const r of results) knownErrors[pageBackend(r.key)].push(...(r.errors ?? []))
+  for (const k in knownErrors) knownErrors[k] = [...new Set(knownErrors[k])].sort()
   writeFileSync(
     BASELINE,
-    `${JSON.stringify({ recorded: new Date().toISOString().slice(0, 10), commit: head, views }, null, 2)}\n`
+    `${JSON.stringify({ recorded: new Date().toISOString().slice(0, 10), commit: head, views, knownErrors }, null, 2)}\n`
   )
   console.log(`baseline written: ${BASELINE}`)
 }
