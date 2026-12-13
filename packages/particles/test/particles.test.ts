@@ -4,6 +4,7 @@ import {
   CustomBlending,
   DirectionalLight,
   HemisphereLight,
+  LinearSRGBColorSpace,
   NormalBlending,
   OneFactor,
   OneMinusSrcAlphaFactor,
@@ -329,6 +330,9 @@ test('ParticleSystem: WebGPU sceneViewZ depth compatibility and flame HDR compre
       reversedDepthBuffer: cfg.reversedDepthBuffer,
       logarithmicDepthBuffer: cfg.logarithmicDepthBuffer
     })
+    // Draw straight to the canvas, whose depth is float under reversed depth; a frame-buffer target (tone mapping or an
+    // sRGB output pass) has depth24plus, and the copy follows it (heightfield test/depth.test.ts, common 131).
+    renderer.outputColorSpace = LinearSRGBColorSpace
     const rendererStub = renderer as unknown as {
       hasFeature: () => boolean
       getMaxAnisotropy: () => number
