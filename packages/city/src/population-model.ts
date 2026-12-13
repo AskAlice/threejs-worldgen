@@ -1,6 +1,7 @@
 import type { DeepPartial, LocalFrame, World, WorldSample } from 'threejs-biomes'
 import { merge } from 'threejs-heightfield'
 import { cellKey, HexGrid } from './hex.ts'
+import type { NetworkType } from './population-network.ts'
 
 /** Size class of a settlement, by population (see {@link SettlementThresholds}). */
 export type SettlementClass = 'metropolis' | 'city' | 'town' | 'village' | 'hamlet' | 'farmstead'
@@ -48,7 +49,7 @@ export interface HabitabilityOptions {
   water: number
 }
 
-/** How settlements and people are connected (see `generateNetworks`). */
+/** How settlements and people are connected (see `generateNetworks` and `NetworkRegions`; the gravity terms are `generateNetworks` only). */
 export interface NetworkOptions {
   /** Build networks at all. */
   enabled: boolean
@@ -78,6 +79,34 @@ export interface NetworkOptions {
   powerlinePopulation: number
   /** Chaikin smoothing passes on routed polylines. */
   smoothing: number
+  /** Width cleared along each kind of link (its corridor), metres. */
+  widths: Record<NetworkType, number>
+}
+
+/** Settlement classes the tile-able network places, densest last. */
+export type RegionClass = 'city' | 'town' | 'village' | 'hamlet' | 'farmstead'
+
+/** Tile-able settlements and networks (`NetworkRegions`): local rules per H3 region, no disk-wide pass. */
+export interface RegionOptions {
+  /** Average edge of a region (an H3 cell), metres: each region's settlements and local links build as one job. */
+  size: number
+  /** Average edge of the trunk level's routing cells (highways, rail, power lines between towns and cities), metres. */
+  trunkCellSize: number
+  /**
+   * Candidate sites per 1000 km², per class (an average: any one area varies). Water, poor land and the market areas
+   * of larger places reject some, so fewer are built than this.
+   */
+  density: Record<RegionClass, number>
+  /** Typical people per class; each settlement varies ×0.6…×1.65 within its class. */
+  people: Record<RegionClass, number>
+  /** Longest local link (roads and tracks between neighbouring settlements), metres. */
+  maxLink: number
+  /** Longest trunk link (between towns and cities), metres. */
+  trunkMaxLink: number
+  /** Longest track from a farmstead to its nearest settlement, metres. */
+  farmLink: number
+  /** Routes stay inside the ellipse around their ends where path length ≤ this × straight length. */
+  ellipse: number
 }
 
 /** Every population setting. Plain data: save it, share it, send it to a worker, bind it to a GUI. */
@@ -124,6 +153,8 @@ export interface PopulationOptions {
   habitability: HabitabilityOptions
   /** Road, rail and power networks. */
   network: NetworkOptions
+  /** Tile-able settlements and networks (`NetworkRegions`). */
+  regions: RegionOptions
 }
 
 /** Recursive partial input for population settings. */
@@ -194,7 +225,19 @@ export const DEFAULT_POPULATION: PopulationOptions = {
     roadPopulation: 1_000,
     railPopulation: 20_000,
     powerlinePopulation: 200,
-    smoothing: 2
+    smoothing: 2,
+    widths: { highway: 40, road: 20, track: 6, rail: 25, powerline: 40 }
+  },
+  // On average one city, 2 towns, 20 villages, ~150 hamlets and ~450 farmsteads within 24 km of a demo's start.
+  regions: {
+    size: 8000,
+    trunkCellSize: 2000,
+    density: { city: 0.33, town: 1.1, village: 13, hamlet: 115, farmstead: 400 },
+    people: { city: 500_000, town: 25_000, village: 2500, hamlet: 150, farmstead: 6 },
+    maxLink: 8000,
+    trunkMaxLink: 60_000,
+    farmLink: 3000,
+    ellipse: 1.4
   }
 }
 
@@ -322,7 +365,7 @@ interface PopulationBuildContext {
   readonly n: number
   readonly biomes: World['options']['biomes']
   readonly avoid: Set<string>
-  readonly s: ReturnType<typeof sample>
+  readonly s: WorldSample
   readonly d: number
   readonly elevation: Float64Array
   readonly slope: Float64Array
@@ -406,7 +449,7 @@ function buildPopulationContext(
     n,
     biomes,
     avoid: new Set(h.avoid),
-    s: sample(),
+    s: createWorldSample(),
     d: edge * 0.6,
     elevation: new Float64Array(n),
     slope: new Float64Array(n),
@@ -418,36 +461,85 @@ function buildPopulationContext(
 
 function samplePopulationRange(ctx: PopulationBuildContext, start: number, end: number): void {
   const { f, h, pos, biomes, avoid, s, d, elevation, slope, base, wetland, fresh } = ctx
+  const site = createSiteSample()
   for (let i = start; i < end; i++) {
-    const [x, z] = pos[i]
-    let wet = 0,
-      valley = 0
-    const hs = [0, 0, 0]
-    for (let j = 0; j < 3; j++) {
-      f.sample(x + (j === 1 ? d : 0), z + (j === 2 ? d : 0), s, ctx.edge * 0.5)
-      hs[j] = s.elevation
-      if (s.waterLevel > s.elevation) wet++
-      valley = Math.max(valley, s.valley, s.river)
-      if (j === 0) {
-        // Climate and biomes at the centre.
-        let fert = 0,
-          avoided = 0
-        for (let b = 0; b < s.count; b++) {
-          const id = biomes[s.biomes[b]]?.id ?? ''
-          const w = s.weights[b]
-          if (avoid.has(id)) avoided += w
-          fert += w * (h.fertility[id] ?? h.defaultFertility)
-        }
-        const t = (s.temperature - h.temperature) / Math.max(1e-3, h.temperatureRange)
-        base[i] = avoided > 0.5 ? 0 : fert * (1 - avoided) * Math.exp(-t * t)
-      }
-    }
-    elevation[i] = hs[0]
-    slope[i] = Math.hypot(hs[1] - hs[0], hs[2] - hs[0]) / d
-    wetland[i] = wet >= 2 ? 1 : 0
-    fresh[i] = valley
-    base[i] *= wetland[i] ? 0 : smoothstep(h.maxSlope, h.maxSlope * 0.25, slope[i])
+    sampleSite(f, pos[i][0], pos[i][1], d, ctx.edge * 0.5, h, avoid, biomes, s, site)
+    elevation[i] = site.elevation
+    slope[i] = site.slope
+    wetland[i] = site.wetland ? 1 : 0
+    fresh[i] = site.fresh
+    base[i] = site.base
   }
+}
+
+/** Habitability terms at one point, from three world samples `d` apart (see {@link sampleSite}). */
+export interface SiteSample {
+  /** Ground height, metres. */
+  elevation: number
+  /** Ground slope (rise/run). */
+  slope: number
+  /** Two of the three samples are under water. */
+  wetland: boolean
+  /** The point itself is under water. */
+  wet: boolean
+  /** 0…1 river or valley nearby. */
+  fresh: number
+  /** 0…1 habitability before water access: dry, not avoided, comfortable, fertile and gentle. */
+  base: number
+}
+
+/** A reusable {@link SiteSample}. */
+export function createSiteSample(): SiteSample {
+  return { elevation: 0, slope: 0, wetland: false, wet: false, fresh: 0, base: 0 }
+}
+
+/** Samples the habitability terms at local `[x, z]` (`scale`: the world sample's detail filter, metres). */
+export function sampleSite(
+  f: LocalFrame,
+  x: number,
+  z: number,
+  d: number,
+  scale: number,
+  h: HabitabilityOptions,
+  avoid: Set<string>,
+  biomes: World['options']['biomes'],
+  s: WorldSample,
+  out: SiteSample
+): SiteSample {
+  let wet = 0,
+    valley = 0,
+    base = 0,
+    h0 = 0,
+    h1 = 0,
+    h2 = 0
+  for (let j = 0; j < 3; j++) {
+    f.sample(x + (j === 1 ? d : 0), z + (j === 2 ? d : 0), s, scale)
+    if (j === 0) h0 = s.elevation
+    else if (j === 1) h1 = s.elevation
+    else h2 = s.elevation
+    if (s.waterLevel > s.elevation) wet++
+    valley = Math.max(valley, s.valley, s.river)
+    if (j === 0) {
+      out.wet = s.waterLevel > s.elevation
+      // Climate and biomes at the centre.
+      let fert = 0,
+        avoided = 0
+      for (let b = 0; b < s.count; b++) {
+        const id = biomes[s.biomes[b]]?.id ?? ''
+        const w = s.weights[b]
+        if (avoid.has(id)) avoided += w
+        fert += w * (h.fertility[id] ?? h.defaultFertility)
+      }
+      const t = (s.temperature - h.temperature) / Math.max(1e-3, h.temperatureRange)
+      base = avoided > 0.5 ? 0 : fert * (1 - avoided) * Math.exp(-t * t)
+    }
+  }
+  out.elevation = h0
+  out.slope = Math.hypot(h1 - h0, h2 - h0) / d
+  out.wetland = wet >= 2
+  out.fresh = valley
+  out.base = base * (out.wetland ? 0 : smoothstep(h.maxSlope, h.maxSlope * 0.25, out.slope))
+  return out
 }
 
 interface SiteCandidate {
@@ -1003,8 +1095,8 @@ function pick(seed: number, cell: string, hab: number): number {
   return hab * (1 + 0.5 * hash01(seed, cell, 41))
 }
 
-// A seeded spot inside the cell that is dry land and not an avoided biome (else the centre; else null).
-function dryPosition(
+/** A seeded spot inside the cell that is dry land and not an avoided biome (else the centre; else null). */
+export function dryPosition(
   f: LocalFrame,
   cell: string,
   center: [number, number],
@@ -1045,7 +1137,8 @@ function largestRemainder(values: Float64Array, ids: string[], total: number): n
   return out
 }
 
-function sample(): WorldSample {
+/** A reusable world sample. */
+export function createWorldSample(): WorldSample {
   return {
     elevation: 0,
     continentalness: 0,
@@ -1071,16 +1164,16 @@ function clamp01(x: number): number {
   return x < 0 ? 0 : x > 1 ? 1 : x
 }
 
-// threejs-biomes' seedOf, copied so this module (and its tests) load no three.js.
-function seedOf(seed: number | string): number {
+/** threejs-biomes' seedOf, copied so this module (and its tests) load no three.js. */
+export function seedOf(seed: number | string): number {
   if (typeof seed === 'number') return seed | 0
   let h = 2166136261
   for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619)
   return h | 0
 }
 
-// Deterministic hash of a seed, an H3 cell and a salt to [0, 1).
-function hash01(seed: number, cell: string, salt: number): number {
+/** Deterministic hash of a seed, an H3 cell and a salt to [0, 1). */
+export function hash01(seed: number, cell: string, salt: number): number {
   const [lo, hi] = cellKey(cell)
   let x =
     Math.imul(seed | 0, 0x27d4eb2d) ^

@@ -268,6 +268,33 @@ function graphDistance(adj: { to: number; len: number }[][], a: number, b: numbe
   return Infinity
 }
 
+/**
+ * The relative neighbourhood graph of `nodes`: pairs `[i, j]` (i < j) no farther apart than `maxLink` with no third
+ * node nearer to both than they are to each other. It contains the minimum spanning tree (so it is connected when
+ * `maxLink` is unbounded), and whether a pair is linked depends only on the nodes within that distance of it.
+ * `from` limits `i` or `j` to those indices (the rest still block). O(n²·n) — fine for a few hundred nodes.
+ */
+export function proximityPairs(
+  nodes: readonly { position: readonly [number, number] }[],
+  maxLink = Infinity,
+  from?: (i: number) => boolean
+): [number, number][] {
+  const n = nodes.length
+  const d = (i: number, j: number) =>
+    Math.hypot(nodes[i].position[0] - nodes[j].position[0], nodes[i].position[1] - nodes[j].position[1])
+  const out: [number, number][] = []
+  for (let i = 0; i < n; i++)
+    for (let j = i + 1; j < n; j++) {
+      if (from && !from(i) && !from(j)) continue
+      const dij = d(i, j)
+      if (dij > maxLink || dij === 0) continue
+      let linked = true
+      for (let k = 0; k < n && linked; k++) if (k !== i && k !== j && Math.max(d(i, k), d(j, k)) < dij) linked = false
+      if (linked) out.push([i, j])
+    }
+  return out
+}
+
 // --- routing ---------------------------------------------------------------------------------------
 
 function routed(
@@ -321,27 +348,70 @@ function aStar(
   used: Uint8Array
 ): number[] {
   const cells = data.cells
-  const g = new Float64Array(cells.length).fill(Infinity),
-    came = new Int32Array(cells.length).fill(-1)
-  const minFactor = Math.min(1, o.reuse)
-  const gp = cells[goal].position
-  const h = (i: number) => Math.hypot(cells[i].position[0] - gp[0], cells[i].position[1] - gp[1]) * minFactor
+  return routeCells(
+    {
+      neighbours: (i) => data.neighbours[i],
+      x: (i) => cells[i].position[0],
+      z: (i) => cells[i].position[1],
+      elevation: (i) => cells[i].elevation,
+      cost: (i) => (cells[i].landUse === 'water' ? o.waterCost : 1) * (used[i] ? o.reuse : 1)
+    },
+    cells.length,
+    start,
+    goal,
+    slopeCost,
+    Math.min(1, o.reuse)
+  )
+}
+
+/** A graph of cells for {@link routeCells}: neighbours, centres, ground height and a cost factor per cell. */
+export interface RouteGraph {
+  /** Indices of the cells next to cell `i`. */
+  neighbours(i: number): readonly number[]
+  /** Centre x of cell `i`, metres. */
+  x(i: number): number
+  /** Centre z of cell `i`, metres. */
+  z(i: number): number
+  /** Ground height of cell `i`, metres. */
+  elevation(i: number): number
+  /** Cost factor for entering cell `i` (water crossings, merging onto earlier routes). */
+  cost(i: number): number
+}
+
+/**
+ * A* from `start` to `goal` over `n` cells: a step costs length × (1 + slopeCost·slope²) × cost(entered cell).
+ * Returns the cells in order (just `[goal]` when unreachable). `minFactor` is the smallest cost factor (keeps the
+ * heuristic admissible). Deterministic: ties break by the order `neighbours` lists cells.
+ */
+export function routeCells(
+  g: RouteGraph,
+  n: number,
+  start: number,
+  goal: number,
+  slopeCost: number,
+  minFactor = 1
+): number[] {
+  const best = new Float64Array(n).fill(Infinity),
+    came = new Int32Array(n).fill(-1)
+  const gx = g.x(goal),
+    gz = g.z(goal)
+  const h = (i: number) => Math.hypot(g.x(i) - gx, g.z(i) - gz) * minFactor
   const heap = new Heap()
-  g[start] = 0
+  best[start] = 0
   heap.push(start, h(start))
   while (heap.size) {
     const [u, f] = heap.pop()
     if (u === goal) break
-    if (f > g[u] + h(u) + 1e-9) continue
-    const cu = cells[u]
-    for (const v of data.neighbours[u]) {
-      const cv = cells[v]
-      const len = Math.hypot(cv.position[0] - cu.position[0], cv.position[1] - cu.position[1])
-      const s = (cv.elevation - cu.elevation) / (len || 1)
-      const cost = len * (1 + slopeCost * s * s) * (cv.landUse === 'water' ? o.waterCost : 1) * (used[v] ? o.reuse : 1)
-      const gv = g[u] + cost
-      if (gv < g[v]) {
-        g[v] = gv
+    if (f > best[u] + h(u) + 1e-9) continue
+    const ux = g.x(u),
+      uz = g.z(u),
+      ue = g.elevation(u)
+    for (const v of g.neighbours(u)) {
+      const len = Math.hypot(g.x(v) - ux, g.z(v) - uz)
+      const s = (g.elevation(v) - ue) / (len || 1)
+      const gv = best[u] + len * (1 + slopeCost * s * s) * g.cost(v)
+      if (gv < best[v]) {
+        best[v] = gv
         came[v] = u
         heap.push(v, gv + h(v))
       }
@@ -369,7 +439,8 @@ export function chaikin(points: [number, number][], passes: number): [number, nu
   return p
 }
 
-function polylineLength(p: [number, number][]): number {
+/** Length of a polyline, metres. */
+export function polylineLength(p: readonly (readonly [number, number])[]): number {
   let l = 0
   for (let i = 1; i < p.length; i++) l += Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1])
   return l
