@@ -98,3 +98,23 @@ test('the build budget holds inside a tile, so a slow terrain spreads the warm-u
   assert.ok(worst < budget + 6, `a frame spent ${worst.toFixed(1)} ms on a ${budget} ms budget`)
   grass.dispose()
 })
+
+test('a tile whose centre is a hole is not rebuilt every frame under a high camera (grass 29)', () => {
+  let calls = 0
+  const grass = new Grass({
+    camera: cameraAt(12.5, 5000, 12.5),
+    // A 4 m channel through the centre of tile (0, 0).
+    terrain: (x, z) => {
+      calls++
+      return Math.hypot(x - 12.5, z - 12.5) < 2 ? NaN : hills(x, z)
+    },
+    tileSize: 25,
+    maxDistance: 95
+  })
+  grass.update(Infinity)
+  grass.update(Infinity)
+  calls = 0
+  for (let f = 0; f < 4; f++) grass.update(Infinity)
+  assert.equal(calls, 0, `${calls} terrain samples in 4 frames with nothing in reach`)
+  grass.dispose()
+})

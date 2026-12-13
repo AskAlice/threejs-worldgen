@@ -354,6 +354,9 @@ export class TileStream {
 
     for (const [key, tile] of this.tiles) {
       if (tile.seen !== frame) {
+        // Remember its blades' height: a tile whose centre is a hole (water, a channel) would otherwise come back
+        // level with any camera next frame and be rebuilt, over and over (grass 29).
+        if (tile.geometry.minY <= tile.geometry.maxY) this.centreY.set(key, tile.geometry.minY)
         this.removeTile(tile)
         this.tiles.delete(key)
       }
