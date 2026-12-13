@@ -1,4 +1,4 @@
-import { DEFAULT_FLOOR, FLOOR_MOSS, GROUND_MATERIALS } from './biomes.ts'
+import { DEFAULT_CANOPY_COLOR, DEFAULT_FLOOR, FLOOR_MOSS, GROUND_MATERIALS } from './biomes.ts'
 import { createSample, hexToRgb, type World } from './world.ts'
 // After world.ts: cover.ts and world.ts import each other, and world.ts needs cover's defaults when it loads.
 import { coverAt, coverSpacing, createCoverSample } from './cover.ts'
@@ -76,6 +76,8 @@ export interface ChunkData {
    * larger chunks are drawn.
    */
   floor: Float32Array
+  /** Canopy colour (rgb, sRGB bytes, alpha 255): the biomes' `canopy` colours weighted by weight × cover target. */
+  canopy: Uint8Array
   /** Triangle indices. */
   index: Uint32Array
   /** Lowest elevation in the chunk, metres. */
@@ -298,11 +300,13 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const colors = new Float32Array(total * 3)
   const climate = new Float32Array(total * 4)
   const biomeColors = new Float32Array(total * 3)
+  const canopy = new Uint8Array(total * 4)
   const biomeRgb = world.options.biomes.map((b) => hexToRgb(b.color))
   const floor = new Float32Array(total * 4)
   const floorRgb = world.options.biomes.map((b) => hexToRgb(b.floor ?? DEFAULT_FLOOR).map(srgbToLinear))
   const moss = hexToRgb(FLOOR_MOSS).map(srgbToLinear)
   const cover = size <= FLOOR_CHUNK_SIZE ? coverGrid(world, pos, n, g) : null
+  const canopyRgb = world.options.biomes.map((b) => hexToRgb(b.canopy ?? DEFAULT_CANOPY_COLOR))
   const weights = new Float32Array(GROUND_MATERIALS.length)
   const color = new Float32Array(3)
   let radius = 0
@@ -369,6 +373,12 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       let br = 0,
         bg = 0,
         bb = 0
+      // Canopy colour of the biomes that grow trees here (weight × cover target), so a forest edge keeps its trees'
+      // colour; where none do, the plain weighted mix.
+      let cr = 0,
+        cg = 0,
+        cb = 0,
+        cw = 0
       for (let k = 0; k < s.count; k++) {
         const b = biomeIdx[vi * maxB + k],
           w = biomeW[vi * maxB + k]
@@ -377,7 +387,17 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
         br += w * biomeRgb[b][0]
         bg += w * biomeRgb[b][1]
         bb += w * biomeRgb[b][2]
+        const t = w * ((world.options.biomes[b].cover ?? 0) + 1e-3)
+        cr += t * canopyRgb[b][0]
+        cg += t * canopyRgb[b][1]
+        cb += t * canopyRgb[b][2]
+        cw += t
       }
+      cw = 255 / Math.max(cw, 1e-9)
+      canopy[vi * 4] = Math.round(cr * cw)
+      canopy[vi * 4 + 1] = Math.round(cg * cw)
+      canopy[vi * 4 + 2] = Math.round(cb * cw)
+      canopy[vi * 4 + 3] = 255
       world.ground(s, slope, weights, color, false)
       colors[vi * 3] = srgbToLinear(color[0])
       colors[vi * 3 + 1] = srgbToLinear(color[1])
@@ -442,6 +462,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
     climate.copyWithin(si * 4, vi * 4, vi * 4 + 4)
     biomeColors.copyWithin(si * 3, vi * 3, vi * 3 + 3)
     floor.copyWithin(si * 4, vi * 4, vi * 4 + 4)
+    canopy.copyWithin(si * 4, vi * 4, vi * 4 + 4)
   })
 
   return {
@@ -455,6 +476,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
     climate,
     biomeColors,
     floor,
+    canopy,
     index: chunkIndex(n, sphere ? FLIP[key.face] : false),
     minElevation: minE,
     maxElevation: maxE,

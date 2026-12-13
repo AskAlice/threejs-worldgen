@@ -116,12 +116,20 @@ export interface BiomeDef {
    * trees of the biome's canopy species). Their density follows the canopy light (`understoryDensity`). Default none.
    */
   understory?: UnderstoryEntry[]
+  /**
+   * Mean crown colour of the biome's canopy trees (`#rrggbb`), seen from far away: the leaf colours of its scatter
+   * table's trees, weighted by their probability. Terrain shades distant forest with it. Default {@link DEFAULT_CANOPY_COLOR}.
+   */
+  canopy?: string
 }
 
 /** Forest floor of biomes that set no `floor`: broadleaf leaf litter. */
 export const DEFAULT_FLOOR = '#5a4936'
 /** Moss on wet forest floor: the floor turns to it as moisture rises past 0.6. */
 export const FLOOR_MOSS = '#4d6331'
+
+/** Canopy colour of a biome that sets none (the default tree's leaf colour). */
+export const DEFAULT_CANOPY_COLOR = '#4a6b2a'
 
 const s = (species: string, spacing: number, probability: number, cluster = 0.3): ScatterEntry => ({
   species,
@@ -168,6 +176,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('bermudaGrass', 0.25, 0.7),
     cover: 0.1,
+    canopy: '#4f7a2a',
     farmland: { fields: 0.15, pasture: 0.25, orchard: 0.05 },
     scatter: [s('palm', 14, 0.25, 0.5), s('pebble', 3, 0.15)]
   },
@@ -185,6 +194,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('kentuckyBluegrass', 1, 1.1),
     cover: 0.15,
+    canopy: '#5b7c2a',
     farmland: { fields: 0.6, pasture: 0.3, orchard: 0.05 },
     scatter: [
       s('oak', 45, 0.22, 0.7),
@@ -211,6 +221,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('fineFescue', 0.55, 0.8),
     cover: 0.85,
+    canopy: '#4d7028',
     farmland: { fields: 0.55, pasture: 0.3, orchard: 0.1 },
     scatter: [
       s('oak', 7, 0.8, 0.6),
@@ -244,6 +255,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('perennialRyegrass', 0.6, 0.7),
     cover: 0.9,
+    canopy: '#2e4a32',
     farmland: { fields: 0.15, pasture: 0.5, orchard: 0.1 },
     scatter: [s('redwood', 10, 0.8, 0.5), s('fir', 8, 0.6, 0.5), s('fern', 2.5, 0.6, 0.6), s('boulder', 15, 0.35, 0.5)],
     understory: [
@@ -270,6 +282,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('fineFescue', 0.45, 0.7),
     cover: 0.75,
+    canopy: '#3c5b2c',
     farmland: { fields: 0.15, pasture: 0.25, orchard: 0 },
     scatter: [s('spruce', 6, 0.85, 0.5), s('pine', 7, 0.5, 0.5), s('birch', 10, 0.3, 0.7), s('rock', 14, 0.2, 0.4)],
     understory: [
@@ -391,6 +404,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 14,
     grass: g('goldenSavanna', 0.12, 0.6),
     cover: 0.12,
+    canopy: '#4f6a3a',
     farmland: { fields: 0.02, pasture: 0.2, orchard: 0 },
     scatter: [
       s('pinyon', 16, 0.38, 0.65),
@@ -421,6 +435,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('goldenSavanna', 1, 1.2),
     cover: 0.15,
+    canopy: '#667f37',
     farmland: { fields: 0.2, pasture: 0.55, orchard: 0.05 },
     scatter: [
       s('acacia', 45, 0.45, 0.2),
@@ -447,6 +462,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('stAugustineGrass', 0.7, 1),
     cover: 0.95,
+    canopy: '#477228',
     farmland: { fields: 0.2, pasture: 0.15, orchard: 0.4 },
     scatter: [
       s('jungleEmergent', 16, 0.6, 0.4),
@@ -477,6 +493,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('zoysiaGrass', 0.6, 0.8),
     cover: 0.6,
+    canopy: '#5e7630',
     farmland: { fields: 0.35, pasture: 0.3, orchard: 0.2 },
     scatter: [
       s('maple', 9, 0.55, 0.5),
@@ -502,6 +519,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('buffaloGrass', 0.7, 0.8),
     cover: 0.3,
+    canopy: '#708153',
     farmland: { fields: 0.3, pasture: 0.15, orchard: 0.45 },
     scatter: [
       s('olive', 14, 0.5, 0.5),
@@ -529,6 +547,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('autumnHaze', 0.9, 0.7),
     cover: 0.05,
+    canopy: '#6d8f2d',
     farmland: { fields: 0.35, pasture: 0.5, orchard: 0 },
     scatter: [
       s('sagebrush', 4.5, 0.65, 0.65),
@@ -557,6 +576,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 1,
     grass: g('tallFescue', 0.8, 1.3),
     cover: 0.35,
+    canopy: '#5a7b2e',
     farmland: { fields: 0.1, pasture: 0.4, orchard: 0 },
     scatter: [
       s('reed', 1.6, 0.7, 0.7),
@@ -580,6 +600,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0.5,
     grass: g(null, 0),
     cover: 0.85,
+    canopy: '#3d5f2a',
     scatter: [s('mangrove', 6, 0.75, 0.5)]
   },
   {
