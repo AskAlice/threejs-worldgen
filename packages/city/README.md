@@ -284,6 +284,17 @@ towns, villages and hamlets, one H3 resolution apart.
    and cheaper on cells earlier routes use so roads merge into trunks. Highways route first. Rail repeats the plan for
    big places with a stiffer slope cost. Power lines are straight spans along a spanning tree.
 
+### Creek crossings
+
+Where a drawn link (`NetworkRegions` / `NetworkTiles`) meets a creek of the world (`threejs-biomes` creeks on), the
+`city.network` job places a crossing by one rule: creeks 1.8 m and wider get a bridge (deck, parapets, abutments);
+narrower ones a ford under tracks and a culvert (headwalls, pipe) under roads, highways and rail. A track's small creek
+that a neighbouring crossing's ramp already carries it over gets a culvert. `linkCrossings` finds them (a pure function
+of link and world: the same on any thread, in any tile order); `crossingTop` is the one place their heights are decided:
+bridges and culverts hold the surface above the highest water under them and ramp down at the kind's grade, fords keep
+the track at the water as it falls. Everything is drawn into the corridor ribbon buffer. Options are `crossings` in
+`CorridorDrawOptions` (`DEFAULT_CROSSINGS`); `NetworkTiles.crossings` lists the loaded ones.
+
 ### H3 on any world
 
 | World | Mapping | Cell size |

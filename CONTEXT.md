@@ -172,6 +172,11 @@ _Avoid_: tunnel, drain
 A place where a track crosses a creek through the water, over a shallow gravel bed.
 _Avoid_: crossing, wade
 
+**Crossing**:
+Where a road, highway, rail or track meets a creek, and what carries it over: a ford (small creek, track), a culvert
+(small creek, everything else) or a bridge (large creek, anything). Power lines span creeks and have none.
+_Avoid_: ford (for the general case), junction
+
 ### Flora
 
 **Niche**:
