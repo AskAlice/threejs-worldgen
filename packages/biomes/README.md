@@ -100,6 +100,8 @@ lattice.sample(x, z) // the same value, computed here (from 4 lattice points) wh
 Land use comes from outside this package: set `world.landUse` (a `LandUse`) before building lattices. threejs-city's
 `SettlementLandUse` reads its settlement network; workers rebuild it from its plain `data` (the city worker registers
 the factory with `setLandUseFactory`), so lattice jobs see the same corridors and farms as this thread.
+`lattice.request` also loads `world.landUse` over its radius, so `sample()` sees it; a lattice that only reads
+`at()` passes `sampled: false` to skip that (the distant canopy does: its radii reach 185 km).
 
 ```ts
 import { createFarmlandSample, farmlandAt } from 'threejs-biomes'
