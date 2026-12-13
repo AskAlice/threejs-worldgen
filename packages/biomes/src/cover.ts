@@ -248,13 +248,14 @@ let lattices = 0
 
 /**
  * A main-thread cache of cover lattice tiles built on the worker pool. Ask for the tiles around the camera with
- * {@link CoverLattice.request} and read cover with {@link CoverLattice.at} (bilinear between lattice points).
+ * {@link CoverLattice.request} and read cover with {@link CoverLattice.at} (bilinear between lattice points), or with
+ * {@link CoverLattice.sample}, which gives the same values before the tiles arrive.
  *
  * @example
  * ```ts
  * const cover = new CoverLattice({ world, pool })
  * await cover.request(camera.position.x, camera.position.z, 600)
- * const c = cover.at(x, z) // NaN where no tile is built yet: fall back to world.coverAt(x, z).cover
+ * const c = cover.sample(x, z) // computed here where no tile is built yet; cover.at(x, z) gives NaN there
  * ```
  */
 export class CoverLattice {
@@ -269,6 +270,8 @@ export class CoverLattice {
   private readonly shareKey = `biomes.cover#${++lattices}`
   private tiles = new Map<string, Float32Array>()
   private waiting = new Map<string, Promise<void>>()
+  private points = new Map<string, number>()
+  private readonly scratch = createCoverSample()
   private gen = 0
   private unsubscribe: () => void
 
@@ -284,6 +287,7 @@ export class CoverLattice {
       for (const key of this.waiting.keys()) this.pool?.cancel(this.jobKey(key))
       this.waiting.clear()
       this.tiles.clear()
+      this.points.clear()
       this.gen++
       this.share()
     })
@@ -346,11 +350,23 @@ export class CoverLattice {
 
   /** Cover at local (x, z), bilinear between lattice points; NaN where its tile is not built yet. */
   at(x: number, z: number): number {
+    return this.read(x, z, false)
+  }
+
+  /**
+   * {@link CoverLattice.at}, and where its tile is not built yet the same value computed on this thread from `coverAt`
+   * at the four lattice points around (x, z), so a read never depends on when a tile arrives.
+   */
+  sample(x: number, z: number): number {
+    return this.read(x, z, true)
+  }
+
+  private read(x: number, z: number, compute: boolean): number {
     const ts = this.tileSize
     const tx = Math.floor(x / ts)
     const tz = Math.floor(z / ts)
     const tile = this.tiles.get(`${tx},${tz}`)
-    if (!tile) return NaN
+    if (!tile && !compute) return NaN
     const n = COVER_CELLS + 1
     const fx = Math.min(COVER_CELLS, (x - tx * ts) / this.spacing)
     const fz = Math.min(COVER_CELLS, (z - tz * ts) / this.spacing)
@@ -358,10 +374,40 @@ export class CoverLattice {
     const j = Math.min(COVER_CELLS - 1, Math.floor(fz))
     const u = fx - i
     const v = fz - j
-    const k = j * n + i
-    const top = tile[k] + (tile[k + 1] - tile[k]) * u
-    const bottom = tile[k + n] + (tile[k + n + 1] - tile[k + n]) * u
+    let a: number
+    let b: number
+    let c: number
+    let d: number
+    if (tile) {
+      const k = j * n + i
+      a = tile[k]
+      b = tile[k + 1]
+      c = tile[k + n]
+      d = tile[k + n + 1]
+    } else {
+      const gx = tx * COVER_CELLS + i
+      const gz = tz * COVER_CELLS + j
+      a = this.point(gx, gz)
+      b = this.point(gx + 1, gz)
+      c = this.point(gx, gz + 1)
+      d = this.point(gx + 1, gz + 1)
+    }
+    const top = a + (b - a) * u
+    const bottom = c + (d - c) * u
     return top + (bottom - top) * v
+  }
+
+  /** Lattice point (gx, gz) as a tile would hold it (float32), memoised. */
+  private point(gx: number, gz: number): number {
+    const key = `${gx},${gz}`
+    let value = this.points.get(key)
+    if (value === undefined) {
+      // ponytail: whole-memo reset when full; an LRU if misses ever thrash it.
+      if (this.points.size >= 65536) this.points.clear()
+      value = Math.fround(coverAt(this.world, gx * this.spacing, gz * this.spacing, this.scratch).cover)
+      this.points.set(key, value)
+    }
+    return value
   }
 
   /** Drops every tile and waiting job and stops following the world. */

@@ -92,9 +92,21 @@ test('CoverLattice builds its tiles on the worker pool and reads back coverAt be
   const ready = lattice.request(1024, 1024, 600)
   assert.equal(lattice.size, 0, 'nothing is built on the calling thread')
   assert.ok(Number.isNaN(lattice.at(1024, 1024)), 'no cover before its tile arrives')
+  // sample() computes on this thread what the tiles will hold, so reads never depend on when a tile arrives.
+  const probes: [number, number][] = [
+    [1024, 1024],
+    [1023.99, 1030],
+    [1500, 1024]
+  ]
+  for (const [x, z] of grid(1000, 113)) probes.push([x + 1024, z + 1024])
+  const early = probes.map(([x, z]) => lattice.sample(x, z))
   await ready
   assert.equal(jobs, 4, 'the four 1 km tiles that meet at (1024, 1024), one job each')
   assert.equal(lattice.size, 4)
+  assert.deepEqual(
+    probes.map(([x, z]) => lattice.at(x, z)),
+    early
+  )
 
   const errors: number[] = []
   for (const [x, z] of grid(1000, 37)) {

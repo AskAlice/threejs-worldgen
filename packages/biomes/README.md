@@ -94,6 +94,7 @@ const c = world.coverAt(x, z) // { cover, target, moisture, aspect, slope, stand
 const lattice = new CoverLattice({ world, pool }) // pool: the page's WorldWorkers; level 0 = 16 m, level 1 = 32 m
 await lattice.request(cameraX, cameraZ, 1500) // builds missing 1 km tiles as `biomes.cover` jobs, nearest first
 lattice.at(x, z) // bilinear read; NaN where no tile is built yet
+lattice.sample(x, z) // the same value, computed here (from 4 lattice points) where no tile is built yet
 ```
 
 `coverAt` is pure and seeded: every worker and every call gets the same value, and the lattice holds exactly that
