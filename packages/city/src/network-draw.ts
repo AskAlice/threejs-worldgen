@@ -132,8 +132,8 @@ export function corridorRibbons(
       let ly = gl + draw.lift,
         ry = gr + draw.lift
       if (cr.length) {
-        ly = crossingTop(cr, s, ly, grade)
-        ry = crossingTop(cr, s, ry, grade)
+        ly = crossingTop(cr, s, lx, lz, ly, grade)
+        ry = crossingTop(cr, s, rx, rz, ry, grade)
       }
       const v = m.count
       const wet = (side: number) => (l.type === 'track' ? FORD_WET * fordWet(cr, s, hw, side) : 0)

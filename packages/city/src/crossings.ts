@@ -63,8 +63,13 @@ export interface Crossing {
   /** Highest creek water under the crossing, and the creek's bed where the centre line crosses it, local y. */
   surface: number
   bed: number
-  /** Top of the drawn surface on the crossing (bridge deck, road over a culvert, track through a ford), local y. */
+  /**
+   * Top of the drawn surface on the crossing, local y: a bridge's deck and the road over a culvert are level; a ford's
+   * track is at the water, `height` where the centre line crosses and falling `slope` per metre downstream with it.
+   */
   height: number
+  /** Fall of the creek's water per metre downstream under the crossing (what a ford's track follows). */
+  slope: number
   /** Half-length of the level stretch along the link (the creek's footprint under the whole drawn width), metres. */
   half: number
   /** Culvert pipe diameter, metres (0 for fords and bridges). */
@@ -128,6 +133,7 @@ export function linkCrossings(
   const ds = new Float64Array(n + 1)
   for (let i = 0; i <= n; i++) ds[i] = distance((i / n) * length)
   const out: Crossing[] = []
+  const overFord: number[] = [] // the road height each ford would have over a culvert, in order
   for (let i = 0; i <= n; i++) {
     const d = ds[i]
     if (!(d < SCAN) || d > (i > 0 ? ds[i - 1] : Infinity) || d > (i < n ? ds[i + 1] : Infinity)) continue
@@ -153,15 +159,18 @@ export function linkCrossings(
     const flowX = c.flowX,
       flowZ = c.flowZ
     const type = crossingType(kind, width, o)
-    const pipe = type === 'culvert' ? Math.min(o.pipe[2], Math.max(o.pipe[1], o.pipe[0] * width)) : 0
+    const pipe = Math.min(o.pipe[2], Math.max(o.pipe[1], o.pipe[0] * width))
     // Level over the channel (plus seats for a bridge's abutments) under the whole drawn width, however skewed.
     const sin = Math.max(MIN_SIN, Math.abs(dirX * flowZ - dirZ * flowX))
     const cos = Math.abs(dirX * flowX + dirZ * flowZ)
     const margin = type === 'bridge' ? 1.5 : type === 'culvert' ? 0.6 : 1
     const half = (width / 2 + margin + (surface / 2) * cos) / sin
-    // The highest water and bank under that footprint (a steep creek's water is higher upstream).
+    // The highest water and bank under that footprint (a steep creek's water is higher upstream), and the water there
+    // by distance downstream, for a ford's surface.
     let water = toLocal(c.surface)
     let bank = toLocal(c.bed + c.depth)
+    const ts = [0],
+      ws = [water]
     const q = [0, 0, 0, 0]
     for (let d = -half; d <= half; d += 0.5) {
       at(s + d, q)
@@ -170,16 +179,27 @@ export function linkCrossings(
           qz = q[1] + q[2] * side * (surface / 2)
         const w = creekNear(world, frame, qx, qz, probe)
         if (!(w.distance < w.width / 2 + 0.5)) continue
-        water = Math.max(water, frame.localHeight(qx, qz, w.surface))
+        const wq = frame.localHeight(qx, qz, w.surface)
+        water = Math.max(water, wq)
         bank = Math.max(bank, frame.localHeight(qx, qz, w.bed + w.depth))
+        ts.push((qx - x) * flowX + (qz - z) * flowZ)
+        ws.push(wq)
       }
     }
+    // A ford's surface: the plane falling downstream that fits that water best, raised to clear all of it.
+    // ponytail: one plane per ford; a creek that steps down under the track lifts it up to ~0.8 m over the step's foot
+    // (a per-ford water profile along the flow if that shows).
+    const [level, slope] = fitFall(ts, ws, c.slope)
+    let rise = 0
+    for (let k = 0; k < ts.length; k++) rise = Math.max(rise, ws[k] - (level - slope * ts[k]))
+    const culvert = Math.max(bed + pipe + o.cover, bank + 0.1, water + 0.3)
+    if (type === 'ford') overFord.push(culvert)
     const height =
       type === 'bridge'
         ? Math.max(bank, water + o.clearance) + o.deck
         : type === 'culvert'
-          ? Math.max(bed + pipe + o.cover, bank + 0.1, water + 0.3)
-          : water + 0.03
+          ? culvert
+          : level + rise + 0.03
     out.push({
       link: link.key,
       kind,
@@ -196,26 +216,66 @@ export function linkCrossings(
       surface: water,
       bed,
       height,
+      slope,
       half,
-      pipe
+      pipe: type === 'culvert' ? pipe : 0
     })
+  }
+  // A ford that a neighbouring crossing's ramp already carries the track over gets a culvert under it instead.
+  const grade = o.grade[kind]
+  for (let changed = true; changed; ) {
+    changed = false
+    let k = 0
+    for (const f of out) {
+      if (f.type !== 'ford') continue
+      const culvert = overFord[k++]
+      if (raisedOver(out, f, grade) <= f.height + 0.3) continue
+      f.type = 'culvert'
+      f.pipe = Math.min(o.pipe[2], Math.max(o.pipe[1], o.pipe[0] * f.width))
+      f.height = culvert
+      f.slope = 0
+      overFord.splice(--k, 1)
+      changed = true
+    }
   }
   return out
 }
 
 /**
- * Top of a link's drawn surface `along` metres from its start, given its crossings and what the top would be without
- * them (`top`). A bridge or culvert holds it at the crossing's height over its footprint and ramps back down at the
- * kind's `grade`; a ford keeps it on the ground but never below the water. It only ever lifts the surface, so nothing is
- * cut into the terrain. The one place crossing heights are decided: ribbons, skirts and structures all read it.
+ * Highest the ramps of a link's other raised crossings (bridges, culverts) carry its surface over crossing `f`'s level
+ * stretch, local y (`-Infinity` if none reaches it).
  */
-export function crossingTop(crossings: readonly Crossing[], along: number, top: number, grade: number): number {
+export function raisedOver(crossings: readonly Crossing[], f: Crossing, grade: number): number {
+  let y = -Infinity
+  for (const c of crossings) {
+    if (c === f || c.type === 'ford') continue
+    const d = Math.max(0, Math.abs(f.along - c.along) - c.half - f.half)
+    if (d <= crossingReach(c, grade)) y = Math.max(y, c.height - grade * d)
+  }
+  return y
+}
+
+/**
+ * Top of a link's drawn surface at local `[x, z]`, `along` metres from its start, given its crossings and what the top
+ * would be without them (`top`). A bridge or culvert holds it at the crossing's height over its footprint and ramps back
+ * down at the kind's `grade` as far as {@link crossingReach}; a ford keeps it on the ground but never below the water,
+ * which falls downstream. It only ever lifts the surface, so nothing is cut into the terrain. The one place crossing
+ * heights are decided: ribbons, skirts and structures all read it.
+ */
+export function crossingTop(
+  crossings: readonly Crossing[],
+  along: number,
+  x: number,
+  z: number,
+  top: number,
+  grade: number
+): number {
   let y = top
   for (const c of crossings) {
     const d = Math.abs(along - c.along) - c.half
     if (c.type === 'ford') {
-      if (d <= 0) y = Math.max(y, c.height)
-    } else y = Math.max(y, c.height - grade * Math.max(0, d))
+      if (d <= 0) y = Math.max(y, c.height - c.slope * ((x - c.x) * c.flowX + (z - c.z) * c.flowZ))
+    } else if (d <= crossingReach(c, grade)) y = Math.max(y, c.height - grade * Math.max(0, d))
   }
   return y
 }
@@ -225,6 +285,27 @@ export function crossingReach(c: Crossing, grade: number): number {
   if (c.type === 'ford') return 0
   // A raised crossing climbs from its channel's bed at most.
   return Math.min(80, Math.max(3, (c.height - c.bed) / Math.max(1e-3, grade)))
+}
+
+// Least-squares `[w at t = 0, fall per unit t]` of samples `w` at `t`; `fallback` fall if the t barely spread.
+function fitFall(t: readonly number[], w: readonly number[], fallback: number): [number, number] {
+  const n = t.length
+  let st = 0,
+    sw = 0
+  for (let k = 0; k < n; k++) {
+    st += t[k]
+    sw += w[k]
+  }
+  const mt = st / n,
+    mw = sw / n
+  let tt = 0,
+    tw = 0
+  for (let k = 0; k < n; k++) {
+    tt += (t[k] - mt) ** 2
+    tw += (t[k] - mt) * (w[k] - mw)
+  }
+  const fall = tt > 0.25 * n ? -tw / tt : fallback
+  return [mw + fall * mt, fall]
 }
 
 /** `[x, z, dirX, dirZ]` at `s` metres along a polyline with cumulative lengths `cum`, into `out`. */

@@ -7,6 +7,7 @@ import {
   DEFAULT_CORRIDOR_DRAW,
   linkCrossings,
   NetworkRegions,
+  raisedOver,
   type Crossing,
   type CrossingType,
   type DrawnKind,
@@ -56,6 +57,9 @@ const links = areaLinks()
 const crossings = links.map((l) => linkCrossings(l, world, frame, draw.surface[l.type as DrawnKind], draw.crossings))
 const ribbons = corridorRibbons(links, frame, draw, (_, i) => crossings[i])
 
+/** Corridor kind of each ribbon vertex's `kind` (its whole part). */
+const KINDS: DrawnKind[] = ['highway', 'road', 'track', 'rail']
+
 /** The rule, written out: wide creeks get bridges; narrower ones fords under tracks and culverts under the rest. */
 function expected(kind: DrawnKind, width: number): CrossingType {
   return width >= draw.crossings.bridgeWidth ? 'bridge' : kind === 'track' ? 'ford' : 'culvert'
@@ -68,7 +72,10 @@ test('every corridor–creek crossing in the test area gets a crossing, chosen b
   for (let i = 0; i < links.length; i++) {
     const l = links[i]
     for (const x of crossings[i]) {
-      assert.equal(x.type, expected(l.type as DrawnKind, x.width), `${x.link} at ${x.x.toFixed(0)},${x.z.toFixed(0)}`)
+      // (A track's small creek under another crossing's ramp gets a culvert: the track is raised over it already.)
+      const raised = x.kind === 'track' && raisedOver(crossings[i], x, draw.crossings.grade.track) > -Infinity
+      const rule = raised && x.type === 'culvert' ? 'culvert' : expected(l.type as DrawnKind, x.width)
+      assert.equal(x.type, rule, `${x.link} at ${x.x.toFixed(0)},${x.z.toFixed(0)}`)
       count[`${x.kind}/${x.type}`] = (count[`${x.kind}/${x.type}`] ?? 0) + 1
     }
     // Walk the centre line every 0.5 m: wherever it is in a creek's channel, a crossing of this link covers it.
@@ -145,13 +152,14 @@ test('roads stay above the water at every crossing, and bridges stand on the gro
   for (const x of all) {
     if (x.type === 'bridge') assert.ok(x.height - o.deck >= x.surface + o.clearance - 1e-9, `deck of ${x.link}`)
     else if (x.type === 'culvert') assert.ok(x.height >= x.bed + x.pipe + o.cover - 1e-9, `culvert of ${x.link}`)
-    else assert.ok(x.height > x.surface, `ford of ${x.link}`)
+    else assert.ok(x.height > x.bed, `ford of ${x.link}`)
   }
   // No drawn surface vertex lies under a creek's water: fords at it, everything else well above.
   const c = createCreekSample()
   const p = ribbons.position,
     kind = ribbons.kind
   let over = 0
+  let fordLift = 0
   for (let v = 0; v < kind.length; v++) {
     if (kind[v] >= 3.5) continue // embankments and structures
     const x = p[v * 3],
@@ -162,14 +170,28 @@ test('roads stay above the water at every crossing, and bridges stand on the gro
     over++
     const water = frame.localHeight(x, z, c.surface)
     // Through a ford the track is at the water; over a culvert or bridge well above it.
-    const near = all.find((k) => Math.hypot(k.x - x, k.z - z) <= k.half + draw.surface[k.kind] / 2)
-    const above = near && near.type !== 'ford' ? 0.3 : 0
+    const own = KINDS[Math.floor(kind[v])]
+    let near: Crossing | undefined
+    for (const k of all) {
+      const d = Math.hypot(k.x - x, k.z - z)
+      if (
+        k.kind === own &&
+        d <= k.half + draw.surface[k.kind] / 2 &&
+        !(near && d >= Math.hypot(near.x - x, near.z - z))
+      )
+        near = k
+    }
+    const ford = near?.type === 'ford'
     assert.ok(
-      y >= water + above,
+      y >= water + (near && !ford ? 0.3 : 0),
       `vertex at ${x.toFixed(1)},${z.toFixed(1)}: ${y.toFixed(2)} vs water ${water.toFixed(2)}`
     )
+    // ...and a ford's track lies on the water, not lifted over the channel on a steep creek.
+    if (ford) fordLift = Math.max(fordLift, y - water)
   }
   assert.ok(over >= 20, `expected ribbon vertices over channels, found ${over}`)
+  // (A ford's surface is a plane: on a creek that steps down under it, the track clears the top of the step.)
+  assert.ok(fordLift < 0.8, `a ford's track is ${fordLift.toFixed(2)} m above its water`)
   // Each bridge's abutments go into the ground at both ends of its span.
   for (const x of all) {
     if (x.type !== 'bridge') continue
