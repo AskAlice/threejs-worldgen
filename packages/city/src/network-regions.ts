@@ -154,12 +154,28 @@ export class NetworkRegions {
     return this.grid.cellAtLocal(x, z, this.trunkRegionRes)
   }
 
-  /** Rings of regions (`'local'`) or trunk tiles around a point's own that hold every link passing within it. */
-  reach(level: 'local' | 'trunk'): number {
+  /**
+   * Rings of regions (`'local'`) or trunk tiles around a point's own that hold every link passing within `radius`
+   * metres of it.
+   */
+  reach(level: 'local' | 'trunk', radius = 0): number {
     const r = this.options.regions
     const res = level === 'local' ? this.regionRes : this.trunkRegionRes
-    const far = (level === 'local' ? r.maxLink : r.trunkMaxLink) * r.ellipse
+    const far = (level === 'local' ? r.maxLink : r.trunkMaxLink) * r.ellipse + radius
     return Math.ceil(far / (1.5 * this.grid.edgeLength(res))) + 1
+  }
+
+  /**
+   * Every link that can pass within `radius` of local `[x, z]` (and others further away): the links of the regions and
+   * trunk tiles around it, built and cached as needed, each once.
+   */
+  linksNear(x: number, z: number, radius = 0): NetworkLink[] {
+    const out = new Map<string, NetworkLink>()
+    for (const c of this.grid.disk(this.regionAt(x, z), this.reach('local', radius)))
+      if (this.visible(c)) for (const l of this.region(c).links) out.set(l.key, l)
+    for (const c of this.grid.disk(this.trunkRegionAt(x, z), this.reach('trunk', radius)))
+      if (this.visible(c)) for (const l of this.trunk(c).links) out.set(l.key, l)
+    return [...out.values()]
   }
 
   /** Settlements, roads and tracks of a region (see {@link regionAt}). Cached. */
@@ -469,6 +485,25 @@ export class NetworkRegions {
       length: polylineLength(points)
     }
   }
+}
+
+// One engine per world settings and population, shared by every world object with those settings (network, cover,
+// land use and farmland jobs each share their own): its caches (sites, ground, routes) serve every job after the first.
+const engines = new Map<string, NetworkRegions>()
+const optionKeys = new WeakMap<object, string>()
+
+/** The engine for a world's settings and a population, made once per worker. */
+export function networkFor(world: World, population: PopulationInput): NetworkRegions {
+  let options = optionKeys.get(world.options)
+  if (options === undefined) optionKeys.set(world.options, (options = JSON.stringify(world.options)))
+  const key = `${options}|${JSON.stringify(population)}`
+  let engine = engines.get(key)
+  if (!engine) {
+    // ponytail: keeps the last four settings; enough while one page edits its world now and then.
+    if (engines.size >= 4) engines.delete(engines.keys().next().value as string)
+    engines.set(key, (engine = new NetworkRegions(world, population)))
+  }
+  return engine
 }
 
 function pairKey(a: Settlement, b: Settlement): string {

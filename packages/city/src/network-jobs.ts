@@ -1,7 +1,15 @@
 import { jobKind, sharedWorld, type JobHandler, type World } from 'threejs-biomes'
 import type { PropPlacement } from 'threejs-props'
 import { corridorPylons, corridorRibbons, type CorridorDrawOptions, type CorridorRibbons } from './network-draw.ts'
-import { NetworkRegions, type RegionNetwork } from './network-regions.ts'
+import {
+  buildLandUseArea,
+  FARMLAND_JOB,
+  farmlandGeometry,
+  LAND_USE_JOB,
+  type FarmlandJob,
+  type LandUseJob
+} from './land-use.ts'
+import { networkFor, type RegionNetwork } from './network-regions.ts'
 import { seedOf, type PopulationInput } from './population-model.ts'
 
 /** Request of {@link NETWORK_JOB}: one region or trunk tile of the settlement network. */
@@ -29,19 +37,6 @@ export interface NetworkJobResult extends RegionNetwork {
 /** Builds one region or trunk tile of the settlement network in a worker (`NetworkRegions`). */
 export const NETWORK_JOB = jobKind<NetworkJob, NetworkJobResult>('city.network')
 
-// One engine per world and settings: its caches (sites, ground, routes) serve every job after the first.
-const engines = new WeakMap<World, Map<string, NetworkRegions>>()
-
-/** The engine for a world and settings, made once per worker. */
-export function networkFor(world: World, population: PopulationInput): NetworkRegions {
-  let byKey = engines.get(world)
-  if (!byKey) engines.set(world, (byKey = new Map()))
-  const key = JSON.stringify(population)
-  let engine = byKey.get(key)
-  if (!engine) byKey.set(key, (engine = new NetworkRegions(world, population)))
-  return engine
-}
-
 /** Builds a {@link NetworkJob} (what the worker runs; also usable on the main thread). */
 export function runNetworkJob(world: World, job: NetworkJob): NetworkJobResult {
   const engine = networkFor(world, job.population)
@@ -57,12 +52,23 @@ export function runNetworkJob(world: World, job: NetworkJob): NetworkJobResult {
   }
 }
 
-/** The handlers `threejs-city/worker` serves on top of `threejs-biomes`' (spread them into your own worker's). */
+/**
+ * The handlers `threejs-city/worker` serves on top of `threejs-biomes`' (spread them into your own worker's, and call
+ * `setLandUseFactory(landUseFactory)` there so world jobs can rebuild a `SettlementLandUse`).
+ */
 export const cityJobs: Record<string, JobHandler> = {
   [NETWORK_JOB]: (job: NetworkJob, shared) => {
     const result = runNetworkJob(sharedWorld(shared, job.world), job)
     const r = result.ribbons
     const transfer = r ? [r.position.buffer, r.normal.buffer, r.uv.buffer, r.kind.buffer, r.index.buffer] : []
     return { result, transfer }
+  },
+  [LAND_USE_JOB]: ({ world, data, x, z }: LandUseJob, shared) => {
+    const area = buildLandUseArea(networkFor(sharedWorld(shared, world), data.population), data, x, z)
+    return { result: area, transfer: [area.segments.buffer, area.kinds.buffer, area.farms.buffer] }
+  },
+  [FARMLAND_JOB]: ({ world, x, z, size, look }: FarmlandJob, shared) => {
+    const mesh = farmlandGeometry(sharedWorld(shared, world), x * size, z * size, size, look)
+    return { result: mesh, transfer: [...Object.values(mesh.attributes).map((a) => a.buffer), mesh.index.buffer] }
   }
 }

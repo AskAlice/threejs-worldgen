@@ -46,7 +46,7 @@ function linear(hex: string): [number, number, number] {
  * Normals come from `slope` (defaults to `ground`; pass a cheaper smooth height when `ground` is costly to sample).
  */
 export function fieldGeometry(
-  farm: Farm,
+  farm: Pick<Farm, 'fields' | 'apron'>,
   origin: Vec2,
   ground: (x: number, z: number) => number,
   look: FieldLook,
