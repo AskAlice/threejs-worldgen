@@ -24,12 +24,14 @@ import {
 import type { Vec3 } from './noise.ts'
 import { detailOffset, farDetailOffset } from './detail.ts'
 import type { World, WorldRegion } from './world.ts'
+import { CHUNK_JOB, type ChunkJobResult, type SharedWorld } from './worker-jobs.ts'
+import { isJobCancelled, WorldWorkers } from './world-workers.ts'
 
 /** Every terrain setting (plain data). Change at runtime with {@link WorldTerrain.set}. */
 export interface TerrainOptions extends LodSettings, ChunkSettings {
   /** Milliseconds per frame spent building chunks on the main thread (when there are no workers). */
   buildBudget: number
-  /** Chunk jobs in flight per worker. */
+  /** Chunk jobs in flight per worker of the terrain's own pool (`createWorker`), fixed at creation; a shared `pool` keeps its own. */
   jobsPerWorker: number
   /** Frames an unused chunk stays cached before it is freed. */
   keepAlive: number
@@ -76,11 +78,16 @@ export interface TerrainCreateOptions extends TerrainInput {
   /** Optional scene: the terrain adds itself and updates before each render. */
   scene?: Object3D
   /**
-   * Creates a build worker (e.g. `() => new TerrainWorker()` with Vite's `?worker` import of
-   * `threejs-biomes/worker`). Without it, chunks build on the main thread within `buildBudget`.
+   * The page's shared worker pool: chunks build there, nearest first, and jobs for chunks the camera left are dropped
+   * before they run. Without it (or `createWorker`), chunks build on the main thread within `buildBudget`.
+   */
+  pool?: WorldWorkers
+  /**
+   * Like `pool`, on a pool of the terrain's own (e.g. `() => new TerrainWorker()` with Vite's `?worker` import of
+   * `threejs-biomes/worker`), closed with the terrain. Prefer one shared `pool` per page.
    */
   createWorker?: () => Worker
-  /** How many workers to start when `createWorker` is given. Default: cores − 1, at most 4. */
+  /** How many workers the terrain's own pool starts when `createWorker` is given. Default: cores − 1, at most 4. */
   workers?: number
   /** Optional progress callback invoked during initial main-thread terrain warmup. */
   onProgress?: (fraction: number, detail: string) => void
@@ -94,7 +101,7 @@ export interface TerrainStats {
   cached: number
   /** Chunks waiting to be built. */
   queued: number
-  /** Chunk builds running in workers. */
+  /** Chunk builds handed to the worker pool (waiting there or running). */
   building: number
   /** Triangles drawn this frame. */
   triangles: number
@@ -146,10 +153,13 @@ export class WorldTerrain {
   private frame = 0
   private lastUpdateMs = -Infinity
   private lodHistory: LodHistory = { split: new Set() }
-  private workers: Worker[] = []
-  private jobs = new Map<number, Entry>()
-  private nextJob = 1
-  private workerLoad: number[] = []
+  private pool: WorldWorkers | null = null
+  private ownsPool = false
+  private pending = new Set<Entry>()
+  // The pool sees this terrain's world under `shareKey`; `gen` keeps jobs from before a `clear()` apart.
+  private readonly shareKey = `biomes.world#${++terrains}`
+  private gen = 0
+  private warned = false
   private unsubscribe: () => void
   private unhook = () => {}
   private camPos = new Vector3()
@@ -160,7 +170,7 @@ export class WorldTerrain {
   /** Creates the terrain, starts workers and builds the first view so the first frame has ground. */
   static async create(options: TerrainCreateOptions): Promise<WorldTerrain> {
     const t = new WorldTerrain(options)
-    if (options.createWorker) {
+    if (options.pool || options.createWorker) {
       t.update(0)
       options.onProgress?.(1, 'Terrain workers ready…')
       return t
@@ -185,6 +195,7 @@ export class WorldTerrain {
     world,
     camera,
     scene,
+    pool,
     createWorker,
     workers,
     onProgress: _onProgress,
@@ -200,14 +211,15 @@ export class WorldTerrain {
     this.setDebug = setDebug
     this.blankMap = uniforms.albedoMap.value
     this.object.name = 'WorldTerrain'
-    if (createWorker) {
-      const count = workers ?? Math.max(1, Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1))
-      for (let i = 0; i < count; i++) {
-        const w = createWorker()
-        w.onmessage = (e) => this.onWorkerMessage(e.data)
-        this.workers.push(w)
-        this.workerLoad.push(0)
-      }
+    if (pool || createWorker) {
+      this.pool =
+        pool ??
+        new WorldWorkers({
+          createWorker: createWorker!,
+          count: workers ?? Math.max(1, Math.min(4, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1)),
+          jobsPerWorker: this.options.jobsPerWorker
+        })
+      this.ownsPool = !pool
       this.sendWorld()
     }
     this.syncGround()
@@ -355,7 +367,7 @@ export class WorldTerrain {
       e.lastSeen = this.frame
       return { center: d.center, radius: d.radius, maxElevation: d.maxElevation }
     }
-    const { show, need } = selectChunks(this.world, cam, o, bounds, maxElevation, this.lodHistory)
+    const { show, need, priority } = selectChunks(this.world, cam, o, bounds, maxElevation, this.lodHistory)
 
     // Stale chunks keep drawing until their rebuild lands; queue them behind missing ones.
     const queue = need.map((k) => this.entry(k))
@@ -381,12 +393,13 @@ export class WorldTerrain {
 
     // Build.
     const todo = queue.filter((e) => !e.building)
-    if (this.workers.length) {
-      for (const e of todo) {
-        const w = this.leastLoaded()
-        if (w < 0) break
-        this.dispatch(e, w)
-      }
+    if (this.pool?.size) {
+      // Chunks the camera left: drop their jobs before they run (running ones finish and stay cached).
+      const wanted = new Set(queue)
+      for (const e of this.pending) if (!wanted.has(e)) this.pool.cancel(this.jobKey(e))
+      // Missing chunks by urgency, then stale rebuilds; a job already waiting only takes its new priority.
+      const after = (priority[priority.length - 1] ?? 0) + 1
+      for (let i = 0; i < queue.length; i++) this.submit(queue[i], i < priority.length ? priority[i] : after + i)
     } else {
       const start = performance.now()
       for (const e of todo) {
@@ -404,18 +417,19 @@ export class WorldTerrain {
     s.visible = show.length
     s.cached = this.entries.size
     s.queued = todo.length
-    s.building = this.jobs.size
+    s.building = this.pending.size
     s.triangles = triangles
     s.deepest = deepest
   }
 
-  /** Frees all GPU resources, stops workers and detaches from the scene and world. */
+  /** Frees all GPU resources, drops its worker jobs (and its own pool) and detaches from the scene and world. */
   dispose(): void {
     this.unhook()
     this.unsubscribe()
-    for (const w of this.workers) w.terminate()
-    this.workers = []
     this.clear()
+    this.pool?.share(this.shareKey, undefined)
+    if (this.ownsPool) this.pool?.dispose()
+    this.pool = null
     this.material.dispose()
     this.object.removeFromParent()
   }
@@ -460,45 +474,45 @@ export class WorldTerrain {
     )
   }
 
-  private leastLoaded(): number {
-    let best = -1,
-      load = this.options.jobsPerWorker
-    this.workerLoad.forEach((l, i) => {
-      if (l < load) {
-        load = l
-        best = i
-      }
-    })
-    return best
+  private jobKey(e: Entry): string {
+    return `${this.shareKey}/${this.gen}/${chunkId(e.key)}`
   }
 
-  private dispatch(e: Entry, worker: number) {
-    const id = this.nextJob++
+  private submit(e: Entry, priority: number) {
+    const o = this.options
+    const job = this.pool!.run(
+      CHUNK_JOB,
+      {
+        world: this.shareKey,
+        key: e.key,
+        settings: { resolution: o.resolution, rootSize: o.rootSize, skirt: o.skirt }
+      },
+      { key: this.jobKey(e), priority }
+    )
+    if (e.building) return
     e.building = true
     e.stale = false
-    this.jobs.set(id, e)
-    this.workerLoad[worker]++
-    const o = this.options
-    this.workers[worker].postMessage({
-      type: 'build',
-      id,
-      worker,
-      key: e.key,
-      settings: { resolution: o.resolution, rootSize: o.rootSize, skirt: o.skirt }
-    })
+    this.pending.add(e)
+    job.then(
+      (result) => this.onBuilt(e, result),
+      (err) => this.onFailed(e, err)
+    )
   }
 
-  private onWorkerMessage(msg: { type: string; id: number; worker: number; data: ChunkData }) {
-    if (msg.type !== 'built') return
-    this.workerLoad[msg.worker] = Math.max(0, this.workerLoad[msg.worker] - 1)
-    const e = this.jobs.get(msg.id)
-    this.jobs.delete(msg.id)
-    if (!e) return
+  private onBuilt(e: Entry, result: ChunkJobResult) {
+    this.pending.delete(e)
     e.building = false
-    const data = msg.data
-    data.index = chunkIndex(this.options.resolution, data.index as unknown as boolean)
+    const data: ChunkData = { ...result, index: chunkIndex(this.options.resolution, result.index) }
     if (data.version !== this.world.version && this.staleSince(e, data.version)) e.stale = true
     if (this.entries.get(chunkId(e.key)) === e) this.finish(e, data, false)
+  }
+
+  private onFailed(e: Entry, err: unknown) {
+    this.pending.delete(e)
+    e.building = false
+    if (isJobCancelled(err) || this.warned) return
+    this.warned = true
+    console.warn('threejs-biomes: a terrain chunk failed to build in a worker; retrying.', err)
   }
 
   // Region changes only stale what they touch; full changes stale everything (tracked via versions).
@@ -577,14 +591,15 @@ export class WorldTerrain {
   }
 
   private clear() {
+    for (const e of this.pending) this.pool?.cancel(this.jobKey(e))
+    this.pending.clear()
+    this.gen++
     for (const [id, e] of this.entries) this.drop(id, e)
-    this.jobs.clear()
-    this.workerLoad.fill(0)
   }
 
   private sendWorld() {
-    const msg = { type: 'world', options: this.world.options, version: this.world.version }
-    for (const w of this.workers) w.postMessage(msg)
+    const world: SharedWorld = { options: this.world.options, version: this.world.version }
+    this.pool?.share(this.shareKey, world)
   }
 
   private invalidate(region?: WorldRegion) {
@@ -606,6 +621,8 @@ export class WorldTerrain {
     return true
   }
 }
+
+let terrains = 0
 
 /**
  * Geomorph band `[near, far]` for a chunk, metres, per vertex. Fully fine by the moment this chunk splits

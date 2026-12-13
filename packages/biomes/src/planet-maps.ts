@@ -11,6 +11,7 @@ import {
 import { GROUND_MATERIALS } from './biomes.ts'
 import { clamp, fbm, lerp, seedOf, smoothstep } from './noise.ts'
 import { createSample, hexToRgb, type World } from './world.ts'
+import { defaultWorkerCount, jobKind, WorldWorkers } from './world-workers.ts'
 
 /**
  * Version of the {@link bakePlanetMaps} output. Bump it whenever the baked bytes change, so caches keyed on it
@@ -447,73 +448,100 @@ export interface PlanetMapAsyncOptions extends PlanetMapOptions {
   /** Progress `0..1` with a status line. */
   onProgress?: (fraction: number, detail: string) => void
   /**
-   * Bakes row bands in these workers instead of the main thread (same bytes). Pass the terrain worker, e.g.
-   * `() => new TerrainWorker()` from `threejs-biomes/worker?worker`. If a worker fails, the bake falls back to the
-   * main thread.
+   * Bakes row bands on this shared pool instead of the main thread (same bytes). Bands wait behind every other job
+   * (terrain first). If a band fails, the bake falls back to the main thread.
+   */
+  pool?: WorldWorkers
+  /**
+   * Like `pool`, on a pool of its own that closes when the bake ends. Pass the terrain worker, e.g.
+   * `() => new TerrainWorker()` from `threejs-biomes/worker?worker`. Prefer one shared `pool` per page.
    */
   createWorker?: () => Worker
-  /** Worker count (default `hardwareConcurrency - 1`, at most 8). */
+  /** Worker count with `createWorker` (default `hardwareConcurrency - 1`, at most 8). */
   workers?: number
 }
+
+/** Request of {@link PLANET_ROWS_JOB}: output rows `[rows[0], rows[1])` of a `width × height` bake. */
+export interface PlanetRowsJob {
+  options: World['options']
+  width: number
+  height: number
+  rows: [number, number]
+}
+
+/** Bakes one row band of the planet maps in a worker ({@link bakePlanetMapRows}). */
+export const PLANET_ROWS_JOB = jobKind<PlanetRowsJob, Pick<PlanetMapData, 'albedo' | 'surfaceMask'>>(
+  'biomes.planetRows'
+)
 
 /** Rows per worker job: small enough to balance and report progress, large enough to amortise messages. */
 const WORKER_BAND = 32
 
+let bakes = 0
+
 async function bakePlanetMapsInWorkers(
   world: World,
-  options: PlanetMapAsyncOptions & { createWorker: () => Worker }
+  pool: WorldWorkers,
+  options: PlanetMapAsyncOptions
 ): Promise<PlanetMapData> {
   const { width, height } = planetSize(options)
   const albedo = new Uint8ClampedArray(width * height * 4)
   const surfaceMask = new Uint8ClampedArray(width * height * 4)
-  const count = Math.max(
-    1,
-    Math.min(
-      Math.ceil(height / WORKER_BAND),
-      options.workers ?? Math.min(8, (globalThis.navigator?.hardwareConcurrency ?? 4) - 1)
+  const bake = `biomes.planetRows#${++bakes}`
+  const keys: string[] = []
+  let done = 0
+  const bands: Promise<void>[] = []
+  for (let j = 0; j < height; j += WORKER_BAND) {
+    const rows: [number, number] = [j, Math.min(height, j + WORKER_BAND)]
+    const key = `${bake}:${j}`
+    keys.push(key)
+    const band = pool.run(
+      PLANET_ROWS_JOB,
+      { options: world.options, width, height, rows },
+      { key, priority: Number.POSITIVE_INFINITY }
     )
-  )
-  const pool: Worker[] = []
+    bands.push(
+      band.then((out) => {
+        albedo.set(out.albedo, j * width * 4)
+        surfaceMask.set(out.surfaceMask, j * width * 4)
+        done += rows[1] - rows[0]
+        options.onProgress?.(done / height, `Baking planet maps in workers (${Math.round((done / height) * 100)}%)…`)
+      })
+    )
+  }
   try {
-    for (let i = 0; i < count; i++) pool.push(options.createWorker())
-    let next = 0
-    let done = 0
-    await new Promise<void>((resolve, reject) => {
-      const send = (w: Worker) => {
-        if (next >= height) return
-        const rows: [number, number] = [next, Math.min(height, next + WORKER_BAND)]
-        next = rows[1]
-        w.postMessage({ type: 'planetRows', id: rows[0], options: world.options, width, height, rows })
-      }
-      for (const w of pool) {
-        w.onerror = (e) => reject(e instanceof ErrorEvent ? (e.error ?? new Error(e.message)) : e)
-        w.onmessage = (e: MessageEvent) => {
-          const msg = e.data as { type: string; id: number } & Pick<PlanetMapData, 'albedo' | 'surfaceMask'>
-          if (msg.type !== 'planetRows') return
-          albedo.set(msg.albedo, msg.id * width * 4)
-          surfaceMask.set(msg.surfaceMask, msg.id * width * 4)
-          done += msg.albedo.length / (width * 4)
-          options.onProgress?.(done / height, `Baking planet maps in workers (${Math.round((done / height) * 100)}%)…`)
-          if (done >= height) resolve()
-          else send(w)
-        }
-        send(w)
-      }
-    })
-  } finally {
-    for (const w of pool) w.terminate()
+    await Promise.all(bands)
+  } catch (err) {
+    for (const k of keys) pool.cancel(k)
+    throw err
   }
   return { width, height, albedo, surfaceMask }
 }
 
+async function bakeInOwnPool(
+  world: World,
+  options: PlanetMapAsyncOptions & { createWorker: () => Worker }
+): Promise<PlanetMapData> {
+  const bands = Math.ceil(planetSize(options).height / WORKER_BAND)
+  const count = Math.max(1, Math.min(bands, options.workers ?? defaultWorkerCount()))
+  const pool = new WorldWorkers({ createWorker: options.createWorker, count, jobsPerWorker: 1 })
+  try {
+    return await bakePlanetMapsInWorkers(world, pool, options)
+  } finally {
+    pool.dispose()
+  }
+}
+
 /**
- * Asynchronous variant of {@link bakePlanetMaps} with the same bytes. With `createWorker` it splits the rows across
- * workers; otherwise it time-slices the main thread, yielding every `budgetMs` (`12 ms`).
+ * Asynchronous variant of {@link bakePlanetMaps} with the same bytes. With `pool` (or `createWorker`) it splits the
+ * rows across workers; otherwise it time-slices the main thread, yielding every `budgetMs` (`12 ms`).
  */
 export async function bakePlanetMapsAsync(world: World, options: PlanetMapAsyncOptions = {}): Promise<PlanetMapData> {
-  if (options.createWorker) {
+  if (options.pool?.size || options.createWorker) {
     try {
-      return await bakePlanetMapsInWorkers(world, { ...options, createWorker: options.createWorker })
+      return options.pool?.size
+        ? await bakePlanetMapsInWorkers(world, options.pool, options)
+        : await bakeInOwnPool(world, { ...options, createWorker: options.createWorker! })
     } catch (err) {
       console.warn('threejs-biomes: worker planet bake failed; baking on the main thread instead.', err)
     }

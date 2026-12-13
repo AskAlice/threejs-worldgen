@@ -4,13 +4,15 @@ import test from 'node:test'
 import {
   PLANET_BAKE_VERSION,
   World,
-  bakePlanetMapRows,
   bakePlanetMaps,
   bakePlanetMapsAsync,
   createPlanetTextures,
   createSample,
-  earthLike
+  earthLike,
+  WorldWorkers
 } from '../src/index.ts'
+import { biomesJobs } from '../src/worker-jobs.ts'
+import { channelWorker } from './channel-worker.ts'
 
 test('earthLike creates balanced ocean/land ratios, Hadley climate belts, and symmetric polar cold', () => {
   const world = new World(earthLike({ seed: 7, radius: 60_000 }))
@@ -132,26 +134,8 @@ test('bakePlanetMapsAsync matches bakePlanetMaps byte-for-byte with progress upd
   assert.equal(seen[seen.length - 1], 1)
 })
 
-/** In-process stand-in for `threejs-biomes/worker`: answers `planetRows` the way the real worker does. */
-function fakePlanetWorker(): Worker {
-  const w = {
-    onmessage: null as ((e: MessageEvent) => void) | null,
-    onerror: null,
-    postMessage(msg: {
-      type: string
-      id: number
-      options: World['options']
-      width: number
-      height: number
-      rows: [number, number]
-    }) {
-      const out = bakePlanetMapRows(new World(msg.options), msg, msg.rows[0], msg.rows[1])
-      setTimeout(() => w.onmessage?.({ data: { type: 'planetRows', id: msg.id, ...out } } as MessageEvent), 0)
-    },
-    terminate() {}
-  }
-  return w as unknown as Worker
-}
+/** In-process stand-in for `threejs-biomes/worker`: the real job handlers over a `MessageChannel`. */
+const fakePlanetWorker = () => channelWorker(biomesJobs) as unknown as Worker
 
 test('bakePlanetMapsAsync with createWorker matches bakePlanetMaps byte-for-byte across row bands', async () => {
   const world = new World(earthLike({ seed: 7, radius: 60_000 }))
@@ -169,6 +153,18 @@ test('bakePlanetMapsAsync with createWorker matches bakePlanetMaps byte-for-byte
   assert.deepEqual(res.albedo, sync.albedo)
   assert.deepEqual(res.surfaceMask, sync.surfaceMask)
   assert.equal(seen[seen.length - 1], 1)
+})
+
+test('bakePlanetMapsAsync on a shared pool matches bakePlanetMaps and leaves the pool running', async () => {
+  const world = new World(earthLike({ seed: 7, radius: 60_000 }))
+  const sync = bakePlanetMaps(world, { width: 48, height: 80 })
+  const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 2 })
+  const res = await bakePlanetMapsAsync(world, { width: 48, height: 80, pool })
+  assert.deepEqual(res.albedo, sync.albedo)
+  assert.deepEqual(res.surfaceMask, sync.surfaceMask)
+  assert.equal(pool.size, 2)
+  assert.equal(pool.pending, 0)
+  pool.dispose()
 })
 
 test('bakePlanetMapsAsync falls back to the main thread when the worker fails', async () => {

@@ -40,6 +40,8 @@ export interface ChunkSelection {
   show: ChunkKey[]
   /** Chunks to build, most urgent first. */
   need: ChunkKey[]
+  /** Urgency of each `need` chunk (camera distance ÷ chunk size, rising), for a worker pool's priority. */
+  priority: number[]
 }
 
 /**
@@ -180,5 +182,5 @@ export function selectChunks(
   }
   need.sort((a, b) => a.priority - b.priority)
   if (history) history.split = split
-  return { show, need: need.map((n) => n.key) }
+  return { show, need: need.map((n) => n.key), priority: need.map((n) => n.priority) }
 }

@@ -1,8 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { PerspectiveCamera } from 'three/webgpu'
+import { PerspectiveCamera, type Mesh } from 'three/webgpu'
+import { chunkId } from '../src/chunk.ts'
 import { World } from '../src/world.ts'
 import { WorldTerrain } from '../src/terrain.ts'
+import { biomesJobs, CHUNK_JOB, type ChunkJob } from '../src/worker-jobs.ts'
+import { WorldWorkers } from '../src/world-workers.ts'
+import { channelWorker } from './channel-worker.ts'
 
 test('WorldTerrain keeps the drawn chunk set stable under a static camera past keepAlive', () => {
   // Split ancestors are never drawn, so `keepAlive` used to evict them; the LOD walk then lost their bounds,
@@ -37,4 +41,75 @@ test('WorldTerrain keeps the drawn chunk set stable under a static camera past k
     assert.equal(terrain.stats.cached, cached, `chunk cache churned on static frame ${frame}`)
   }
   terrain.dispose()
+})
+
+/** Runs frames until nothing is queued or building (workers answer between frames). */
+async function settle(terrain: WorldTerrain) {
+  for (let i = 0; i < 400; i++) {
+    terrain.update(1e9)
+    if (i > 0 && terrain.stats.queued + terrain.stats.building === 0) return
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  assert.fail('terrain did not settle')
+}
+
+const drawnGeometry = (terrain: WorldTerrain) =>
+  Object.fromEntries(
+    (terrain.object.children as Mesh[])
+      .filter((m) => m.visible)
+      .map((m) => [m.name, [m.geometry.getAttribute('position').array, m.geometry.index!.array]])
+  )
+
+test('WorldTerrain built on a worker pool draws exactly what it draws built on the main thread', async () => {
+  const world = new World({ seed: 3 })
+  const camera = new PerspectiveCamera()
+  camera.position.set(10, 25, 10)
+  camera.updateMatrixWorld()
+  const settings = { resolution: 9, rootSize: 512, minChunkSize: 16, viewDistance: 600 }
+  const main = new WorldTerrain({ world, camera, ...settings })
+  await settle(main)
+  const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 2 })
+  const pooled = new WorldTerrain({ world, camera, pool, ...settings })
+  await settle(pooled)
+  const expected = drawnGeometry(main)
+  assert.ok(Object.keys(expected).length > 4)
+  assert.deepEqual(drawnGeometry(pooled), expected)
+  main.dispose()
+  pooled.dispose()
+  pool.dispose()
+})
+
+test('WorldTerrain drops waiting chunk jobs once the camera has left those chunks', async () => {
+  const world = new World({ seed: 3 })
+  const camera = new PerspectiveCamera()
+  camera.position.set(10, 25, 10)
+  camera.updateMatrixWorld()
+  const built: string[] = []
+  const pool = new WorldWorkers({
+    createWorker: () =>
+      channelWorker({
+        [CHUNK_JOB]: (job: ChunkJob, shared) => {
+          built.push(chunkId(job.key))
+          return biomesJobs[CHUNK_JOB](job, shared)
+        }
+      }),
+    count: 1,
+    jobsPerWorker: 1
+  })
+  const terrain = new WorldTerrain({ world, camera, pool, resolution: 9, rootSize: 512, viewDistance: 600 })
+  terrain.update()
+  assert.ok(terrain.stats.building > 1, 'several chunks wait at the start')
+  await Promise.resolve() // the pool hands out the first job
+  camera.position.set(50_000, 25, 50_000)
+  camera.updateMatrixWorld()
+  await settle(terrain)
+  const nearStart = built.filter((id) => {
+    const [, level, x, y] = id.split('/').map(Number)
+    const size = 512 / 2 ** level
+    return Math.hypot((x + 0.5) * size, (y + 0.5) * size) < 5000
+  })
+  assert.equal(nearStart.length, 1, 'only the job already running at the start was built')
+  assert.ok(built.length > nearStart.length, 'the new view was built')
+  terrain.dispose()
+  pool.dispose()
 })
