@@ -57,7 +57,7 @@ class Walker {
     const side = this.index % 2 === 0 ? -1 : 1
     const lane = hero ? 0 : side * 0.83
     const start = hero ? -7.75 : -9.25 - row * 0.72 - (side === 1 ? 0.12 : 0)
-    const speed = hero ? 0.86 : 0.61
+    const speed = hero ? 0.86 : 0.81
     // Each file follows an equal-radius turn to a different side of the roof. The front walkers
     // travel farther before stopping, leaving space for the next arrivals.
     const turn = 0.25

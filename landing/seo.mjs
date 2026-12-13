@@ -132,6 +132,11 @@ export const DEMOS = {
     'Asset gallery · threejs-worldgen procedural assets for three.js',
     'Browse the procedural assets of threejs-worldgen side by side: trees, plants, rocks, buildings, props, vehicles and animals, generated in three.js.'
   ],
+  'ragdoll/vanilla/rooftop.html': [
+    'ragdoll',
+    'Rooftop evacuation · threejs-ragdoll',
+    'Follow a courier and crowd up a skyscraper stairwell. Inspect foot planting, animated poses and the ragdoll response to a swinging wrecking ball.'
+  ],
   'ragdoll/vanilla/ragdoll.html': [
     'ragdoll',
     'threejs-ragdoll demo · Powered ragdolls with joint limits for three.js',
