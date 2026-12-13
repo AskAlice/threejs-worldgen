@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu'
+import { installUploadLog } from './upload-log'
 
 /** Minimal OrbitControls / SurfaceControls shape supported by {@link installDemoShot}. */
 export type DemoShotControlsLike = object
@@ -171,4 +172,5 @@ export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShot
 
   Object.assign(window, { __DEMO_SHOT__: api })
   api.applyView(location.search)
+  installUploadLog(() => (window as { __DEMO_SHOT__?: typeof api }).__DEMO_SHOT__?.renderer)
 }
