@@ -28,7 +28,15 @@ import {
 } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import { createSample, type TerrainInput, type World, type WorldInput, type WorldTerrain } from 'threejs-biomes'
+import {
+  createFarmlandSample,
+  createSample,
+  farmlandAt,
+  type TerrainInput,
+  type World,
+  type WorldInput,
+  type WorldTerrain
+} from 'threejs-biomes'
 import { Grass, presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import {
   FarmlandTiles,
@@ -1093,6 +1101,12 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       const vegLandUse = landUse
       landUseRadius = (treesOpts.maxDistance ?? 360) + 400
       await vegLandUse?.request(camera.position.x, camera.position.z, landUseRadius)
+      // Tall trees on farmland at its cover (pasture 4%, orchards 40%), until these trees follow the cover field (133).
+      const vegFarm = createFarmlandSample()
+      const farmShare = (x: number, z: number): number => {
+        const kind = vegLandUse ? farmlandAt(activeWorld, x, z, vegFarm).kind : null
+        return kind ? activeWorld.options.cover.farmland.cover[kind] : 1
+      }
       const density = (name: string, x: number, z: number): number => {
         const isTall = !TALL_TREE_REGEX.test(name)
         if (isExcluded(x, z, isTall) || vegLandUse?.clears(x, z, isTall)) return 0
@@ -1110,7 +1124,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
           const entry = activeWorld.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
           if (entry) d += vegSample.weights[k] * entry.probability
         }
-        if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
+        if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1)) * (isTall ? farmShare(x, z) : 1)
         // Fallback only for caller-supplied species absent from the world's biome scatter tables.
         if (!(name in bestSpecies)) {
           const topBiome = activeWorld.options.biomes[vegSample.biomes[0]]
