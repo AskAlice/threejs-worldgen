@@ -1,0 +1,198 @@
+{
+  "recorded": "2026-12-13",
+  "commit": "ec74dedb",
+  "views": {
+    "scatter|ground|webgpu": {
+      "fps": 60,
+      "mainMs": 8.54,
+      "uploadKB": 392.9,
+      "gpuMB": 430,
+      "errors": 1486
+    },
+    "scatter|treetop|webgpu": {
+      "fps": 60,
+      "mainMs": 5.35,
+      "uploadKB": 390.8,
+      "gpuMB": 434,
+      "errors": 884
+    },
+    "scatter|500m|webgpu": {
+      "fps": 60,
+      "mainMs": 3.96,
+      "uploadKB": 387.1,
+      "gpuMB": 434,
+      "errors": 1082
+    },
+    "scatter|5km|webgpu": {
+      "fps": 60,
+      "mainMs": 3.33,
+      "uploadKB": 389.3,
+      "gpuMB": 464,
+      "errors": 1224
+    },
+    "scatter|30km|webgpu": {
+      "fps": 60,
+      "mainMs": 2.86,
+      "uploadKB": 387.1,
+      "gpuMB": 464,
+      "errors": 1180
+    },
+    "scatter|orbit|webgpu": {
+      "fps": 60,
+      "mainMs": 2.65,
+      "uploadKB": 387.1,
+      "gpuMB": 464,
+      "errors": 1228
+    },
+    "scatter|ground|webgl": {
+      "fps": 57.7,
+      "mainMs": 14.63,
+      "uploadKB": 413,
+      "gpuMB": 395,
+      "errors": 0
+    },
+    "scatter|treetop|webgl": {
+      "fps": 60,
+      "mainMs": 7.1,
+      "uploadKB": 390.8,
+      "gpuMB": 395,
+      "errors": 0
+    },
+    "scatter|500m|webgl": {
+      "fps": 60,
+      "mainMs": 6.16,
+      "uploadKB": 387.1,
+      "gpuMB": 395,
+      "errors": 0
+    },
+    "scatter|5km|webgl": {
+      "fps": 60,
+      "mainMs": 4.19,
+      "uploadKB": 387.1,
+      "gpuMB": 411,
+      "errors": 0
+    },
+    "scatter|30km|webgl": {
+      "fps": 60,
+      "mainMs": 4.25,
+      "uploadKB": 387.1,
+      "gpuMB": 411,
+      "errors": 0
+    },
+    "scatter|orbit|webgl": {
+      "fps": 60,
+      "mainMs": 3.07,
+      "uploadKB": 387.1,
+      "gpuMB": 411,
+      "errors": 0
+    },
+    "scatter-r3f|ground|webgpu": {
+      "fps": 60,
+      "mainMs": 6.99,
+      "uploadKB": 392.9,
+      "gpuMB": 412,
+      "errors": 1707
+    },
+    "scatter-r3f|treetop|webgpu": {
+      "fps": 60,
+      "mainMs": 5.63,
+      "uploadKB": 390.8,
+      "gpuMB": 416,
+      "errors": 1264
+    },
+    "scatter-r3f|500m|webgpu": {
+      "fps": 60,
+      "mainMs": 4.47,
+      "uploadKB": 387.1,
+      "gpuMB": 416,
+      "errors": 1119
+    },
+    "scatter-r3f|5km|webgpu": {
+      "fps": 60,
+      "mainMs": 4.01,
+      "uploadKB": 387.1,
+      "gpuMB": 448,
+      "errors": 1222
+    },
+    "scatter-r3f|30km|webgpu": {
+      "fps": 60,
+      "mainMs": 3.43,
+      "uploadKB": 387.1,
+      "gpuMB": 448,
+      "errors": 1222
+    },
+    "scatter-r3f|orbit|webgpu": {
+      "fps": 60,
+      "mainMs": 3.39,
+      "uploadKB": 387.1,
+      "gpuMB": 448,
+      "errors": 1600
+    },
+    "scatter-r3f|ground|webgl": {
+      "fps": 60,
+      "mainMs": 9.09,
+      "uploadKB": 397.2,
+      "gpuMB": 371,
+      "errors": 0
+    },
+    "scatter-r3f|treetop|webgl": {
+      "fps": 60,
+      "mainMs": 9.87,
+      "uploadKB": 390.8,
+      "gpuMB": 379,
+      "errors": 0
+    },
+    "scatter-r3f|500m|webgl": {
+      "fps": 60,
+      "mainMs": 5.24,
+      "uploadKB": 385,
+      "gpuMB": 379,
+      "errors": 0
+    },
+    "scatter-r3f|5km|webgl": {
+      "fps": 51.7,
+      "mainMs": 11.31,
+      "uploadKB": 414.5,
+      "gpuMB": 379,
+      "errors": 0
+    },
+    "scatter-r3f|30km|webgl": {
+      "fps": 60,
+      "mainMs": 3.25,
+      "uploadKB": 389.3,
+      "gpuMB": 395,
+      "errors": 0
+    },
+    "scatter-r3f|orbit|webgl": {
+      "fps": 60,
+      "mainMs": 3.91,
+      "uploadKB": 387.1,
+      "gpuMB": 387,
+      "errors": 0
+    }
+  },
+  "knownErrors": {
+    "scatter|webgpu": [
+      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
+      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
+      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error.",
+      "rendering: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
+      "rendering: WebGPU: too many warnings, no more warnings will be reported to the console for this GPUDevice.",
+      "rendering: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
+      "rendering: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error."
+    ],
+    "scatter|webgl": [],
+    "scatter-r3f|webgpu": [
+      "THREE.WebGPURenderer: Async render pipeline creation failed (renderPipeline_#): Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (mul",
+      "THREE.WebGPURenderer: Async render pipeline creation failed (renderPipeline_#): [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
+      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
+      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
+      "THREE.WebGPURenderer: Uncaptured WebGPU GPUValidationError: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error.",
+      "rendering: Sample count (4) of [Texture (unlabeled 1280x720 px, TextureFormat::Depth24Plus)] doesn't match expectation (multisampled: 0).",
+      "rendering: WebGPU: too many warnings, no more warnings will be reported to the console for this GPUDevice.",
+      "rendering: [Invalid BindGroup \"bindGroup_object\"] is invalid due to a previous error.",
+      "rendering: [Invalid CommandBuffer from CommandEncoder \"renderContext_#\"] is invalid due to a previous error."
+    ],
+    "scatter-r3f|webgl": []
+  }
+}
