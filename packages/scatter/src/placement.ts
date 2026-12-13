@@ -17,11 +17,11 @@ export interface ScatterCluster {
 export type DensityFn = (x: number, z: number) => number
 
 /**
- * A density as plain data, so a worker can rebuild it: the name of a rule that both the main thread and the workers
+ * A function as plain data, so a worker can rebuild it: the name of a rule that both the main thread and the workers
  * know (see `ScatterRules`) and the rule's parameters (anything `structuredClone` copies).
  */
-export interface DensitySpec {
-  /** Name of the rule in `ScatterRules.density`. */
+export interface RuleSpec {
+  /** Name of the rule in `ScatterRules.density` (layer densities) or `ScatterRules.height` (terrain). */
   rule: string
   /** The rule's parameters. */
   params?: unknown
@@ -41,10 +41,10 @@ export interface PlacementRules {
   spacing: number
   /**
    * Probability (0..1) of keeping each blue-noise point, constant or per world position. The function form lets
-   * biome weights drive it; the {@link DensitySpec} form does too and also lets tiles build on worker threads.
+   * biome weights drive it; the {@link RuleSpec} form does too and also lets tiles build on worker threads.
    * Within a group, densities that add up to more than 1 are normalised.
    */
-  density: number | DensityFn | DensitySpec
+  density: number | DensityFn | RuleSpec
   /** Lowest terrain slope (rise / run) that gets instances. */
   minSlope: number
   /** Steepest terrain slope (rise / run) that gets instances. `Infinity` = no limit. */

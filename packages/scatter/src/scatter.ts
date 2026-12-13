@@ -17,6 +17,14 @@ import {
   type Texture
 } from 'three/webgpu'
 import { createHeightSampler, subscribeScene, type HeightFn, type Terrain } from 'threejs-heightfield'
+import {
+  resolveDensities,
+  resolveRule,
+  SCATTER_TILE_JOB,
+  type ScatterPool,
+  type ScatterRules,
+  type ScatterTileJob
+} from './jobs.ts'
 import { selectLod } from './lod.ts'
 import {
   buildTileHeights,
@@ -25,6 +33,7 @@ import {
   INSTANCE_STRIDE,
   placeTile,
   type PlacementRules,
+  type RuleSpec,
   type TileHeights
 } from './placement.ts'
 
@@ -124,6 +133,18 @@ export interface ScatterSettings {
   frame: ScatterFrame | null
   /** The kinds of objects to scatter. */
   layers: ScatterLayer[]
+  /**
+   * Named rules that build density and terrain functions from {@link RuleSpec}s (a layer's `density`, the `terrain`).
+   * With rules for everything, tiles can build on worker threads (`pool`).
+   */
+  rules: ScatterRules | null
+  /** What the rules read on this thread (e.g. the world they sample); share the workers' with `pool.share`. */
+  shared: ReadonlyMap<string, unknown>
+  /**
+   * Worker pool that builds tiles (`threejs-biomes` `WorldWorkers` whose workers serve `scatterJobs(rules)`). Used
+   * when the terrain and every density are numbers or rule specs; otherwise tiles build on this thread.
+   */
+  pool: ScatterPool | null
   /** Voxel style of the placement, 0 = off … 1 = bases on voxel column centres and yaws on quarter turns. */
   voxel: number
   /** Voxel edge, metres. */
@@ -146,8 +167,11 @@ export interface ScatterOptions extends ScatterInput {
   camera: Camera
   /** If given, the scatter is added to it and updates itself whenever it renders (`scene.onBeforeRender`). */
   scene?: Object3D
-  /** Mesh/group to scatter on (baked into a heightfield once), a `(x, z) => y` function, or omit for flat ground. */
-  terrain?: Terrain
+  /**
+   * Mesh/group to scatter on (baked into a heightfield once), a `(x, z) => y` function, a rule spec
+   * (`ScatterRules.height`, needed to build tiles in workers), or omit for flat ground.
+   */
+  terrain?: Terrain | RuleSpec
 }
 
 /** Live counters of a {@link Scatter}, refreshed on every {@link Scatter.update}. */
@@ -193,6 +217,9 @@ const DEFAULTS: Omit<ScatterSettings, 'layers' | 'origin' | 'frame'> = {
   refreshDistance: 1,
   tileReach: [600, 2400],
   heightCells: 16,
+  rules: null,
+  shared: new Map(),
+  pool: null,
   voxel: 0,
   voxelSize: 1
 }
@@ -268,6 +295,8 @@ interface Tile {
   seen: number
   groups: Map<string, TileGroup>
   heights: TileHeights | null
+  /** Id of the worker job building its pending groups (0 = none). */
+  job: number
 }
 
 /**
@@ -322,9 +351,18 @@ export class Scatter {
   /** Resolved settings. Read-only: change them with {@link Scatter.set} / {@link Scatter.reset}. */
   settings!: ScatterSettings
   /** Terrain height at world (x, z); NaN where there is no terrain. */
-  sampleHeight: HeightFn
+  sampleHeight: HeightFn = () => 0
 
   private input: ScatterInput = {}
+  private terrain: Terrain | RuleSpec | undefined
+  /** `settings.layers` with density rule specs resolved, as placed on this thread. */
+  private placing: ScatterLayer[] = []
+  /** The terrain rule tiles are built with in workers, or null when they build on this thread. */
+  private jobTerrain: RuleSpec | null = null
+  private envRules: ScatterRules | null | undefined
+  private envShared: ReadonlyMap<string, unknown> | undefined
+  private jobs = 0
+  private readonly uid = ++scatterIds
   private groups: LayerGroup[] = []
   private tiles = new Map<string, Tile>()
   private pools: (Pool | null)[][] = []
@@ -389,7 +427,8 @@ export class Scatter {
   /** Prefer {@link Scatter.create}, which also builds all tiles up front. */
   constructor({ camera, scene, terrain, ...input }: ScatterOptions) {
     this.camera = camera
-    this.sampleHeight = createHeightSampler(terrain)
+    this.terrain = terrain
+    if (!isRule(terrain)) this.sampleHeight = createHeightSampler(terrain)
     this.object.name = 'Scatter'
     this.set(input)
     if (scene) {
@@ -417,9 +456,13 @@ export class Scatter {
     return this.set(input)
   }
 
-  /** Swaps the terrain (mesh or height function) and regenerates every tile. */
-  setTerrain(terrain?: Terrain): void {
-    this.sampleHeight = createHeightSampler(terrain)
+  /** Swaps the terrain (mesh, height function or rule spec) and regenerates every tile. */
+  setTerrain(terrain?: Terrain | RuleSpec): void {
+    this.terrain = terrain
+    this.sampleHeight = isRule(terrain)
+      ? resolveRule(this.settings.rules?.height, terrain, this.settings.shared)
+      : createHeightSampler(terrain)
+    this.apply()
     this.regenerate()
   }
 
@@ -489,6 +532,17 @@ export class Scatter {
     this.levelTiles = this.dists.map((d) => d.map((end) => pyramidLevel(end, s.tileReach)))
     this.shadows = layers.map((l) => [...l.lods, ...(l.impostor ? [l.impostor] : [])].map((d) => castsShadow(l, d)))
     this.extents = layers.map(extentOf)
+
+    // New rules or shared values rebuild every function made from them, and so every tile.
+    if (s.rules !== this.envRules || s.shared !== this.envShared) {
+      this.envRules = s.rules
+      this.envShared = s.shared
+      if (isRule(this.terrain)) this.sampleHeight = resolveRule(s.rules?.height, this.terrain, s.shared)
+      this.clearTiles()
+    }
+    this.placing = resolveDensities(layers, s.rules, s.shared)
+    this.jobTerrain =
+      s.pool && isRule(this.terrain) && layers.every((l) => typeof l.density !== 'function') ? this.terrain : null
 
     const layoutKey = JSON.stringify([
       s.seed,
@@ -576,7 +630,7 @@ export class Scatter {
           const key = `${L}:${i},${j}`
           let tile = this.tiles.get(key)
           if (!tile) {
-            tile = { level: L, ix: i, iz: j, size: ts, dist, seen: 0, groups: new Map(), heights: null }
+            tile = { level: L, ix: i, iz: j, size: ts, dist, seen: 0, groups: new Map(), heights: null, job: 0 }
             this.tiles.set(key, tile)
           }
           tile.seen = frame
@@ -596,6 +650,7 @@ export class Scatter {
     for (const [key, tile] of this.tiles) {
       if (tile.seen !== frame) {
         for (const group of this.groups) this.dropGroup(tile, group)
+        this.cancelJob(tile)
         this.tiles.delete(key)
         this.dirty = true
       }
@@ -604,12 +659,14 @@ export class Scatter {
     pending.sort((a, b) => a.tile.dist - b.tile.dist)
     const start = performance.now()
     let builtCount = 0
-    for (const { tile, group } of pending) {
-      tile.groups.set(group.key, this.generate(tile, group))
-      builtCount++
-      this.dirty = true
-      if (performance.now() - start > budget) break
-    }
+    if (this.jobTerrain) this.submit(pending, this.jobTerrain)
+    else
+      for (const { tile, group } of pending) {
+        tile.groups.set(group.key, this.generate(tile, group))
+        builtCount++
+        this.dirty = true
+        if (performance.now() - start > budget) break
+      }
     // A tile's height lattice is only needed while some of its groups are still to build.
     for (const tile of this.tiles.values())
       if (tile.heights && this.groups.every((g) => !(tile.dist < g.reach[tile.level]) || tile.groups.has(g.key)))
@@ -643,7 +700,7 @@ export class Scatter {
           const key = `${L}:${i},${j}`
           let tile = this.tiles.get(key) ?? built.get(key)
           if (!tile) {
-            tile = { level: L, ix: i, iz: j, size: ts, dist: 0, seen: 0, groups: new Map(), heights: null }
+            tile = { level: L, ix: i, iz: j, size: ts, dist: 0, seen: 0, groups: new Map(), heights: null, job: 0 }
             built.set(key, tile)
           }
           const tg = tile.groups.get(group.key) ?? this.generate(tile, group)
@@ -688,9 +745,63 @@ export class Scatter {
     const z0 = tile.iz * tile.size
     if (s.heightCells > 0)
       tile.heights ??= buildTileHeights(x0, z0, tile.size, this.sampleHeight, s.heightCells, 0.05 * 4 ** tile.level)
-    const layers = group.layers.map((i) => s.layers[i])
+    const layers = group.layers.map((i) => this.placing[i])
     const data = placeTile(layers, x0, z0, tile.size, groupSeed(s.seed, group.key), this.sampleHeight, s, tile.heights)
     return this.tileGroup(group, data)
+  }
+
+  /** Hands each tile's pending groups (nearest tiles first) to the worker pool, one job per tile. */
+  private submit(pending: { tile: Tile; group: LayerGroup }[], terrain: RuleSpec) {
+    const s = this.settings
+    const byTile = new Map<Tile, LayerGroup[]>()
+    for (const { tile, group } of pending) if (!tile.job) byTile.set(tile, [...(byTile.get(tile) ?? []), group])
+    for (const [tile, groups] of byTile) {
+      const id = ++this.jobs
+      tile.job = id
+      const request: ScatterTileJob = {
+        x0: tile.ix * tile.size,
+        z0: tile.iz * tile.size,
+        size: tile.size,
+        seed: s.seed,
+        terrain,
+        voxel: { voxel: s.voxel, voxelSize: s.voxelSize },
+        heightCells: s.heightCells,
+        maxDeviation: 0.05 * 4 ** tile.level,
+        groups: groups.map((g) => ({ key: g.key, layers: g.layers.map((i) => placementOf(s.layers[i])) }))
+      }
+      s.pool!.run(SCATTER_TILE_JOB, request, { key: this.jobKey(id), priority: tile.dist }).then(
+        (data) => this.receive(tile, id, groups, data),
+        (err: Error) => {
+          if (tile.job === id) tile.job = 0
+          if (err?.name === 'AbortError') return
+          // A worker that cannot build tiles (no handler, a failing rule) hands them back to this thread.
+          console.error('threejs-scatter: tile job failed, building on the main thread', err)
+          this.jobTerrain = null
+        }
+      )
+    }
+  }
+
+  /** A tile job's result: groups still wanted (and placed by the same rules) join the tile. */
+  private receive(tile: Tile, id: number, groups: LayerGroup[], data: Float32Array[][]) {
+    if (tile.job !== id || this.tiles.get(`${tile.level}:${tile.ix},${tile.iz}`) !== tile) return
+    tile.job = 0
+    groups.forEach((g, k) => {
+      const cur = this.groups.find((c) => c.key === g.key)
+      if (!cur || cur.placementKey !== g.placementKey || tile.groups.has(cur.key)) return
+      if (!(tile.dist < cur.reach[tile.level])) return
+      tile.groups.set(cur.key, this.tileGroup(cur, data[k]))
+      this.dirty = true
+    })
+  }
+
+  private jobKey(id: number) {
+    return `scatter:${this.uid}:${id}`
+  }
+
+  private cancelJob(tile: Tile) {
+    if (tile.job) this.settings.pool?.cancel(this.jobKey(tile.job))
+    tile.job = 0
   }
 
   private tileGroup(group: LayerGroup, data: Float32Array[]): TileGroup {
@@ -730,6 +841,7 @@ export class Scatter {
 
   /** Drops every tile and empties every slab (their meshes stay for the next tiles). */
   private clearTiles() {
+    for (const tile of this.tiles.values()) this.cancelJob(tile)
     this.tiles.clear()
     for (const pools of this.pools)
       for (const pool of pools ?? []) {
@@ -1144,6 +1256,18 @@ function fadesOf(layer: ScatterLayer): number[] {
   return layer.lods.map((l, i) => (i + 1 < layer.lods.length ? Math.max(0, l.fade ?? 0) : 0))
 }
 
+let scatterIds = 0
+
+function isRule(t: unknown): t is RuleSpec {
+  return typeof t === 'object' && t !== null && typeof (t as RuleSpec).rule === 'string'
+}
+
+/** A layer's placement rules alone (what a worker needs: plain data once densities are numbers or rule specs). */
+function placementOf(l: ScatterLayer): PlacementRules {
+  const { lods: _lods, impostor: _impostor, castShadow: _cast, receiveShadow: _receive, ...rules } = l
+  return rules
+}
+
 /** Pyramid level a level of detail ending at `end` metres streams on (see `ScatterSettings.tileReach`). */
 function pyramidLevel(end: number, reach: readonly number[]): number {
   const L = reach.findIndex((r) => end <= r)
@@ -1169,7 +1293,7 @@ function placementKey(l: ScatterLayer): unknown[] {
   return [
     l.name,
     l.spacing,
-    typeof l.density === 'number' ? l.density : 'fn',
+    typeof l.density === 'function' ? 'fn' : l.density,
     l.minSlope,
     l.maxSlope,
     l.minHeight,

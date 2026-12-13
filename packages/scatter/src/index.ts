@@ -16,7 +16,9 @@ export type {
   ScatterStats
 } from './scatter.ts'
 export { DEFAULT_PLACEMENT, INSTANCE_STRIDE, clusterFactor, groupSeed, placeTile } from './placement.ts'
-export type { DensityFn, PlacementRules, ScatterCluster } from './placement.ts'
+export type { DensityFn, PlacementRules, RuleSpec, ScatterCluster } from './placement.ts'
+export { SCATTER_TILE_JOB, buildScatterTile, resolveDensities, resolveRule, scatterJobs } from './jobs.ts'
+export type { ScatterPool, ScatterRule, ScatterRules, ScatterTileJob } from './jobs.ts'
 export { poissonDisk } from './poisson.ts'
 export { selectLod } from './lod.ts'
 export { directionToFrame, frameDirection, octDecode, octEncode } from './octahedral.ts'

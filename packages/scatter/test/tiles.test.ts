@@ -8,7 +8,14 @@ import {
   type InstancedMesh,
   type Mesh
 } from 'three/webgpu'
-import { Scatter, type ScatterLayerInput } from '../src/index.ts'
+import {
+  SCATTER_TILE_JOB,
+  Scatter,
+  type ScatterLayerInput,
+  type ScatterPool,
+  type ScatterRules,
+  scatterJobs
+} from '../src/index.ts'
 
 // The tile pyramid and slabs of common 115, through the public API: what a scatter draws (its pooled meshes), what it
 // answers to `query`, and what it marks for upload (`stats.uploaded`) as the camera moves.
@@ -214,4 +221,74 @@ test('instance bases sit on the terrain, slopes included', () => {
   assert.ok(worst.gentle > 0 && worst.gentle < 0.05, 'bilinear lattice heights stay within 5 cm')
   assert.ok(worst.rough < 1e-3, 'steep and rough ground takes the exact height')
   scatter.dispose()
+})
+
+test('tiles built by worker jobs (rule specs) match tiles built on the main thread', async () => {
+  // Density and terrain as rule specs: the same rules on both sides, the world they read passed through `shared`.
+  const rules: ScatterRules = {
+    density: {
+      band:
+        ({ k }: { k: number }, shared) =>
+        (x) =>
+          k * (0.5 + 0.5 * Math.sin(x / (shared.get('w') as number)))
+    },
+    height: { hills: () => hills }
+  }
+  const shared = new Map([['w', 25]])
+  const layers = forest().map((l, i) => ({ ...l, density: { rule: 'band', params: { k: 0.3 + 0.1 * i } } }))
+  const terrain = { rule: 'hills' }
+  // An in-process pool: jobs run on later microtasks through the worker handler, results cloned as if transferred.
+  const handler = scatterJobs(rules)[SCATTER_TILE_JOB]
+  const runs: string[] = []
+  const cancelled: string[] = []
+  const queued = new Map<string, () => void>()
+  const pool: ScatterPool = {
+    run: (kind, request, { key }) => {
+      runs.push(key)
+      return new Promise((resolve, reject) => {
+        queued.set(key, () => reject(Object.assign(new Error('cancelled'), { name: 'AbortError' })))
+        setTimeout(() => {
+          if (!queued.delete(key)) return
+          resolve(structuredClone(handler(structuredClone(request), shared).result))
+        })
+      })
+    },
+    cancel: (key) => {
+      cancelled.push(key)
+      queued.get(key)?.()
+      return queued.delete(key)
+    }
+  }
+  const settle = async (s: Scatter) => {
+    for (let i = 0; i < 50; i++) {
+      s.update()
+      await new Promise((r) => setTimeout(r))
+    }
+    s.update()
+  }
+  const main = Scatter.create({ camera: camera(0, 0), terrain, rules, shared, seed: 5, lodHysteresis: 0, layers })
+  const pooled = Scatter.create({
+    camera: camera(0, 0),
+    terrain,
+    rules,
+    shared,
+    pool,
+    seed: 5,
+    lodHysteresis: 0,
+    layers
+  })
+  assert.equal(pooled.stats.instances, 0, 'nothing builds on the main thread')
+  await settle(pooled)
+  assert.ok(runs.length > 0 && main.stats.visible > 0)
+  assert.equal(pooled.stats.tiles, main.stats.tiles)
+  assert.deepEqual(drawn(pooled), drawn(main))
+  assert.deepEqual(pooled.query(30, -20, 50), main.query(30, -20, 50))
+  // Tiles that leave before their job ran are cancelled, and late results are dropped.
+  moveTo(pooled, 2000, 2000)
+  moveTo(pooled, 0, 0)
+  assert.ok(cancelled.length > 0, 'jobs of tiles that left were cancelled')
+  await settle(pooled)
+  moveTo(main, 2000, 2000)
+  moveTo(main, 0, 0)
+  assert.deepEqual(drawn(pooled), drawn(main))
 })
