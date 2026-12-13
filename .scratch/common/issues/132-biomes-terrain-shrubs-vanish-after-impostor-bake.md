@@ -1,6 +1,6 @@
 # 132: Biomes terrain shrubs vanish once the far-flora impostors are baked
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 Found while comparing reference shots for [common 111](111-shared-world-worker-pool.md) (WebGPU, headless Chrome,
@@ -65,3 +65,8 @@ local space (`modelWorldMatrixInverse`) and the object-space normal back out (`m
   `bakeImpostor: the quad faces the camera in its own object space…` in `packages/scatter/test/scatter.test.ts`
   (fails on main, passes with the fix); browser check: `node fix-132-probe.mjs '<page>?clean' <out> 15000` under the
   GPU lock, which prints the impostor pools and their instance counts and saves early/late shots.
+
+- **2026-12-13** — Forest gate on `80549617` (fix included, own dev server, WebGPU and `?webgl`, vanilla and R3F):
+  24/24 views passed in 268 s, 0 console or GPU errors, no regression against the baseline (its scatter pages have no
+  frame or origin, so the change is a no-op there). Shots and `results.json` in the coordinator's `shots/fix-132/gate/`.
+  Done; the remaining mesh-vs-impostor look difference is common 137.
