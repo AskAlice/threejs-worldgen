@@ -1,6 +1,6 @@
 # 136: Forest gate exits 1 with no message when its GPU lock wait times out
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 `scripts/forest-gate.mjs` re-runs itself under `flock -w 900 <gpu.lock>` and exits with flock's status. When other
@@ -17,3 +17,5 @@ Workaround: take the lock yourself with a longer wait and hand it over,
 - [ ] The wait is configurable (`--lock-wait S` or `$GPU_LOCK_WAIT`), and the header documents it
 
 ## Comments
+
+- **2026-12-13** — Claimed by the forest coordinator; a delegated agent is on it.

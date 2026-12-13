@@ -1,7 +1,7 @@
 # 137: Far flora impostors read fuller than the meshes they replace
 
-**Status:** needs-triage
-**Blocked by:** None (can start immediately)
+**Status:** ready-for-agent
+**Blocked by:** [114 — Far mesh and crossfade (T1)](114-far-mesh-and-crossfade.md)
 
 Seen while verifying [common 132](132-biomes-terrain-shrubs-vanish-after-impostor-bake.md) (WebGPU, headless, main
 `ce859cab` + `29f8b56a`). On `biomes/vanilla/terrain.html?clean` and `biomes/react/terrain-r3f.html?clean` (rocky
@@ -31,3 +31,7 @@ the one that is wrong.
   and `fix-vanilla2-early.png` (meshes), `fix-r3f-late.png` vs `fix-r3f-noimp-late.png`, under the coordinator's
   `shots/fix-132/run1/` directory. Related: [116](116-impostors-to-1-5-km.md) (lighting matches the meshes at the
   hand-off).
+- **2026-12-13** — Triaged: ready-for-agent, blocked by [114](114-far-mesh-and-crossfade.md). One suspect is the T1 far
+  mesh, which 114 is still changing, and the hand-off this ticket judges is 114's crossfade. Take it after 114 lands, and
+  together with [116](116-impostors-to-1-5-km.md) if that is free, since both edit `packages/scatter/src/impostor.ts` and
+  the impostor bake.
