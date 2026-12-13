@@ -1,6 +1,6 @@
 # 61: City demos run out of GPU memory after about a minute
 
-**Status:** needs-triage
+**Status:** resolved
 **Blocked by:** None (can start immediately).
 
 Found while verifying [common 131](../../../common/issues/131-webgpu-demo-world-pages-draw-nothing-multisampled-depth-binding.md)
@@ -16,7 +16,7 @@ targets). Not yet measured on WebGL2.
 - [x] Both city pages run 5 minutes on WebGPU with flat GPU memory (record `renderer.info.memory` and the gate's GPU MB
       every 10 s) and no device-lost / out-of-memory errors
 - [x] The leaking allocation is named (file:line) and freed or reused; a test or scripted check guards it
-- [ ] `?webgl` checked the same way
+- [x] `?webgl` checked the same way
 
 ## Comments
 
@@ -40,3 +40,7 @@ targets). Not yet measured on WebGL2.
   the module GLBs share; `shareModuleTextures` (`packages/city/src/gd-building-three.ts:311`, called from
   `loadGdBuildingAssets`) keeps one per file, sampler and transform. Guard: `packages/city/test/gd-module-textures.test.ts`
   (fails with the call removed). Logs: `~/.cache/threejs-worldgen-coord/city61/hold/`. `?webgl` soak queued.
+- **2026-12-13** — `?webgl` soak on `3f1aac7a`, same method: `city-r3f.html` 200 MiB at 30 s, 1879 MiB at 90 s,
+  then 1882 MiB to 330 s; `city.html` 682 → 1832 MiB at 60 s, then 1835 MiB to 330 s. No context loss or
+  out-of-memory; the only GL messages are "GPU stall due to ReadPixels" performance notes. Logs:
+  `~/.cache/threejs-worldgen-coord/city61/hold-webgl/`. All boxes pass; resolved.

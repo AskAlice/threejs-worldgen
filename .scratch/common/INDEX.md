@@ -60,7 +60,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [99: Finish consolidating the options deep merge](issues/99-finish-consolidating-the-deep-merge.md) — open
 - [100: Dev dependency security advisories](issues/100-dev-dependency-security-advisories.md) — open
 - [131: WebGPU demo-world pages draw nothing: multisampled depth binding](issues/131-webgpu-demo-world-pages-draw-nothing-multisampled-depth-binding.md) — done
-- [134: GD building demos fail on Pages and in every checkout but the main one](issues/134-gd-building-demo-fails-outside-the-main-checkout.md) — ready-for-agent
+- [134: GD building demos fail on Pages and in every checkout but the main one](issues/134-gd-building-demo-fails-outside-the-main-checkout.md) — resolved
 - [135: Crowd demo reported broken, not reproduced](issues/135-crowd-demo-reported-broken.md) — needs-info
 - [136: Forest gate exits 1 with no message when its GPU lock wait times out](issues/136-forest-gate-exits-silently-when-the-gpu-lock-wait-times-out.md) — ready-for-agent
 - [137: Far flora impostors read fuller than the meshes they replace](issues/137-far-flora-impostors-read-fuller-than-their-meshes.md) — needs-triage

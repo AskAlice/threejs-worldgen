@@ -1,6 +1,6 @@
 # 134: GD building demos fail on Pages and in every checkout but the main one
 
-**Status:** ready-for-agent
+**Status:** resolved
 **Blocked by:** [131 — WebGPU createDemoWorld pages draw nothing](131-webgpu-demo-world-pages-draw-nothing-multisampled-depth-binding.md): its `270c37be` fails `npm test`, so Pages doesn't deploy.
 
 Both `city/vanilla/gd-building.html` and `city/react/gd-building-r3f.html` never leave the loader on the live site:
@@ -28,7 +28,7 @@ This doesn't decide how packages ship assets on npm; that stays in common 102.
 - [x] Both GD building pages load with no console errors on a dev server that has `glb/` (59.8 fps each)
 - [x] `vite build` copies `assets/glb/` into the output and leaves LFS pointer files out
 - [x] `glb/` committed through LFS and pushed
-- [ ] Pages workflow green, and both GD building pages load on the live site
+- [x] Pages workflow green, and both GD building pages load on the live site
 - [x] With `glb/` served, the city pages don't run out of GPU memory (module textures shared)
 
 ## Comments
@@ -46,3 +46,8 @@ This doesn't decide how packages ship assets on npm; that stays in common 102.
   buildings still cost city fps: [city 59](../../city/no-milestone/issues/59-module-buildings-cost-city-fps.md).
 - **2026-12-13** — Merged to main (maintainer's go-ahead). Left: Pages deploys once 131's particles test failure is
   fixed; then check both GD building pages and both city pages on the live site.
+- **2026-12-13** — Live site checked headless (WebGPU): `city/vanilla/gd-building.html` ready at 34 s, 59.8 fps, no
+  errors; `city/react/gd-building-r3f.html` ready at 20 s, 59.9 fps, the brownstone drawn from its module GLBs, with
+  one console 404 for an unused root manifest fetch, filed and fixed as
+  [city 66](../../city/no-milestone/issues/66-gd-building-component-fetches-an-unused-root-manifest.md). Pages has
+  been green since `64f47913`. Resolved.
