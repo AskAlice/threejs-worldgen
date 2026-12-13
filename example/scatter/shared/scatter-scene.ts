@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { createSample, type World } from 'threejs-biomes'
+import { BIOMES, createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import type { RuleSpec, Scatter, ScatterOptions, ScatterStats } from 'threejs-scatter'
 import {
@@ -19,16 +19,17 @@ import {
 import { globeDrop } from '../../shared/globe'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
-import type { CoverReader } from '../../shared/cover-density'
+import { type CoverReader, saplingOf, understorySpecies } from '../../shared/cover-density'
 import { worldWorkers } from '../../shared/world-workers'
 import { SMALL_FLORA_RE, type SightClearance, VEG_COVER, VEG_RULES, VEG_WORLD, type VegParams } from './veg-rules'
 
 export type { SightClearance }
 
-// Shared scene of the threejs-scatter sandboxes (scatter.ts and scatter-r3f.tsx): 18 tree, shrub, understory and
+// Shared scene of the threejs-scatter sandboxes (scatter.ts and scatter-r3f.tsx): tree, shrub, understory and
 // rock species from threejs-trees streamed by threejs-scatter over the globe world, trees where the world's cover field
-// puts forest (threejs-biomes `coverAt`), shrubs and rocks by biome, all kept off water, a clear overlook kept free of
-// tall trees, and ambient biome-tinted threejs-grass. `?lineup` shows every species preset in a row instead;
+// puts forest (threejs-biomes `coverAt`), the biomes' understory and forest floor by the light under that cover,
+// shrubs and rocks by biome, all kept off water, a clear overlook kept free of tall trees, and ambient biome-tinted
+// threejs-grass. `?lineup` shows every species preset in a row instead;
 // `?cam=x,y,z,tx,ty,tz` overrides the view; `?noimpostors` turns off impostor baking; `?treeline=°C` sets the world's
 // treeline temperature (its mountains are below the default 2 °C treeline); `?nocreeks` turns the world's creeks off.
 
@@ -64,9 +65,6 @@ export function worldOptions(lineup: boolean) {
     groundClearance: 1
   } satisfies Partial<DemoWorldOptions>
 }
-
-const TALL_TREE_RE =
-  /^(?!fern(?:#|$)|shrub(?:#|$)|sagebrush(?:#|$)|rabbitbrush(?:#|$)|creosote(?:#|$)|yucca(?:#|$)|savannahGrass(?:#|$)|bunchgrass(?:#|$)|rock(?:#|$)|boulder(?:#|$)).*/
 
 /** `?cam=x,y,z,tx,ty,tz`, resolved against the terrain, or null. */
 export function camOverride(
@@ -156,9 +154,30 @@ export function lineupView(width: number): { pos: V3; target: V3 } {
   return { pos: [width / 2, 30, 90], target: [width / 2, 10, 0] }
 }
 
-// Trees (all but SMALL_FLORA_RE) draw the cover field: `density` 1 keeps as many as the cover asks for, split between
-// them in each biome's proportions; lower it to thin a species out. They take no `cluster`: the cover field's stands
-// are the clumping.
+/** Canopy species whose young trees (`age` < 1) draw the biomes' `'sapling'` understory. */
+export const SAPLINGS: SpeciesName[] = ['oak', 'beech', 'spruce', 'birch']
+const understory = understorySpecies(BIOMES)
+/** A table's 0…1 `cluster` as the strength of 24 m patches. */
+const clump = (strength: number) => ({ scale: 24, threshold: 0.4, strength })
+/**
+ * Understory and forest floor (common 138): every `BiomeDef.understory` species at its closest table spacing, its
+ * density from the light under the canopy (`createUnderstoryDensity`, in the `veg` rule); `density` 1 keeps all of it.
+ */
+const UNDERSTORY: VegetationSpecies[] = [...understory].flatMap(([name, { spacing, cluster }]) => {
+  const rules = { density: 1, variants: 1, spacing, cluster: clump(cluster) }
+  if (name !== 'sapling') return [{ name, ...rules }]
+  const age = 0.2
+  return SAPLINGS.map((tree) => ({
+    name: saplingOf(tree),
+    params: { ...species[tree], age },
+    group: 'sapling',
+    ...rules
+  }))
+})
+
+// Trees (all but SMALL_FLORA_RE and the understory) draw the cover field: `density` 1 keeps as many as the cover asks
+// for, split between them in each biome's proportions; lower it to thin a species out. They take no `cluster`: the
+// cover field's stands are the clumping.
 export const SPECIES: VegetationSpecies[] = [
   // Mixed temperate broadleaf & conifer woodland
   {
@@ -288,7 +307,8 @@ export const SPECIES: VegetationSpecies[] = [
   },
   // Geological boulders & rocks
   { name: 'boulder', density: 0.16, variants: 1 },
-  { name: 'rock', density: 0.22, variants: 1 }
+  { name: 'rock', density: 0.22, variants: 1 },
+  ...UNDERSTORY
 ]
 
 /** The overlook the default view searches around, and the direction it looks. */
@@ -330,8 +350,10 @@ export function vegScatter(world: World, sight: SightClearance, camOverride: boo
   share()
   // ponytail: tiles built before an edit keep the old world; regenerate the scatter if the sandbox ever edits it live.
   world.onChange(share)
-  const trees = SPECIES.map((s) => s.name).filter((n) => !SMALL_FLORA_RE.test(n))
-  const params: Omit<VegParams, 'species' | 'share'> = { sight, camOverride, trees }
+  const trees = SPECIES.map((s) => s.name).filter(
+    (n) => !SMALL_FLORA_RE.test(n) && !UNDERSTORY.some((u) => u.name === n)
+  )
+  const params: Omit<VegParams, 'species' | 'share'> = { sight, camOverride, trees, saplings: SAPLINGS }
   const density: RuleSpec = { rule: 'veg', params }
   const settings = {
     rules: VEG_RULES,
@@ -427,7 +449,7 @@ function findClearOverlook(
   dirX: number,
   dirZ: number
 ): { x: number; z: number } {
-  const tall = scattered.query(anchorX, anchorZ, 48).filter((inst) => TALL_TREE_RE.test(inst.layer))
+  const tall = scattered.query(anchorX, anchorZ, 48).filter((inst) => !SMALL_FLORA_RE.test(inst.layer))
   let best: { x: number; z: number; score: number } = { x: anchorX, z: anchorZ, score: -Infinity }
   for (let r = 0; r <= 24; r += 4) {
     const steps = r === 0 ? 1 : 12

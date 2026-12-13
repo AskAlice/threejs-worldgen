@@ -35,7 +35,7 @@ import {
 } from '../shared/scatter-scene'
 import { worldWorkers } from '../../shared/world-workers'
 
-// threejs-scatter + threejs-trees: 18 species streamed over the globe world (see ../shared/scatter-scene.ts).
+// threejs-scatter + threejs-trees: trees, understory, shrubs and rocks streamed over the globe world (see ../shared/scatter-scene.ts).
 const params = new URLSearchParams(location.search)
 const lineup = params.has('lineup')
 const hud = document.getElementById('hud')!

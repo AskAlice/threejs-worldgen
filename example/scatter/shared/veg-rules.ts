@@ -1,15 +1,16 @@
 import { CoverLattice, createSample, sharedWorld, World } from 'threejs-biomes'
 import { SettlementLandUse } from 'threejs-city'
 import type { DensityFn, ScatterRules } from 'threejs-scatter'
-import { createCanopyDensity } from '../../shared/cover-density.ts'
+import { createCanopyDensity, createUnderstoryDensity } from '../../shared/cover-density.ts'
 import { globeDrop } from '../../shared/globe-world.ts'
 
 // The scatter sandbox's vegetation density and terrain as threejs-scatter rules, so its tiles build on the world
 // worker pool (example/shared/world-worker.ts serves them) and on the main thread to the same instances. No three.js
 // here: workers import this file.
 
+/** Low flora and rocks (cleared close to the camera only); trees, shrubs and saplings are cleared wider. */
 export const SMALL_FLORA_RE =
-  /^(?:fern|shrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|rock|boulder)(?:#|$)/
+  /^(?:fern|shrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|rock|boulder|forestHerb|tropicalHerb|bilberry|fungi|deadfall|stump)(?:#|$)/
 const ROCK_RE = /^(?:rock|boulder)(?:#|$)/
 /** Marsh plants: tussocks (sedge) and wet scrub (willow, fern). */
 const MARSH_RE = /^(?:bunchgrass|savannahGrass|shrub|fern)(?:#|$)/
@@ -35,17 +36,19 @@ export interface SightClearance {
 }
 
 /**
- * Per-species density: trees follow the cover field (`cover`, which marsh thins); shrubs, understory and rocks by
- * biome weights with moisture/aridity/elevation fallbacks; tussocks and wet scrub crowd marsh, where dry-country plants
- * and rocks thin out; dry wash beds keep only their rocks; nothing on water, in the sight clearance or in the world's
- * land-use clearings (corridors, farmland).
+ * Per-species density: trees follow the cover field (`cover`, which marsh thins), split by the biome mix; the biomes'
+ * understory by the light under that cover (young `saplings` for their saplings); shrubs, ferns and rocks by biome
+ * weights with moisture/aridity/elevation fallbacks; tussocks and wet scrub crowd marsh, where dry-country plants,
+ * understory and rocks thin out; dry wash beds keep only their rocks; nothing on water, in the sight clearance or in
+ * the world's land-use clearings (corridors, farmland).
  */
 export function createVegDensity(
   world: World,
   sightClearance: SightClearance,
   hasCamOverride: boolean,
   cover: (x: number, z: number) => number,
-  trees: readonly string[]
+  trees: readonly string[],
+  saplings: readonly string[]
 ): (name: string, x: number, z: number) => number {
   const bestSpecies: Record<string, number> = {}
   for (const b of world.options.biomes) {
@@ -54,6 +57,7 @@ export function createVegDensity(
     }
   }
   const canopy = createCanopyDensity(world, trees, cover)
+  const understory = createUnderstoryDensity(world, saplings, cover)
   // Corridor strips and farmland at their exact edges (the 16 m cover lattice blurs them).
   const landUse = world.landUse instanceof SettlementLandUse ? world.landUse : null
 
@@ -148,6 +152,8 @@ export function createVegDensity(
     if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7, ROCK_RE.test(name))) return 0
 
     // `isWaterSafe` already filled `vegSample` for `(x, z)`
+    if (understory.species.has(name))
+      return vegSample.wash > 0.5 ? 0 : understory.density(name, x, z, vegSample) * (1 - vegSample.marsh)
     if (!isSmall) return canopy.density(name, x, z, vegSample)
     if (vegSample.wash > 0.5) return 0.7 // cobbles and boulders in a dry wash bed
     const base = small(name)
@@ -171,6 +177,8 @@ export interface VegParams {
   camOverride: boolean
   /** The species drawn as trees (by the cover field). */
   trees: string[]
+  /** The canopy species whose young trees (`saplingOf`) draw the biomes' saplings. */
+  saplings: string[]
   species: string
   share: number
 }
@@ -187,11 +195,11 @@ const densities = new WeakMap<World, Map<string, ReturnType<typeof createVegDens
 /** Rules of the sandbox scatter: `veg` density per species, `world` terrain height. */
 export const VEG_RULES: ScatterRules = {
   density: {
-    veg: ({ sight, camOverride, trees, species, share }: VegParams, shared): DensityFn => {
+    veg: ({ sight, camOverride, trees, saplings, species, share }: VegParams, shared): DensityFn => {
       const world = worldOf(shared)
       let byKey = densities.get(world)
       if (!byKey) densities.set(world, (byKey = new Map()))
-      const key = JSON.stringify([sight, camOverride, trees])
+      const key = JSON.stringify([sight, camOverride, trees, saplings])
       let veg = byKey.get(key)
       if (!veg) {
         let cover = shared.get(VEG_COVER) as ((x: number, z: number) => number) | undefined
@@ -200,7 +208,7 @@ export const VEG_RULES: ScatterRules = {
           if (!lattice) covers.set(world, (lattice = new CoverLattice({ world })))
           cover = (x, z) => lattice!.sample(x, z)
         }
-        veg = createVegDensity(world, sight, camOverride, cover, trees)
+        veg = createVegDensity(world, sight, camOverride, cover, trees, saplings)
         byKey.set(key, veg)
       }
       const density = veg

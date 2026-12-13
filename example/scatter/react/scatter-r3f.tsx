@@ -35,9 +35,9 @@ import {
 } from '../shared/scatter-scene'
 import { worldWorkers } from '../../shared/world-workers'
 
-// threejs-scatter in React Three Fiber: the sandbox of scatter.ts with the <Scatter> and <Grass> components. 18 tree,
-// shrub, understory and rock species from threejs-trees stream over the globe world with biome- and water-aware
-// density, around an overlook kept clear of tall trees, over ambient biome-tinted grass (../shared/scatter-scene.ts).
+// threejs-scatter in React Three Fiber: the sandbox of scatter.ts with the <Scatter> and <Grass> components. Tree,
+// shrub, understory and rock species from threejs-trees stream over the globe world with cover-, canopy-light-, biome-
+// and water-aware density, around an overlook kept clear of tall trees, over ambient biome-tinted grass (../shared/scatter-scene.ts).
 // `?lineup` shows every species preset in a row instead. Same controls as the three.js page: Scatter settings, the
 // trees' environment, every createVegetationLayers option (a change re-bakes the layers) and the sun.
 const params = new URLSearchParams(location.search)

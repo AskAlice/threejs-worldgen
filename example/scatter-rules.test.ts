@@ -17,7 +17,7 @@ const sight = {
 }
 const veg = (species: string, share: number) => ({
   rule: 'veg',
-  params: { sight, camOverride: false, trees: ['oak', 'beech', 'spruce'], species, share }
+  params: { sight, camOverride: false, trees: ['oak', 'beech', 'spruce'], saplings: ['oak', 'spruce'], species, share }
 })
 const tileJob = (x0: number, z0: number): ScatterTileJob => ({
   x0,
@@ -36,12 +36,32 @@ const tileJob = (x0: number, z0: number): ScatterTileJob => ({
         { ...DEFAULT_PLACEMENT, name: 'spruce#0', group: 'canopy', spacing: 6, density: veg('spruce', 0.5) }
       ]
     },
-    { key: 'fern', layers: [{ ...DEFAULT_PLACEMENT, name: 'fern#0', spacing: 2, density: veg('fern', 0.4) }] }
+    { key: 'fern', layers: [{ ...DEFAULT_PLACEMENT, name: 'fern#0', spacing: 2, density: veg('fern', 0.4) }] },
+    {
+      key: 'herb',
+      layers: [{ ...DEFAULT_PLACEMENT, name: 'forestHerb#0', spacing: 1.6, density: veg('forestHerb', 1) }]
+    },
+    {
+      key: 'sapling',
+      layers: [
+        { ...DEFAULT_PLACEMENT, name: 'sapling:oak#0', group: 'sapling', spacing: 5, density: veg('sapling:oak', 1) },
+        {
+          ...DEFAULT_PLACEMENT,
+          name: 'sapling:spruce#0',
+          group: 'sapling',
+          spacing: 5,
+          density: veg('sapling:spruce', 1)
+        }
+      ]
+    }
   ]
 })
 
-/** Builds each tile as the page does (live World, its cover reader) and as a worker does (cloned share); both agree. */
-function buildBoth(world: World, tiles: number[][]): number {
+/**
+ * Builds each tile as the page does (live World, its cover reader) and as a worker does (cloned share); both agree.
+ * Returns the instances placed, and those of the understory herb.
+ */
+function buildBoth(world: World, tiles: number[][]): [placed: number, herbs: number] {
   const lattice = new CoverLattice({ world })
   const main = new Map<string, unknown>([
     [VEG_WORLD, world],
@@ -50,21 +70,25 @@ function buildBoth(world: World, tiles: number[][]): number {
   const share = { options: world.options, version: world.version, landUse: world.landUse?.data }
   const worker = new Map<string, unknown>([[VEG_WORLD, structuredClone(share)]])
   let placed = 0
+  let herbs = 0
   for (const [x0, z0] of tiles) {
     const a = buildScatterTile(tileJob(x0, z0), VEG_RULES, main)
     assert.deepEqual(buildScatterTile(tileJob(x0, z0), VEG_RULES, worker), a, `tile ${x0},${z0}`)
     placed += a.flat().reduce((n, d) => n + d.length, 0)
+    herbs += a[2][0].length
   }
-  return placed
+  return [placed, herbs]
 }
 
 test('scatter sandbox rules build the same tiles in a worker (world from its options) as on the main thread', () => {
-  const placed = buildBoth(createGlobeWorld(), [
+  const [placed, herbs] = buildBoth(createGlobeWorld(), [
     [64, 0],
     [-128, 192],
-    [320, -256]
+    [320, -256],
+    [0, 512] // under the deciduous forest's closed canopy
   ])
   assert.ok(placed > 0, 'the tiles hold instances')
+  assert.ok(herbs > 0, 'the understory grows under the canopy')
 })
 
 test('worker tiles clear the land-use corridors the main thread clears', () => {
@@ -73,10 +97,10 @@ test('worker tiles clear the land-use corridors the main thread clears', () => {
     [-896, -640],
     [-960, -704]
   ]
-  const wild = buildBoth(createGlobeWorld(), tiles)
+  const [wild] = buildBoth(createGlobeWorld(), tiles)
   const world = createGlobeWorld()
   world.landUse = new SettlementLandUse(world, { population: { seed: 11 } })
-  const settled = buildBoth(world, tiles)
+  const [settled] = buildBoth(world, tiles)
   assert.ok(settled < wild, `land use clears instances (${settled} of ${wild})`)
 })
 
@@ -99,7 +123,7 @@ test('marsh and dry washes shape the sandbox scatter, the same in a worker as on
     buildBoth(wet, [
       [704, -480],
       [3232, 2240]
-    ]) > 0
+    ])[0] > 0
   )
   // Marsh: more tussocks, fewer rocks than the same ground without creeks.
   const tussocks = [count(wet, 704, -480, 'bunchgrass').length, count(dry, 704, -480, 'bunchgrass').length]

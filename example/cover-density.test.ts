@@ -1,7 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { World, createSample } from 'threejs-biomes'
-import { createCanopyDensity, createCoverReader } from './shared/cover-density.ts'
+import { World, createSample, understoryDensity } from 'threejs-biomes'
+import {
+  createCanopyDensity,
+  createCoverReader,
+  createUnderstoryDensity,
+  saplingOf,
+  understorySpecies
+} from './shared/cover-density.ts'
 
 /** The demo world's trees (no beech), and the scatter sandbox's (with beech). */
 const DEMO_TREES = ['oak', 'birch', 'cottonwood', 'spruce', 'pinyon', 'juniper', 'scrubOak']
@@ -81,4 +87,63 @@ test('the cover reader reads the cover lattice, built in place without a worker 
   ])
     assert.ok(Math.abs(cover.at(x, z) - world.coverAt(x, z).cover) < 1e-6, `${x}, ${z}`)
   cover.dispose()
+})
+
+test('understory grows at biome weight x entry probability x canopy light; saplings are young canopy trees', () => {
+  const world = new World({ seed: 1 })
+  const biomes = world.options.biomes
+  const id = (name: string) => biomes.findIndex((b) => b.id === name)
+  const [deciduous, taiga, dry, grassland] = ['deciduousForest', 'taiga', 'dryForest', 'grassland'].map(id)
+  const entry = (b: number, sp: string) => biomes[b].understory!.find((e) => e.species === sp)!
+  const saplings = ['oak', 'beech', 'spruce', 'birch']
+  let c = 1
+  const u = createUnderstoryDensity(world, saplings, () => c)
+  const close = (a: number, b: number, what: string) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs ${b}`)
+  const s = at([deciduous], [1])
+
+  // Closed canopy: the full shade layer, a few shrubs and fewer saplings; open land: none of them.
+  close(u.density('forestHerb', 0, 0, s), entry(deciduous, 'forestHerb').probability, 'herb, closed')
+  close(u.density('hazel', 0, 0, s), entry(deciduous, 'hazel').probability * understoryDensity(1, 'shrub'), 'hazel')
+  c = 0.45
+  assert.ok(u.density('hazel', 0, 0, s) > 3 * entry(deciduous, 'hazel').probability * understoryDensity(1, 'shrub'))
+  c = 0
+  for (const sp of u.species) assert.equal(u.density(sp, 0, 0, s), 0, `${sp} on open land`)
+  c = 1
+
+  // Saplings: the biome's sapling density split between the page's canopy trees like its canopy (maple as beech).
+  const sapling = entry(deciduous, 'sapling').probability * understoryDensity(1, 'edge')
+  const total = saplings.reduce((a, t) => a + u.density(saplingOf(t), 0, 0, s), 0)
+  close(total, sapling, 'saplings sum')
+  const p = (sp: string) => biomes[deciduous].scatter.find((e) => e.species === sp)!.probability
+  close(u.density(saplingOf('oak'), 0, 0, s), (sapling * p('oak')) / (p('oak') + p('beech') + p('maple')), 'oak')
+  assert.equal(u.density(saplingOf('spruce'), 0, 0, s), 0)
+  assert.ok(u.density(saplingOf('spruce'), 0, 0, at([taiga], [1])) > 0)
+
+  // Taiga floor is bilberry; grassland grows no understory; a forest at half weight grows half of it.
+  close(u.density('bilberry', 0, 0, at([taiga], [1])), entry(taiga, 'bilberry').probability, 'bilberry')
+  assert.equal(u.density('bilberry', 0, 0, s), 0)
+  for (const sp of u.species) assert.equal(u.density(sp, 0, 0, at([grassland], [1])), 0, `${sp} in grassland`)
+  close(
+    u.density('forestHerb', 0, 0, at([deciduous, grassland], [0.5, 0.5])),
+    u.density('forestHerb', 0, 0, s) / 2,
+    'half'
+  )
+
+  // A species is placed at its closest table spacing, so a biome that spaces it wider gets fewer per point.
+  const deadfall = understorySpecies(biomes).get('deadfall')!
+  assert.equal(
+    deadfall.spacing,
+    Math.min(
+      ...biomes
+        .flatMap((b) => b.understory ?? [])
+        .filter((e) => e.species === 'deadfall')
+        .map((e) => e.spacing)
+    )
+  )
+  close(
+    u.density('deadfall', 0, 0, at([dry], [1])),
+    entry(dry, 'deadfall').probability * (deadfall.spacing / entry(dry, 'deadfall').spacing) ** 2,
+    'dry-forest deadfall'
+  )
+  assert.ok(u.species.has('treeFern') && u.species.has(saplingOf('birch')) && !u.species.has('sapling'))
 })

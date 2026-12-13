@@ -1,4 +1,12 @@
-import { CoverLattice, type World, type WorldSample, type WorldWorkers } from 'threejs-biomes'
+import {
+  CoverLattice,
+  understoryDensity,
+  type BiomeDef,
+  type UnderstoryNiche,
+  type World,
+  type WorldSample,
+  type WorldWorkers
+} from 'threejs-biomes'
 
 /** Cover tiles are kept this far beyond the scatter's reach around the camera (they are 1 km wide). */
 const COVER_MARGIN = 400
@@ -75,6 +83,62 @@ export function createCanopyDensity(world: World, trees: Iterable<string>, cover
         share += sample.weights[k] * (mix.get(name) ?? 0)
       }
       return share > 0 ? (cover(x, z) * share) / wooded : 0
+    }
+  }
+}
+
+/** Each understory species of `biomes` (`BiomeDef.understory`, `'sapling'` included): its closest spacing and clumping. */
+export function understorySpecies(biomes: readonly BiomeDef[]): Map<string, { spacing: number; cluster: number }> {
+  const out = new Map<string, { spacing: number; cluster: number }>()
+  for (const e of biomes.flatMap((b) => b.understory ?? [])) {
+    const o = out.get(e.species)
+    out.set(e.species, {
+      spacing: Math.min(o?.spacing ?? e.spacing, e.spacing),
+      cluster: Math.max(o?.cluster ?? 0, e.cluster)
+    })
+  }
+  return out
+}
+
+/** Name of the layer that draws the biomes' `'sapling'` understory as young `tree`s. */
+export const saplingOf = (tree: string): string => `sapling:${tree}`
+
+/**
+ * Understory density from canopy light (common 138): each `BiomeDef.understory` species at biome weight × entry
+ * probability × `understoryDensity(cover, niche)`, for a layer placed at the species' closest table spacing
+ * ({@link understorySpecies}; a biome that spaces it wider gets fewer per point). `'sapling'` entries are drawn as
+ * young trees of the page's `saplings` ({@link saplingOf}), split between them like the canopy, stand-ins included.
+ * `species` (returned) holds every layer name that grows somewhere.
+ */
+export function createUnderstoryDensity(
+  world: World,
+  saplings: Iterable<string>,
+  cover: (x: number, z: number) => number
+) {
+  const closest = understorySpecies(world.options.biomes)
+  const mixes = canopyMix(world, new Set(saplings))
+  const tables = world.options.biomes.map((b, i) => {
+    const table = new Map<string, { p: number; niche: UnderstoryNiche }>()
+    for (const e of b.understory ?? []) {
+      const p = e.probability * (closest.get(e.species)!.spacing / e.spacing) ** 2
+      if (e.species !== 'sapling') table.set(e.species, { p, niche: e.niche })
+      else for (const [tree, share] of mixes[i]) table.set(saplingOf(tree), { p: p * share, niche: e.niche })
+    }
+    return table
+  })
+  return {
+    species: new Set(tables.flatMap((t) => [...t.keys()])) as ReadonlySet<string>,
+    /** `name`'s density at (x, z), where `sample` is the world's sample there. */
+    density(name: string, x: number, z: number, sample: WorldSample): number {
+      let d = 0
+      let c = Number.NaN
+      for (let k = 0; k < sample.count; k++) {
+        const e = tables[sample.biomes[k]]?.get(name)
+        if (!e) continue
+        if (Number.isNaN(c)) c = cover(x, z)
+        d += sample.weights[k] * e.p * understoryDensity(c, e.niche)
+      }
+      return d
     }
   }
 }
