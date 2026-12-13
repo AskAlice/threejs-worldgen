@@ -15,7 +15,7 @@ import {
 } from 'three/webgpu'
 import { attribute, clamp, float, modelWorldMatrix, normalView, positionWorld, time as tslTime, vec4 } from 'three/tsl'
 import { hash01, seedOf } from 'threejs-biomes'
-import { subscribeScene } from 'threejs-heightfield'
+import { merge, subscribeScene } from 'threejs-heightfield'
 import {
   applyContactAO,
   specularAARoughnessNode,
@@ -263,22 +263,12 @@ const _w = new Vector3()
 const _c = new Color()
 const UP = new Vector3(0, 1, 0)
 
-function merge<T>(target: T, input: unknown): T {
-  if (!input || typeof input !== 'object') return target
-  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-    if (v === undefined) continue
-    const cur = (target as Record<string, unknown>)[k]
-    ;(target as Record<string, unknown>)[k] =
-      v && typeof v === 'object' && !Array.isArray(v) && cur && typeof cur === 'object' && !Array.isArray(cur)
-        ? merge({ ...(cur as object) }, v)
-        : v
-  }
-  return target
-}
-
 /** Resolves partial settings against {@link DEFAULT_PROPS}. */
 export function resolvePropsOptions(input: PropsInput = {}): PropsOptions {
-  const o = merge(structuredClone({ ...DEFAULT_PROPS, placements: [] as PropPlacement[] }), input)
+  const o = merge(structuredClone({ ...DEFAULT_PROPS, placements: [] as PropPlacement[] }), {
+    ...input,
+    placements: undefined
+  })
   o.placements = input.placements ?? []
   return o
 }
@@ -353,7 +343,7 @@ export class Props {
 
   /** Changes settings, merging into the current ones. New `placements` rebuild the meshes; everything else is instant. */
   set(input: PropsInput): this {
-    this.options = merge(this.options, input)
+    this.options = merge(this.options, { ...input, placements: undefined })
     if (input.placements) this.options.placements = input.placements
     return this.apply()
   }

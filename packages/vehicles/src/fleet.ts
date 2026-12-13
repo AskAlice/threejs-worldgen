@@ -17,6 +17,7 @@ import {
   type MeshPhysicalNodeMaterial,
   type Object3D
 } from 'three/webgpu'
+import { merge } from 'threejs-heightfield'
 import { createContactShadowDecal } from 'threejs-sky'
 import { InstanceStates, type MaterialStates, type StateLook } from 'threejs-weathering'
 import { createWaves, sampleWaves, type Wave, type WaveSample } from 'threejs-water'
@@ -113,16 +114,6 @@ function toGeometry(data: MeshData): BufferGeometry {
     Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2
   )
   return g
-}
-
-function merge<T extends object>(target: T, input: object): T {
-  const t = target as Record<string, unknown>
-  for (const [k, v] of Object.entries(input)) {
-    if (v === undefined) continue
-    const plain = (x: unknown) => !!x && typeof x === 'object' && !Array.isArray(x)
-    t[k] = plain(v) && plain(t[k]) ? merge({ ...(t[k] as object) }, v as object) : structuredClone(v)
-  }
-  return target
 }
 
 /**

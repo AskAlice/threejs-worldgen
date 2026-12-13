@@ -30,6 +30,7 @@ import {
   uv,
   vec3
 } from 'three/tsl'
+import { merge } from 'threejs-heightfield'
 import { applyContactAO, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { applyMaterialStates, type MaterialStateNodes, type MaterialStates, type StateLook } from 'threejs-weathering'
 import type { MeshData } from './geometry.ts'
@@ -199,19 +200,6 @@ function bond(u: N, v: N, w: N, h: N, joint: N): { joint: N; cell: N; dome: N } 
     cell: hash(col.add(16384).add(row.add(16384).mul(911))),
     dome: dome.mul(fade)
   }
-}
-
-function merge<T>(target: T, input: unknown): T {
-  if (!input || typeof input !== 'object') return target
-  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-    if (v === undefined) continue
-    const cur = (target as Record<string, unknown>)[k]
-    ;(target as Record<string, unknown>)[k] =
-      v && typeof v === 'object' && !Array.isArray(v) && cur && typeof cur === 'object'
-        ? merge({ ...(cur as object) }, v)
-        : v
-  }
-  return target
 }
 
 /**

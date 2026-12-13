@@ -8,6 +8,7 @@ import {
   generatePopulation,
   generatePopulationAsync,
   nightLights,
+  resolvePopulationOptions,
   type PopulationData
 } from '../src/population-model.ts'
 import { generateNetworks, generateNetworksAsync, reachable } from '../src/population-network.ts'
@@ -218,4 +219,13 @@ test('generatePopulationAsync and generateNetworksAsync match synchronous result
   const syncNet = generateNetworks(flatData)
   const asyncNet = await generateNetworksAsync(asyncData, {}, { budgetMs: 4 })
   assert.deepEqual(asyncNet.edges, syncNet.edges)
+})
+
+test('a __proto__ key in options leaves the resolved prototype alone', () => {
+  const o = resolvePopulationOptions(
+    JSON.parse('{"__proto__": {"polluted": 1}, "habitability": {"__proto__": {"polluted": 1}}}')
+  )
+  assert.equal(Object.getPrototypeOf(o), Object.prototype)
+  assert.equal(Object.getPrototypeOf(o.habitability), Object.prototype)
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
 })

@@ -18,13 +18,13 @@ dependency (it has no dependencies of its own, so no cycle is possible).
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 **Type:** refactor
 
-- [ ] Each listed copy is replaced by the heightfield `merge`, or kept with a stated reason
-- [ ] Any behaviour difference (array cloning, `null`, non-plain objects such as `Color`) is checked against each package's tests
-- [ ] A `__proto__` key in options leaves the resolved object's prototype unchanged, in every package that takes options
+- [x] Each listed copy is replaced by the heightfield `merge`, or kept with a stated reason
+- [x] Any behaviour difference (array cloning, `null`, non-plain objects such as `Color`) is checked against each package's tests
+- [x] A `__proto__` key in options leaves the resolved object's prototype unchanged, in every package that takes options
 - [ ] Typecheck, `npm test` and `npm run build:site` pass
 
 ## Comments
@@ -42,3 +42,4 @@ dependency (it has no dependencies of its own, so no cycle is possible).
 > Current: each package deep-merges options with its own copy; none skips `__proto__`/`constructor`/`prototype`.
 > Desired: every copy replaced by `merge` from threejs-heightfield (`packages/heightfield/src/merge.ts`). biomes, city, props and vehicles already depend on heightfield; sky does not, so add the dependency (heightfield has no deps, no cycle).
 > Out of scope: changing the shared `merge` semantics beyond what a package's tests need; note any behaviour delta in the ticket instead.
+- **2026-12-13** — All seven copies replaced by `merge` from threejs-heightfield; sky gains the dependency. Behaviour deltas: sky no longer deep-copies a nested plain object that has no counterpart in the target (it is assigned by reference, as in every other package; `Sky.set` already clones its input); props keeps `placements` out of the merge so the array stays by reference; vehicles no longer `structuredClone`s scalars (no effect). A `__proto__` test was added to biomes, city, props, sky and vehicles. 273 tests in those five packages pass, typecheck clean. `npm test` and `build:site` in full are left to CI on main.

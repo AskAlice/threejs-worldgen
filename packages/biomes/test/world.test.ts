@@ -355,3 +355,12 @@ test('projecting cached raw terrain heights matches a fresh frame sample', () =>
     }
   }
 })
+
+test('a __proto__ key in options leaves the resolved prototype alone', () => {
+  const world = new World(JSON.parse('{"__proto__": {"polluted": 1}, "seaLevel": 3}'))
+  assert.equal(world.options.seaLevel, 3)
+  assert.equal(Object.getPrototypeOf(world.options), Object.prototype)
+  world.set(JSON.parse('{"continents": {"__proto__": {"polluted": 1}}}'))
+  assert.equal(Object.getPrototypeOf(world.options.continents), Object.prototype)
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+})

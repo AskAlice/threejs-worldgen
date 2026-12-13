@@ -1,4 +1,5 @@
 import type { DeepPartial, LocalFrame, World, WorldSample } from 'threejs-biomes'
+import { merge } from 'threejs-heightfield'
 import { cellKey, HexGrid } from './hex.ts'
 
 /** Size class of a settlement, by population (see {@link SettlementThresholds}). */
@@ -1089,16 +1090,4 @@ function hash01(seed: number, cell: string, salt: number): number {
   x = Math.imul(x ^ (x >>> 15), 0x85ebca6b)
   x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35)
   return ((x ^ (x >>> 16)) >>> 0) / 4294967296
-}
-
-function merge<T>(target: T, input: unknown): T {
-  if (!input || typeof input !== 'object') return target
-  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-    if (v === undefined) continue
-    const cur = (target as Record<string, unknown>)[k]
-    if (v && typeof v === 'object' && !Array.isArray(v) && cur && typeof cur === 'object' && !Array.isArray(cur))
-      (target as Record<string, unknown>)[k] = merge({ ...(cur as object) }, v)
-    else (target as Record<string, unknown>)[k] = Array.isArray(v) ? structuredClone(v) : v
-  }
-  return target
 }

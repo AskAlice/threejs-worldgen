@@ -20,6 +20,7 @@ import {
   PROP_KINDS,
   PROP_MATERIALS,
   Props,
+  resolvePropsOptions,
   RoadPath,
   roadRibbon,
   ROAD_PART,
@@ -675,4 +676,15 @@ test('threejs-sky shading & contact AO integration: Props aBase/aoNode/roughness
   )
   assert.ok(roadEdge.material.aoNode && roadEdge.material.roughnessNode && roadEdge.material.normalNode)
   roadEdge.dispose()
+})
+
+test('a __proto__ key in options leaves the resolved prototype alone', () => {
+  const road = new RoadSurface(JSON.parse('{"__proto__": {"polluted": 1}, "width": 9}'))
+  assert.equal(road.options.width, 9)
+  assert.equal(Object.getPrototypeOf(road.options), Object.prototype)
+  const placements = [] as never[]
+  const props = resolvePropsOptions({ ...JSON.parse('{"__proto__": {"polluted": 1}}'), placements })
+  assert.equal(Object.getPrototypeOf(props), Object.prototype)
+  assert.equal(props.placements, placements, 'placements stay by reference')
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
 })

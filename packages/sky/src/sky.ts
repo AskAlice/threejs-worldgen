@@ -64,7 +64,8 @@ import { DEFAULT_SHOOTING_STARS, ShootingStars, type ShootingStarsOptions } from
 import { AltitudeShells, DEFAULT_SHELLS, resolveShells, type ResolvedShell, type ShellsOptions } from './shells.ts'
 import { DEFAULT_STARS, Stars, type StarsOptions } from './stars.ts'
 import { DEFAULT_CLOCK, SkyClock, toDate, type ClockOptions } from './time.ts'
-import { kelvinToRgb, merge, seedOf, type DeepPartial, type Vec3 } from './util.ts'
+import { merge } from 'threejs-heightfield'
+import { kelvinToRgb, seedOf, type DeepPartial, type Vec3 } from './util.ts'
 
 /** Sun disc settings. Plain JSON. */
 export interface SunDiscOptions {

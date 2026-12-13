@@ -241,3 +241,15 @@ test('shadows centre half a shadow box ahead of the camera: moving only the came
   assert.deepEqual(sky.dayNight.target.toArray(), [400, 3, 200], 'target moved: shadow centre stays')
   sky.dispose()
 })
+
+test('a __proto__ key in options leaves the resolved prototype alone', () => {
+  const system = new StarSystem(JSON.parse('{"__proto__": {"polluted": 1}, "home": {"__proto__": {"polluted": 1}}}'))
+  assert.equal((system as unknown as Record<string, unknown>).polluted, undefined)
+  const sky = new Sky({ camera: new PerspectiveCamera() })
+  sky.set(JSON.parse('{"__proto__": {"polluted": 1}, "sun": {"__proto__": {"polluted": 1}, "discScale": 2}}'))
+  assert.equal(sky.settings.sun.discScale, 2)
+  assert.equal(Object.getPrototypeOf(sky.settings), Object.prototype)
+  assert.equal(Object.getPrototypeOf(sky.settings.sun), Object.prototype)
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+  sky.dispose()
+})

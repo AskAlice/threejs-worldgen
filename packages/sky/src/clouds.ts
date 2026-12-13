@@ -65,16 +65,8 @@ import {
   ensureCloudVolumeAsync,
   getCachedCloudVolume
 } from './cloud-noise.ts'
-import {
-  hash3,
-  hexToLinear,
-  merge,
-  mulberry32,
-  seedOf,
-  smoothstep as smooth,
-  type DeepPartial,
-  type Vec3
-} from './util.ts'
+import { merge } from 'threejs-heightfield'
+import { hash3, hexToLinear, mulberry32, seedOf, smoothstep as smooth, type DeepPartial, type Vec3 } from './util.ts'
 
 /** One cloud genus. Plain JSON. */
 export interface CloudGenus {

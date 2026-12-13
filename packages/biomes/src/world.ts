@@ -1,3 +1,4 @@
+import { merge } from 'threejs-heightfield'
 import { BIOMES, GROUND_COLORS, GROUND_MATERIALS, type BiomeDef, type GroundMaterial } from './biomes.ts'
 import {
   cellular,
@@ -1333,20 +1334,6 @@ function sanitize(o: WorldOptions): WorldOptions {
   if (!o.continents.curve?.length) o.continents.curve = structuredClone(DEFAULT_WORLD.continents.curve)
   if (!o.biomes?.length) o.biomes = structuredClone(DEFAULT_WORLD.biomes)
   return o
-}
-
-function merge<T>(target: T, input: unknown): T {
-  if (!input || typeof input !== 'object') return target
-  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-    if (v === undefined) continue
-    const cur = (target as Record<string, unknown>)[k]
-    if (v && typeof v === 'object' && !Array.isArray(v) && cur && typeof cur === 'object' && !Array.isArray(cur)) {
-      ;(target as Record<string, unknown>)[k] = merge({ ...(cur as object) }, v)
-    } else {
-      ;(target as Record<string, unknown>)[k] = Array.isArray(v) ? structuredClone(v) : v
-    }
-  }
-  return target
 }
 
 /**

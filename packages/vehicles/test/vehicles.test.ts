@@ -1988,3 +1988,10 @@ test('fleet reuses one pose per active vehicle across parts and leaves empty eff
   assert.equal(fx.instanceMatrix.version, version)
   fleet.dispose()
 })
+
+test('a __proto__ key in options leaves the resolved prototype alone', () => {
+  const fleet = new Fleet(JSON.parse('{"__proto__": {"polluted": 1}}'))
+  assert.equal(Object.getPrototypeOf(fleet.settings), Object.prototype)
+  assert.equal(({} as Record<string, unknown>).polluted, undefined)
+  fleet.dispose()
+})

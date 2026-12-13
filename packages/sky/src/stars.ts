@@ -40,7 +40,8 @@ import {
 } from './milky-way.ts'
 import { moonCoverage } from './moon.ts'
 import type { SkyState } from './observer.ts'
-import { kelvinToRgb, merge, seedOf, type DeepPartial } from './util.ts'
+import { merge } from 'threejs-heightfield'
+import { kelvinToRgb, seedOf, type DeepPartial } from './util.ts'
 
 /** Star field settings. Plain JSON. */
 export interface StarsOptions {
