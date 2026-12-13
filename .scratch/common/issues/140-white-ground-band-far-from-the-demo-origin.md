@@ -25,3 +25,6 @@ terrain or ground materials. Local `y` is below sea level everywhere more than a
 - [ ] Gate 110 passes
 
 ## Comments
+
+- **2026-12-13** — After the `createCityUniforms` fix (`762cb473`), the farm fields and roads in that view shade
+  normally; only the terrain around them reads pale. That points at the terrain material rather than city meshes or fog.
