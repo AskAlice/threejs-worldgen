@@ -547,8 +547,8 @@ export class Gallery {
     this.onChange()
   }
 
-  /** Unobstructed eye-level 3/4 inspect camera around one placed asset. */
-  private frameAsset(entry: PlacedEntry, instant = false): void {
+  /** Unobstructed eye-level 3/4 inspect camera around one placed asset (the forest gate frames its pickup with it). */
+  frameAsset(entry: PlacedEntry, instant = false): void {
     this.focused = entry
     const { camera, surfaceHeight } = this
     const box = measureBox(entry.object, entry.plan)

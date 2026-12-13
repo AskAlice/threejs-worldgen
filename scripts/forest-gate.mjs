@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Forest perf and shot gate (common 110). Opens the forest reference views (ground, treetop, 500 m, 5 km, 30 km,
-// orbit) on WebGPU and `?webgl`, in the vanilla and R3F page, and records per view: fps (60 Hz-capped rAF), main-thread
-// ms/frame (CDP TaskDuration), GPU upload KB/frame (hooked writeBuffer/writeTexture, bufferData/texImage), the Chrome GPU
-// process's memory (nvidia-smi) and every console error, exception and GPU validation error. Saves a shot per view.
+// orbit) and the four gallery views (common 127) on WebGPU and `?webgl`, in the vanilla and R3F page, and records per
+// view: fps (60 Hz-capped rAF), main-thread ms/frame (CDP TaskDuration), GPU upload KB/frame (hooked
+// writeBuffer/writeTexture, bufferData/texImage), the Chrome GPU process's memory (nvidia-smi) and every console error,
+// exception and GPU validation error. Saves a shot per view.
 // Needs a GPU, so it is not part of `npm test`.
 //
 //   npm run gate:forest -- [--base http://host:port/demo/] [--shots DIR] [--only text] [--backend webgpu|webgl]
@@ -32,18 +33,12 @@ const BASELINE = join(ROOT, 'scripts/forest-gate.baseline.json')
 const W = 1280
 const H = 720
 
-/** Gated pages, the threejs-scatter forest on the createDemoWorld planet: each loads once per backend, then steps
- * through VIEWS in place. */
-const PAGES = [
-  { id: 'scatter', page: 'scatter/vanilla/scatter.html' },
-  { id: 'scatter-r3f', page: 'scatter/react/scatter-r3f.html' }
-]
 /**
  * Reference views over the forest at (100, 100), looking north-west: `cam=x,y,z,tx,ty,tz` in world metres (see
  * installDemoShot in example/shared/demo-shot.ts; the scatter page also keeps a small clearing at a `cam` it loads
  * with, so ground and treetop share their x, z). Altitudes are above the 120 km planet's surface.
  */
-const VIEWS = [
+const FOREST_VIEWS = [
   { name: 'ground', cam: '100,18.8,100,71.7,21.8,128.3', settleMs: 4000 },
   { name: 'treetop', cam: '100,49.1,100,-182.8,49.8,382.8', settleMs: 4000 },
   { name: '500m', cam: '597.4,497.9,-396.6,29.3,16.3,170.7', settleMs: 6000 },
@@ -51,8 +46,37 @@ const VIEWS = [
   { name: '30km', cam: '33659.6,22302.4,-33422.4,-1314.2,111.7,1514.2', settleMs: 7000 },
   { name: 'orbit', cam: '283.3,219999.8,283.3,0,-120000,0', settleMs: 7000 }
 ]
-/** Seed and time of day (sun elevation, azimuth) of every view. */
-const VIEW_QUERY = 'worldseed=11&sun=28,50'
+/**
+ * The worldgen gallery on its seed-7 world (common 75, 127): the opening overview (the page's own framing, `js` on
+ * `window.__GALLERY__`), the forested hills west of the exhibits (Alice's original bare-hills screenshot had no camera
+ * recorded; this looks the same way, past the exhibits at the western hills), a 1 km aerial over the gallery, and a
+ * pickup placed in the deep forest at (-450, -150) and framed, which cuts its clearing and sightline (`js` after the
+ * view's `cam`).
+ */
+const GALLERY_VIEWS = [
+  { name: 'overview', js: '__GALLERY__.frameOverview(true)', settleMs: 5000 },
+  { name: 'hills', cam: '60,16,20,-600,120,0', settleMs: 5000 },
+  { name: '1km', cam: '520,1000,-520,0,10,0', settleMs: 7000 },
+  {
+    name: 'focus',
+    cam: '-420,160,-120,-450,142.4,-150',
+    js: `(async (g) => {
+      g.select(g.registry.get('vehicles/pickup'))
+      await g.place(-450, -150)
+      g.frameAsset(g.focused, true)
+    })(__GALLERY__)`,
+    settleMs: 7000
+  }
+]
+/** Gated pages: each loads once per backend, then steps through its views in place. `query`: seed and time of day. */
+const PAGES = [
+  // The threejs-scatter forest on the createDemoWorld planet; sun at elevation 28°, azimuth 50°.
+  { id: 'scatter', page: 'scatter/vanilla/scatter.html', views: FOREST_VIEWS, query: 'worldseed=11&sun=28,50' },
+  { id: 'scatter-r3f', page: 'scatter/react/scatter-r3f.html', views: FOREST_VIEWS, query: 'worldseed=11&sun=28,50' },
+  // The asset gallery on the shared world, at its own paused noon sun.
+  { id: 'gallery', page: 'worldgen/vanilla/gallery.html', views: GALLERY_VIEWS, query: 'seed=7' },
+  { id: 'gallery-r3f', page: 'worldgen/react/gallery-r3f.html', views: GALLERY_VIEWS, query: 'seed=7' }
+]
 /** No UI in the shots, and no adaptive resolution on R3F pages (`shot=`), so slow frames are not hidden. */
 const SHOT_QUERY = 'clean&shot=gate'
 const BACKENDS = ['webgpu', 'webgl']
@@ -391,10 +415,10 @@ const results = []
 
 for (const page of PAGES) {
   for (const backend of backends) {
-    const views = VIEWS.filter((v) => !ONLY || `${page.id} ${v.name} ${backend}`.includes(ONLY))
+    const views = page.views.filter((v) => !ONLY || `${page.id} ${v.name} ${backend}`.includes(ONLY))
     if (!views.length) continue
     const url = (v) =>
-      `${base}${page.page}?${[`cam=${v.cam}`, VIEW_QUERY, SHOT_QUERY, backend === 'webgl' && 'webgl'].filter(Boolean).join('&')}`
+      `${base}${page.page}?${[v.cam && `cam=${v.cam}`, page.query, SHOT_QUERY, backend === 'webgl' && 'webgl'].filter(Boolean).join('&')}`
     const b = new Browser(bin, backend === 'webgpu')
     let readySec = null
     try {
@@ -419,6 +443,7 @@ for (const page of PAGES) {
         await b.evalJs(
           `history.replaceState(null, '', ${JSON.stringify(url(v))}); __DEMO_SHOT__.applyView(location.search)`
         )
+        if (v.js) await b.evalJs(v.js)
         await sleep(v.settleMs)
         Object.assign(rec, await measure(b))
         // One re-measure on a regression, keeping each metric's better value, so a burst of load from other processes
