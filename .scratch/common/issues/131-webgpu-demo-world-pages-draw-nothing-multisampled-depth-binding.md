@@ -43,3 +43,11 @@ bloom changes (`2bda0dcb`, `e1a9e048`); not bisected.
   ~42 ms burst about 4.6 s after load, then none for a minute; that session saw the water material briefly bind the
   multisampled depth buffer directly and reports the burst predates `9b3cf00d`/`2bda0dcb`. On scatter, scatter-r3f
   and heightfield the error repeats every frame and nothing draws. One fix should cover both.
+- **2026-12-13** — City variant checked after `270c37be` (branch `fix/crowd-gd-building` on `7d2d26a2`, headless
+  harness, RTX 3070): `city.html` and `city-r3f.html` log 0 `Sample count` errors (were 14–20 per load). With
+  `depth.ts` put back to `270c37be~1` the error returns on `city-r3f`, so the fix covers the city burst too. Both city
+  pages now hit a separate VRAM leak (`VK_ERROR_OUT_OF_DEVICE_MEMORY` about 60 s in), not this ticket.
+- **2026-12-13** — `270c37be` fails `npm test`: `packages/particles/test/particles.test.ts:299` "ParticleSystem: WebGPU
+  sceneViewZ depth compatibility and flame HDR compression" asserts `flame: depth texture type mismatch for
+  {"reversedDepthBuffer":true,...,"expectFloatDepth":true}` (`1014 !== 1015`, UnsignedIntType for FloatType). With
+  `depth.ts` from `270c37be~1` the file passes 12/12. Pages runs `npm test`, so no deploy goes out until this is fixed.
