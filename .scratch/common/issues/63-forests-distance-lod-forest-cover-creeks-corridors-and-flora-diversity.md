@@ -40,3 +40,7 @@ Spans scatter, trees, biomes, worldgen, city/props (roads, pylons) and water (cr
   covered with forests and creeks, with roads and power lines clearing a path through the forests… a more diverse
   set of shrubs and plants". Alice chose to map it with `/wayfinder` first.
 - **2026-12-08** — Charted with `/wayfinder` into [the map](../map.md): destination = a locked spec; scope = everywhere incl. planet/orbit; perf floor 60 fps WebGPU / 30 fps WebGL2; order LOD+cover → corridors → creeks → diversity; own procedural models only. Child tickets 64–70; frontier: 64 (research), 65 (baseline task), 67 (cover rules grilling), 69 (creek research).
+
+- **2026-12-13** — Spec written: [109](109-spec-forests-from-ground-to-orbit.md). It is `ready-for-agent` for the
+  ground-to-10 km slices. The orbital hand-off, distant-tier lighting and verification gates use stated defaults
+  until grillings 91–93 close.

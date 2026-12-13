@@ -10,6 +10,9 @@ A locked **spec** for forests in threejs-worldgen — LOD tiers and distances fr
 road/power-line corridors, creeks, the new species list, the perf budget split and the verification shot list —
 ready for `/to-spec` to turn into implementation tickets for the agent pool.
 
+**Spec written (2026-12-13):** [109: Spec — forests from ground to orbit](issues/109-spec-forests-from-ground-to-orbit.md).
+Grillings 91–93 are still open; the spec carries defaults for them until they close.
+
 ## Notes
 
 - **Scope:** everywhere — every demo built on the shared world path (`createDemoWorld`, `gallery.html` moved onto it,
