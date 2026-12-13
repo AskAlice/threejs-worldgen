@@ -1,6 +1,6 @@
 # 133: Demo world background trees follow the cover field
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Found while doing [112 — Cover field v1](112-cover-field-v1.md).
@@ -21,3 +21,5 @@ not bare the way the scatter pages show it.
 - [ ] Gate 110 passes
 
 ## Comments
+
+- **2026-12-13** — Claimed by a delegated agent (own worktree, pushes to `main`).
