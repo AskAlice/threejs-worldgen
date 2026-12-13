@@ -1,7 +1,7 @@
-/** Fantasy outfit presets, in deterministic order. */
-export const OUTFIT_PRESETS = ['villager', 'ranger', 'knight', 'mage'] as const
+/** Outfit presets, in deterministic order. */
+export const OUTFIT_PRESETS = ['villager', 'ranger', 'knight', 'mage', 'courier'] as const
 
-/** One of the procedural fantasy outfit presets. */
+/** One of the procedural outfit presets. */
 export type OutfitPreset = (typeof OUTFIT_PRESETS)[number]
 
 /** Outfit choice: a preset, `'random'` (picked from `seed`), or `'capsules'` (debug capsule look). */
@@ -18,7 +18,7 @@ export type AppearanceHair = HairStyle | 'random'
 
 /** Visual appearance of a humanoid ragdoll, character or crowd, as plain JSON. */
 export interface AppearanceOptions {
-  /** Fantasy outfit preset, `'random'` (derived from `seed`), or `'capsules'` for the debug capsule view. */
+  /** Outfit preset, `'random'` (derived from `seed`), or `'capsules'` for the debug capsule view. */
   outfit: AppearanceOutfit
   /** Seed for skin tone, hair colour, beard, clothing colours, trim and `'random'` picks. */
   seed: number
@@ -26,7 +26,7 @@ export interface AppearanceOptions {
   hair: AppearanceHair
 }
 
-/** Default {@link AppearanceOptions}: seeded fantasy outfit and hair from seed 1. */
+/** Default {@link AppearanceOptions}: seeded outfit and hair from seed 1. */
 export const DEFAULT_APPEARANCE: AppearanceOptions = {
   outfit: 'random',
   seed: 1,
@@ -35,7 +35,7 @@ export const DEFAULT_APPEARANCE: AppearanceOptions = {
 
 /**
  * Every setting of a ragdoll, as plain JSON. `height` and `mass` shape the humanoid {@link Ragdoll} builds;
- * `appearance` controls the procedural human body and fantasy outfit; the rest drive the solver ({@link RagdollSim})
+ * `appearance` controls the procedural human body and outfit; the rest drive the solver ({@link RagdollSim})
  * and can change at any time through `set()`.
  */
 export interface RagdollOptions {

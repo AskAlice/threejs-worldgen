@@ -130,6 +130,11 @@ interface OutfitPalette {
 }
 
 const OUTFIT_PALETTES: Record<OutfitPreset, OutfitPalette> = {
+  courier: {
+    primary: ['#a33b50', '#298789', '#40567b', '#cc4a22', '#da982f'],
+    secondary: ['#202b3a', '#313944', '#25324a'],
+    trim: ['#efedda', '#d2e0df']
+  },
   villager: {
     primary: ['#d6c6a8', '#7e9a6c', '#b8684c', '#5a7ea0', '#cca054', '#9c6672', '#dbd0bc', '#628a7a'],
     secondary: ['#5e4c3c', '#48556a', '#6e5a46', '#566848', '#78634e', '#4c525c'],
@@ -176,7 +181,7 @@ export function resolveAppearance(input: Partial<AppearanceOptions> = {}): Resol
 
   const beardChance = outfit === 'mage' ? 0.5 : outfit === 'knight' ? 0.4 : 0.32
   const beard = rand() < beardChance
-  const skirt = rand() < 0.42
+  const skirt = rand() < 0.42 && outfit !== 'courier'
   const pointedHat = rand() < 0.72
 
   const skinT = rand()

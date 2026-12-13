@@ -5,11 +5,11 @@ import type { Ragdoll } from './ragdoll.ts'
 import type { RagdollBody } from './sim.ts'
 
 /** A garment {@link RagdollCloth} can dress a ragdoll in. */
-export type Garment = 'cape' | 'skirt'
+export type Garment = 'cape' | 'skirt' | 'coat'
 
 /** Settings of a {@link RagdollCloth}. */
 export interface RagdollClothOptions {
-  /** What to wear: a cape pinned across the shoulders, or a skirt pinned around the waist. */
+  /** What to wear: a cape pinned across the shoulders, or a skirt or open coat pinned around the waist. */
   garment: Garment
   /** Grid spacing in metres at a 1.75 m ragdoll (smaller: more vertices, finer folds, more GPU time). */
   spacing: number
@@ -62,20 +62,20 @@ function cape(bodies: RagdollBody[], spacing: number, scale: number): Pattern {
   return { positions, faces: grid.faces, pinned, anchor: 2 }
 }
 
-function skirt(bodies: RagdollBody[], spacing: number, scale: number): Pattern {
+function waistPattern(bodies: RagdollBody[], spacing: number, scale: number, coat: boolean): Pattern {
   const hips = bodies[0]
   const waist = hips.restPosition.y + 0.04 * scale
-  const hem = 0.52 * scale
+  const hem = (coat ? 0.68 : 0.52) * scale
   const rx = hips.halfHeight + hips.radius + 0.03 * scale
   const rz = hips.radius + 0.04 * scale
-  const flare = 0.14 * scale
+  const flare = (coat ? 0.065 : 0.14) * scale
   const around = Math.max(12, Math.round((Math.PI * (rx + rz + flare)) / spacing))
   const rows = Math.max(4, Math.round((waist - hem) / spacing) + 1)
   const positions = new Float32Array(around * rows * 3)
   for (let r = 0; r < rows; r++) {
     const t = r / (rows - 1)
     for (let c = 0; c < around; c++) {
-      const a = (c / around) * Math.PI * 2
+      const a = coat ? 0.58 + (c / (around - 1)) * (2 * Math.PI - 1.16) : (c / around) * Math.PI * 2
       positions.set(
         [
           Math.sin(a) * (rx + flare * t),
@@ -88,7 +88,7 @@ function skirt(bodies: RagdollBody[], spacing: number, scale: number): Pattern {
   }
   const faces: number[] = []
   for (let r = 0; r < rows - 1; r++)
-    for (let c = 0; c < around; c++) {
+    for (let c = 0; c < (coat ? around - 1 : around); c++) {
       const a = r * around + c
       const b = r * around + ((c + 1) % around)
       const d = a + around
@@ -136,7 +136,10 @@ export class RagdollCloth {
     const { bodies } = ragdoll.sim
     const scale = ragdoll.options.height / 1.75
     const spacing = this.options.spacing * scale
-    this.pattern = this.options.garment === 'skirt' ? skirt(bodies, spacing, scale) : cape(bodies, spacing, scale)
+    this.pattern =
+      this.options.garment === 'cape'
+        ? cape(bodies, spacing, scale)
+        : waistPattern(bodies, spacing, scale, this.options.garment === 'coat')
     const { positions, faces, pinned, anchor } = this.pattern
     const n = positions.length / 3
     const body = bodies[anchor]
@@ -215,10 +218,7 @@ export class RagdollCloth {
   /** The ground under the pelvis as a plane, or null where there is none. */
   private groundPlane(): Float32Array | null {
     const height = this.ragdoll.sim.height
-    if (!height) {
-      this.ground.set([0, 0, 0, 0, 1, 0])
-      return this.ground
-    }
+    if (!height) return null
     const { x, z } = this.ragdoll.sim.bodies[0].position
     const k = 0.25
     const y = height(x, z)

@@ -949,46 +949,67 @@ function buildLongHairCurtain(b: SkinnedMeshBuilder, shortUnderHat: boolean): vo
 // ============================================================================
 
 /** Villager: linen tunic with clean collar & hem trim, leather belt + pouch, trousers or skirt, cuffed leather boots. */
-function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
+function buildWorkwear(b: SkinnedMeshBuilder): void {
+  const courier = b.appearance.outfit === 'courier'
   const { skirt } = b.appearance
 
-  // Linen tunic with generous clearance outside body & skirt waist, clean raised collar band (zero clipping!).
-  addGarmentTube(
-    b,
-    [
-      { y: 0.725, rx: 0.214, rzFront: 0.154, rzBack: 0.16, zOff: 0.0, surface: TRIM_CLOTH, shade: 0.98, pleat: 0.02 },
-      {
-        y: 0.76,
-        rx: 0.208,
-        rzFront: 0.148,
-        rzBack: 0.154,
-        zOff: 0.0,
-        surface: CLOTH_PRIMARY,
-        shade: 0.96,
-        pleat: 0.018
-      },
-      {
-        y: 0.875,
-        rx: 0.194,
-        rzFront: 0.136,
-        rzBack: 0.144,
-        zOff: 0.0,
-        surface: CLOTH_PRIMARY,
-        shade: 0.99,
-        pleat: 0.012
-      },
-      { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.122, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.95 },
-      { y: 1.095, rx: 0.152, rzFront: 0.114, rzBack: 0.112, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.0 },
-      { y: 1.215, rx: 0.172, rzFront: 0.128, rzBack: 0.122, zOff: 0.005, surface: CLOTH_PRIMARY, shade: 1.02 },
-      { y: 1.33, rx: 0.196, rzFront: 0.136, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.04 },
-      { y: 1.43, rx: 0.186, rzFront: 0.116, rzBack: 0.112, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.01 },
-      { y: 1.466, rx: 0.098, rzFront: 0.084, rzBack: 0.088, zOff: 0.003, surface: TRIM_CLOTH, shade: 1.0 },
-      { y: 1.484, rx: 0.074, rzFront: 0.072, rzBack: 0.075, zOff: 0.004, surface: TRIM_CLOTH, shade: 1.04 }
-    ],
-    CLOTH_PRIMARY,
-    20,
-    { halfOffset: true, hemThick: 0.014, collarThick: 0.01 }
-  )
+  // A shell jacket with a dark hem, reflective yoke and stand collar.
+  if (courier)
+    addGarmentTube(
+      b,
+      [
+        { y: 0.82, rx: 0.202, rzFront: 0.152, rzBack: 0.149, zOff: 0, surface: CLOTH_SECONDARY, shade: 0.85 },
+        { y: 0.87, rx: 0.201, rzFront: 0.15, rzBack: 0.148, zOff: 0, surface: CLOTH_PRIMARY, shade: 0.94 },
+        { y: 1.04, rx: 0.173, rzFront: 0.126, rzBack: 0.128, zOff: 0, surface: CLOTH_PRIMARY, shade: 1 },
+        { y: 1.24, rx: 0.191, rzFront: 0.139, rzBack: 0.133, zOff: 0, surface: CLOTH_PRIMARY, shade: 1 },
+        { y: 1.28, rx: 0.199, rzFront: 0.141, rzBack: 0.134, zOff: 0, surface: TRIM_CLOTH, shade: 1 },
+        { y: 1.32, rx: 0.204, rzFront: 0.142, rzBack: 0.134, zOff: 0, surface: TRIM_CLOTH, shade: 1 },
+        { y: 1.36, rx: 0.207, rzFront: 0.137, rzBack: 0.13, zOff: 0, surface: CLOTH_PRIMARY, shade: 1 },
+        { y: 1.43, rx: 0.193, rzFront: 0.12, rzBack: 0.12, zOff: 0, surface: CLOTH_PRIMARY, shade: 1 },
+        { y: 1.46, rx: 0.102, rzFront: 0.094, rzBack: 0.096, zOff: 0, surface: CLOTH_SECONDARY, shade: 1 },
+        { y: 1.515, rx: 0.097, rzFront: 0.093, rzBack: 0.092, zOff: 0, surface: CLOTH_SECONDARY, shade: 1 }
+      ],
+      CLOTH_PRIMARY,
+      20,
+      { halfOffset: true, hemThick: 0.01, collarThick: 0.01 }
+    )
+  else
+    addGarmentTube(
+      b,
+      [
+        { y: 0.725, rx: 0.214, rzFront: 0.154, rzBack: 0.16, zOff: 0.0, surface: TRIM_CLOTH, shade: 0.98, pleat: 0.02 },
+        {
+          y: 0.76,
+          rx: 0.208,
+          rzFront: 0.148,
+          rzBack: 0.154,
+          zOff: 0.0,
+          surface: CLOTH_PRIMARY,
+          shade: 0.96,
+          pleat: 0.018
+        },
+        {
+          y: 0.875,
+          rx: 0.194,
+          rzFront: 0.136,
+          rzBack: 0.144,
+          zOff: 0.0,
+          surface: CLOTH_PRIMARY,
+          shade: 0.99,
+          pleat: 0.012
+        },
+        { y: 0.995, rx: 0.164, rzFront: 0.116, rzBack: 0.122, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 0.95 },
+        { y: 1.095, rx: 0.152, rzFront: 0.114, rzBack: 0.112, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.0 },
+        { y: 1.215, rx: 0.172, rzFront: 0.128, rzBack: 0.122, zOff: 0.005, surface: CLOTH_PRIMARY, shade: 1.02 },
+        { y: 1.33, rx: 0.196, rzFront: 0.136, rzBack: 0.126, zOff: 0.004, surface: CLOTH_PRIMARY, shade: 1.04 },
+        { y: 1.43, rx: 0.186, rzFront: 0.116, rzBack: 0.112, zOff: 0.002, surface: CLOTH_PRIMARY, shade: 1.01 },
+        { y: 1.466, rx: 0.098, rzFront: 0.084, rzBack: 0.088, zOff: 0.003, surface: TRIM_CLOTH, shade: 1.0 },
+        { y: 1.484, rx: 0.074, rzFront: 0.072, rzBack: 0.075, zOff: 0.004, surface: TRIM_CLOTH, shade: 1.04 }
+      ],
+      CLOTH_PRIMARY,
+      20,
+      { halfOffset: true, hemThick: 0.014, collarThick: 0.01 }
+    )
 
   // Tailored set-in rolled linen sleeves down to mid-forearm.
   for (const side of [1, -1] as const) {
@@ -1001,7 +1022,13 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
         { x: side * 0.213, y: 1.205, z: 0.0, rx: 0.058, rz: 0.06, dist: 0.2, shade: 0.98 },
         { x: side * 0.216, y: 1.125, z: -0.002, rx: 0.056, rz: 0.058, dist: 0.28, shade: 0.96 },
         { x: side * 0.222, y: 1.025, z: 0.003, rx: 0.05, rz: 0.052, dist: 0.38, shade: 0.95 },
-        { x: side * 0.225, y: 0.992, z: 0.004, rx: 0.055, rz: 0.057, dist: 0.41, surf: TRIM_CLOTH, shade: 1.02 }
+        { x: side * 0.225, y: 0.992, z: 0.004, rx: 0.055, rz: 0.057, dist: 0.41, surf: TRIM_CLOTH, shade: 1.02 },
+        ...(courier
+          ? [
+              { x: side * 0.228, y: 0.93, z: 0.007, rx: 0.05, rz: 0.05, dist: 0.47, surf: CLOTH_PRIMARY, shade: 1 },
+              { x: side * 0.23, y: 0.86, z: 0.01, rx: 0.044, rz: 0.044, dist: 0.54, surf: CLOTH_SECONDARY, shade: 1 }
+            ]
+          : [])
       ],
       CLOTH_PRIMARY,
       12,
@@ -1009,7 +1036,7 @@ function buildVillagerOutfit(b: SkinnedMeshBuilder): void {
     )
   }
 
-  addBelt(b, 1.015, 0.16, 0.116, { width: 0.056, pouch: true })
+  if (!courier) addBelt(b, 1.015, 0.16, 0.116, { width: 0.056, pouch: true })
 
   // Fitted trousers (or dark under-hose beneath the skirt).
   for (const side of [1, -1] as const) {
@@ -2060,7 +2087,7 @@ export function buildHumanoidGeometry(
   const headgear = preset === 'ranger' ? 'hood' : preset === 'mage' ? 'hat' : 'none'
   buildHairAndBeard(builder, headgear)
 
-  if (preset === 'villager') buildVillagerOutfit(builder)
+  if (preset === 'villager' || preset === 'courier') buildWorkwear(builder)
   else if (preset === 'ranger') buildRangerOutfit(builder)
   else if (preset === 'knight') buildKnightOutfit(builder)
   else buildMageOutfit(builder)

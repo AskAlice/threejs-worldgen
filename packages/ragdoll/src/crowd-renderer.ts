@@ -55,12 +55,12 @@ function bucketOf(
   forcedHair: AppearanceOptions['hair']
 ): { key: string; hair: HairStyle; beard: boolean; skirt: boolean; pointedHat: boolean } {
   const outfit: OutfitPreset = resolved.outfit === 'capsules' ? 'villager' : resolved.outfit
-  if (outfit === 'villager') {
+  if (outfit === 'villager' || outfit === 'courier') {
     const skirt = resolved.skirt
     const hair: HairStyle = forcedHair !== 'random' ? forcedHair : skirt ? 'long' : 'cropped'
     const beard = !skirt && resolved.beard
     return {
-      key: `villager:${skirt ? 'skirt' : 'trousers'}:${hair}:${beard ? 1 : 0}`,
+      key: `${outfit}:${skirt ? 'skirt' : 'trousers'}:${hair}:${beard ? 1 : 0}`,
       hair,
       beard,
       skirt,
