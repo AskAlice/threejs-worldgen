@@ -37,6 +37,7 @@ import {
   modelWorldMatrix,
   mx_cell_noise_float,
   mx_noise_float,
+  mx_worley_noise_float_2d,
   normalGeometry,
   normalView,
   normalWorldGeometry,
@@ -1078,41 +1079,43 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const gnomonic = mix(float(1), u.canopyRadius.div(max(u.canopyRadius.add(dot(toFrame, u.canopyUp)), 1)), sphereFrame)
   const canopyLocal = vec2(dot(toFrame, u.canopyEast), dot(toFrame, u.canopyNorth).negate()).mul(gnomonic)
   const canopyVertical = normalize(toFrame.mul(sphereFrame).add(u.canopyUp.mul(max(u.canopyRadius, 1))))
+  const canopyRamp = smoothstep(u.canopyStart, u.canopyEnd, camDist).mul(
+    smoothstep(u.canopyFar, u.canopyFar.mul(0.6), camDist)
+  )
+  // Stand edges wander by up to ~a cell, so the bilinear lattice reads as irregular edges, not 32 m stairs.
+  const edgeWarp = Fn(() => {
+    const out = vec2(0).toVar()
+    If(canopyRamp.greaterThan(0), () => {
+      out.assign(vec2(tiled(1 / 90), tiled(1 / 90, vec3(17.3, 5.1, 9.7))).mul(band(90).mul(28)))
+    })
+    return out
+  })()
   let canopyCover: Node<'float'> = float(0)
   for (const [k, lv] of [u.canopyLevel2, u.canopyLevel1, u.canopyLevel0].map((l, i) => [2 - i, l] as const)) {
-    const g = canopyLocal.mul(lv.x)
+    const g = canopyLocal.add(edgeWarp).mul(lv.x)
     const s = u.canopyCover.sample(g.add(0.5).div(u.canopySize)).depth(int(k)).level(float(0))
     const reach = max(abs(g.x.sub(lv.y)), abs(g.y.sub(lv.z)))
     const w = s.g.mul(smoothstep(lv.w, lv.w.mul(0.6), reach))
     canopyCover = mix(canopyCover, s.r.div(max(s.g, 1 / 255)), w)
   }
   canopyCover = canopyCover.mul(submerge.oneMinus())
-  const canopyRamp = smoothstep(u.canopyStart, u.canopyEnd, camDist).mul(
-    smoothstep(u.canopyFar, u.canopyFar.mul(0.6), camDist)
-  )
   const toCamera = normalize(cameraPosition.sub(positionWorld))
   const viewUp = clamp(dot(toCamera, canopyVertical), 0.05, 1)
   const sunUp = clamp(dot(u.sunDirection, canopyVertical), 0, 1)
   // Gap fraction along the view (Poisson crowns): grazing views see closed canopy over open woodland.
   const viewCover = float(1).sub(pow(canopyCover.oneMinus(), float(1).div(viewUp)))
   const canopyMix = viewCover.mul(canopyRamp)
-  // Crowns (~12 m) and their clumps (~45 m), band-limited, only where the canopy shows.
-  const crowns = Fn(() => {
-    const out = float(0).toVar()
+  // Crowns (domes on a ~10 m cell lattice, gaps between) and their clumps (~45 m), band-limited, only where the
+  // canopy shows. Clumps tint but do not bump (a 45 m bump reads as swell on water).
+  const crownNoise = Fn(() => {
+    const out = vec2(0).toVar()
     If(canopyMix.greaterThan(0.002), () => {
-      out.assign(
-        tiled(1 / 12)
-          .mul(band(12))
-          .mul(0.6)
-          .add(
-            tiled(1 / 45)
-              .mul(band(45))
-              .mul(0.4)
-          )
-      )
+      const dome = smoothstep(0.65, 0, mx_worley_noise_float_2d(canopyLocal.div(10)))
+      out.assign(vec2(dome.mul(2).sub(1).mul(band(10)), tiled(1 / 45).mul(band(45))))
     })
     return out
   })()
+  const crowns = crownNoise.x.mul(0.6).add(crownNoise.y.mul(0.4))
   const canopyRgb = pow(attribute<'vec4'>('canopy', 'vec4').rgb, vec3(2.2))
   // Self-shadow: the share of the visible crowns the sun lights grows as the view turns towards the sun (hot spot
   // when it is behind the viewer); low sun shades crowns behind crowns.
@@ -1125,7 +1128,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const floorTint = mix(float(1), u.canopyFloor, canopyCover).mul(mix(float(1), gapLit.mul(0.5).add(0.5), canopyRamp))
   color = mix(color.mul(floorTint), canopyAlbedo, canopyMix)
   const canopyRelief = smoothstep(0.1, 0.9, canopyCover)
-    .add(crowns.mul(0.25).mul(canopyCover))
+    .add(crownNoise.x.mul(0.25).mul(canopyCover))
     .mul(u.canopyHeight.mul(u.canopyRelief))
     .mul(canopyRamp)
 
@@ -1335,7 +1338,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const normalVar = clamp(dot(dnDx, dnDx).add(dot(dnDy, dnDy)), 0, 1)
   const glossyWet = swashFilm.mul(0.65)
   const rawRoughness = mix(
-    mix(withSubmergedWater, float(0.88), canopyMix),
+    mix(withSubmergedWater, float(0.95), canopyMix),
     mix(maskTex.g, float(0.14), maskTex.r.mul(0.25)),
     planetBlend
   )
@@ -1360,7 +1363,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   specLocal = mix(specLocal, float(0.42), swashFilm)
   specLocal = specLocal.mul(mix(float(0.45), float(1), smoothstep(0.38, 1, shadowLight)))
   specLocal = mix(specLocal, float(0.9), oceanSurfaceMask)
-  material.specularIntensityNode = mix(mix(specLocal, float(0.28), canopyMix), float(0.5), planetBlend)
+  material.specularIntensityNode = mix(mix(specLocal, float(0.04), canopyMix), float(0.5), planetBlend)
 
   const wetOrOcean = clamp(max(oceanSurfaceMask, max(swashFilm, snow)), 0, 1)
   material.specularColorNode = mix(vec3(0.62, 0.59, 0.55), vec3(1, 1, 1), max(wetOrOcean, planetBlend))
