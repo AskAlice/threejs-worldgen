@@ -25,6 +25,7 @@ import {
   fwidth,
   hue,
   length,
+  log2,
   max,
   min,
   mix,
@@ -445,6 +446,11 @@ export interface LeafMaterialOptions extends MaterialOptions {
   translucency?: number
   /** Leaf flutter amplitude in metres at full wind. */
   flutter?: number
+  /**
+   * Cut the leaves out at their anti-aliased edge's midpoint, for targets without MSAA such as impostor bakes. By default
+   * the alpha is the coverage itself, which only an MSAA target turns into partial cover.
+   */
+  cutout?: boolean
 }
 
 interface LeafTextureSet {
@@ -507,13 +513,19 @@ export function createLeafMaterial(
   const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.48, metalness: 0 })
   m.name = 'leaves'
   m.alphaToCoverage = true
-  m.alphaTest = 0.45
   const uvNode = uv()
   const texSet = getLeafTextureSet(p.leafShape === 'none' ? 'broad' : p.leafShape, p.leafStyle)
   const sample = texture(texSet.albedo, uvNode)
   const surf = texture(texSet.surface, uvNode)
+  // Alpha -> coverage (common 137): an anti-aliased cutout edge, at 0.45 where the texture is magnified and, once the
+  // mips blur it, at a random threshold per card. On average a card then covers its leaf fraction (the mip's mean
+  // alpha), and since each card is cut out on its own, overlapping cards add up. Alpha-to-coverage alone gives all the
+  // cards over a pixel the same sample mask, so a far crown covered no more than one card (bare far junipers), and a
+  // plain cutoff drops whole cards once the mips blur below it. Impostor bakes and shadow maps cut at the same edge.
   const texelRate = max(fwidth(uvNode.x), fwidth(uvNode.y)).mul(512)
-  const mipAlpha = sample.a.mul(float(1).add(clamp(texelRate.sub(1).mul(0.06), 0, 0.35))).clamp(0, 1)
+  const cardCut = fract(attribute('cardRandom', 'float').mul(7.31).add(instanceRandoms().a.mul(3.7)))
+  const cut = mix(float(0.45), cardCut, log2(texelRate).clamp(0, 1))
+  const coverage = sample.a.sub(cut).div(max(fwidth(sample.a), 1e-4)).add(0.5).clamp(0, 1)
 
   const base = varied(vertexColor().rgb.mul(sample.rgb), p)
   const albedo = scorched(base, w) // untinted: the back-lit glow below never had the instance tint
@@ -524,7 +536,7 @@ export function createLeafMaterial(
     .add(mx_noise_float(positionWorld.mul(12)).mul(0.14))
     .add(ridgeWorld)
   const look = weathered(scorched(tinted(base), w), leafRough, w, normalWorld, leafGrain)
-  m.colorNode = vec4(look.color, mipAlpha)
+  m.colorNode = vec4(look.color, coverage)
   m.roughnessNode = specularAARoughnessNode(look.roughness, 0.45)
   m.normalNode = leafNormalNode(texSet.normal, 0.5)
 
@@ -545,7 +557,12 @@ export function createLeafMaterial(
     positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06), options.calm)),
     thin
   )
-  m.maskNode = scatterFadeMask()
+  const fade = scatterFadeMask()
+  m.maskShadowNode = fade.and(coverage.greaterThan(0.5)) // shadow maps have no MSAA
+  if (options.cutout) {
+    m.alphaTest = 0.5 // with alphaToCoverage, three keeps coverage > 0.5
+    m.maskNode = fade
+  } else m.maskNode = fade.and(coverage.greaterThan(0))
   return voxelizeMaterial(m, treeUniforms, 'card')
 }
 

@@ -149,7 +149,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const kMesh = Math.min(1, k)
     const mo = { weather: options.weather }
     await yieldIfNeeded(`Generating ${sp.name} materials…`)
-    const materialsFor = (o: typeof mo & { calm?: boolean }): Material | Material[] =>
+    const materialsFor = (o: typeof mo & { calm?: boolean; cutout?: boolean }): Material | Material[] =>
       isRock
         ? createRockMaterial(o)
         : [createBarkMaterial(tree, o), createLeafMaterial(tree, o), createFruitMaterial(tree, o)]
@@ -216,7 +216,12 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const bake = async (renderer: Renderer): Promise<BakedLevel[]> => {
       // Baked from clear-weather copies; the live weather is applied on top (applyImpostorWeather), as on the meshes,
       // so it is not baked in twice or frozen at bake time.
-      const clear = { calm: true, weather: { wetness: float(0), snow: float(0), burn: float(0), damage: float(0) } }
+      // Bake targets have no MSAA, so the leaves cut out (common 137).
+      const clear = {
+        calm: true,
+        cutout: true,
+        weather: { wetness: float(0), snow: float(0), burn: float(0), damage: float(0) }
+      }
       const bakeMaterials = materialsFor(clear)
       const mats = Array.isArray(bakeMaterials) ? bakeMaterials : [bakeMaterials]
       const foliage = new Set(mats.slice(1))

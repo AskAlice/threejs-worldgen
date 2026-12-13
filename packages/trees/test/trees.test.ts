@@ -419,7 +419,11 @@ test('leaf and bark materials: alphaToCoverage, clamped textures, leaf normals +
 
   const leaf = createLeafMaterial(species.oak)
   assert.equal(leaf.alphaToCoverage, true)
-  assert.ok(leaf.alphaTest > 0 && leaf.alphaTest < 0.5)
+  assert.equal(leaf.alphaTest, 0, 'on screen the alpha is the coverage: no cutoff to thin far leaves (common 137)')
+  assert.ok(leaf.maskShadowNode, 'shadow maps have no MSAA: the leaves cut out there')
+  const cut = createLeafMaterial(species.oak, { cutout: true })
+  assert.equal(cut.alphaTest, 0.5, 'impostor bakes cut out at the middle of the same coverage edge')
+  assert.ok(cut.maskShadowNode)
   assert.ok(dependsOn(leaf.normalNode, normalViewGeometry), 'leaf normal blends spherical crown normal')
   assert.ok(dependsOn(leaf.colorNode, normalWorld), 'snow localizes using leaf normalWorld')
   assert.ok(dependsOn(leaf.emissiveNode, treeUniforms.sunDirection), 'leaf SSS responds to sun direction')
