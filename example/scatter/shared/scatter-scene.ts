@@ -30,16 +30,20 @@ export type { SightClearance }
 // puts forest (threejs-biomes `coverAt`), shrubs and rocks by biome, all kept off water, a clear overlook kept free of
 // tall trees, and ambient biome-tinted threejs-grass. `?lineup` shows every species preset in a row instead;
 // `?cam=x,y,z,tx,ty,tz` overrides the view; `?noimpostors` turns off impostor baking; `?treeline=°C` sets the world's
-// treeline temperature (its mountains are below the default 2 °C treeline).
+// treeline temperature (its mountains are below the default 2 °C treeline); `?nocreeks` turns the world's creeks off.
 
 export type V3 = [number, number, number]
 export type HeightFn = (x: number, z: number) => number
 
 /** `createDemoWorld` / `<DemoWorld>` options of the sandbox (both take the same ones). */
 export function worldOptions(lineup: boolean) {
-  const treeline = Number(new URLSearchParams(globalThis.location?.search).get('treeline') ?? NaN)
+  const params = new URLSearchParams(globalThis.location?.search)
+  const treeline = Number(params.get('treeline') ?? NaN)
   return {
-    worldOptions: Number.isFinite(treeline) ? { rules: { treelineTemperature: treeline } } : undefined,
+    worldOptions: {
+      ...(Number.isFinite(treeline) ? { rules: { treelineTemperature: treeline } } : {}),
+      creeks: { enabled: !params.has('nocreeks') }
+    },
     omit: (lineup
       ? ['scatter', 'trees', 'grass', 'props', 'vehicles', 'water']
       : ['scatter', 'trees', 'grass', 'props', 'vehicles']) as DemoPackage[],
@@ -521,7 +525,7 @@ export function grassOptions(world: World, sun: THREE.DirectionalLight | null) {
     const localSea = world.options.seaLevel - globeDrop(x, z)
     if (s.elevation < localSea + 0.65) return 0
     if (!Number.isNaN(s.waterLevel) && s.elevation <= s.waterLevel + 0.55) return 0
-    if (s.river > 0.2) return 0
+    if (s.river > 0.2 || s.creek > 0.5) return 0
     const seaFade = THREE.MathUtils.smoothstep(s.elevation, localSea + 0.65, localSea + 1.9)
     const waterFade = Number.isNaN(s.waterLevel)
       ? 1

@@ -70,7 +70,7 @@ export function createVegDensity(
     const localSea = world.options.seaLevel - globeDrop(x, z)
     if (vegSample.elevation < localSea + minAboveSea) return false
     if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + minAboveWater) return false
-    if (vegSample.river > 0.22) return false
+    if (vegSample.river > 0.22 || vegSample.creek > 0.5) return false // creek channels stay bare
     if (vegSample.temperature < world.options.ground.snowTemperature) return false
     if (vegSample.elevation > localSea + 4.5 && Number.isNaN(vegSample.waterLevel) && vegSample.river < 0.02) {
       return true
