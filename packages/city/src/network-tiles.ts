@@ -10,7 +10,22 @@ import {
   type Camera,
   type Object3D
 } from 'three/webgpu'
-import { abs, attribute, float, fract, fwidth, max, mix, smoothstep, step, uv, vec3 } from 'three/tsl'
+import {
+  abs,
+  attribute,
+  cameraPosition,
+  float,
+  fract,
+  fwidth,
+  length,
+  max,
+  mix,
+  positionLocal,
+  smoothstep,
+  step,
+  uv,
+  vec3
+} from 'three/tsl'
 import { isJobCancelled, type SharedWorld, type World, type WorldWorkers } from 'threejs-biomes'
 import { subscribeScene } from 'threejs-heightfield'
 import { Props, type PropPlacement, type PropsCreateOptions } from 'threejs-props'
@@ -133,7 +148,7 @@ export class NetworkTiles {
   update(): void {
     this.frame++
     const p = this.camera.position
-    const altitude = p.y - this.world.height(p.x, p.z)
+    const altitude = p.y - this.network.grid.frame.height(p.x, p.z)
     if (altitude <= this.maxAltitude) {
       const n = this.network
       const want = (level: 'local' | 'trunk', center: string, ring: number) => {
@@ -279,6 +294,9 @@ export class NetworkTiles {
   }
 }
 
+/** Share of its camera distance a ribbon vertex is drawn nearer (see `positionNode` in {@link corridorMaterial}). */
+const DEPTH_PULL = 0.004
+
 /** Asphalt with lane paint, gravel tracks and ballast with sleepers and rails, from the ribbons' `corridorKind`. */
 function corridorMaterial(): MeshStandardNodeMaterial {
   const m = new MeshStandardNodeMaterial({
@@ -316,6 +334,11 @@ function corridorMaterial(): MeshStandardNodeMaterial {
     vec3(0.32, 0.33, 0.35),
     rails
   )
+  // Coarse terrain levels far away sit metres off the true ground the ribbons follow: pull each vertex along its view
+  // ray towards the camera (same pixel, nearer depth) by a share of its distance. ponytail: a fixed share; a hill
+  // crest closer than that to a ribbon behind it will not hide it.
+  const toCamera = cameraPosition.sub(positionLocal) // the meshes are untransformed: local = world
+  m.positionNode = positionLocal.add(toCamera.normalize().mul(length(toCamera).mul(DEPTH_PULL).add(0.25)))
   m.colorNode = color
   m.metalnessNode = rails.mul(0.6)
   m.roughnessNode = float(0.92).sub(rails.mul(0.5))
