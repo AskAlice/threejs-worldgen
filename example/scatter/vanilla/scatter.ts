@@ -1,6 +1,7 @@
 import { Grass } from 'threejs-grass'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { setTreeEnvironment } from 'threejs-trees'
+import { exposeScatterForDebug } from '../../shared/demo-shot'
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
 import {
@@ -97,6 +98,7 @@ if (lineup) {
     warmupMs: 900,
     onProgress: (f, d) => floraTask.update(0.7 + f * 0.15, d)
   })
+  exposeScatterForDebug(scatter)
   if (cam) {
     camera.position.set(...cam.pos)
     controls.target.set(...cam.target)

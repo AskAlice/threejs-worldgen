@@ -8,6 +8,7 @@ import type { World } from 'threejs-biomes'
 import { setTreeEnvironment } from 'threejs-trees'
 import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec } from '../../shared/r3f-shared'
 import type { DemoWorld as DemoWorldHandle } from '../../shared/demo-world'
+import { exposeScatterForDebug } from '../../shared/demo-shot'
 import { getDemoLoader, keepAboveGround, warmGrassAsync } from '../../shared/shared'
 import {
   ENVIRONMENT,
@@ -126,6 +127,7 @@ function Forest({
   const [aimed, setAimed] = useState(false)
   useEffect(() => {
     live.scatter = scatter
+    if (scatter) exposeScatterForDebug(scatter)
     if (!scatter || aimed) return
     floraTask.update(0.85, 'Placing the overlook…')
     if (cam) setView(cam)
