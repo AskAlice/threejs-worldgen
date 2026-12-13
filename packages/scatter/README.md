@@ -86,11 +86,10 @@ function, and `ref` gives you the `ScatterImpl` instance (for `query` and `stats
 | `rules` | `null` | `ScatterRules`: named functions built from rule specs, `{ density: { name: (params, shared) => (x, z) => d }, height: { name: (params, shared) => (x, z) => y } }`. |
 | `shared` | empty | What the rules read on this thread (e.g. the world they sample). |
 | `pool` | `null` | Worker pool (`threejs-biomes` `WorldWorkers`) that builds tiles, when `terrain` and every `density` are numbers or rule specs. |
+| `layers` | `[]` | `ScatterLayer[]`, below. |
 
 `camera`, `scene`, `terrain`, `rules`, `shared` and `pool` are given at creation (`<Scatter>` recreates the scatter when
 one changes); `set` changes the rest.
-
-| `layers` | `[]` | `ScatterLayer[]`, below. |
 
 Layer fields (all but `name` have defaults):
 

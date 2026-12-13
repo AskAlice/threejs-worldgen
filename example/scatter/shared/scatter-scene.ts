@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu'
 import { CoverLattice, createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
-import type { RuleSpec, Scatter, ScatterInput, ScatterStats } from 'threejs-scatter'
+import type { RuleSpec, Scatter, ScatterOptions, ScatterStats } from 'threejs-scatter'
 import {
   createBarkMaterial,
   createFruitMaterial,
@@ -361,7 +361,7 @@ export function vegScatter(world: World, sight: SightClearance, camOverride: boo
     ]),
     pool: pool?.size ? pool : null,
     terrain: { rule: 'world' }
-  } satisfies ScatterInput & { terrain: RuleSpec }
+  } satisfies Pick<ScatterOptions, 'rules' | 'shared' | 'pool' | 'terrain'>
   return { density, settings }
 }
 
