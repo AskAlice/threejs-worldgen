@@ -16,6 +16,17 @@ export interface ScatterCluster {
 /** A density as a constant or a function of world position (for example a biome weight). */
 export type DensityFn = (x: number, z: number) => number
 
+/**
+ * A density as plain data, so a worker can rebuild it: the name of a rule that both the main thread and the workers
+ * know (see `ScatterRules`) and the rule's parameters (anything `structuredClone` copies).
+ */
+export interface DensitySpec {
+  /** Name of the rule in `ScatterRules.density`. */
+  rule: string
+  /** The rule's parameters. */
+  params?: unknown
+}
+
 /** The placement rules of one layer: where its instances go, and how each is scaled and turned. */
 export interface PlacementRules {
   /** Layer name. Also seeds the layer's clumping noise, so renaming a layer moves its patches. */
@@ -30,9 +41,10 @@ export interface PlacementRules {
   spacing: number
   /**
    * Probability (0..1) of keeping each blue-noise point, constant or per world position. The function form lets
-   * biome weights drive it. Within a group, densities that add up to more than 1 are normalised.
+   * biome weights drive it; the {@link DensitySpec} form does too and also lets tiles build on worker threads.
+   * Within a group, densities that add up to more than 1 are normalised.
    */
-  density: number | DensityFn
+  density: number | DensityFn | DensitySpec
   /** Lowest terrain slope (rise / run) that gets instances. */
   minSlope: number
   /** Steepest terrain slope (rise / run) that gets instances. `Infinity` = no limit. */
@@ -99,68 +111,78 @@ export function groupSeed(seed: number, group: string): number {
   return hash(seed, hashString(group))
 }
 
-function buildScatterHeightGrid(
+/**
+ * One height lattice over a tile, shared by every group of layers placed on it: `cells`² cells plus a one-cell ring
+ * (for slopes at the edges), built with {@link buildTileHeights}. Where the lattice is smooth and not steep, points
+ * read heights and slopes from it instead of sampling the terrain; elsewhere they take the exact height.
+ */
+export interface TileHeights {
+  x0: number
+  z0: number
+  size: number
+  /** Cells per side. */
+  cells: number
+  /** Heights at `(cells + 3)²` nodes, row by row, from `(x0 - step, z0 - step)`. */
+  heights: Float64Array
+  /** Slope (dh/dx, dh/dz) at the `(cells + 1)²` nodes inside the tile; NaN where a neighbour has no terrain. */
+  dx: Float32Array
+  dz: Float32Array
+  /** 1 for cells where bilinear heights are trusted (curvature below `maxDeviation`, every corner on terrain). */
+  smooth: Uint8Array
+}
+
+/** Slope (rise/run) above which a base takes the exact terrain height even inside a smooth lattice cell. */
+export const EXACT_SLOPE = 0.45
+
+/**
+ * Samples the terrain once per lattice node of a tile, for {@link placeTile}.
+ * @param cells Cells per side (16 = 4 m cells on a 64 m tile).
+ * @param maxDeviation Largest curvature (metres off the bilinear plane, per cell) at which a cell counts as smooth.
+ */
+export function buildTileHeights(
   x0: number,
   z0: number,
   size: number,
   height: HeightFn,
-  needNormal: boolean,
-  pointCount: number
-) {
-  const g = Math.max(5, Math.min(12, Math.ceil(Math.sqrt(pointCount) / 2.5)))
+  cells = 16,
+  maxDeviation = 0.05
+): TileHeights {
+  const g = Math.max(1, Math.round(cells))
   const step = size / g
-  const invStep = g / size
   const hCols = g + 3
   const cCols = g + 1
   const heights = new Float64Array(hCols * hCols)
   for (let hz = 0; hz < hCols; hz++) {
     const wz = z0 + (hz - 1) * step
-    const row = hz * hCols
-    for (let hx = 0; hx < hCols; hx++) heights[row + hx] = height(x0 + (hx - 1) * step, wz)
+    for (let hx = 0; hx < hCols; hx++) heights[hz * hCols + hx] = height(x0 + (hx - 1) * step, wz)
   }
-  const dxArr = needNormal ? new Float32Array(cCols * cCols) : null
-  const dzArr = needNormal ? new Float32Array(cCols * cCols) : null
-  const devArr = new Float32Array(cCols * cCols)
+  const dx = new Float32Array(cCols * cCols)
+  const dz = new Float32Array(cCols * cCols)
+  const dev = new Float32Array(cCols * cCols)
   const inv2Step = 0.5 / step
   for (let cz = 0; cz < cCols; cz++) {
-    const hz = cz + 1
     for (let cx = 0; cx < cCols; cx++) {
-      const hx = cx + 1
+      const c = (cz + 1) * hCols + cx + 1
+      const hc = heights[c]
+      const hl = heights[c - 1]
+      const hr = heights[c + 1]
+      const hd = heights[c - hCols]
+      const hu = heights[c + hCols]
       const ci = cz * cCols + cx
-      const hc = heights[hz * hCols + hx]
-      const hl = heights[hz * hCols + (hx - 1)]
-      const hr = heights[hz * hCols + (hx + 1)]
-      const hd = heights[(hz - 1) * hCols + hx]
-      const hu = heights[(hz + 1) * hCols + hx]
-      if (hc === hc && hl === hl && hr === hr && hd === hd && hu === hu) {
-        if (dxArr && dzArr) {
-          dxArr[ci] = (hr - hl) * inv2Step
-          dzArr[ci] = (hu - hd) * inv2Step
-        }
-        devArr[ci] = Math.max(Math.abs(hl - 2 * hc + hr), Math.abs(hd - 2 * hc + hu)) * 0.25
-      } else {
-        devArr[ci] = Infinity
-      }
+      dx[ci] = (hr - hl) * inv2Step
+      dz[ci] = (hu - hd) * inv2Step
+      dev[ci] = Math.max(Math.abs(hl - 2 * hc + hr), Math.abs(hd - 2 * hc + hu)) * 0.25
+      if (dev[ci] !== dev[ci]) dev[ci] = Infinity
     }
   }
   const smooth = new Uint8Array(g * g)
   for (let j = 0; j < g; j++) {
     for (let i = 0; i < g; i++) {
-      const c00 = j * cCols + i
-      const c10 = c00 + 1
-      const c01 = c00 + cCols
-      const c11 = c01 + 1
-      const h00 = heights[(j + 1) * hCols + (i + 1)]
-      const h10 = heights[(j + 1) * hCols + (i + 2)]
-      const h01 = heights[(j + 2) * hCols + (i + 1)]
-      const h11 = heights[(j + 2) * hCols + (i + 2)]
-      if (h00 === h00 && h10 === h10 && h01 === h01 && h11 === h11) {
-        const maxDev = Math.max(devArr[c00], devArr[c10], devArr[c01], devArr[c11])
-        if (maxDev <= 0.05) smooth[j * g + i] = 1
-      }
+      const c = j * cCols + i
+      if (Math.max(dev[c], dev[c + 1], dev[c + cCols], dev[c + cCols + 1]) <= maxDeviation) smooth[j * g + i] = 1
     }
   }
-  return { x0, z0, size, g, invStep, hCols, cCols, heights, dxArr, dzArr, smooth }
+  return { x0, z0, size, cells: g, heights, dx, dz, smooth }
 }
 
 const bilerpGrid = (arr: ArrayLike<number>, cols: number, i0: number, j0: number, tx: number, tz: number): number => {
@@ -179,6 +201,8 @@ const bilerpGrid = (arr: ArrayLike<number>, cols: number, i0: number, j0: number
  * @param height Terrain height; points where it returns NaN are skipped.
  * @param voxel Voxel style: `voxel` > 0 pulls each base toward the centre of its `voxelSize` voxel column and its yaw
  *   toward a quarter turn, by that amount.
+ * @param heights A lattice over this tile ({@link buildTileHeights}) to read heights and slopes from, shared by every
+ *   group placed on the tile. Without one, tiles with many points build their own.
  * @returns One array per layer of {@link INSTANCE_STRIDE} floats per instance.
  */
 export function placeTile(
@@ -188,55 +212,57 @@ export function placeTile(
   size: number,
   seed: number,
   height: HeightFn,
-  voxel: VoxelOptions = DEFAULT_VOXEL
+  voxel: VoxelOptions = DEFAULT_VOXEL,
+  heights: TileHeights | null = null
 ): Float32Array[] {
   const out = layers.map(() => [] as number[])
   if (!layers.length) return out.map(() => new Float32Array(0))
+  for (const l of layers)
+    if (typeof l.density === 'object')
+      throw new Error(`placeTile: density rule '${l.density.rule}' of layer '${l.name}' is not resolved`)
   const points = poissonDisk(x0, z0, size, layers[0].spacing, seed)
   const needNormal = layers.some((l) => l.minSlope > 0 || Number.isFinite(l.maxSlope) || l.align > 0)
   const clusterSeeds = layers.map((l) => hash(seed, hashString(l.name), 7))
   const probs = new Float64Array(layers.length)
   const pointCount = points.length / 3
-  const hGrid = pointCount >= 96 ? buildScatterHeightGrid(x0, z0, size, height, needNormal, pointCount) : null
+  const grid =
+    heights ??
+    (pointCount >= 96
+      ? buildTileHeights(x0, z0, size, height, Math.max(5, Math.min(12, Math.ceil(Math.sqrt(pointCount) / 2.5))))
+      : null)
+  const cols = grid ? grid.cells + 3 : 0
+  const inv = grid ? grid.cells / grid.size : 0
 
   for (let p = 0; p < points.length; p += 3) {
     const x = points[p]
     const z = points[p + 1]
     const u = points[p + 2]
-    let y: number
+    let y = NaN
     let dx = 0
     let dz = 0
-    let usedGrid = false
-    if (hGrid) {
-      const lx = x - x0
-      const lz = z - z0
-      if (lx >= 0 && lx < size && lz >= 0 && lz < size) {
-        const fx = lx * hGrid.invStep
-        const fz = lz * hGrid.invStep
-        const gi = Math.min(hGrid.g - 1, Math.floor(fx))
-        const gj = Math.min(hGrid.g - 1, Math.floor(fz))
-        if (hGrid.smooth[gj * hGrid.g + gi]) {
+    let fromGrid = false
+    if (grid) {
+      const fx = (x - grid.x0) * inv
+      const fz = (z - grid.z0) * inv
+      if (fx >= 0 && fx < grid.cells && fz >= 0 && fz < grid.cells) {
+        const gi = Math.floor(fx)
+        const gj = Math.floor(fz)
+        if (grid.smooth[gj * grid.cells + gi]) {
           const tx = fx - gi
           const tz = fz - gj
-          y = bilerpGrid(hGrid.heights, hGrid.hCols, gi + 1, gj + 1, tx, tz)
-          if (needNormal) {
-            dx = bilerpGrid(hGrid.dxArr!, hGrid.cCols, gi, gj, tx, tz)
-            dz = bilerpGrid(hGrid.dzArr!, hGrid.cCols, gi, gj, tx, tz)
-          }
-          usedGrid = true
-        } else {
-          y = height(x, z)
+          dx = bilerpGrid(grid.dx, grid.cells + 1, gi, gj, tx, tz)
+          dz = bilerpGrid(grid.dz, grid.cells + 1, gi, gj, tx, tz)
+          fromGrid = true
+          // Steep ground takes the exact height, so trunks on slopes neither float nor sink.
+          if (dx * dx + dz * dz <= EXACT_SLOPE * EXACT_SLOPE) y = bilerpGrid(grid.heights, cols, gi + 1, gj + 1, tx, tz)
         }
-      } else {
-        y = height(x, z)
       }
-    } else {
-      y = height(x, z)
     }
+    if (y !== y) y = height(x, z)
     if (y !== y) continue
     let slope = 0
     if (needNormal) {
-      if (!usedGrid) {
+      if (!fromGrid) {
         const e = 0.5
         dx = (height(x + e, z) - height(x - e, z)) / (2 * e)
         dz = (height(x, z + e) - height(x, z - e)) / (2 * e)
@@ -251,7 +277,7 @@ export function placeTile(
       const l = layers[i]
       let d = 0
       if (slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight) {
-        d = typeof l.density === 'number' ? l.density : l.density(x, z)
+        d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
         if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
       }
       probs[i] = d > 0 ? d : 0

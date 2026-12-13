@@ -1,5 +1,7 @@
 import {
+  Box3,
   BufferGeometry as BufferGeometryClass,
+  Frustum,
   Group,
   InstancedBufferAttribute,
   InstancedBufferGeometry,
@@ -16,7 +18,15 @@ import {
 } from 'three/webgpu'
 import { createHeightSampler, subscribeScene, type HeightFn, type Terrain } from 'threejs-heightfield'
 import { selectLod } from './lod.ts'
-import { DEFAULT_PLACEMENT, groupSeed, INSTANCE_STRIDE, placeTile, type PlacementRules } from './placement.ts'
+import {
+  buildTileHeights,
+  DEFAULT_PLACEMENT,
+  groupSeed,
+  INSTANCE_STRIDE,
+  placeTile,
+  type PlacementRules,
+  type TileHeights
+} from './placement.ts'
 
 /**
  * One level of detail of a {@link ScatterLayer}: what to draw up to a distance.
@@ -83,15 +93,30 @@ export type ScatterOrigin = readonly number[] | { readonly x: number; readonly y
 export interface ScatterSettings {
   /** World seed. Same seed + same layers = same placement. */
   seed: number
-  /** Edge length of a streaming tile, in metres. */
+  /** Edge length of a streaming tile of the finest pyramid level, in metres. */
   tileSize: number
+  /**
+   * The tile pyramid: level `i` tiles are `tileSize · 4^i` wide (64 m, 256 m, 1 km by default). Each level of detail
+   * of a layer streams on the first pyramid level whose reach (metres) covers its end distance, and on the level after
+   * the last reach beyond them. Default `[600, 2400]`: near levels in 64 m tiles, far impostors in 256 m tiles to
+   * 2.4 km, anything farther in 1 km tiles.
+   */
+  tileReach: number[]
+  /**
+   * Cells per side of the height lattice every tile samples once and all of its groups read (16 = 4 m cells on a
+   * 64 m tile). Bases on steep or rough ground still take the exact height. 0 = each group samples the terrain itself.
+   */
+  heightCells: number
   /** Nothing is generated beyond this distance from the camera (each layer also stops at its last LOD distance). */
   maxDistance: number
   /** Milliseconds per frame spent generating tiles, nearest first. */
   buildBudget: number
   /** Fractional band around LOD distances that an instance must cross before switching level (stops flicker). */
   lodHysteresis: number
-  /** How far (metres) the camera moves before instances are re-sorted into levels of detail. */
+  /**
+   * How far (metres) the camera moves before levels of detail are re-picked. Only tiles that straddle a level's
+   * distance are re-sorted instance by instance; whole tiles inside one level keep their slab ranges.
+   */
   refreshDistance: number
   /** Floating render origin subtracted from `frame.origin` (world position at render `(0, 0, 0)`). */
   origin: [number, number, number]
@@ -135,6 +160,10 @@ export interface ScatterStats {
   visible: number
   /** Pooled meshes drawing something (each is one draw call, plus shadow passes). */
   meshes: number
+  /** Bytes of instance data the last update marked for upload: only instances that joined or moved in a slab. */
+  uploaded: number
+  /** Tile groups outside the view frustum at the last refresh (levels that cast shadows are never culled). */
+  culled: number
 }
 
 /** One placed instance, as returned by {@link Scatter.query}. */
@@ -162,6 +191,8 @@ const DEFAULTS: Omit<ScatterSettings, 'layers' | 'origin' | 'frame'> = {
   buildBudget: 4,
   lodHysteresis: 0.1,
   refreshDistance: 1,
+  tileReach: [600, 2400],
+  heightCells: 16,
   voxel: 0,
   voxelSize: 1
 }
@@ -195,40 +226,84 @@ interface LayerGroup {
   key: string
   /** Indices into `settings.layers`, in priority order. */
   layers: number[]
-  /** Tiles nearer than this get this group's instances. */
-  range: number
+  /** Per pyramid level: the farthest distance any of the group's levels of detail on that level draws to (0 = none). */
+  reach: number[]
   /** Changes whenever placement would change. */
   placementKey: string
 }
 
+/** One layer's instances in one tile, and where each sits in the slabs. */
+interface TileLayer {
+  /** {@link INSTANCE_STRIDE} floats per instance. */
+  data: Float32Array
+  /** Level of detail per instance (-1 = hidden, `near + BOTH` = in a crossfade band). */
+  lod: Int8Array
+  /** Slab slot per instance and level parity: `slot[2n + (level & 1)]`, -1 = not in that level's slab. */
+  slot: Int32Array
+  /** The layer's slab epoch these slots belong to; any other value means the slabs were replaced. */
+  epoch: number
+  /** Level every instance had at the last refresh, or {@link PER_INSTANCE}. */
+  uniform: number
+  /** Whether the tile was in view at the last refresh. */
+  visible: boolean
+}
+
+/** One group's instances in one tile. */
 interface TileGroup {
-  /** Per layer of the group: {@link INSTANCE_STRIDE} floats per instance. */
-  data: Float32Array[]
-  /** Per layer of the group: current level of detail per instance (-1 = hidden). */
-  lod: Int8Array[]
+  layers: TileLayer[]
+  /** Lowest and highest base, for distance bands and culling. */
+  yMin: number
+  yMax: number
+  /** How far instances reach past their base (crowns overhanging the tile), for culling. */
+  radius: number
 }
 
 interface Tile {
+  /** Pyramid level. */
+  level: number
   ix: number
   iz: number
+  size: number
   dist: number
   seen: number
   groups: Map<string, TileGroup>
-}
-
-interface Pool {
-  /** One single-material mesh per material group, all sharing one set of instance buffers. */
-  meshes: (InstancedMesh | Mesh<InstancedBufferGeometry>)[]
-  capacity: number
-  impostor: boolean
+  heights: TileHeights | null
 }
 
 /**
- * Streams instanced objects (trees, rocks, shrubs…) over terrain in camera-centred tiles.
+ * A persistent slab of instances of one layer at one level of detail: one buffer per instance attribute, shared by
+ * the level's meshes (one per material group). Tiles take slots as they arrive; a leaving instance is replaced by the
+ * slab's last one, so the drawn range stays contiguous and only moved slots are uploaded.
+ */
+interface Pool {
+  meshes: (InstancedMesh | Mesh<InstancedBufferGeometry>)[]
+  capacity: number
+  impostor: boolean
+  /** Instances in use: slots `[0, count)`. */
+  count: number
+  matrix: Float32Array | null
+  params: Float32Array
+  position: Float32Array | null
+  attributes: InstancedBufferAttribute[]
+  /** Upload size of one instance, bytes. */
+  bytes: number
+  /** Owner of each slot and its key in the owner's `slot` array. */
+  owners: (TileLayer | null)[]
+  ownerKey: Int32Array
+  /** Slots written since the last upload. */
+  dirty: number[]
+}
+
+/**
+ * Streams instanced objects (trees, rocks, shrubs…) over terrain in camera-centred, world-anchored tiles.
  *
  * Each tile places every layer with seamless blue noise (see `poissonDisk`), filtered by density, slope, height and
- * clumping noise, so the world is a pure function of `seed` and position. Instances of each layer and level of detail
- * are pooled into one instanced mesh, so draw calls don't grow with the number of tiles.
+ * clumping noise, so the world is a pure function of `seed` and position: the same tile builds the same instances
+ * whatever order or camera path brought it in. Tiles form a pyramid (`tileSize`, ×4, ×16) so far levels of detail
+ * stream in bigger tiles. Instances live in one persistent slab per layer and level of detail, so draw calls don't
+ * grow with the number of tiles; a tile writes its instances once when it arrives, tiles outside the view frustum
+ * leave the slabs of levels that cast no shadows, and only tiles straddling a level's distance are re-sorted per
+ * instance as the camera moves.
  *
  * @example
  * ```ts
@@ -241,7 +316,7 @@ export class Scatter {
   /** Root of all pooled meshes. Added to `scene` for you when one is passed to {@link Scatter.create}. */
   readonly object = new Group()
   /** Live counters, refreshed on every {@link Scatter.update}. */
-  readonly stats: ScatterStats = { tiles: 0, instances: 0, visible: 0, meshes: 0 }
+  readonly stats: ScatterStats = { tiles: 0, instances: 0, visible: 0, meshes: 0, uploaded: 0, culled: 0 }
   /** Camera the tiles follow. Can be swapped at any time. */
   camera: Camera
   /** Resolved settings. Read-only: change them with {@link Scatter.set} / {@link Scatter.reset}. */
@@ -253,6 +328,16 @@ export class Scatter {
   private groups: LayerGroup[] = []
   private tiles = new Map<string, Tile>()
   private pools: (Pool | null)[][] = []
+  /** Per layer: the epoch its current slabs were made in (see {@link TileLayer.epoch}). */
+  private epochs: number[] = []
+  private epoch = 0
+  /** Per layer: end distance of each level, crossfade widths, pyramid level and shadow casting per level. */
+  private dists: number[][] = []
+  private fades: number[][] = []
+  private levelTiles: number[][] = []
+  private shadows: boolean[][] = []
+  /** Per layer: how far an instance reaches past its base (geometry bounds × largest scale). */
+  private extents: number[] = []
   private renderKeys: string[] = []
   private layoutKey = ''
   private frameKeyStr = ''
@@ -262,6 +347,7 @@ export class Scatter {
   /** Camera in the scatter's local space, read by crossfading pools' `scatterFadeMask()`. */
   private cameraLocal = new Vector3()
   private lastRefresh = new Vector3(Infinity, 0, 0)
+  private lastView = new Matrix4().set(NaN, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
   private lastUpdateMs = -Infinity
   private unhook = () => {}
 
@@ -340,7 +426,7 @@ export class Scatter {
   /** Throws away all generated tiles; they are rebuilt (within the build budget) over the next frames. */
   regenerate(): void {
     this.lastUpdateMs = -Infinity
-    this.tiles.clear()
+    this.clearTiles()
     this.dirty = true
   }
 
@@ -387,50 +473,67 @@ export class Scatter {
     this.object.updateMatrix()
     this.object.updateMatrixWorld(true)
 
-    const layoutKey = JSON.stringify([s.seed, s.tileSize, frameKey(frame), s.voxel, s.voxelSize])
-    if (layoutKey !== this.layoutKey) {
-      this.layoutKey = layoutKey
-      this.tiles.clear()
-    }
-
-    // Group layers that share a point set and work out how far each group streams.
-    const byKey = new Map<string, number[]>()
-    layers.forEach((l, i) => {
-      const key = l.group ?? l.name
-      byKey.set(key, [...(byKey.get(key) ?? []), i])
-    })
-    const old = new Map(this.groups.map((g) => [g.key, g.placementKey]))
-    this.groups = [...byKey].map(([key, idx]) => ({
-      key,
-      layers: idx,
-      range: Math.min(s.maxDistance, Math.max(...idx.map((i) => lastDistance(layers[i])))),
-      placementKey: JSON.stringify(idx.map((i) => placementKey(layers[i])))
-    }))
-    for (const g of this.groups) {
-      if (old.get(g.key) === g.placementKey) continue
-      for (const tile of this.tiles.values()) tile.groups.delete(g.key)
-    }
-    for (const tile of this.tiles.values()) {
-      for (const key of tile.groups.keys()) if (!byKey.has(key)) tile.groups.delete(key)
-    }
-
-    // Pools only depend on what is drawn; keep them when a layer's LODs are unchanged.
+    // Pools only depend on what is drawn; keep them (and the tiles' slots in them) when a layer's LODs are unchanged.
     const renderKeys = layers.map(renderKey)
     for (let i = 0; i < Math.max(layers.length, this.pools.length); i++) {
       if (renderKeys[i] === this.renderKeys[i]) continue
       for (const pool of this.pools[i] ?? []) if (pool) this.retire(pool)
       this.pools[i] = []
+      this.epochs[i] = ++this.epoch
     }
     this.pools.length = layers.length
+    this.epochs.length = layers.length
     this.renderKeys = renderKeys
+    this.dists = layers.map(distancesOf)
+    this.fades = layers.map(fadesOf)
+    this.levelTiles = this.dists.map((d) => d.map((end) => pyramidLevel(end, s.tileReach)))
+    this.shadows = layers.map((l) => [...l.lods, ...(l.impostor ? [l.impostor] : [])].map((d) => castsShadow(l, d)))
+    this.extents = layers.map(extentOf)
+
+    const layoutKey = JSON.stringify([
+      s.seed,
+      s.tileSize,
+      s.tileReach,
+      s.heightCells,
+      frameKey(frame),
+      s.voxel,
+      s.voxelSize
+    ])
+    if (layoutKey !== this.layoutKey) {
+      this.layoutKey = layoutKey
+      this.clearTiles()
+    }
+
+    // Group layers that share a point set and work out how far each group streams on each pyramid level.
+    const byKey = new Map<string, number[]>()
+    layers.forEach((l, i) => {
+      const key = l.group ?? l.name
+      byKey.set(key, [...(byKey.get(key) ?? []), i])
+    })
+    const groups = [...byKey].map(([key, idx]) => {
+      const reach = s.tileReach.map(() => 0).concat(0)
+      for (const i of idx)
+        this.dists[i].forEach((end, lv) => {
+          const L = this.levelTiles[i][lv]
+          reach[L] = Math.max(reach[L], Math.min(s.maxDistance, end))
+        })
+      return { key, layers: idx, reach, placementKey: JSON.stringify(idx.map((i) => placementKey(layers[i]))) }
+    })
+    // Groups whose placement changed (or that are gone) leave every tile, through their old layer indices.
+    const placement = new Map(groups.map((g) => [g.key, g.placementKey]))
+    for (const group of this.groups) {
+      if (placement.get(group.key) === group.placementKey) continue
+      for (const tile of this.tiles.values()) this.dropGroup(tile, group)
+    }
+    this.groups = groups
     this.dirty = true
     return this
   }
 
   /**
-   * Streams tiles in and out around the camera, generates pending ones within the budget and, when the camera has
-   * moved far enough or tiles changed, re-sorts instances into levels of detail. Called automatically when a `scene`
-   * was given (and by `<Scatter>`); otherwise call it once per frame.
+   * Streams tiles in and out around the camera, generates pending ones within the budget, re-picks levels of detail
+   * when the camera has moved far enough or tiles changed, and culls tiles against the view. Called automatically
+   * when a `scene` was given (and by `<Scatter>`); otherwise call it once per frame.
    * @param budget Milliseconds for tile generation this frame. Defaults to `settings.buildBudget`.
    */
   update(budget: number = this.settings.buildBudget): void {
@@ -439,53 +542,62 @@ export class Scatter {
 
   private stepWarmup(budget: number): number {
     this.lastUpdateMs = performance.now()
+    this.stats.uploaded = 0
     const s = this.settings
     if (this.camera.matrixAutoUpdate) this.camera.updateMatrixWorld()
     this.object.updateMatrixWorld(true)
     const camWorld = this.camera.getWorldPosition(_v)
     const cam = this.worldToLocal(camWorld, _camLocal)
     this.cameraLocal.copy(cam)
-    // Streaming depends only on local position. A budget-limited pass must resume even at rest.
-    if (!this.dirty && this.settledCamera.equals(cam)) return 0
+    // Streaming depends only on local position. A budget-limited pass must resume even at rest; a turn only re-culls.
+    if (!this.dirty && this.settledCamera.equals(cam)) {
+      if (this.viewChanged()) this.refresh(cam, false)
+      return 0
+    }
     this.settledCamera.set(NaN, NaN, NaN)
     const frame = ++this.frame
-    const ts = s.tileSize
-    const reach = Math.max(0, ...this.groups.map((g) => g.range))
-    const r = Math.ceil(reach / ts)
-    const ci = Math.floor(cam.x / ts)
-    const cj = Math.floor(cam.z / ts)
-    const pending: { tile: Tile; group: LayerGroup }[] = []
     const h = 1 + s.lodHysteresis
+    const pending: { tile: Tile; group: LayerGroup }[] = []
 
-    for (let i = ci - r; i <= ci + r; i++) {
-      for (let j = cj - r; j <= cj + r; j++) {
-        const dist = Math.hypot(
-          Math.max(i * ts - cam.x, 0, cam.x - (i + 1) * ts),
-          Math.max(j * ts - cam.z, 0, cam.z - (j + 1) * ts)
-        )
-        if (dist >= reach * h) continue
-        const key = `${i},${j}`
-        let tile = this.tiles.get(key)
-        if (!tile) {
-          tile = { ix: i, iz: j, dist, seen: 0, groups: new Map() }
-          this.tiles.set(key, tile)
-        }
-        tile.seen = frame
-        tile.dist = dist
-        for (const group of this.groups) {
-          const has = tile.groups.has(group.key)
-          if (!has && dist < group.range) pending.push({ tile, group })
-          else if (has && dist >= group.range * h) {
-            tile.groups.delete(group.key)
-            this.dirty = true
+    for (let L = 0; L <= s.tileReach.length; L++) {
+      const reach = Math.max(0, ...this.groups.map((g) => g.reach[L]))
+      if (!reach) continue
+      const ts = s.tileSize * 4 ** L
+      const r = Math.ceil((reach * h) / ts)
+      const ci = Math.floor(cam.x / ts)
+      const cj = Math.floor(cam.z / ts)
+      for (let i = ci - r; i <= ci + r; i++) {
+        for (let j = cj - r; j <= cj + r; j++) {
+          const dist = Math.hypot(
+            Math.max(i * ts - cam.x, 0, cam.x - (i + 1) * ts),
+            Math.max(j * ts - cam.z, 0, cam.z - (j + 1) * ts)
+          )
+          if (dist >= reach * h) continue
+          const key = `${L}:${i},${j}`
+          let tile = this.tiles.get(key)
+          if (!tile) {
+            tile = { level: L, ix: i, iz: j, size: ts, dist, seen: 0, groups: new Map(), heights: null }
+            this.tiles.set(key, tile)
+          }
+          tile.seen = frame
+          tile.dist = dist
+          for (const group of this.groups) {
+            const range = group.reach[L]
+            const has = tile.groups.has(group.key)
+            if (!has && dist < range) pending.push({ tile, group })
+            else if (has && dist >= range * h) {
+              this.dropGroup(tile, group)
+              this.dirty = true
+            }
           }
         }
       }
     }
     for (const [key, tile] of this.tiles) {
       if (tile.seen !== frame) {
+        for (const group of this.groups) this.dropGroup(tile, group)
         this.tiles.delete(key)
-        if (tile.groups.size) this.dirty = true
+        this.dirty = true
       }
     }
 
@@ -493,33 +605,50 @@ export class Scatter {
     const start = performance.now()
     let builtCount = 0
     for (const { tile, group } of pending) {
-      tile.groups.set(group.key, this.generate(tile.ix, tile.iz, group))
+      tile.groups.set(group.key, this.generate(tile, group))
       builtCount++
       this.dirty = true
       if (performance.now() - start > budget) break
     }
+    // A tile's height lattice is only needed while some of its groups are still to build.
+    for (const tile of this.tiles.values())
+      if (tile.heights && this.groups.every((g) => !(tile.dist < g.reach[tile.level]) || tile.groups.has(g.key)))
+        tile.heights = null
 
-    if (this.dirty || cam.distanceToSquared(this.lastRefresh) > s.refreshDistance * s.refreshDistance) this.refresh(cam)
+    const moved = cam.distanceToSquared(this.lastRefresh) > s.refreshDistance * s.refreshDistance
+    if (this.dirty || moved) this.refresh(cam, true)
+    else if (this.viewChanged()) this.refresh(cam, false)
     if (builtCount === pending.length) this.settledCamera.copy(cam)
     return Math.max(0, pending.length - builtCount)
   }
 
   /**
    * Instances within `radius` of world (x, z), for gameplay and collision. Deterministic: tiles that are not streamed
-   * in are generated on the fly (not cached), so results don't depend on where the camera is.
+   * in are generated on the fly (not cached), so results don't depend on where the camera is. Each group answers from
+   * the finest pyramid level it streams on.
    */
   query(x: number, z: number, radius: number): ScatterInstance[] {
     const s = this.settings
-    const ts = s.tileSize
     const out: ScatterInstance[] = []
     const r2 = radius * radius
-    for (let i = Math.floor((x - radius) / ts); i <= Math.floor((x + radius) / ts); i++) {
-      for (let j = Math.floor((z - radius) / ts); j <= Math.floor((z + radius) / ts); j++) {
-        const tile = this.tiles.get(`${i},${j}`)
-        for (const group of this.groups) {
-          const tg = tile?.groups.get(group.key) ?? this.generate(i, j, group)
+    const built = new Map<string, Tile>()
+    for (const group of this.groups) {
+      const L = Math.max(
+        0,
+        group.reach.findIndex((r) => r > 0)
+      )
+      const ts = s.tileSize * 4 ** L
+      for (let i = Math.floor((x - radius) / ts); i <= Math.floor((x + radius) / ts); i++) {
+        for (let j = Math.floor((z - radius) / ts); j <= Math.floor((z + radius) / ts); j++) {
+          const key = `${L}:${i},${j}`
+          let tile = this.tiles.get(key) ?? built.get(key)
+          if (!tile) {
+            tile = { level: L, ix: i, iz: j, size: ts, dist: 0, seen: 0, groups: new Map(), heights: null }
+            built.set(key, tile)
+          }
+          const tg = tile.groups.get(group.key) ?? this.generate(tile, group)
           group.layers.forEach((li, k) => {
-            const data = tg.data[k]
+            const data = tg.layers[k].data
             for (let o = 0; o < data.length; o += INSTANCE_STRIDE) {
               const dx = data[o + 12] - x
               const dz = data[o + 14] - z
@@ -549,134 +678,287 @@ export class Scatter {
   dispose(): void {
     this.unhook()
     this.reset()
-    this.tiles.clear()
+    this.clearTiles()
     this.object.removeFromParent()
   }
 
-  private generate(ix: number, iz: number, group: LayerGroup): TileGroup {
+  private generate(tile: Tile, group: LayerGroup): TileGroup {
     const s = this.settings
+    const x0 = tile.ix * tile.size
+    const z0 = tile.iz * tile.size
+    if (s.heightCells > 0)
+      tile.heights ??= buildTileHeights(x0, z0, tile.size, this.sampleHeight, s.heightCells, 0.05 * 4 ** tile.level)
     const layers = group.layers.map((i) => s.layers[i])
-    const data = placeTile(
-      layers,
-      ix * s.tileSize,
-      iz * s.tileSize,
-      s.tileSize,
-      groupSeed(s.seed, group.key),
-      this.sampleHeight,
-      s
-    )
-    return { data, lod: data.map((d) => new Int8Array(d.length / INSTANCE_STRIDE).fill(-1)) }
+    const data = placeTile(layers, x0, z0, tile.size, groupSeed(s.seed, group.key), this.sampleHeight, s, tile.heights)
+    return this.tileGroup(group, data)
   }
 
-  /** Re-sorts every instance into its level of detail and refills the pooled meshes. */
-  private refresh(cam: Vector3) {
+  private tileGroup(group: LayerGroup, data: Float32Array[]): TileGroup {
+    let yMin = Infinity
+    let yMax = -Infinity
+    let radius = 0
+    const layers = data.map((d, k) => {
+      const n = d.length / INSTANCE_STRIDE
+      for (let o = 13; o < d.length; o += INSTANCE_STRIDE) {
+        yMin = Math.min(yMin, d[o])
+        yMax = Math.max(yMax, d[o])
+      }
+      if (n) radius = Math.max(radius, this.extents[group.layers[k]] ?? 0)
+      return {
+        data: d,
+        lod: new Int8Array(n).fill(-1),
+        slot: new Int32Array(2 * n).fill(-1),
+        epoch: this.epochs[group.layers[k]],
+        uniform: -1,
+        visible: false
+      }
+    })
+    return { layers, yMin, yMax, radius }
+  }
+
+  /** Takes a group's instances out of the slabs and forgets it. */
+  private dropGroup(tile: Tile, group: LayerGroup) {
+    const tg = tile.groups.get(group.key)
+    tile.groups.delete(group.key)
+    if (!tg) return
+    tg.layers.forEach((tl, k) => {
+      const li = group.layers[k]
+      if (li === undefined || tl.epoch !== this.epochs[li]) return
+      for (let n = 0; n < tl.lod.length; n++) this.setMembership(tl, n, li, tile.level, -1, false)
+    })
+  }
+
+  /** Drops every tile and empties every slab (their meshes stay for the next tiles). */
+  private clearTiles() {
+    this.tiles.clear()
+    for (const pools of this.pools)
+      for (const pool of pools ?? []) {
+        if (!pool) continue
+        pool.count = 0
+        pool.owners.fill(null)
+        pool.dirty.length = 0
+      }
+    for (let i = 0; i < this.epochs.length; i++) this.epochs[i] = ++this.epoch
+  }
+
+  /** Whether the view (camera projection × view × scatter placement) changed since the last refresh. */
+  private viewChanged(): boolean {
+    _view
+      .multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
+      .multiply(this.object.matrixWorld)
+    return !_view.equals(this.lastView)
+  }
+
+  /**
+   * Re-picks levels of detail (when `moved`) and culls tile groups against the view, moving instances between slabs.
+   * Whole tiles inside one level are handled in O(1); only tiles straddling a level's distance go instance by instance.
+   */
+  private refresh(cam: Vector3, moved: boolean) {
     const s = this.settings
-    this.lastRefresh.copy(cam)
-    this.dirty = false
-    const layerDistances = s.layers.map(distancesOf)
-    const layerFades = s.layers.map(fadesOf)
-    const counts = s.layers.map((_, i) => new Int32Array(layerDistances[i].length))
-    // Instances this close to a crossfade band go into both pools: the GPU fades them by their exact distance, which
-    // moves at most `refreshDistance` before the next refresh.
+    if (moved) {
+      this.lastRefresh.copy(cam)
+      this.dirty = false
+    }
+    _view
+      .multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse)
+      .multiply(this.object.matrixWorld)
+    this.lastView.copy(_view)
+    _frustum.setFromProjectionMatrix(_view, this.camera.coordinateSystem, (this.camera as any).reversedDepth)
     const pad = s.refreshDistance
     let instances = 0
+    let culled = 0
 
-    // Pass 1: pick levels (with hysteresis) and count. Inside a crossfade band the level is stored as `near + BOTH`.
     for (const tile of this.tiles.values()) {
+      const x0 = tile.ix * tile.size
+      const z0 = tile.iz * tile.size
       for (const group of this.groups) {
         const tg = tile.groups.get(group.key)
         if (!tg) continue
+        _box.min.set(x0 - tg.radius, tg.yMin - tg.radius, z0 - tg.radius)
+        _box.max.set(x0 + tile.size + tg.radius, tg.yMax + tg.radius, z0 + tile.size + tg.radius)
+        const visible = tg.yMin <= tg.yMax && _frustum.intersectsBox(_box)
+        if (!visible && tg.yMin <= tg.yMax) culled++
+        // Distance range of the group's bases (3D, like each instance's distance).
+        const ex = Math.max(x0 - cam.x, 0, cam.x - x0 - tile.size)
+        const ey = Math.max(tg.yMin - cam.y, 0, cam.y - tg.yMax)
+        const ez = Math.max(z0 - cam.z, 0, cam.z - z0 - tile.size)
+        const dmin = Math.hypot(ex, ey, ez)
+        const dmax = Math.hypot(
+          Math.max(Math.abs(cam.x - x0), Math.abs(cam.x - x0 - tile.size)),
+          Math.max(Math.abs(cam.y - tg.yMin), Math.abs(cam.y - tg.yMax)),
+          Math.max(Math.abs(cam.z - z0), Math.abs(cam.z - z0 - tile.size))
+        )
         group.layers.forEach((li, k) => {
-          const data = tg.data[k]
-          const lod = tg.lod[k]
-          const dists = layerDistances[li]
-          const fades = layerFades[li]
-          const c = counts[li]
-          instances += lod.length
-          for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) {
-            const dx = data[o + 12] - cam.x
-            const dy = data[o + 13] - cam.y
-            const dz = data[o + 14] - cam.z
-            const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
-            const plain = selectLod(d, dists)
-            let near = -1
-            if (plain >= 0 && fades[plain] > 0 && d >= dists[plain] - fades[plain] - pad) near = plain
-            else if (plain > 0 && fades[plain - 1] > 0 && d < dists[plain - 1] + pad) near = plain - 1
-            if (near >= 0) {
-              lod[n] = near + BOTH
-              c[near]++
-              c[near + 1]++
-              continue
-            }
-            let level = selectLod(d, dists, lod[n] >= BOTH ? lod[n] - BOTH : lod[n], s.lodHysteresis)
-            // No hysteresis across a crossfade: its band already keeps the switch from flickering.
-            if (level !== plain && fades[Math.min(level, plain)] > 0) level = plain
-            lod[n] = level
-            if (level >= 0) c[level]++
+          const tl = tg.layers[k]
+          const n = tl.lod.length
+          instances += n
+          if (!n) return
+          const stale = tl.epoch !== this.epochs[li]
+          if (stale) {
+            tl.lod.fill(-1)
+            tl.slot.fill(-1)
+            tl.epoch = this.epochs[li]
+            tl.uniform = -1
           }
+          const wasVisible = tl.visible
+          if (!moved && !stale && visible === wasVisible) return
+          const uniform = moved || stale ? this.classify(li, tile.level, dmin, dmax, pad) : tl.uniform
+          tl.visible = visible
+          if (uniform !== PER_INSTANCE) {
+            if (uniform === tl.uniform && !stale && visible === wasVisible) return
+            for (let i = 0; i < n; i++) this.setMembership(tl, i, li, tile.level, uniform, visible)
+            tl.uniform = uniform
+            return
+          }
+          tl.uniform = PER_INSTANCE
+          if (!moved && !stale) {
+            for (let i = 0; i < n; i++) this.setMembership(tl, i, li, tile.level, tl.lod[i], visible)
+            return
+          }
+          this.sortInstances(tl, li, tile.level, cam, visible, pad)
         })
       }
     }
 
-    // Size the pools, then pass 2: fill them.
-    let visible = 0
+    let visibleCount = 0
     let meshes = 0
-    const writers: (PoolWriter | null)[][] = s.layers.map((layer, li) =>
-      Array.from(counts[li], (n, level) => {
-        const pool = this.ensurePool(li, level, n)
-        if (!pool) return null
-        visible += n
-        if (n) meshes += pool.meshes.length
-        return writer(pool)
-      })
-    )
-    for (const tile of this.tiles.values()) {
-      for (const group of this.groups) {
-        const tg = tile.groups.get(group.key)
-        if (!tg) continue
-        group.layers.forEach((li, k) => {
-          const data = tg.data[k]
-          const lod = tg.lod[k]
-          const w = writers[li]
-          for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) {
-            const level = lod[n]
-            if (level >= BOTH) {
-              w[level - BOTH]?.(data, o)
-              w[level - BOTH + 1]?.(data, o)
-            } else if (level >= 0) w[level]?.(data, o)
-          }
-        })
+    for (const pools of this.pools)
+      for (const pool of pools ?? []) {
+        if (!pool) continue
+        this.stats.uploaded += finishPool(pool)
+        visibleCount += pool.count
+        if (pool.count) meshes += pool.meshes.length
       }
-    }
-    for (let li = 0; li < s.layers.length; li++) {
-      counts[li].forEach((n, level) => {
-        const pool = this.pools[li][level]
-        if (pool) finishPool(pool, n)
-      })
-    }
-
     this.stats.tiles = this.tiles.size
     this.stats.instances = instances
-    this.stats.visible = visible
+    this.stats.visible = visibleCount
     this.stats.meshes = meshes
+    this.stats.culled = culled
   }
 
-  /** The pool of layer `li` at `level`, grown to hold `count` instances (created on first use). */
-  private ensurePool(li: number, level: number, count: number): Pool | null {
-    const layer = this.settings.layers[li]
+  /**
+   * The level every instance of layer `li` in a tile group with bases between `dmin` and `dmax` from the camera gets,
+   * whatever level it had (hysteresis and crossfade bands included): -1 when none of them draws from this pyramid
+   * level, or {@link PER_INSTANCE} when they need sorting one by one.
+   */
+  private classify(li: number, tileLevel: number, dmin: number, dmax: number, pad: number): number {
+    const dists = this.dists[li]
+    const fades = this.fades[li]
+    const levels = this.levelTiles[li]
+    const h = this.settings.lodHysteresis
+    const n = dists.length
+    const plain = (d: number) => {
+      const l = selectLod(d, dists)
+      return l < 0 ? n : l
+    }
+    let lo = plain(dmin / (1 + h) - pad)
+    let hi = plain(dmax / Math.max(1e-6, 1 - h) + pad)
+    if (lo === hi && lo < n && levels[lo] === tileLevel) {
+      const fadesOut = fades[lo] > 0 && dmax >= dists[lo] - fades[lo] - pad
+      const fadesIn = lo > 0 && fades[lo - 1] > 0 && dmin < dists[lo - 1] + pad
+      return fadesOut || fadesIn ? PER_INSTANCE : lo
+    }
+    // Crossfade bands also draw the neighbouring level.
+    if (hi < n && fades[hi] > 0) hi++
+    if (lo > 0 && fades[lo - 1] > 0) lo--
+    for (let l = lo; l <= Math.min(hi, n - 1); l++) if (levels[l] === tileLevel) return PER_INSTANCE
+    return -1
+  }
+
+  /** Picks each instance's level by its own distance (with hysteresis and crossfade bands) and updates its slabs. */
+  private sortInstances(tl: TileLayer, li: number, tileLevel: number, cam: Vector3, visible: boolean, pad: number) {
+    const dists = this.dists[li]
+    const fades = this.fades[li]
+    const h = this.settings.lodHysteresis
+    const { data, lod } = tl
+    for (let n = 0, o = 0; n < lod.length; n++, o += INSTANCE_STRIDE) {
+      const dx = data[o + 12] - cam.x
+      const dy = data[o + 13] - cam.y
+      const dz = data[o + 14] - cam.z
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz)
+      const plain = selectLod(d, dists)
+      let near = -1
+      if (plain >= 0 && fades[plain] > 0 && d >= dists[plain] - fades[plain] - pad) near = plain
+      else if (plain > 0 && fades[plain - 1] > 0 && d < dists[plain - 1] + pad) near = plain - 1
+      let level: number
+      if (near >= 0) level = near + BOTH
+      else {
+        level = selectLod(d, dists, lod[n] >= BOTH ? lod[n] - BOTH : lod[n], h)
+        // No hysteresis across a crossfade: its band already keeps the switch from flickering.
+        if (level !== plain && fades[Math.min(level, plain)] > 0) level = plain
+      }
+      this.setMembership(tl, n, li, tileLevel, level, visible)
+    }
+  }
+
+  /**
+   * Moves instance `n` of a tile layer to level `next` (`near + BOTH` for both levels of a crossfade): it joins the
+   * slabs of the levels it now draws at, from this pyramid level and in view (or casting shadows), and leaves the rest.
+   */
+  private setMembership(tl: TileLayer, n: number, li: number, tileLevel: number, next: number, visible: boolean) {
+    const prev = tl.lod[n]
+    tl.lod[n] = next
+    const keep = (level: number) => this.levelTiles[li][level] === tileLevel && (visible || this.shadows[li][level])
+    const na = next >= BOTH ? next - BOTH : next
+    const nb = next >= BOTH ? na + 1 : na
+    // Slots are keyed by level parity: an instance draws at no more than two neighbouring levels.
+    if (prev >= 0) {
+      const pa = prev >= BOTH ? prev - BOTH : prev
+      for (let level = pa; level <= (prev >= BOTH ? pa + 1 : pa); level++) {
+        const key = 2 * n + (level & 1)
+        const slot = tl.slot[key]
+        if (slot < 0 || (next >= 0 && level >= na && level <= nb && keep(level))) continue
+        removeSlot(this.pools[li][level]!, slot)
+        tl.slot[key] = -1
+      }
+    }
+    if (next < 0) return
+    for (let level = na; level <= nb; level++) {
+      const key = 2 * n + (level & 1)
+      if (tl.slot[key] >= 0 || !keep(level)) continue
+      const pool = this.pool(li, level)
+      if (pool) tl.slot[key] = addSlot(pool, tl, n, key)
+    }
+  }
+
+  /** The slab of layer `li` at `level`, created on first use and grown (into a new buffer) when full. */
+  private pool(li: number, level: number): Pool | null {
     const pools = this.pools[li]
-    let pool = pools[level] ?? null
-    if (!count && !pool) return null
-    if (pool && pool.capacity >= count) return pool
-    if (pool) this.retire(pool)
-    const capacity = Math.max(MIN_CAPACITY, Math.ceil(count * 2)) // generous: every resize is a new GPU buffer
+    const pool = pools[level] ?? null
+    if (pool && pool.count < pool.capacity) return pool
+    const layer = this.settings.layers[li]
+    if (level >= layer.lods.length && !layer.impostor) return null
+    // Nearer levels first, so the scene lists a layer's slabs in level order.
+    if (!pool) for (let l = 0; l < level; l++) if (!pools[l]) pools[l] = this.createPool(li, l, MIN_CAPACITY)
+    const capacity = pool ? pool.capacity * 2 : MIN_CAPACITY // generous: every resize is a new GPU buffer
+    const next = this.createPool(li, level, capacity)
+    if (pool) {
+      // Same slots in a bigger buffer: owners keep their slot numbers.
+      next.count = pool.count
+      next.matrix?.set(pool.matrix!.subarray(0, pool.count * 16))
+      next.params.set(pool.params.subarray(0, pool.count * 4))
+      next.position?.set(pool.position!.subarray(0, pool.count * 4))
+      for (let s = 0; s < pool.count; s++) next.owners[s] = pool.owners[s]
+      next.ownerKey.set(pool.ownerKey.subarray(0, pool.count))
+      for (let s = 0; s < pool.count; s++) next.dirty.push(s)
+      this.retire(pool)
+    }
+    pools[level] = next
+    return next
+  }
+
+  private createPool(li: number, level: number, capacity: number): Pool {
+    const layer = this.settings.layers[li]
     const impostor = level >= layer.lods.length
     const lod = impostor ? layer.impostor! : layer.lods[level]
     const params = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
     const meshes: Pool['meshes'] = []
+    let matrices: InstancedBufferAttribute | null = null
+    let position: InstancedBufferAttribute | null = null
     if (impostor) {
+      position = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
       const geometry = shareGeometry(lod.geometry, new InstancedBufferGeometry())
-      geometry.setAttribute('scatterPosition', new InstancedBufferAttribute(new Float32Array(capacity * 4), 4))
+      geometry.setAttribute('scatterPosition', position)
       geometry.setAttribute('scatterParams', params)
       geometry.instanceCount = 0
       meshes.push(new Mesh(geometry, lod.material))
@@ -691,13 +973,12 @@ export class Scatter {
             count: g.count
           }))
         : [{ material: lod.material, start: 0, count: Infinity }]
-      const matrices = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16)
+      matrices = new InstancedBufferAttribute(new Float32Array(capacity * 16), 16)
       // Crossfading levels also carry each instance's base position for scatterFadeMask().
-      const fades = fadesOf(layer)
+      const fades = this.fades[li]
       const fadeIn = level > 0 ? fades[level - 1] : 0
       const fadeOut = fades[level]
-      const position =
-        fadeIn > 0 || fadeOut > 0 ? new InstancedBufferAttribute(new Float32Array(capacity * 4), 4) : null
+      if (fadeIn > 0 || fadeOut > 0) position = new InstancedBufferAttribute(new Float32Array(capacity * 4), 4)
       const band = new Vector4(
         fadeIn > 0 ? layer.lods[level - 1].distance - fadeIn : -1e9,
         fadeIn || 1,
@@ -720,15 +1001,28 @@ export class Scatter {
     for (const mesh of meshes) {
       const material = mesh.material as Material
       mesh.name = `${layer.name}:${impostor ? 'impostor' : `lod${level}`}${meshes.length > 1 ? `:${material.name || meshes.indexOf(mesh)}` : ''}`
-      mesh.frustumCulled = false // one pool spans the whole scatter
+      mesh.frustumCulled = false // one slab spans the whole scatter; tiles are culled before they enter it
       mesh.matrixAutoUpdate = false
-      mesh.castShadow = lod.castShadow ?? layer.castShadow
+      mesh.castShadow = castsShadow(layer, lod)
       mesh.receiveShadow = layer.receiveShadow
+      mesh.visible = false
       this.object.add(mesh)
     }
-    pool = { meshes, capacity, impostor }
-    pools[level] = pool
-    return pool
+    const attributes = [params, matrices, position].filter((a): a is InstancedBufferAttribute => !!a)
+    return {
+      meshes,
+      capacity,
+      impostor,
+      count: 0,
+      matrix: (matrices?.array as Float32Array) ?? null,
+      params: params.array as Float32Array,
+      position: (position?.array as Float32Array) ?? null,
+      attributes,
+      bytes: attributes.reduce((b, a) => b + a.itemSize * 4, 0),
+      owners: new Array(capacity).fill(null),
+      ownerKey: new Int32Array(capacity),
+      dirty: []
+    }
   }
 
   /**
@@ -756,6 +1050,78 @@ export class Scatter {
   }
 }
 
+/** Writes instance `n` of `tl` into a new slot at the end of `pool`. */
+function addSlot(pool: Pool, tl: TileLayer, n: number, key: number): number {
+  const s = pool.count++
+  const d = tl.data
+  const o = n * INSTANCE_STRIDE
+  if (pool.matrix) for (let k = 0; k < 16; k++) pool.matrix[s * 16 + k] = d[o + k]
+  pool.params[s * 4] = d[o + 16]
+  pool.params[s * 4 + 1] = d[o + 18]
+  pool.params[s * 4 + 2] = d[o + 19]
+  if (pool.position) {
+    pool.position[s * 4] = d[o + 12]
+    pool.position[s * 4 + 1] = d[o + 13]
+    pool.position[s * 4 + 2] = d[o + 14]
+    pool.position[s * 4 + 3] = d[o + 17]
+  }
+  pool.owners[s] = tl
+  pool.ownerKey[s] = key
+  pool.dirty.push(s)
+  return s
+}
+
+/** Frees `slot`: the slab's last instance moves into it, so the drawn range stays contiguous. */
+function removeSlot(pool: Pool, slot: number) {
+  const last = --pool.count
+  if (slot !== last) {
+    pool.matrix?.copyWithin(slot * 16, last * 16, last * 16 + 16)
+    pool.params.copyWithin(slot * 4, last * 4, last * 4 + 4)
+    pool.position?.copyWithin(slot * 4, last * 4, last * 4 + 4)
+    const owner = pool.owners[last]!
+    pool.owners[slot] = owner
+    pool.ownerKey[slot] = pool.ownerKey[last]
+    owner.slot[pool.ownerKey[last]] = slot
+    pool.dirty.push(slot)
+  }
+  pool.owners[last] = null
+}
+
+/** Uploads the slots written since the last call (coalesced into a few ranges) and sets the draw counts; returns bytes. */
+function finishPool(pool: Pool): number {
+  let bytes = 0
+  if (pool.dirty.length) {
+    const slots = pool.dirty.filter((s) => s < pool.count).sort((a, b) => a - b)
+    pool.dirty.length = 0
+    const ranges: [number, number][] = []
+    for (const s of slots) {
+      const r = ranges[ranges.length - 1]
+      if (r && s <= r[1] + RANGE_GAP) r[1] = Math.max(r[1], s + 1)
+      else ranges.push([s, s + 1])
+    }
+    // Few large writes beat many small ones (each range is one writeBuffer / bufferSubData).
+    if (ranges.length > MAX_RANGES) ranges.splice(0, ranges.length, [ranges[0][0], ranges[ranges.length - 1][1]])
+    for (const attr of pool.attributes) {
+      for (const [a, b] of ranges) attr.addUpdateRange(a * attr.itemSize, (b - a) * attr.itemSize)
+      // Ranges pile up while a pool is not drawn (three.js clears them on upload): keep them few.
+      if (attr.updateRanges.length > 2 * MAX_RANGES) {
+        const lo = Math.min(...attr.updateRanges.map((r) => r.start))
+        const hi = Math.max(...attr.updateRanges.map((r) => r.start + r.count))
+        attr.clearUpdateRanges()
+        attr.addUpdateRange(lo, hi - lo)
+      }
+      attr.needsUpdate = true
+    }
+    for (const [a, b] of ranges) bytes += (b - a) * pool.bytes
+  }
+  for (const mesh of pool.meshes) {
+    if (pool.impostor) (mesh.geometry as InstancedBufferGeometry).instanceCount = pool.count
+    else (mesh as InstancedMesh).count = pool.count
+    mesh.visible = pool.count > 0
+  }
+  return bytes
+}
+
 /** A new geometry sharing `source`'s index, attributes, bounds and (optionally) groups; its own instance attributes go on top. */
 function shareGeometry<T extends BufferGeometry>(source: BufferGeometry, target: T, groups = true): T {
   target.setIndex(source.index)
@@ -764,67 +1130,6 @@ function shareGeometry<T extends BufferGeometry>(source: BufferGeometry, target:
   target.boundingBox = source.boundingBox
   target.boundingSphere = source.boundingSphere
   return target
-}
-
-type PoolWriter = (data: Float32Array, offset: number) => void
-
-/** Appends instances to a pool from the start; {@link finishPool} then uploads them. */
-function writer(pool: Pool): PoolWriter {
-  let n = 0
-  if (pool.impostor) {
-    const g = pool.meshes[0].geometry as InstancedBufferGeometry
-    const pos = g.getAttribute('scatterPosition').array as Float32Array
-    const par = g.getAttribute('scatterParams').array as Float32Array
-    return (data, o) => {
-      const w = n++ * 4
-      pos[w] = data[o + 12]
-      pos[w + 1] = data[o + 13]
-      pos[w + 2] = data[o + 14]
-      pos[w + 3] = data[o + 17]
-      par[w] = data[o + 16]
-      par[w + 1] = data[o + 18]
-      par[w + 2] = data[o + 19]
-    }
-  }
-  const mesh = pool.meshes[0] as InstancedMesh
-  if (!mesh) return () => {}
-  const m = mesh.instanceMatrix.array as Float32Array
-  const par = mesh.geometry.getAttribute('scatterParams').array as Float32Array
-  const pos = mesh.geometry.getAttribute('scatterPosition')?.array as Float32Array | undefined
-  return (data, o) => {
-    const w = n * 16
-    for (let k = 0; k < 16; k++) m[w + k] = data[o + k]
-    par[n * 4] = data[o + 16]
-    par[n * 4 + 1] = data[o + 18]
-    par[n * 4 + 2] = data[o + 19]
-    if (pos) {
-      pos[n * 4] = data[o + 12]
-      pos[n * 4 + 1] = data[o + 13]
-      pos[n * 4 + 2] = data[o + 14]
-      pos[n * 4 + 3] = data[o + 17]
-    }
-    n++
-  }
-}
-
-function finishPool(pool: Pool, count: number) {
-  const upload = (attr: InstancedBufferAttribute | null | undefined) => {
-    if (!attr) return
-    attr.clearUpdateRanges()
-    attr.addUpdateRange(0, Math.max(1, count) * attr.itemSize)
-    attr.needsUpdate = true
-  }
-  const first = pool.meshes[0]
-  if (!first) return
-  // The instance buffers are shared by all of the pool's meshes: upload them once.
-  upload(first.geometry.getAttribute('scatterParams') as InstancedBufferAttribute)
-  upload(first.geometry.getAttribute('scatterPosition') as InstancedBufferAttribute | undefined)
-  if (!pool.impostor) upload((first as InstancedMesh).instanceMatrix)
-  for (const mesh of pool.meshes) {
-    if (pool.impostor) (mesh.geometry as InstancedBufferGeometry).instanceCount = count
-    else (mesh as InstancedMesh).count = count
-    mesh.visible = count > 0
-  }
 }
 
 /** End distance of each level of a layer: mesh levels then the impostor. */
@@ -839,9 +1144,25 @@ function fadesOf(layer: ScatterLayer): number[] {
   return layer.lods.map((l, i) => (i + 1 < layer.lods.length ? Math.max(0, l.fade ?? 0) : 0))
 }
 
-function lastDistance(layer: ScatterLayer): number {
-  const d = distancesOf(layer)
-  return d.length ? d[d.length - 1] : 0
+/** Pyramid level a level of detail ending at `end` metres streams on (see `ScatterSettings.tileReach`). */
+function pyramidLevel(end: number, reach: readonly number[]): number {
+  const L = reach.findIndex((r) => end <= r)
+  return L < 0 ? reach.length : L
+}
+
+function castsShadow(layer: ScatterLayer, lod: ScatterLOD): boolean {
+  return lod.castShadow ?? layer.castShadow
+}
+
+/** How far an instance of `layer` reaches from its base at the largest scale (for culling tiles). */
+function extentOf(layer: ScatterLayer): number {
+  let r = 0
+  for (const lod of [...layer.lods, ...(layer.impostor ? [layer.impostor] : [])]) {
+    if (!lod.geometry.boundingSphere) lod.geometry.computeBoundingSphere()
+    const s = lod.geometry.boundingSphere
+    if (s && Number.isFinite(s.radius)) r = Math.max(r, s.center.length() + s.radius)
+  }
+  return r * Math.max(Math.abs(layer.scale[0]), Math.abs(layer.scale[1]))
 }
 
 function placementKey(l: ScatterLayer): unknown[] {
@@ -906,6 +1227,9 @@ export function disposeLayers(layers: readonly Pick<ScatterLayer, 'lods' | 'impo
 
 const _v = new Vector3()
 const _camLocal = new Vector3()
+const _view = new Matrix4()
+const _frustum = new Frustum()
+const _box = new Box3()
 const _frameMat = new Matrix4()
 const _fx = new Vector3()
 const _fy = new Vector3()
@@ -921,3 +1245,11 @@ const MIN_CAPACITY = 1100
 
 /** Offset of a stored level that sits in a crossfade band: `near + BOTH` draws levels `near` and `near + 1`. */
 const BOTH = 64
+
+/** {@link TileLayer.uniform} of a tile layer whose instances are at different levels. */
+const PER_INSTANCE = -2
+
+/** Slots this close together upload as one range. */
+const RANGE_GAP = 16
+/** Most ranges uploaded per slab and update; more merge into one. */
+const MAX_RANGES = 32

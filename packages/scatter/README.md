@@ -76,11 +76,13 @@ function, and `ref` gives you the `ScatterImpl` instance (for `query` and `stats
 | `scene` | — | If given, the scatter adds itself and updates on `scene.onBeforeRender`. |
 | `terrain` | flat | Mesh / group (baked to a heightfield) or `(x, z) => y`. |
 | `seed` | `1` | World seed. |
-| `tileSize` | `64` | Tile edge, metres. |
+| `tileSize` | `64` | Tile edge, metres (pyramid level 0). |
+| `tileReach` | `[600, 2400]` | Tile pyramid: level `i` tiles are `tileSize · 4^i` wide; each level of detail streams on the first level whose reach covers its end distance (64 m tiles to 600 m, 256 m to 2.4 km, 1 km beyond). |
+| `heightCells` | `16` | Cells per side of the height lattice a tile samples once for all its layers; steep or rough ground still takes the exact height. `0` = exact heights only. |
 | `maxDistance` | `600` | Nothing beyond this (each layer also stops at its last LOD distance). |
 | `buildBudget` | `4` | Milliseconds per frame for generating tiles, nearest first. |
 | `lodHysteresis` | `0.1` | Fractional band an instance must cross to switch level. |
-| `refreshDistance` | `1` | Camera movement (m) that re-sorts instances into levels. |
+| `refreshDistance` | `1` | Camera movement (m) that re-picks levels; only tiles straddling a level's distance are re-sorted per instance. |
 | `layers` | `[]` | `ScatterLayer[]`, below. |
 
 Layer fields (all but `name` have defaults):
@@ -138,7 +140,10 @@ the same order as the mesh materials, so far instances don't pop at the switch:
 per-instance tint is already folded into `surface.color`, and `scatterParamsNode().z` gives a stable random for
 per-instance effects. There is still one draw call per level: the impostor is a single pooled mesh.
 
-Pools start at 1100 instances and double as needed. That keeps three.js on its vertex-attribute instancing path (a
+Each pool is a persistent slab: a tile's instances take slots when they enter a level and give them back when they
+leave (the slab's last instance moves into the hole), so a moving camera uploads only the slots that changed, one
+update range per run of them (`stats.uploaded` counts the bytes). Tiles outside the view frustum leave the levels that
+don't cast shadows (`stats.culled`). Pools start at 1100 instances and double as needed. That keeps three.js on its vertex-attribute instancing path (a
 smaller pool would put its matrices in a uniform buffer that is reallocated when the pool grows). Replaced pools are
 dropped (and garbage-collected) rather than `dispose()`d, because their geometry buffers are shared with the layer.
 
