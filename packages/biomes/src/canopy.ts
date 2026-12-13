@@ -147,7 +147,7 @@ export class CanopyCover {
     setup(this.staging)
     setup(this.blank)
     this.state = levels.map((level) => ({
-      lattice: new CoverLattice({ world, pool, level }),
+      lattice: new CoverLattice({ world, pool, level, sampled: false }),
       start: null,
       written: new Array(this.tiles * this.tiles).fill(null),
       complete: false

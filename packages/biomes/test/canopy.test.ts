@@ -6,6 +6,7 @@ import {
   canopySlot,
   canopyWindow,
   COVER_CELLS,
+  CoverLattice,
   coverSpacing,
   enteringTiles,
   World
@@ -85,4 +86,18 @@ test('terrain chunks carry the canopy colour of the biomes that grow trees there
     BIOMES.filter((b) => (b.cover ?? 0) >= 0.3).every((b) => b.canopy),
     'every wooded biome sets one'
   )
+})
+
+test('canopy lattices load no land use: their coarse levels span hundreds of kilometres', async () => {
+  const world = new World({ seed: 2 })
+  const radii: number[] = []
+  world.landUse = {
+    data: null,
+    at: (_x, _z, out) => out,
+    request: async (_x, _z, radius) => void radii.push(radius)
+  }
+  await new CoverLattice({ world, level: 5, sampled: false }).request(0, 0, 0)
+  assert.deepEqual(radii, [], 'a lattice read only from its tiles')
+  await new CoverLattice({ world, level: 5 }).request(0, 0, 0)
+  assert.deepEqual(radii, [0], 'a sampled lattice still loads it')
 })

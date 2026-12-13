@@ -523,6 +523,12 @@ export interface CoverLatticeOptions {
   pool?: WorldWorkers
   /** 0 = 16 m lattice in 1 km tiles (default), 1 = 32 m lattice in 2 km tiles. */
   level?: number
+  /**
+   * Whether {@link CoverLattice.sample} is read: `request` then also loads `world.landUse` over its radius, for the
+   * cover computed here. Default true; false for a lattice read only from its tiles (the canopy's, whose coarse levels
+   * span hundreds of kilometres).
+   */
+  sampled?: boolean
 }
 
 let lattices = 0
@@ -555,10 +561,12 @@ export class CoverLattice {
   private readonly scratch = createCoverSample()
   private gen = 0
   private landUse: LandUse | null
+  private readonly sampled: boolean
   private unsubscribe: () => void
 
-  constructor({ world, pool, level = 0 }: CoverLatticeOptions) {
+  constructor({ world, pool, level = 0, sampled = true }: CoverLatticeOptions) {
     this.world = world
+    this.sampled = sampled
     this.pool = pool?.size ? pool : null
     this.level = level
     this.spacing = coverSpacing(level)
@@ -633,7 +641,7 @@ export class CoverLattice {
         }
         jobs.push(job)
       }
-    const landUse = this.landUse?.request?.(x, z, radius)
+    const landUse = this.sampled ? this.landUse?.request?.(x, z, radius) : undefined
     if (landUse) jobs.push(landUse)
     return Promise.all(jobs).then(() => {})
   }
