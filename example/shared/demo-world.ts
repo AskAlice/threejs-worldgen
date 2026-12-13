@@ -1311,6 +1311,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       props = network.pylons
       ;(globalThis as { __DEMO_NETWORK__?: NetworkTiles }).__DEMO_NETWORK__ = network // for captures
       farmland = new FarmlandTiles({ world, camera, pool: worldWorkers(), scene })
+      ;(globalThis as { __DEMO_FARMLAND__?: FarmlandTiles }).__DEMO_FARMLAND__ = farmland // for captures
     }
     await yieldToMain()
     checkAborted()

@@ -84,8 +84,8 @@ biome can shape the ground: dunes, mesa terraces, tundra hummocks, flattened wet
 
 ## Forest cover (planned)
 
-Partly in this release: the cover field with its biome, moisture, aspect, slope, altitude and stand terms. The rows
-marked *planned* below, and the graded edges, come later.
+Partly in this release: the cover field with its biome, moisture, aspect, slope, altitude and stand terms, cleared
+corridors and farmland. The rows marked *planned* below, and the graded edges, come later.
 
 ```ts
 import { CoverLattice } from 'threejs-biomes'
@@ -95,6 +95,19 @@ const lattice = new CoverLattice({ world, pool }) // pool: the page's WorldWorke
 await lattice.request(cameraX, cameraZ, 1500) // builds missing 1 km tiles as `biomes.cover` jobs, nearest first
 lattice.at(x, z) // bilinear read; NaN where no tile is built yet
 lattice.sample(x, z) // the same value, computed here (from 4 lattice points) where no tile is built yet
+```
+
+Land use comes from outside this package: set `world.landUse` (a `LandUse`) before building lattices. threejs-city's
+`SettlementLandUse` reads its settlement network; workers rebuild it from its plain `data` (the city worker registers
+the factory with `setLandUseFactory`), so lattice jobs see the same corridors and farms as this thread.
+
+```ts
+import { createFarmlandSample, farmlandAt } from 'threejs-biomes'
+import { SettlementLandUse } from 'threejs-city'
+
+world.landUse = new SettlementLandUse(world, { population: { seed: 11 }, pool })
+world.coverAt(x, z) // { …, cleared, farmland: 'fields' | 'pasture' | 'orchard' | null }
+farmlandAt(world, x, z, createFarmlandSample()) // { kind, parcel: [x0, z0, x1, z1], random }
 ```
 
 `coverAt` is pure and seeded: every worker and every call gets the same value, and the lattice holds exactly that
@@ -116,8 +129,8 @@ option (`cover` in the world options, defaults in `DEFAULT_COVER`).
 | Altitude | Forest fades to krummholz over the last ~150 m below the treeline (`rules.treelineTemperature`), then stops. |
 | Ridges, exposed crests | *Planned.* Trees are thinner and wind-shaped. |
 | Patch scale | Stands are 0.5–200 ha with irregular edges. Clearings take 5–30% of forest biomes. |
-| Roads, rail, power lines | *Planned.* Corridors are cleared to zero cover across their width: highway 40 m, road 20 m, rail 25 m, power line 40 m (kept as grass and low scrub). Tracks are 6 m and stay under a closed canopy. They cut through riparian strips. |
-| Settlements, farmland | *Planned.* Farmland is the best land within each settlement's farming radius. Fields stop at steep or wet ground, and woodlots and hedgerows stay. Urban land keeps 5–10% cover (street trees, parks), suburban 20–30% (gardens). The rest is wilderness at its biome's target. |
+| Roads, rail, power lines | With `world.landUse`: corridors are cleared to zero cover across their width, with hard edges: highway 40 m, road 20 m, rail 25 m, power line 40 m (kept as grass and low scrub). Tracks are 6 m and stay under a closed canopy. They cut through riparian strips (`cover.corridors`). |
+| Settlements, farmland | With `world.landUse`: farmland lies within each settlement's farming radius (it grows with population), on 160 m parcels split into strips. A parcel is farmed by the settlement's pull, the biome's farmland share (`farmland` in its `BiomeDef`: fields, pasture, orchard) and its slope; fields stop at steep or wet ground, and unfarmed parcels stay as woodlots. Fields and pasture are open, orchards keep 40% cover (`cover.farmland`). *Planned:* hedgerows; urban land keeps 5–10% cover (street trees, parks), suburban 20–30% (gardens). The rest is wilderness at its biome's target. |
 
 *Planned:* natural edges grade over 10–30 m: younger, shorter trees, then a shrub belt, then a tall-grass fringe. Edges
 against fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix
