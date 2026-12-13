@@ -12,3 +12,10 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Build 1 km creek
 - [ ] Channels are carved into terrain; water ribbons sit in them
 - [ ] Riparian cover is higher along creeks; scatter avoids the channel
 - [ ] Gate 110 passes
+
+## Comments
+
+- **2026-12-13** — [119](119-routing-in-heightfield.md) is done. `fillDepressions`, `flowReceivers` and
+  `flowAccumulation` are exported from `threejs-heightfield` (`packages/heightfield/src/routing.ts`). The outlet mask
+  and the running-minimum bed with `maxBreach` (see `research/creeks.md` §6) do not exist yet. Add them to the same
+  file, with tests.
