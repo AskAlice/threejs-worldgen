@@ -395,4 +395,4 @@ function Running({
 }
 
 const cam = cameraSettings(planet)
-mount(<Scene />, cam, { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1, depthBuffer: 'logarithmic' })
+mount(<Scene />, cam, { toneMapping: THREE.AgXToneMapping, toneMappingExposure: 1 })

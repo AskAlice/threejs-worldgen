@@ -1085,6 +1085,7 @@ export async function createOrbitRuntime(
     width: mapW,
     height: mapH,
     budgetMs: 12,
+    createWorker: typeof Worker === 'function' ? () => new TerrainWorker() : undefined,
     onProgress: (f, d) => orbitTask.update(0.3 + f * 0.4, d)
   })
   const planetTex = createPlanetTextures(baked)

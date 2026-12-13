@@ -295,6 +295,7 @@ export async function createEnvironment({
       width: mapW,
       height: mapH,
       budgetMs: 12,
+      createWorker: typeof Worker === 'function' ? () => new TerrainWorker() : undefined,
       onProgress: (f, d) => mapsTask.update(f * 0.45, d)
     })
     const tex = createPlanetTextures(baked)
