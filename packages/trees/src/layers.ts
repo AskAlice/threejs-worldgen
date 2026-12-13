@@ -28,7 +28,7 @@ import {
 } from './materials.ts'
 import { generateRock, rocks, type RockParams } from './rock.ts'
 import { DEFAULT_TREE_PARAMS, species as speciesPresets, type TreeParams } from './species.ts'
-import { generateTreeLevels, type TreeGeometry } from './tree.ts'
+import { generateTreeLevels, type TreeGeometry, youngTree } from './tree.ts'
 
 /**
  * One kind of plant (or rock) in a vegetation set. Any placement rule left out gets a sensible default for the kind
@@ -142,7 +142,8 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     if (!isRock && !preset && !sp.params)
       throw new Error(`createVegetationLayers: unknown species "${sp.name}" (give \`params\` for a custom one)`)
     const variants = Math.max(1, Math.round(sp.variants ?? options.variants ?? 3))
-    const tree: TreeParams = { ...DEFAULT_TREE_PARAMS, ...preset, ...(sp.params as Partial<TreeParams>) }
+    // At its `age`: a sapling's levels of detail, shadows and spacing are a sapling's, not the mature tree's.
+    const tree: TreeParams = youngTree({ ...DEFAULT_TREE_PARAMS, ...preset, ...(sp.params as Partial<TreeParams>) })
     const rock: RockParams = { ...rocks[sp.name as keyof typeof rocks], ...(sp.params as Partial<RockParams>) }
     const size = isRock ? rock.size : tree.height
     const k = vegetationLodScale(size)

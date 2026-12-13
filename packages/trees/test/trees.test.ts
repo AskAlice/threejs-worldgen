@@ -1063,6 +1063,22 @@ test('Plains and Utah flora species: deterministic non-empty trunk & foliage wit
   }
 })
 
+test('vegetation layers of young trees (age < 1) are sized like the young tree: LOD distances and shadows (common 138)', async () => {
+  const [mature, young] = await createVegetationLayers({
+    species: [
+      { name: 'oak', density: 1 },
+      { name: 'oakSapling', params: { ...species.oak, age: 0.2 }, density: 1 }
+    ],
+    variants: 1,
+    lodDistances: [40, 120, 340]
+  })
+  const height = species.oak.height * (0.08 + 0.92 * 0.2)
+  const k = Math.min(3, Math.max(0.12, height / 15))
+  assert.ok(Math.abs(young.lods[1].distance - 340 * k) < 1e-9, `${young.lods[1].distance} vs ${340 * k}`)
+  assert.ok(young.lods[1].distance < mature.lods[1].distance / 3)
+  assert.equal(young.castShadow, height >= 3.5)
+})
+
 test('vegetation LOD comes from camera distance only; impostors wait for bakeVegetationImpostors (common 105)', async () => {
   const layers = await createVegetationLayers({
     species: [{ name: 'oak', density: 0.8 }],
