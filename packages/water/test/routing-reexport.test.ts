@@ -7,4 +7,5 @@ test('water re-exports the routing primitives from heightfield (same functions, 
   assert.equal(water.fillDepressions, heightfield.fillDepressions)
   assert.equal(water.flowReceivers, heightfield.flowReceivers)
   assert.equal(water.flowAccumulation, heightfield.flowAccumulation)
+  assert.equal(water.monotoneBed, heightfield.monotoneBed)
 })

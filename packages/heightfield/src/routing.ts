@@ -12,16 +12,17 @@ const DIST = [1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2, 1, Math.SQRT2]
 
 /**
  * Priority-Flood depression filling (Barnes, Lehman & Mulla 2014). Every cell is raised to the
- * lowest level water there could spill out at, through the map edge or into the sea. With
- * `epsilon > 0` filled flats also get a tiny gradient (Priority-Flood+ε), so every cell has a strictly
- * lower neighbour and flow routing never gets stuck.
+ * lowest level water there could spill out at, through the map edge, into the sea or into an `outlets` cell (e.g. a
+ * river the routing should end in). With `epsilon > 0` filled flats also get a tiny gradient (Priority-Flood+ε), so
+ * every cell has a strictly lower neighbour and flow routing never gets stuck.
  */
 export function fillDepressions(
   heights: ArrayLike<number>,
   cols: number,
   rows: number,
   epsilon = 0,
-  seaLevel = -Infinity
+  seaLevel = -Infinity,
+  outlets?: ArrayLike<number>
 ): Float64Array {
   const n = cols * rows
   const filled = Float64Array.from(heights)
@@ -33,7 +34,7 @@ export function fillDepressions(
   for (let i = 0; i < n; i++) {
     const c = i % cols,
       r = (i / cols) | 0
-    if (c === 0 || r === 0 || c === cols - 1 || r === rows - 1 || filled[i] <= seaLevel) {
+    if (c === 0 || r === 0 || c === cols - 1 || r === rows - 1 || filled[i] <= seaLevel || outlets?.[i]) {
       closed[i] = 1
       open.push(filled[i], i)
     }
@@ -62,20 +63,21 @@ export function fillDepressions(
 
 /**
  * D8 flow routing: each cell drains to its steepest strictly-lower neighbour, or is an outlet (−1).
- * Sea cells (at or below `seaLevel` in the unfilled `heights`) are always outlets.
+ * Sea cells (at or below `seaLevel` in the unfilled `heights`) and `outlets` cells are always outlets.
  */
 export function flowReceivers(
   filled: ArrayLike<number>,
   cols: number,
   rows: number,
   heights: ArrayLike<number> = filled,
-  seaLevel = -Infinity
+  seaLevel = -Infinity,
+  outlets?: ArrayLike<number>
 ): Int32Array {
   const receivers = new Int32Array(cols * rows).fill(-1)
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const i = r * cols + c
-      if (heights[i] <= seaLevel) continue
+      if (heights[i] <= seaLevel || outlets?.[i]) continue
       let best = -1,
         steepest = 0
       for (let d = 0; d < 8; d++) {
@@ -119,6 +121,60 @@ export function flowAccumulation(
     if (--inflow[j] === 0) order[tail++] = j
   }
   return { accumulation: acc, order }
+}
+
+/** Options for {@link monotoneBed}. */
+export interface MonotoneBedOptions {
+  /** Channel cells (non-zero); others get no bed. Default: every cell. */
+  mask?: ArrayLike<number>
+  /** Deepest cut below a cell's own level a channel may make to get through a rim, metres. Default: no limit. */
+  maxBreach?: number
+  /**
+   * How far each cell lies below the spill level of its depression (filled minus raw height, ≤ 0 outside
+   * depressions). Where a channel ends at a rim, the cells after it that are still under the spill level are left
+   * out of the channel (the water stays in the depression), and a new channel starts past the spill point.
+   */
+  fillDepth?: ArrayLike<number>
+}
+
+/**
+ * A channel bed that never rises downstream: walking the drainage tree from upstream to downstream (`order` from
+ * {@link flowAccumulation}), each channel cell's bed is the lower of its own `levels` value and the lowest bed arriving
+ * from upstream, so channels cut through shallow rims instead of climbing over them (selective breaching, Lindsay
+ * 2016). Where getting through a rim would cut more than `maxBreach` below a cell's own level, the channel ends
+ * instead, and `end` marks its last cell.
+ *
+ * Returns the bed per cell (NaN off the channel) and the end flags. Along every link from a channel cell `i` to its
+ * receiver that is not an end, `bed[receiver] ≤ bed[i]`.
+ */
+export function monotoneBed(
+  levels: ArrayLike<number>,
+  receivers: Int32Array,
+  order: Int32Array,
+  { mask, maxBreach = Infinity, fillDepth }: MonotoneBedOptions = {}
+): { bed: Float64Array; end: Uint8Array } {
+  const n = levels.length
+  const bed = new Float64Array(n).fill(NaN)
+  const end = new Uint8Array(n)
+  const inflow = new Float64Array(n).fill(Infinity)
+  const pond = new Uint8Array(n)
+  for (let k = 0; k < order.length; k++) {
+    const i = order[k]
+    const r = receivers[i]
+    if (pond[i] && fillDepth && fillDepth[i] > 0) {
+      if (r >= 0) pond[r] = 1
+      continue
+    }
+    if (mask && !mask[i]) continue
+    const b = Math.min(levels[i], inflow[i])
+    bed[i] = b
+    if (r < 0) continue
+    if (levels[r] - b > maxBreach) {
+      end[i] = 1
+      pond[r] = 1
+    } else if (b < inflow[r]) inflow[r] = b
+  }
+  return { bed, end }
 }
 
 /** Binary min-heap of (key, index) pairs in typed arrays. */

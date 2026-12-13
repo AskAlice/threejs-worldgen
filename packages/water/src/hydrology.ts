@@ -1,8 +1,8 @@
 import type { FlattenPath, LocalFrame } from 'threejs-biomes'
-import { fillDepressions, flowAccumulation, flowReceivers } from 'threejs-heightfield'
+import { fillDepressions, flowAccumulation, flowReceivers, monotoneBed } from 'threejs-heightfield'
 
 // The routing primitives live in heightfield (so biomes can route without depending on water); re-exported here.
-export { fillDepressions, flowAccumulation, flowReceivers }
+export { fillDepressions, flowAccumulation, flowReceivers, monotoneBed }
 
 /**
  * Drainage-basin hydrology for bounded maps: fill depressions, route flow downhill, accumulate it,

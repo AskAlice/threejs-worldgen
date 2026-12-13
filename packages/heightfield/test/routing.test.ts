@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { fillDepressions, flowAccumulation, flowReceivers } from '../src/index.ts'
+import { fillDepressions, flowAccumulation, flowReceivers, monotoneBed } from '../src/index.ts'
 
 /** Row-major heights of a `cols × rows` grid from `f(col, row)`. */
 const heights = (cols: number, rows: number, f: (c: number, r: number) => number) => {
@@ -81,4 +81,73 @@ test('sea cells are outlets and are never filled', () => {
     assert.equal(filled[i], h[i])
     assert.equal(receivers[i], -1)
   }
+})
+
+test('outlet cells end the routing: they are never filled and drain nowhere', () => {
+  // A closed bowl (rim 10) with a river cell at its centre: water drains into the river instead of filling the bowl.
+  const outlets = new Uint8Array(21 * 21)
+  outlets[10 * 21 + 10] = 1
+  const filled = fillDepressions(basin, 21, 21, 1e-3, -Infinity, outlets)
+  const receivers = flowReceivers(filled, 21, 21, basin, -Infinity, outlets)
+  assert.equal(filled[10 * 21 + 10], basin[10 * 21 + 10])
+  assert.equal(receivers[10 * 21 + 10], -1)
+  // Without the outlet every inner cell would be filled to the notch at 6; with it the slopes stay as they were.
+  assert.equal(filled[10 * 21 + 14], basin[10 * 21 + 14])
+  let j = 10 * 21 + 16
+  while (receivers[j] >= 0) j = receivers[j]
+  assert.equal(j, 10 * 21 + 10, 'a slope cell drains into the outlet')
+})
+
+/** A chain of cells 0 → 1 → … → n−1 (cell n−1 is the outlet), with its topological order. */
+const chain = (n: number) => {
+  const receivers = Int32Array.from({ length: n }, (_, i) => (i < n - 1 ? i + 1 : -1))
+  return { receivers, order: Int32Array.from({ length: n }, (_, i) => i) }
+}
+
+test('monotoneBed cuts through a rim no deeper than maxBreach', () => {
+  const levels = [10, 8, 6, 7, 5, 3]
+  const { receivers, order } = chain(levels.length)
+  const { bed, end } = monotoneBed(levels, receivers, order, { maxBreach: 2 })
+  assert.deepEqual([...bed], [10, 8, 6, 6, 5, 3])
+  assert.deepEqual([...end], [0, 0, 0, 0, 0, 0])
+})
+
+test('monotoneBed ends a channel before a rim deeper than maxBreach and restarts past the spill point', () => {
+  // A pit at cell 2 (level 4) behind a rim at cell 4 (level 9): a 5 m cut, deeper than maxBreach.
+  const levels = [10, 8, 4, 7.5, 9, 6, 3]
+  const { receivers, order } = chain(levels.length)
+  const cut = monotoneBed(levels, receivers, order, { maxBreach: 2 })
+  assert.equal(cut.end[2], 1, 'the channel ends at the bottom of the pit')
+  assert.deepEqual([...cut.bed], [10, 8, 4, 7.5, 7.5, 6, 3])
+  // With the depression known (spill level 9), the cells under it stay out of the channel until the rim.
+  const fillDepth = levels.map((l, i) => (i >= 2 && i <= 3 ? 9 - l : 0))
+  const ponds = monotoneBed(levels, receivers, order, { maxBreach: 2, fillDepth })
+  assert.ok(Number.isNaN(ponds.bed[3]), 'the pond cell is not a channel')
+  assert.deepEqual([...ponds.bed.slice(4)], [9, 6, 3])
+})
+
+test('monotoneBed never rises downstream on a routed surface, and only on the masked cells', () => {
+  const cols = 40,
+    rows = 30
+  const h = heights(cols, rows, (c, r) => Math.sin(c * 0.7) * 3 + Math.cos(r * 0.5) * 2 + ((c * 7 + r * 13) % 5) * 0.4)
+  const filled = fillDepressions(h, cols, rows, 1e-3)
+  const receivers = flowReceivers(filled, cols, rows)
+  const { accumulation, order } = flowAccumulation(receivers)
+  const mask = accumulation.map((a) => (a >= 6 ? 1 : 0))
+  const levels = h.map((v) => v - 0.3)
+  const { bed, end } = monotoneBed(levels, receivers, order, { mask, maxBreach: 1.5 })
+  let links = 0
+  for (let i = 0; i < bed.length; i++) {
+    if (!mask[i]) {
+      assert.ok(Number.isNaN(bed[i]))
+      continue
+    }
+    assert.ok(bed[i] <= levels[i])
+    const r = receivers[i]
+    if (r < 0 || end[i]) continue
+    assert.ok(bed[r] <= bed[i], `bed rises from ${i} to ${r}`)
+    assert.ok(levels[r] - bed[r] <= 1.5 + 1e-9, 'no cut deeper than maxBreach')
+    links++
+  }
+  assert.ok(links > 50)
 })
