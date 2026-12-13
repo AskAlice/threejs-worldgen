@@ -1,12 +1,15 @@
 import {
   Color,
+  DataArrayTexture,
   DataTexture,
   LinearFilter,
   MeshPhysicalNodeMaterial,
   type MeshStandardNodeMaterial,
   RGBAFormat,
+  RGFormat,
   Vector2,
   Vector3,
+  Vector4,
   type Node
 } from 'three/webgpu'
 import {
@@ -26,6 +29,7 @@ import {
   float,
   floor,
   fract,
+  int,
   log2,
   max,
   min,
@@ -123,6 +127,10 @@ const blankPlanetTex = new DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, RGBAF
 blankPlanetTex.minFilter = LinearFilter
 blankPlanetTex.magFilter = LinearFilter
 blankPlanetTex.needsUpdate = true
+// Canopy clipmap before `WorldTerrain` attaches one: three layers, all unknown (no canopy).
+const blankCanopyTex = new DataArrayTexture(new Uint8Array(2 * 3), 1, 1, 3)
+blankCanopyTex.format = RGFormat
+blankCanopyTex.needsUpdate = true
 
 export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAIN_MATERIAL) {
   return {
@@ -199,7 +207,39 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
     /** Cloud layer altitude above planet radius, metres (used for sun-angle shadow parallax). */
     cloudAltitude: uniform(1800),
     /** Cloud longitudinal drift offset, radians. */
-    cloudOffset: uniform(0)
+    cloudOffset: uniform(0),
+    /** Cover clipmap of the distant canopy, one layer per level (see `CanopyCover`); `WorldTerrain` sets it. */
+    canopyCover: texture(blankCanopyTex),
+    /** Lattice points per side of each canopy clipmap level. */
+    canopySize: uniform(1),
+    /** Canopy level 0 (finest): 1/spacing (1/m), camera lattice x and z, reach in lattice cells. */
+    canopyLevel0: uniform(new Vector4()),
+    /** Canopy level 1: as `canopyLevel0`. */
+    canopyLevel1: uniform(new Vector4()),
+    /** Canopy level 2 (coarsest): as `canopyLevel0`. */
+    canopyLevel2: uniform(new Vector4()),
+    /** Render-space position of the local frame origin the cover field is laid out in. */
+    canopyFrame: uniform(new Vector3()),
+    /** Local frame's east axis. */
+    canopyEast: uniform(new Vector3(1, 0, 0)),
+    /** Local frame's north axis. */
+    canopyNorth: uniform(new Vector3(0, 0, -1)),
+    /** Local frame's up axis. */
+    canopyUp: uniform(new Vector3(0, 1, 0)),
+    /** Planet radius for the local frame's projection, metres; 0 on flat worlds. */
+    canopyRadius: uniform(0),
+    /** Distance where canopy starts to replace the ground, metres. */
+    canopyStart: uniform(600),
+    /** Distance where the canopy is complete, metres. */
+    canopyEnd: uniform(1400),
+    /** Distance where the canopy is gone again (the coarsest level's reach), metres. */
+    canopyFar: uniform(0),
+    /** Relief of the canopy bumps, × `canopyHeight`. */
+    canopyRelief: uniform(1.1),
+    /** Canopy height for the relief, metres. */
+    canopyHeight: uniform(18),
+    /** Forest floor albedo under full cover, × the ground's. */
+    canopyFloor: uniform(0.82)
   }
 }
 
@@ -1028,6 +1068,67 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     .mul(mix(float(1), float(0.76), distantBeachDamp))
     .mul(underwaterBedDark)
   color = color.add(vec3(sparkle.mul(snow).mul(nearMix).mul(0.45)))
+
+  // Distant canopy (T4; common 113): where tree instances end, forest is drawn as terrain shading from the cover
+  // clipmap (`CanopyCover`), a simplified Bruneton & Neyret shader-map. Cover is read in the local frame the cover
+  // field is laid out in (tangent plane, gnomonic on a planet), finest level first, each faded out before the edge of
+  // its window around the camera; unknown texels (tile not built yet) read as no cover.
+  const toFrame = positionWorld.sub(u.canopyFrame)
+  const sphereFrame = step(1, u.canopyRadius)
+  const gnomonic = mix(float(1), u.canopyRadius.div(max(u.canopyRadius.add(dot(toFrame, u.canopyUp)), 1)), sphereFrame)
+  const canopyLocal = vec2(dot(toFrame, u.canopyEast), dot(toFrame, u.canopyNorth).negate()).mul(gnomonic)
+  const canopyVertical = normalize(toFrame.mul(sphereFrame).add(u.canopyUp.mul(max(u.canopyRadius, 1))))
+  let canopyCover: Node<'float'> = float(0)
+  for (const [k, lv] of [u.canopyLevel2, u.canopyLevel1, u.canopyLevel0].map((l, i) => [2 - i, l] as const)) {
+    const g = canopyLocal.mul(lv.x)
+    const s = u.canopyCover.sample(g.add(0.5).div(u.canopySize)).depth(int(k)).level(float(0))
+    const reach = max(abs(g.x.sub(lv.y)), abs(g.y.sub(lv.z)))
+    const w = s.g.mul(smoothstep(lv.w, lv.w.mul(0.6), reach))
+    canopyCover = mix(canopyCover, s.r.div(max(s.g, 1 / 255)), w)
+  }
+  canopyCover = canopyCover.mul(submerge.oneMinus())
+  const canopyRamp = smoothstep(u.canopyStart, u.canopyEnd, camDist).mul(
+    smoothstep(u.canopyFar, u.canopyFar.mul(0.6), camDist)
+  )
+  const toCamera = normalize(cameraPosition.sub(positionWorld))
+  const viewUp = clamp(dot(toCamera, canopyVertical), 0.05, 1)
+  const sunUp = clamp(dot(u.sunDirection, canopyVertical), 0, 1)
+  // Gap fraction along the view (Poisson crowns): grazing views see closed canopy over open woodland.
+  const viewCover = float(1).sub(pow(canopyCover.oneMinus(), float(1).div(viewUp)))
+  const canopyMix = viewCover.mul(canopyRamp)
+  // Crowns (~12 m) and their clumps (~45 m), band-limited, only where the canopy shows.
+  const crowns = Fn(() => {
+    const out = float(0).toVar()
+    If(canopyMix.greaterThan(0.002), () => {
+      out.assign(
+        tiled(1 / 12)
+          .mul(band(12))
+          .mul(0.6)
+          .add(
+            tiled(1 / 45)
+              .mul(band(45))
+              .mul(0.4)
+          )
+      )
+    })
+    return out
+  })()
+  const canopyRgb = pow(attribute<'vec4'>('canopy', 'vec4').rgb, vec3(2.2))
+  // Self-shadow: the share of the visible crowns the sun lights grows as the view turns towards the sun (hot spot
+  // when it is behind the viewer); low sun shades crowns behind crowns.
+  const phase = dot(toCamera, u.sunDirection)
+  const crownLight = mix(float(0.55), float(1), phase.mul(0.5).add(0.5)).add(pow(max(phase, 0), 32).mul(0.3))
+  const crownShade = mix(float(1), float(0.7), sunUp.oneMinus().mul(canopyCover))
+  const canopyAlbedo = canopyRgb.mul(crownLight.mul(crownShade).mul(crowns.mul(0.3).add(1)))
+  // Ground under trees: litter and shade at every distance, plus crown shadows on the gaps once the canopy takes over.
+  const gapLit = pow(canopyCover.oneMinus(), float(1).div(max(sunUp, 0.08)))
+  const floorTint = mix(float(1), u.canopyFloor, canopyCover).mul(mix(float(1), gapLit.mul(0.5).add(0.5), canopyRamp))
+  color = mix(color.mul(floorTint), canopyAlbedo, canopyMix)
+  const canopyRelief = smoothstep(0.1, 0.9, canopyCover)
+    .add(crowns.mul(0.25).mul(canopyCover))
+    .mul(u.canopyHeight.mul(u.canopyRelief))
+    .mul(canopyRamp)
+
   const lum = color.dot(vec3(0.2126, 0.7152, 0.0722))
   color = mix(vec3(lum), color, u.saturation).mul(u.brightness)
 
@@ -1203,7 +1304,12 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const calmSwashNormal = normalize(mix(baseNormalView, planetUpView, swashFilm.mul(0.32)))
   const midBumpScale = min(u.bump, float(1.15)).div(max(u.bump, 1e-4))
   const macroNormalView = perturbNormal(
-    macroPatchBump.add(midBump.mul(midBumpScale)).add(farNormalRelief).add(rockRelief).add(seaWave),
+    macroPatchBump
+      .add(midBump.mul(midBumpScale))
+      .add(farNormalRelief)
+      .add(rockRelief)
+      .add(seaWave)
+      .add(canopyRelief.mul(float(1).sub(planetBlend))),
     u.bump,
     calmSwashNormal
   )
@@ -1228,7 +1334,11 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const dnDy = dFdy(perturbedNormal)
   const normalVar = clamp(dot(dnDx, dnDx).add(dot(dnDy, dnDy)), 0, 1)
   const glossyWet = swashFilm.mul(0.65)
-  const rawRoughness = mix(withSubmergedWater, mix(maskTex.g, float(0.14), maskTex.r.mul(0.25)), planetBlend)
+  const rawRoughness = mix(
+    mix(withSubmergedWater, float(0.88), canopyMix),
+    mix(maskTex.g, float(0.14), maskTex.r.mul(0.25)),
+    planetBlend
+  )
   material.roughnessNode = clamp(
     sqrt(
       rawRoughness
@@ -1250,7 +1360,7 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   specLocal = mix(specLocal, float(0.42), swashFilm)
   specLocal = specLocal.mul(mix(float(0.45), float(1), smoothstep(0.38, 1, shadowLight)))
   specLocal = mix(specLocal, float(0.9), oceanSurfaceMask)
-  material.specularIntensityNode = mix(specLocal, float(0.5), planetBlend)
+  material.specularIntensityNode = mix(mix(specLocal, float(0.28), canopyMix), float(0.5), planetBlend)
 
   const wetOrOcean = clamp(max(oceanSurfaceMask, max(swashFilm, snow)), 0, 1)
   material.specularColorNode = mix(vec3(0.62, 0.59, 0.55), vec3(1, 1, 1), max(wetOrOcean, planetBlend))
@@ -1261,7 +1371,8 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
     float(1)
       .sub(cavity.mul(0.2).mul(macroCavityStrength))
       .mul(mix(float(1), soilMicroAO, soilMask.mul(texAnyMix).mul(0.85)))
-      .mul(float(1).sub(crack.mul(rock).mul(0.22))),
+      .mul(float(1).sub(crack.mul(rock).mul(0.22)))
+      .mul(float(1).sub(canopyMix.mul(canopyCover).mul(0.2))),
     0.42,
     1
   )

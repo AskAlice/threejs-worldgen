@@ -6,7 +6,7 @@
  */
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from 'react'
 import { useFrame, useThree } from '@react-three/fiber'
-import type { Camera } from 'three/webgpu'
+import type { Camera, Renderer } from 'three/webgpu'
 import { World, type WorldInput } from './world.ts'
 import { WorldTerrain as WorldTerrainImpl, type TerrainInput } from './terrain.ts'
 import type { WorldWorkers } from './world-workers.ts'
@@ -93,6 +93,6 @@ export function WorldTerrain({
   })
 
   useImperativeHandle(ref, () => terrain!, [terrain])
-  useFrame(() => terrain?.update())
+  useFrame(({ gl }) => terrain?.update(undefined, gl as unknown as Renderer))
   return terrain ? <primitive object={terrain.object} /> : null
 }

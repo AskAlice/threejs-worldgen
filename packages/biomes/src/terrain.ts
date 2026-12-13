@@ -10,9 +10,11 @@ import {
   type Color,
   type MeshStandardNodeMaterial,
   type Object3D,
+  type Renderer,
   type Texture
 } from 'three/webgpu'
 import { subscribeScene } from 'threejs-heightfield'
+import { CanopyCover, DEFAULT_CANOPY, type CanopyOptions } from './canopy.ts'
 import { buildChunk, chunkId, chunkIndex, type ChunkData, type ChunkKey, type ChunkSettings } from './chunk.ts'
 import { selectChunks, type ChunkBounds, type LodHistory, type LodSettings } from './lod.ts'
 import {
@@ -46,10 +48,15 @@ export interface TerrainOptions extends LodSettings, ChunkSettings {
   origin: Vec3
   /** Surface look (see `TerrainMaterialOptions`). */
   material: TerrainMaterialOptions
+  /** Distant forest drawn as canopy shading where tree instances end (see `CanopyOptions`). */
+  canopy: CanopyOptions
 }
 
 /** Recursive partial input for {@link WorldTerrain.set}. */
-export type TerrainInput = Partial<Omit<TerrainOptions, 'material'>> & { material?: Partial<TerrainMaterialOptions> }
+export type TerrainInput = Partial<Omit<TerrainOptions, 'material' | 'canopy'>> & {
+  material?: Partial<TerrainMaterialOptions>
+  canopy?: Partial<CanopyOptions>
+}
 
 /** Default terrain settings: 33² vertex chunks, 4 km roots, metre-scale detail at the camera. */
 export const DEFAULT_TERRAIN: TerrainOptions = {
@@ -66,7 +73,8 @@ export const DEFAULT_TERRAIN: TerrainOptions = {
   castShadow: false,
   receiveShadow: true,
   origin: [0, 0, 0],
-  material: { ...DEFAULT_TERRAIN_MATERIAL }
+  material: { ...DEFAULT_TERRAIN_MATERIAL },
+  canopy: { ...DEFAULT_CANOPY }
 }
 
 /** Options for {@link WorldTerrain.create}. */
@@ -168,6 +176,8 @@ export class WorldTerrain {
   private input: TerrainInput
   private setDebug: (debug: TerrainMaterialOptions['debug']) => void
   private readonly blankMap: Texture
+  private readonly blankCanopy: Texture
+  private canopy: CanopyCover | null = null
 
   /** Creates the terrain, starts workers and builds the first view so the first frame has ground. */
   static async create(options: TerrainCreateOptions): Promise<WorldTerrain> {
@@ -212,6 +222,7 @@ export class WorldTerrain {
     this.uniforms = uniforms
     this.setDebug = setDebug
     this.blankMap = uniforms.albedoMap.value
+    this.blankCanopy = uniforms.canopyCover.value
     this.object.name = 'WorldTerrain'
     if (pool || createWorker) {
       this.pool =
@@ -231,16 +242,21 @@ export class WorldTerrain {
     })
     if (scene) {
       scene.add(this.object)
-      this.unhook = subscribeScene(scene, () => {
+      this.unhook = subscribeScene(scene, (renderer) => {
         if (performance.now() - this.lastUpdateMs < 4) return
-        this.update()
+        this.update(undefined, renderer as unknown as Renderer)
       })
     }
   }
 
   /** Merges settings (nested `material` merges too). Geometry settings rebuild chunks; look settings apply instantly. */
   set(input: TerrainInput): this {
-    this.input = { ...this.input, ...input, material: { ...this.input.material, ...input.material } }
+    this.input = {
+      ...this.input,
+      ...input,
+      material: { ...this.input.material, ...input.material },
+      canopy: { ...this.input.canopy, ...input.canopy }
+    }
     return this.apply()
   }
 
@@ -269,6 +285,13 @@ export class WorldTerrain {
       this.material.wireframe = m.wireframe
       this.material.needsUpdate = true
     }
+    const c = o.canopy
+    this.uniforms.canopyStart.value = c.start
+    this.uniforms.canopyEnd.value = Math.max(c.end, c.start + 1)
+    this.uniforms.canopyRelief.value = c.relief
+    this.uniforms.canopyHeight.value = c.height
+    this.uniforms.canopyFloor.value = c.floor
+    if (c.enabled !== !!this.canopy) this.setCanopy(c.enabled)
     if (before.resolution !== o.resolution || before.rootSize !== o.rootSize || before.skirt !== o.skirt) this.clear()
     if (before.origin.join() !== o.origin.join()) this.placeMeshes()
     for (const e of this.entries.values())
@@ -351,14 +374,16 @@ export class WorldTerrain {
 
   /**
    * Picks chunks for the camera, schedules builds and swaps meshes. Call once per frame (done for you
-   * when a `scene` was passed). `budgetMs` overrides `buildBudget` for main-thread builds.
+   * when a `scene` was passed). `budgetMs` overrides `buildBudget` for main-thread builds. With a `renderer`, also
+   * writes the distant canopy's newly built cover tiles to the GPU (the scene hook passes it).
    */
-  update(budgetMs = this.options.buildBudget): void {
+  update(budgetMs = this.options.buildBudget, renderer?: Renderer): void {
     this.lastUpdateMs = performance.now()
     this.frame++
     const o = this.options
     this.camera.getWorldPosition(this.camPos)
     const cam: Vec3 = [this.camPos.x + o.origin[0], this.camPos.y + o.origin[1], this.camPos.z + o.origin[2]]
+    if (this.canopy) this.followCanopy(this.canopy, cam, renderer)
     const maxElevation = this.maxElevation()
     const bounds = (k: ChunkKey): ChunkBounds | undefined => {
       const e = this.entries.get(chunkId(k))
@@ -454,6 +479,7 @@ export class WorldTerrain {
   dispose(): void {
     this.unhook()
     this.unsubscribe()
+    this.setCanopy(false)
     this.clear()
     this.pool?.share(this.shareKey, undefined)
     if (this.ownsPool) this.pool?.dispose()
@@ -463,6 +489,53 @@ export class WorldTerrain {
   }
 
   // --- internals ------------------------------------------------------------------------------------
+
+  // The canopy's cover clipmap needs the worker pool: its lattice tiles take ~0.15 s each to build.
+  private setCanopy(on: boolean) {
+    const u = this.uniforms
+    this.canopy?.dispose()
+    this.canopy = null
+    u.canopyCover.value = this.blankCanopy
+    if (!on || !this.pool?.size) return
+    const c = this.options.canopy
+    const canopy = new CanopyCover(this.world, this.pool, c.levels, c.size)
+    this.canopy = canopy
+    u.canopyCover.value = canopy.texture
+    u.canopySize.value = canopy.size
+    const f = this.world.frame
+    u.canopyEast.value.set(...f.east)
+    u.canopyNorth.value.set(...f.north)
+    u.canopyUp.value.set(...f.up)
+    u.canopyRadius.value = this.world.options.surface === 'sphere' ? this.world.options.radius : 0
+    u.canopyFar.value = canopy.reach() * canopy.spacing(2)
+  }
+
+  // Camera in the cover field's local frame (as the shader maps fragments), the clipmap windows around it, and the
+  // tiles that have arrived written within the upload budget.
+  private followCanopy(canopy: CanopyCover, cam: Vec3, renderer?: Renderer) {
+    const u = this.uniforms
+    const f = this.world.frame
+    const o = this.options.origin
+    const d = [cam[0] - f.origin[0], cam[1] - f.origin[1], cam[2] - f.origin[2]]
+    const dot = (a: Vec3) => d[0] * a[0] + d[1] * a[1] + d[2] * a[2]
+    const R = u.canopyRadius.value
+    const s = R > 0 ? R / Math.max(R + dot(f.up), 1) : 1
+    const x = s * dot(f.east)
+    const z = -s * dot(f.north)
+    canopy.follow(x, z)
+    const reach = canopy.reach()
+    ;[u.canopyLevel0, u.canopyLevel1, u.canopyLevel2].forEach((l, k) => {
+      const inv = 1 / canopy.spacing(k)
+      l.value.set(inv, x * inv, z * inv, reach)
+    })
+    u.canopyFrame.value.set(f.origin[0] - o[0], f.origin[1] - o[1], f.origin[2] - o[2])
+    if (renderer) canopy.upload(renderer, this.options.canopy.uploadKB * 1024)
+  }
+
+  /** Bytes of canopy cover written to the GPU by the last update (0 without a canopy). */
+  get canopyUpload(): number {
+    return this.canopy?.uploaded ?? 0
+  }
 
   // The shader's ground overrides follow the world's ground settings.
   private syncGround() {
@@ -562,6 +635,7 @@ export class WorldTerrain {
     geometry.setAttribute('climate', new BufferAttribute(data.climate, 4))
     geometry.setAttribute('biomeColor', new BufferAttribute(data.biomeColors, 3))
     geometry.setAttribute('forestFloor', new BufferAttribute(data.floor, 4))
+    geometry.setAttribute('canopy', new BufferAttribute(data.canopy, 4, true))
     geometry.setIndex(new BufferAttribute(data.index, 1))
     geometry.boundingSphere = new Sphere(new Vector3(), data.radius)
     const old = e.mesh
@@ -670,7 +744,8 @@ function resolve(input: TerrainInput): TerrainOptions {
   const o = {
     ...DEFAULT_TERRAIN,
     ...input,
-    material: { ...DEFAULT_TERRAIN.material, ...input.material }
+    material: { ...DEFAULT_TERRAIN.material, ...input.material },
+    canopy: { ...DEFAULT_TERRAIN.canopy, ...input.canopy }
   } as TerrainOptions
   for (const k of Object.keys(o) as (keyof TerrainOptions)[]) if (o[k] === undefined) (o as any)[k] = DEFAULT_TERRAIN[k]
   return o

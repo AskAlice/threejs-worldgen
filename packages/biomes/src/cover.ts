@@ -638,6 +638,11 @@ export class CoverLattice {
     return Promise.all(jobs).then(() => {})
   }
 
+  /** Built tile (`tx`, `tz`) as {@link buildCoverTile} returns it, or `undefined` while it is not built. */
+  tile(tx: number, tz: number): Float32Array | undefined {
+    return this.tiles.get(`${tx},${tz}`)
+  }
+
   /** Cover at local (x, z), bilinear between lattice points; NaN where its tile is not built yet. */
   at(x: number, z: number): number {
     return this.read(x, z, false)
