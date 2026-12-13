@@ -6,6 +6,7 @@ import { Grass, type GrassImpl } from 'threejs-grass/react'
 import { Scatter, ScatterImpl, disposeLayers, type ScatterLayer } from 'threejs-scatter/react'
 import type { World } from 'threejs-biomes'
 import { setTreeEnvironment } from 'threejs-trees'
+import { createCoverReader, type CoverReader } from '../../shared/cover-density'
 import { DemoWorld, View, mount, useDemoWorld, useHud, useSpec } from '../../shared/r3f-shared'
 import type { DemoWorld as DemoWorldHandle } from '../../shared/demo-world'
 import { exposeScatterForDebug } from '../../shared/demo-shot'
@@ -20,9 +21,7 @@ import {
   buildLineup,
   buildVegetationLayers,
   camOverride,
-  createCoverReader,
   createLineupGround,
-  type CoverReader,
   createSightClearance,
   describe,
   grassOptions,
@@ -34,6 +33,7 @@ import {
   type V3,
   type VegetationSettings
 } from '../shared/scatter-scene'
+import { worldWorkers } from '../../shared/world-workers'
 
 // threejs-scatter in React Three Fiber: the sandbox of scatter.ts with the <Scatter> and <Grass> components. 18 tree,
 // shrub, understory and rock species from threejs-trees stream over the globe world with biome- and water-aware
@@ -77,7 +77,7 @@ function Forest({
   // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them.
   const [cover, setCover] = useState<CoverReader | null>(null)
   useEffect(() => {
-    const reader = createCoverReader(world)
+    const reader = createCoverReader(world, worldWorkers())
     setCover(reader)
     return () => reader.dispose()
   }, [world])

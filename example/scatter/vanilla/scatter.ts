@@ -1,6 +1,7 @@
 import { Grass } from 'threejs-grass'
 import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
 import { setTreeEnvironment } from 'threejs-trees'
+import { createCoverReader } from '../../shared/cover-density'
 import { exposeScatterForDebug } from '../../shared/demo-shot'
 import { patch } from '../../shared/options-gui'
 import { classOf, createPanel, type PanelClass } from '../../shared/panel'
@@ -22,7 +23,6 @@ import {
   buildLineup,
   buildVegetationLayers,
   camOverride,
-  createCoverReader,
   createLineupGround,
   createSightClearance,
   describe,
@@ -33,6 +33,7 @@ import {
   vegetationOptions,
   worldOptions
 } from '../shared/scatter-scene'
+import { worldWorkers } from '../../shared/world-workers'
 
 // threejs-scatter + threejs-trees: 18 species streamed over the globe world (see ../shared/scatter-scene.ts).
 const params = new URLSearchParams(location.search)
@@ -70,7 +71,7 @@ if (lineup) {
   const world = env.world!
   const sightClearance = createSightClearance(cam)
   // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them.
-  cover = createCoverReader(world)
+  cover = createCoverReader(world, worldWorkers())
   const coverReady = cover.follow(
     cam?.pos[0] ?? camera.position.x,
     cam?.pos[2] ?? camera.position.z,

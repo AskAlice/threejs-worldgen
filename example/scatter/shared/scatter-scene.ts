@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { CoverLattice, createSample, type World } from 'threejs-biomes'
+import { createSample, type World } from 'threejs-biomes'
 import { presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import type { RuleSpec, Scatter, ScatterOptions, ScatterStats } from 'threejs-scatter'
 import {
@@ -19,6 +19,7 @@ import {
 import { globeDrop } from '../../shared/globe'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
+import type { CoverReader } from '../../shared/cover-density'
 import { worldWorkers } from '../../shared/world-workers'
 import { SMALL_FLORA_RE, type SightClearance, VEG_COVER, VEG_RULES, VEG_WORLD, type VegParams } from './veg-rules'
 
@@ -311,33 +312,6 @@ export function createSightClearance(cam: { pos: V3; target: V3 } | null): Sight
   }
   return sc
 }
-
-/** Cover tiles are kept this far beyond the scatter's reach around the camera (they are 1 km wide). */
-const COVER_MARGIN = 400
-
-/**
- * The world's cover field around the camera: 16 m lattice tiles built on the page's worker pool, read bilinearly
- * (computed on this thread, to the same values, only where a tile has not arrived yet).
- */
-export function createCoverReader(world: World) {
-  const lattice = new CoverLattice({ world, pool: worldWorkers() })
-  let lastX = NaN
-  let lastZ = NaN
-  let last = Promise.resolve()
-  return {
-    at: (x: number, z: number): number => lattice.sample(x, z),
-    /** Keeps the tiles within `reach` (+ a margin) of (x, z) built; cheap every frame. Resolves once they are. */
-    follow(x: number, z: number, reach: number): Promise<void> {
-      if (Math.hypot(x - lastX, z - lastZ) < 64) return last
-      lastX = x
-      lastZ = z
-      last = lattice.request(x, z, reach + COVER_MARGIN)
-      return last
-    },
-    dispose: () => lattice.dispose()
-  }
-}
-export type CoverReader = ReturnType<typeof createCoverReader>
 
 /**
  * The sandbox's vegetation as data: `density` for `buildVegetationLayers` and the `Scatter` settings (rules, terrain,

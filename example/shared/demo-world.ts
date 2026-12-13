@@ -28,15 +28,7 @@ import {
 } from 'three/tsl'
 import { bloom } from 'three/addons/tsl/display/BloomNode.js'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
-import {
-  createFarmlandSample,
-  createSample,
-  farmlandAt,
-  type TerrainInput,
-  type World,
-  type WorldInput,
-  type WorldTerrain
-} from 'threejs-biomes'
+import { createSample, type TerrainInput, type World, type WorldInput, type WorldTerrain } from 'threejs-biomes'
 import { Grass, presets as grassPresets, type GrassInput, type PresetName } from 'threejs-grass'
 import {
   FarmlandTiles,
@@ -86,6 +78,7 @@ import {
   updateGlobeClipPlanes,
   type GlobeFlatPadOptions
 } from './globe'
+import { createCanopyDensity, createCoverReader, type CoverReader } from './cover-density'
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
 import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from './demo-shot'
 import { globePivot } from './globe-pivot'
@@ -368,58 +361,18 @@ export interface DemoWorld {
   dispose(): void
 }
 
+// Trees draw the cover field (`createCanopyDensity`): `density` 1 keeps as many as the cover asks for, split between
+// them in each biome's proportions. They take no `cluster`: the cover field's stands are the clumping.
 const DEFAULT_BG_SPECIES: VegetationSpecies[] = [
   // Temperate & riparian canopy (shared broadleaf & conifer blue-noise disks)
-  {
-    name: 'oak',
-    density: 0.28,
-    group: 'broadleaf',
-    maxSlope: 0.65,
-    cluster: { scale: 110, threshold: 0.4, strength: 0.8 }
-  },
-  {
-    name: 'birch',
-    density: 0.22,
-    group: 'broadleaf',
-    maxSlope: 0.65,
-    cluster: { scale: 95, threshold: 0.42, strength: 0.75 }
-  },
-  {
-    name: 'cottonwood',
-    density: 0.24,
-    group: 'broadleaf',
-    maxSlope: 0.6,
-    cluster: { scale: 105, threshold: 0.42, strength: 0.8 }
-  },
-  {
-    name: 'spruce',
-    density: 0.42,
-    group: 'conifer',
-    maxSlope: 0.7,
-    cluster: { scale: 140, threshold: 0.45, strength: 0.85 }
-  },
+  { name: 'oak', density: 1, group: 'broadleaf', maxSlope: 0.65 },
+  { name: 'birch', density: 1, group: 'broadleaf', maxSlope: 0.65 },
+  { name: 'cottonwood', density: 1, group: 'broadleaf', maxSlope: 0.6 },
+  { name: 'spruce', density: 1, group: 'conifer', maxSlope: 0.7 },
   // Utah / semi-arid pinyon-juniper & scrub-oak woodland
-  {
-    name: 'pinyon',
-    density: 0.34,
-    group: 'aridWoodland',
-    maxSlope: 0.75,
-    cluster: { scale: 100, threshold: 0.42, strength: 0.78 }
-  },
-  {
-    name: 'juniper',
-    density: 0.38,
-    group: 'aridWoodland',
-    maxSlope: 0.75,
-    cluster: { scale: 90, threshold: 0.4, strength: 0.75 }
-  },
-  {
-    name: 'scrubOak',
-    density: 0.3,
-    group: 'aridWoodland',
-    maxSlope: 0.75,
-    cluster: { scale: 80, threshold: 0.42, strength: 0.75 }
-  },
+  { name: 'pinyon', density: 1, group: 'aridWoodland', maxSlope: 0.75 },
+  { name: 'juniper', density: 1, group: 'aridWoodland', maxSlope: 0.75 },
+  { name: 'scrubOak', density: 1, group: 'aridWoodland', maxSlope: 0.75 },
   // Plains & Utah steppe brush
   {
     name: 'sagebrush',
@@ -477,6 +430,8 @@ const DEFAULT_BG_SPECIES: VegetationSpecies[] = [
 
 const TALL_TREE_REGEX =
   /^(fern|shrub|dwarfShrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|tallGrassTuft|flowers|succulent|reed|rock|boulder|pebble|scree)$/
+/** Water plants: placed by their biome rules, on water, not by the cover field. */
+const AQUATIC = new Set(['reed', 'mangrove', 'lilyPad'])
 
 function smoothRange(a: number, b: number, v: number): number {
   const t = Math.min(1, Math.max(0, (v - a) / (b - a)))
@@ -580,13 +535,12 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let rivers: Rivers | null = null
   let scatter: Scatter | null = null
   let scatterLayers: ScatterLayer[] = []
+  let cover: CoverReader | null = null
   let grass: Grass | null = null
   let props: Props | null = null
   let network: NetworkTiles | null = null
   let landUse: SettlementLandUse | null = null
   let farmland: FarmlandTiles | null = null
-  let landUseRadius = 0 // the background trees' reach (stage 6); pages that scatter their own trees request their own
-  const landUseAt = [Number.NaN, Number.NaN]
   let vehicles: Fleet | null = null
   let pipeline: THREE.RenderPipeline | null = null
   let bloomPass: ReturnType<typeof bloom> | null = null
@@ -614,6 +568,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     landUse?.dispose()
     grass?.dispose()
     scatter?.dispose()
+    cover?.dispose()
     if (scatterLayers.length) disposeLayers(scatterLayers)
     rivers?.dispose()
     ocean?.dispose()
@@ -1087,6 +1042,17 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
           bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
         }
       }
+      const maxDistance = treesOpts.maxDistance ?? 360
+      // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them. The lattice
+      // also loads the world's land-use areas there, which `clears` reads.
+      const coverReader = createCoverReader(activeWorld, worldWorkers())
+      cover = coverReader
+      const coverReady = coverReader.follow(camera.position.x, camera.position.z, maxDistance)
+      const canopy = createCanopyDensity(
+        activeWorld,
+        speciesList.map((s) => s.name).filter((n) => !TALL_TREE_REGEX.test(n) && !AQUATIC.has(n)),
+        coverReader.at
+      )
       const vegSample = createSample(8)
       let lastVegX = NaN
       let lastVegZ = NaN
@@ -1099,19 +1065,11 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         return vegSample
       }
       const vegLandUse = landUse
-      landUseRadius = (treesOpts.maxDistance ?? 360) + 400
-      await vegLandUse?.request(camera.position.x, camera.position.z, landUseRadius)
-      // Tall trees on farmland at its cover (pasture 4%, orchards 40%), until these trees follow the cover field (133).
-      const vegFarm = createFarmlandSample()
-      const farmShare = (x: number, z: number): number => {
-        const kind = vegLandUse ? farmlandAt(activeWorld, x, z, vegFarm).kind : null
-        return kind ? activeWorld.options.cover.farmland.cover[kind] : 1
-      }
       const density = (name: string, x: number, z: number): number => {
         const isTall = !TALL_TREE_REGEX.test(name)
         if (isExcluded(x, z, isTall) || vegLandUse?.clears(x, z, isTall)) return 0
         sampleVegAt(x, z)
-        const isAquatic = name === 'reed' || name === 'mangrove' || name === 'lilyPad'
+        const isAquatic = AQUATIC.has(name)
         if (!isAquatic) {
           if (!Number.isNaN(vegSample.waterLevel) && vegSample.elevation <= vegSample.waterLevel + 0.35) return 0
           const localSea = sphere
@@ -1119,12 +1077,13 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
             : activeWorld.options.seaLevel
           if (vegSample.elevation < localSea + 0.6) return 0
         }
+        if (canopy.trees.has(name)) return canopy.density(name, x, z, vegSample)
         let d = 0
         for (let k = 0; k < vegSample.count; k++) {
           const entry = activeWorld.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
           if (entry) d += vegSample.weights[k] * entry.probability
         }
-        if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1)) * (isTall ? farmShare(x, z) : 1)
+        if (d > 0) return Math.min(1, d / (bestSpecies[name] || 1))
         // Fallback only for caller-supplied species absent from the world's biome scatter tables.
         if (!(name in bestSpecies)) {
           const topBiome = activeWorld.options.biomes[vegSample.biomes[0]]
@@ -1143,13 +1102,15 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         onProgress: (done, total, d) => report(0.72 + (total > 0 ? done / total : 1) * 0.09, d)
       })
       checkAborted()
+      await coverReady
+      checkAborted()
       scatter = await Scatter.createAsync({
         camera,
         scene,
         terrain: world.height,
         layers: scatterLayers,
         seed: numSeed,
-        maxDistance: treesOpts.maxDistance ?? 360,
+        maxDistance,
         buildBudget: treesOpts.buildBudget ?? 3,
         warmupMs: 900,
         onProgress: (f, d) => report(0.81 + f * 0.05, d)
@@ -1509,16 +1470,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
 
   // Shadows centre on the camera (the sky's default), never the orbit target: common 105.
   function follow(_target?: THREE.Vector3, dt = 0) {
-    // Land-use areas follow the camera on the pool, so the trees' clearing mask never builds one on this thread.
-    if (
-      landUse &&
-      landUseRadius > 0 &&
-      !(Math.hypot(camera.position.x - landUseAt[0], camera.position.z - landUseAt[1]) < 128)
-    ) {
-      landUseAt[0] = camera.position.x
-      landUseAt[1] = camera.position.z
-      landUse.request(landUseAt[0], landUseAt[1], landUseRadius).catch(console.error)
-    }
+    // Cover tiles (and the land-use areas the trees' clearing mask reads) follow the camera on the pool.
+    if (scatter) void cover?.follow(camera.position.x, camera.position.z, scatter.settings.maxDistance)
     if (sphere && camera instanceof THREE.PerspectiveCamera) {
       const groundElevation = world ? world.height(camera.position.x, camera.position.z) : undefined
       updateGlobeClipPlanes(camera, planetCenter, radius, baseMinNear, undefined, groundElevation)

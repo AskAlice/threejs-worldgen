@@ -42,6 +42,7 @@ import {
 import { installDemoFpsCounter, keepAboveGround } from '../../shared/shared'
 import { exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
 import { worldWorkers } from '../../shared/world-workers'
+import { createCanopyDensity, createCoverReader, type CoverReader } from '../../shared/cover-density'
 import {
   afterFirstFrame,
   getDemoLoader,
@@ -99,6 +100,8 @@ export interface SurfaceRuntime {
   rivers: Rivers
   layers: ScatterLayer[]
   scatter: Scatter
+  /** The cover field the scatter's trees follow, read through lattice tiles built on the worker pool. */
+  cover: CoverReader
   grass: Grass
   fauna: Fauna
   rain: Precipitation
@@ -176,80 +179,19 @@ export const SKY_CLOUDS: Record<WeatherPreset, { coverage: number; systemSize: n
   snow: { coverage: 1, systemSize: 0 }
 }
 
+// Trees draw the cover field (`createCanopyDensity`): `density` 1 keeps as many as the cover asks for, split between
+// them in each biome's proportions. They take no `cluster`: the cover field's stands are the clumping.
 const VEGETATION_SPECIES: VegetationSpecies[] = [
-  {
-    name: 'oak',
-    density: 0.34,
-    group: 'broadleaf',
-    maxSlope: 0.65,
-    cluster: { scale: 120, threshold: 0.44, strength: 0.88 }
-  },
-  {
-    name: 'maple',
-    density: 0.25,
-    group: 'broadleaf',
-    maxSlope: 0.65,
-    cluster: { scale: 100, threshold: 0.48, strength: 0.8 }
-  },
-  {
-    name: 'cottonwood',
-    density: 0.24,
-    group: 'broadleaf',
-    maxSlope: 0.6,
-    cluster: { scale: 100, threshold: 0.44, strength: 0.8 }
-  },
-  {
-    name: 'redwood',
-    density: 0.28,
-    group: 'conifer',
-    maxSlope: 0.68,
-    cluster: { scale: 150, threshold: 0.5, strength: 0.92 }
-  },
-  {
-    name: 'spruce',
-    density: 0.32,
-    group: 'conifer',
-    maxSlope: 0.7,
-    cluster: { scale: 130, threshold: 0.48, strength: 0.88 }
-  },
-  {
-    name: 'birch',
-    density: 0.22,
-    group: 'broadleaf',
-    maxSlope: 0.65,
-    cluster: { scale: 95, threshold: 0.5, strength: 0.8 }
-  },
-  {
-    name: 'palm',
-    density: 0.22,
-    group: 'broadleaf',
-    maxSlope: 0.55,
-    cluster: { scale: 80, threshold: 0.52, strength: 0.75 }
-  },
-  {
-    name: 'juniper',
-    density: 0.28,
-    group: 'aridWoodland',
-    spacing: 7.5,
-    maxSlope: 0.74,
-    cluster: { scale: 76, threshold: 0.44, strength: 0.76 }
-  },
-  {
-    name: 'pinyon',
-    density: 0.25,
-    group: 'aridWoodland',
-    spacing: 8.0,
-    maxSlope: 0.74,
-    cluster: { scale: 82, threshold: 0.46, strength: 0.76 }
-  },
-  {
-    name: 'scrubOak',
-    density: 0.28,
-    group: 'aridWoodland',
-    spacing: 6.5,
-    maxSlope: 0.76,
-    cluster: { scale: 68, threshold: 0.42, strength: 0.74 }
-  },
+  { name: 'oak', density: 1, group: 'broadleaf', maxSlope: 0.65 },
+  { name: 'maple', density: 1, group: 'broadleaf', maxSlope: 0.65 },
+  { name: 'cottonwood', density: 1, group: 'broadleaf', maxSlope: 0.6 },
+  { name: 'redwood', density: 1, group: 'conifer', maxSlope: 0.68 },
+  { name: 'spruce', density: 1, group: 'conifer', maxSlope: 0.7 },
+  { name: 'birch', density: 1, group: 'broadleaf', maxSlope: 0.65 },
+  { name: 'palm', density: 1, group: 'broadleaf', maxSlope: 0.55 },
+  { name: 'juniper', density: 1, group: 'aridWoodland', spacing: 7.5, maxSlope: 0.74 },
+  { name: 'pinyon', density: 1, group: 'aridWoodland', spacing: 8.0, maxSlope: 0.74 },
+  { name: 'scrubOak', density: 1, group: 'aridWoodland', spacing: 6.5, maxSlope: 0.76 },
   {
     name: 'sagebrush',
     density: 0.44,
@@ -712,6 +654,17 @@ export async function createSurfaceRuntime(
   const cameraPositions = [sites.coastal.position, sites.forest.position, sites.river.position]
   const SMALL_FLORA_RE =
     /^(fern|reed|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|shrub|boulder|rock)$/
+  const scatterReach = isWebGPU ? 280 : 220
+  // WebGL keeps half the trees the cover asks for: its forest view then draws about the triangles it drew before 133.
+  const treeShare = isWebGPU ? 1 : 0.5
+  // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them.
+  const cover = createCoverReader(world, worldWorkers())
+  const coverReady = cover.follow(camera.position.x, camera.position.z, scatterReach)
+  const canopy = createCanopyDensity(
+    world,
+    VEGETATION_SPECIES.map((sp) => sp.name).filter((n) => !SMALL_FLORA_RE.test(n)),
+    cover.at
+  )
   const vegSample = createSample(8)
   const vegCheckSample = createSample(8)
   let lastVegX = NaN
@@ -763,6 +716,7 @@ export async function createSurfaceRuntime(
     const aboveSea = s.elevation - world.options.seaLevel
     if (name !== 'reed' && aboveSea < (isSmall ? 0.9 : 2.1)) return 0
     if (s.temperature < world.options.ground.snowTemperature) return 0
+    if (canopy.trees.has(name)) return canopy.density(name, x, z, s) * treeShare
     let density = 0
     for (let k = 0; k < s.count; k++) {
       const entry = world.options.biomes[s.biomes[k]].scatter.find((item) => item.species === name)
@@ -799,6 +753,7 @@ export async function createSurfaceRuntime(
     }
   })
 
+  await coverReady
   const scatter = await Scatter.createAsync({
     camera,
     frame: world.frame,
@@ -806,7 +761,7 @@ export async function createSurfaceRuntime(
     terrain: world.height,
     layers,
     seed: numericSeed,
-    maxDistance: isWebGPU ? 280 : 220,
+    maxDistance: scatterReach,
     buildBudget: 2,
     warmupMs: 650,
     onProgress: (f, d) => demoLoader.task('surface', 88).update(0.85 + f * 0.05, d)
@@ -982,6 +937,7 @@ export async function createSurfaceRuntime(
     rivers,
     layers,
     scatter,
+    cover,
     grass,
     fauna,
     rain,
@@ -997,6 +953,7 @@ export async function createSurfaceRuntime(
       fauna.dispose()
       grass.dispose()
       scatter.dispose()
+      cover.dispose()
       disposeLayers(layers)
       rivers.dispose()
       ocean.dispose()
@@ -1607,6 +1564,7 @@ export class WorldShowcase {
     s.ocean.update(dt)
     s.rivers.update(dt)
     s.scatter.setOrigin(s.world.frame.origin, s.world.frame)
+    void s.cover.follow(s.camera.position.x, s.camera.position.z, s.scatter.settings.maxDistance)
     s.scatter.update()
     s.grass.setOrigin(s.world.frame.origin, s.world.frame)
     s.grass.update()

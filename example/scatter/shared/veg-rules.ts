@@ -1,6 +1,7 @@
 import { CoverLattice, createSample, sharedWorld, World } from 'threejs-biomes'
 import { SettlementLandUse } from 'threejs-city'
 import type { DensityFn, ScatterRules } from 'threejs-scatter'
+import { createCanopyDensity } from '../../shared/cover-density.ts'
 import { globeDrop } from '../../shared/globe-world.ts'
 
 // The scatter sandbox's vegetation density and terrain as threejs-scatter rules, so its tiles build on the world
@@ -30,32 +31,6 @@ export interface SightClearance {
   corridorRadius: number
 }
 
-/** Biome species the sandbox does not build, drawn as a similar one it does until common 126 places them. */
-const STAND_IN: Record<string, string> = {
-  maple: 'beech',
-  fir: 'spruce',
-  pine: 'spruce',
-  redwood: 'spruce',
-  olive: 'scrubOak',
-  cypress: 'juniper'
-}
-
-/** Per biome: each sandbox tree's share of that biome's trees (its scatter-table probabilities, as ratios). */
-function canopyMix(world: World, trees: ReadonlySet<string>): Map<string, number>[] {
-  return world.options.biomes.map((b) => {
-    const mix = new Map<string, number>()
-    let total = 0
-    for (const e of b.scatter) {
-      const name = STAND_IN[e.species] ?? e.species
-      if (!trees.has(name)) continue
-      mix.set(name, (mix.get(name) ?? 0) + e.probability)
-      total += e.probability
-    }
-    for (const [k, v] of mix) mix.set(k, v / total)
-    return mix
-  })
-}
-
 /**
  * Per-species density: trees follow the cover field (`cover`), split by the biome mix; shrubs, understory and rocks
  * by biome weights with moisture/aridity/elevation fallbacks; nothing on water, in the sight clearance or in the
@@ -74,7 +49,7 @@ export function createVegDensity(
       bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
     }
   }
-  const mixes = canopyMix(world, new Set(trees))
+  const canopy = createCanopyDensity(world, trees, cover)
   // Corridor strips and farmland at their exact edges (the 16 m cover lattice blurs them).
   const landUse = world.landUse instanceof SettlementLandUse ? world.landUse : null
 
@@ -138,18 +113,7 @@ export function createVegDensity(
     if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7)) return 0
 
     // `isWaterSafe` already filled `vegSample` for `(x, z)`
-    if (!isSmall) {
-      // This tree's share of the trees of the biomes here that have any (the page draws no palms, acacias, …).
-      let share = 0
-      let wooded = 0
-      for (let k = 0; k < vegSample.count; k++) {
-        const mix = mixes[vegSample.biomes[k]]
-        if (!mix?.size) continue
-        wooded += vegSample.weights[k]
-        share += vegSample.weights[k] * (mix.get(name) ?? 0)
-      }
-      return share > 0 ? (cover(x, z) * share) / wooded : 0
-    }
+    if (!isSmall) return canopy.density(name, x, z, vegSample)
     let biomeW = 0
     for (let k = 0; k < vegSample.count; k++) {
       const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
