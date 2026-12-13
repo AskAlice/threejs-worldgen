@@ -1593,7 +1593,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     setSun,
     setNight,
     setWeather,
-    extras: { world, rivers } // for captures (creek and river stats)
+    // For captures (creek and river stats, canopy uploads).
+    extras: {
+      world,
+      rivers,
+      get terrain() {
+        return terrain
+      }
+    }
   })
 
   return {
