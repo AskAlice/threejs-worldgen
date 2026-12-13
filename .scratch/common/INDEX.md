@@ -64,3 +64,5 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [135: Crowd demo reported broken, not reproduced](issues/135-crowd-demo-reported-broken.md) — needs-info
 - [136: Forest gate exits 1 with no message when its GPU lock wait times out](issues/136-forest-gate-exits-silently-when-the-gpu-lock-wait-times-out.md) — ready-for-agent
 - [137: Far flora impostors read fuller than the meshes they replace](issues/137-far-flora-impostors-read-fuller-than-their-meshes.md) — needs-triage
+- [138: Place understory and forest-floor flora on the forest pages by canopy light](issues/138-place-understory-by-canopy-light.md) — ready-for-agent (after 133)
+- [139: Near forest-floor pieces: fallen branches, cones and leaf clumps](issues/139-near-forest-floor-pieces.md) — needs-triage

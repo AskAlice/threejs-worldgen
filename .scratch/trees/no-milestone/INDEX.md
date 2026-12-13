@@ -9,3 +9,4 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [01: Fix leaf alpha halos, upgrade species leaf atlases, crown density, bark, snow, silhouettes, branch collars & impostor weather](issues/01-photoreal-trees-leaf-atlases-alpha-halos-bark-snow-silhouettes-and-impostor-weather.md) — P1 · Wave 1 · resolved
 - [01: Photoreal tree materials, crowns and scale](issues/01-photoreal-tree-materials-and-scale.md) — done
 - [02: Irregular crowns, visible scaffold branches and lifted canopies](issues/02-irregular-crowns-and-lifted-canopies.md) — done
+- [06: Vigour, wind and season on the floor and understory generators](issues/06-floor-and-understory-generator-options.md) — needs-triage

@@ -11,3 +11,9 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add the edge, cl
 - [ ] Forest edges and clearings have a distinct edge band
 - [ ] Riparian species line creeks; dry/high species sit near the treeline and in arid biomes
 - [ ] Gate 110 passes
+
+## Comments
+
+- **2026-12-13** — From 125: `understoryDensity(cover, 'edge')` (threejs-biomes) is densest at stand edges and in
+  clearings (cover ~0.1–0.5) and near zero under closed canopy and on open land; edge flora can join a biome's
+  `BiomeDef.understory` with niche `edge`. Placement on the pages is [138](138-place-understory-by-canopy-light.md).
