@@ -86,6 +86,10 @@ function, and `ref` gives you the `ScatterImpl` instance (for `query` and `stats
 | `rules` | `null` | `ScatterRules`: named functions built from rule specs, `{ density: { name: (params, shared) => (x, z) => d }, height: { name: (params, shared) => (x, z) => y } }`. |
 | `shared` | empty | What the rules read on this thread (e.g. the world they sample). |
 | `pool` | `null` | Worker pool (`threejs-biomes` `WorldWorkers`) that builds tiles, when `terrain` and every `density` are numbers or rule specs. |
+
+`camera`, `scene`, `terrain`, `rules`, `shared` and `pool` are given at creation (`<Scatter>` recreates the scatter when
+one changes); `set` changes the rest.
+
 | `layers` | `[]` | `ScatterLayer[]`, below. |
 
 Layer fields (all but `name` have defaults):
@@ -109,8 +113,7 @@ Layer fields (all but `name` have defaults):
 | `impostor` | `null` | Far level drawn after the meshes (from `bakeImpostor`). |
 | `castShadow` / `receiveShadow` | `true` | |
 
-Everything is plain JSON except `terrain`, `camera`, `scene`, `rules`, `shared`, `pool`, a function `density`, and the
-LOD geometries and materials.
+Settings are plain JSON (so panels can clone them) except a function `density` and the LOD geometries and materials.
 
 ### Building tiles in workers
 

@@ -133,18 +133,6 @@ export interface ScatterSettings {
   frame: ScatterFrame | null
   /** The kinds of objects to scatter. */
   layers: ScatterLayer[]
-  /**
-   * Named rules that build density and terrain functions from {@link RuleSpec}s (a layer's `density`, the `terrain`).
-   * With rules for everything, tiles can build on worker threads (`pool`).
-   */
-  rules: ScatterRules | null
-  /** What the rules read on this thread (e.g. the world they sample); share the workers' with `pool.share`. */
-  shared: ReadonlyMap<string, unknown>
-  /**
-   * Worker pool that builds tiles (`threejs-biomes` `WorldWorkers` whose workers serve `scatterJobs(rules)`). Used
-   * when the terrain and every density are numbers or rule specs; otherwise tiles build on this thread.
-   */
-  pool: ScatterPool | null
   /** Voxel style of the placement, 0 = off … 1 = bases on voxel column centres and yaws on quarter turns. */
   voxel: number
   /** Voxel edge, metres. */
@@ -172,6 +160,18 @@ export interface ScatterOptions extends ScatterInput {
    * (`ScatterRules.height`, needed to build tiles in workers), or omit for flat ground.
    */
   terrain?: Terrain | RuleSpec
+  /**
+   * Named rules that build density and terrain functions from {@link RuleSpec}s (a layer's `density`, the `terrain`).
+   * With rules for everything, tiles can build on worker threads (`pool`).
+   */
+  rules?: ScatterRules | null
+  /** What the rules read on this thread (e.g. the world they sample); share the workers' with `pool.share`. */
+  shared?: ReadonlyMap<string, unknown>
+  /**
+   * Worker pool that builds tiles (`threejs-biomes` `WorldWorkers` whose workers serve `scatterJobs(rules)`). Used
+   * when the terrain and every density are numbers or rule specs; otherwise tiles build on this thread.
+   */
+  pool?: ScatterPool | null
 }
 
 /** Live counters of a {@link Scatter}, refreshed on every {@link Scatter.update}. */
@@ -217,9 +217,6 @@ const DEFAULTS: Omit<ScatterSettings, 'layers' | 'origin' | 'frame'> = {
   refreshDistance: 1,
   tileReach: [600, 2400],
   heightCells: 16,
-  rules: null,
-  shared: new Map(),
-  pool: null,
   voxel: 0,
   voxelSize: 1
 }
@@ -359,8 +356,9 @@ export class Scatter {
   private placing: ScatterLayer[] = []
   /** The terrain rule tiles are built with in workers, or null when they build on this thread. */
   private jobTerrain: RuleSpec | null = null
-  private envRules: ScatterRules | null | undefined
-  private envShared: ReadonlyMap<string, unknown> | undefined
+  private readonly rules: ScatterRules | null
+  private readonly shared: ReadonlyMap<string, unknown>
+  private readonly workers: ScatterPool | null
   private jobs = 0
   private readonly uid = ++scatterIds
   private groups: LayerGroup[] = []
@@ -425,10 +423,13 @@ export class Scatter {
   }
 
   /** Prefer {@link Scatter.create}, which also builds all tiles up front. */
-  constructor({ camera, scene, terrain, ...input }: ScatterOptions) {
+  constructor({ camera, scene, terrain, rules = null, shared = new Map(), pool = null, ...input }: ScatterOptions) {
     this.camera = camera
+    this.rules = rules
+    this.shared = shared
+    this.workers = pool
     this.terrain = terrain
-    if (!isRule(terrain)) this.sampleHeight = createHeightSampler(terrain)
+    this.sampleHeight = this.heightOf(terrain)
     this.object.name = 'Scatter'
     this.set(input)
     if (scene) {
@@ -459,11 +460,13 @@ export class Scatter {
   /** Swaps the terrain (mesh, height function or rule spec) and regenerates every tile. */
   setTerrain(terrain?: Terrain | RuleSpec): void {
     this.terrain = terrain
-    this.sampleHeight = isRule(terrain)
-      ? resolveRule(this.settings.rules?.height, terrain, this.settings.shared)
-      : createHeightSampler(terrain)
+    this.sampleHeight = this.heightOf(terrain)
     this.apply()
     this.regenerate()
+  }
+
+  private heightOf(terrain?: Terrain | RuleSpec): HeightFn {
+    return isRule(terrain) ? resolveRule(this.rules?.height, terrain, this.shared) : createHeightSampler(terrain)
   }
 
   /** Throws away all generated tiles; they are rebuilt (within the build budget) over the next frames. */
@@ -533,16 +536,9 @@ export class Scatter {
     this.shadows = layers.map((l) => [...l.lods, ...(l.impostor ? [l.impostor] : [])].map((d) => castsShadow(l, d)))
     this.extents = layers.map(extentOf)
 
-    // New rules or shared values rebuild every function made from them, and so every tile.
-    if (s.rules !== this.envRules || s.shared !== this.envShared) {
-      this.envRules = s.rules
-      this.envShared = s.shared
-      if (isRule(this.terrain)) this.sampleHeight = resolveRule(s.rules?.height, this.terrain, s.shared)
-      this.clearTiles()
-    }
-    this.placing = resolveDensities(layers, s.rules, s.shared)
+    this.placing = resolveDensities(layers, this.rules, this.shared)
     this.jobTerrain =
-      s.pool && isRule(this.terrain) && layers.every((l) => typeof l.density !== 'function') ? this.terrain : null
+      this.workers && isRule(this.terrain) && layers.every((l) => typeof l.density !== 'function') ? this.terrain : null
 
     const layoutKey = JSON.stringify([
       s.seed,
@@ -769,7 +765,7 @@ export class Scatter {
         maxDeviation: 0.05 * 4 ** tile.level,
         groups: groups.map((g) => ({ key: g.key, layers: g.layers.map((i) => placementOf(s.layers[i])) }))
       }
-      s.pool!.run(SCATTER_TILE_JOB, request, { key: this.jobKey(id), priority: tile.dist }).then(
+      this.workers!.run(SCATTER_TILE_JOB, request, { key: this.jobKey(id), priority: tile.dist }).then(
         (data) => this.receive(tile, id, groups, data),
         (err: Error) => {
           if (tile.job === id) tile.job = 0
@@ -800,7 +796,7 @@ export class Scatter {
   }
 
   private cancelJob(tile: Tile) {
-    if (tile.job) this.settings.pool?.cancel(this.jobKey(tile.job))
+    if (tile.job) this.workers?.cancel(this.jobKey(tile.job))
     tile.job = 0
   }
 
