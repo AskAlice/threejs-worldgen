@@ -1,0 +1,22 @@
+# 62: City demos block the main thread for over a minute on load
+
+**Status:** needs-triage
+**Blocked by:** None (can start immediately).
+
+On main `a1196ea9` (headless WebGPU, RTX 3070, load ~20 on 48 cores), `city/vanilla/city.html` and
+`city/react/city-r3f.html` don't answer a single CDP `Runtime.evaluate` within 60 s of navigation, so the harness
+reports `CDP timeout: Runtime.evaluate` and `ready=false@0s` on both pages, three runs in a row. On `3db5d95e` earlier
+the same day both pages answered throughout loading and reached ready at 45–58 s. So something since then runs a long
+synchronous stretch on the page's main thread (candidates: land use / farmland tiles, creek tiles, the settlement
+network on every createDemoWorld page, scatter rule specs). It also blocks the 5-minute memory soak that
+[city 61](61-city-demos-run-out-of-gpu-memory-after-a-minute.md) asks for.
+
+## Acceptance
+
+- [ ] First commit that blocks named (bisect between `3db5d95e` and main)
+- [ ] The blocking work named (file:line) and moved off the main thread or split into slices
+- [ ] Both city pages answer `Runtime.evaluate` within 5 s at all times during load and reach ready on the harness
+
+## Comments
+
+- **2026-12-13** — Found while re-checking city 61. Bisect running (city.html, one GPU-lock hold).

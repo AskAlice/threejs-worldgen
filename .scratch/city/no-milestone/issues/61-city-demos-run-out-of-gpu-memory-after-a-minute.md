@@ -1,7 +1,7 @@
 # 61: City demos run out of GPU memory after about a minute
 
 **Status:** needs-triage
-**Blocked by:** None (can start immediately).
+**Blocked by:** [62 — City demos block the main thread for over a minute on load](62-city-demos-block-the-main-thread-on-load.md)
 
 Found while verifying [common 131](../../../common/issues/131-webgpu-demo-world-pages-draw-nothing-multisampled-depth-binding.md)
 (headless WebGPU, RTX 3070 8 GB, after `270c37be`). Once the multisampled-depth errors were gone, both
@@ -28,3 +28,5 @@ targets). Not yet measured on WebGL2.
   errors about 60 s in, GPU memory of the page's process climbing ~170 MB/s to 7.3 GB. `shareModuleTextures`
   (`packages/city/src/gd-building-three.ts`) keeps one texture per file, sampler and transform; after it both city
   pages logged 0 errors over ~70 s. The 5-minute flat-memory soak this ticket asks for is queued on the GPU lock.
+- **2026-12-13** — Soak attempts on `a1196ea9` never reached the memory part: both pages block their main thread for 60 s+
+  on load (filed as [city 62](62-city-demos-block-the-main-thread-on-load.md)). Blocked on it.
