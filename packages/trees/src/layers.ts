@@ -63,11 +63,19 @@ export interface VegetationOptions {
    */
   renderer?: Renderer | null
   /**
-   * End distances of the full mesh, simplified mesh and impostor for a 15 m tree. Each species scales them by its size
-   * (clamped to ×0.12…×3), so ferns switch level sooner than redwoods.
+   * End distances of the full mesh (T0), far mesh (T1) and impostor for a 15 m tree. Each species scales them by its
+   * size, so ferns switch level sooner than redwoods: the mesh levels by ×0.12…×1 (no tree draws its full mesh past the
+   * first distance), the impostor by ×0.12…×3.
    */
-  lodDistances?: [full: number, simplified: number, impostor: number]
-  /** Detail (0..1) of the simplified mesh level. */
+  lodDistances?: [full: number, far: number, impostor: number]
+  /** Triangle budget of a tree's far mesh (T1); see `TreeDetailOptions.maxTriangles`. Rocks drop two detail steps. */
+  farTriangles?: number
+  /**
+   * Width (metres, for a 15 m tree; scaled like the mesh distances) of the dithered crossfade from the full mesh to
+   * the far mesh, ending at the full mesh's distance. 0 switches at that distance.
+   */
+  crossfade?: number
+  /** @deprecated Ignored: a tree's far mesh is sized by {@link VegetationOptions.farTriangles}. */
   simplifiedDetail?: number
   /** Impostor bake settings. */
   impostor?: Partial<ImpostorOptions>
@@ -79,7 +87,7 @@ export interface VegetationOptions {
   onProgress?: (done: number, total: number, detail: string) => void
 }
 
-const DEFAULT_LOD_DISTANCES: [number, number, number] = [28, 85, 420]
+const DEFAULT_LOD_DISTANCES: [number, number, number] = [40, 120, 420]
 
 /**
  * Builds scatter layers for a set of species: a few generated variants each, with a full mesh, a simplified mesh and
@@ -126,6 +134,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     const rock: RockParams = { ...rocks[sp.name as keyof typeof rocks], ...(sp.params as Partial<RockParams>) }
     const size = isRock ? rock.size : tree.height
     const k = Math.min(3, Math.max(0.12, size / 15))
+    const kMesh = Math.min(1, k)
     const mo = { weather: options.weather }
     await yieldIfNeeded(`Generating ${sp.name} materials…`)
     const materialsFor = (o: typeof mo & { calm?: boolean }): Material | Material[] =>
@@ -147,7 +156,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         full = generateRock(rock, vSeed)
         simple = generateRock({ ...rock, detail: Math.max(1, rock.detail - 2) }, vSeed)
       } else {
-        const [a, b] = generateTreeLevels(tree, vSeed, [1, options.simplifiedDetail ?? 0.22])
+        const [a, b] = generateTreeLevels(tree, vSeed, [1, { maxTriangles: options.farTriangles ?? 3000 }])
         full = mergeTreeGeometry(a)
         simple = mergeTreeGeometry(b)
       }
@@ -169,7 +178,13 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         sink: sp.sink ?? (isRock ? size * 0.1 : 0.05),
         colorVariation: sp.colorVariation ?? 0.12,
         lods: [
-          { distance: nearD * k, geometry: full, material, castShadow: layerCastShadow },
+          {
+            distance: nearD * kMesh,
+            geometry: full,
+            material,
+            castShadow: layerCastShadow,
+            fade: isRock ? 0 : (options.crossfade ?? 8) * kMesh
+          },
           { distance: farD * k, geometry: simple, material, castShadow: false }
         ],
         impostor: null,
@@ -199,7 +214,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
           apply.push({
             apply: () => {
               // New lods array: a Scatter holds a shallow copy of the layer and must not see half a change.
-              layer.lods = [layer.lods[0], { ...layer.lods[1], distance: midD * k }]
+              layer.lods = [layer.lods[0], { ...layer.lods[1], distance: midD * kMesh }]
               layer.impostor = {
                 distance: farD * k,
                 geometry: baked.geometry,

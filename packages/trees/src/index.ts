@@ -6,7 +6,7 @@
  * @module threejs-trees
  */
 export { generateTree, generateTreeLevels, scaleTreeGeometry } from './tree.ts'
-export type { TreeDetailOptions, TreeGeometry } from './tree.ts'
+export type { TreeDetailOptions, TreeGeometry, TreeLevel } from './tree.ts'
 export { DEFAULT_TREE_PARAMS, species, streetTrees } from './species.ts'
 export type { BarkStyle, CrownShape, LeafShape, SpeciesName, StreetTreeName, TreeKind, TreeParams } from './species.ts'
 export { crownExtent, crownProfile, growSkeleton, sampleCrown } from './space-colonization.ts'

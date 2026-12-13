@@ -75,7 +75,7 @@ import { Forest, Tree } from 'threejs-trees/react'
 | Export | |
 |---|---|
 | `generateTree(params, seed, { detail, height, scale })` | `{ trunk, leaves, fruit, bounds }`. `detail` < 1 gives a lighter mesh with the same silhouette; `height` / `scale` rescale the tree uniformly around `y = 0`. Missing params come from the defaults. |
-| `generateTreeLevels(params, seed, details, opts)` | Several detail levels sharing one grown skeleton. |
+| `generateTreeLevels(params, seed, details, opts)` | Several detail levels sharing one grown skeleton; a level `{ maxTriangles }` is a far mesh that fits the budget and keeps the outline and average colour. |
 | `scaleTreeGeometry(tree, factor)` | Uniformly scales a generated `TreeGeometry` around `(0, 0, 0)` and updates its bounds. |
 | `growSkeleton(params, rand)` | The space-colonisation skeleton (nodes, parents, pipe-model radii). |
 | `generateRock(params, seed)` | Displaced icosphere (fBm lumps, Worley facets and cracks), flattened base, moss on top. |
@@ -134,8 +134,9 @@ All lengths in metres; plain JSON. Spread a preset and override: `{ ...species.o
 | `seed` | 1 | Variant shapes. |
 | `density` | — | `(species, x, z) => number` multiplier, e.g. biome weights. |
 | `renderer` | — | Initialised WebGPURenderer: bakes impostors. Without it the simplified mesh is the last level. |
-| `lodDistances` | `[35, 110, 600]` | Full / simplified / impostor end distances for a 15 m tree, scaled by each species' size. |
-| `simplifiedDetail` | 0.35 | Detail of the simplified level. |
+| `lodDistances` | `[40, 120, 420]` | Full mesh / far mesh / impostor end distances for a 15 m tree, scaled by each species' size (mesh levels up to ×1, impostors up to ×3). |
+| `farTriangles` | 3000 | Triangle budget of a tree's far mesh. |
+| `crossfade` | 8 | Metres (for a 15 m tree) of dithered crossfade from the full mesh into the far mesh; 0 switches. |
 | `impostor` | `{ size: 512 }` | `bakeImpostor` options. |
 | `castShadow` | `true` | Mesh levels (impostors never cast). |
 | `weather` | global | Per-material weather nodes, below. |

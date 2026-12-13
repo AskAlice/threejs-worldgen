@@ -56,7 +56,7 @@ import {
   vec4,
   vertexColor
 } from 'three/tsl'
-import { scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
+import { scatterFadeMask, scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
 import { createVoxelUniforms, voxelizeMaterial } from 'threejs-heightfield'
 import { backlitSSSNode, contactAONode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { drawLeafImage } from './leaf-texture.ts'
@@ -435,6 +435,7 @@ export function createBarkMaterial(
   m.aoNode = clamp(contactAO.mul(furrowAO), p.height <= 2.5 ? 0.64 : 0.52, 1)
   const swaying = STILL.includes(p.kind) ? positionLocal : positionLocal.add(windOffset(p.height, 0, options.calm))
   m.positionNode = dropped(swaying, w.damage.mul(0.45))
+  m.maskNode = scatterFadeMask() // full ↔ far mesh crossfade in a Scatter
   return voxelizeMaterial(m, treeUniforms)
 }
 
@@ -544,6 +545,7 @@ export function createLeafMaterial(
     positionLocal.add(windOffset(p.height, options.flutter ?? Math.min(0.05, p.leafSize * 0.06), options.calm)),
     thin
   )
+  m.maskNode = scatterFadeMask()
   return voxelizeMaterial(m, treeUniforms, 'card')
 }
 
@@ -563,6 +565,7 @@ export function createFruitMaterial(
   m.colorNode = look.color
   m.roughnessNode = specularAARoughnessNode(look.roughness, 0.4)
   m.positionNode = dropped(positionLocal.add(windOffset(p.height, 0.01, options.calm)), w.damage.add(w.burn.mul(0.5)))
+  m.maskNode = scatterFadeMask()
   return voxelizeMaterial(m, treeUniforms)
 }
 

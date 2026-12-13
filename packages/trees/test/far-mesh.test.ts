@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { BufferGeometry } from 'three/webgpu'
 import {
+  createVegetationLayers,
   drawLeafImage,
   generateTreeLevels,
   species,
@@ -202,4 +203,26 @@ test('far meshes keep the outline and average colour of the full mesh', () => {
       assert.ok(r.iou >= IOU && Math.abs(r.area - 1) <= AREA && r.colour <= COLOUR && r.bbox <= BBOX, line)
     }
   if (report.length) console.log(report.join('\n'))
+})
+
+test('vegetation layers draw the full mesh to 40 m, crossfading into the far mesh', async () => {
+  const layers = await createVegetationLayers({
+    species: [
+      { name: 'oak', density: 0.5 },
+      { name: 'redwood', density: 0.2 },
+      { name: 'fern', density: 0.5 }
+    ],
+    variants: 1
+  })
+  for (const layer of layers) {
+    const [full, far] = layer.lods
+    const k = Math.min(1, Math.max(0.12, species[layer.name.split('#')[0] as keyof typeof species].height / 15))
+    assert.ok(
+      Math.abs(full.distance - 40 * k) < 1e-9 && full.distance <= 40,
+      `${layer.name}: full mesh to ${full.distance} m`
+    )
+    assert.ok(Math.abs((full.fade ?? 0) - 8 * k) < 1e-9, `${layer.name}: ${full.fade} m crossfade`)
+    assert.ok((far.geometry.index?.count ?? 0) / 3 <= FAR_TRIANGLES, `${layer.name}: far mesh within budget`)
+    for (const m of full.material as unknown as { maskNode: unknown }[]) assert.ok(m.maskNode, `${layer.name}: materials fade`)
+  }
 })
