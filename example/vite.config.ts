@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { cpSync, createReadStream, existsSync, readdirSync, statSync } from 'node:fs'
+import { cpSync, createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, extname, join, relative, resolve, sep } from 'node:path'
 
 /** Every source .html under `dir`, recursively, as absolute paths (Rollup accepts a list of HTML entries). */
@@ -180,6 +180,11 @@ const ASSET_TYPES: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg'
 }
+/** True for a Git LFS pointer file: a checkout without `git lfs pull` (CI, fresh worktrees) has these, not assets. */
+const isLfsPointer = (file: string): boolean => {
+  const st = statSync(file)
+  return st.isFile() && st.size < 200 && readFileSync(file, 'latin1').startsWith('version https://git-lfs')
+}
 const devBlenderAssets = (): Plugin => ({
   name: 'dev-blender-assets',
   apply: 'serve',
@@ -189,7 +194,12 @@ const devBlenderAssets = (): Plugin => ({
         const path = decodeURIComponent((req.url ?? '').split('?')[0])
         const type = ASSET_TYPES[extname(path).toLowerCase()]
         const file = type && resolve(dir, `.${path}`)
-        if (!file || !file.startsWith(dir) || !existsSync(file)) return next()
+        if (!file?.startsWith(dir)) return next()
+        // A missing asset or an unpulled Git LFS pointer is a 404, not Vite's HTML fallback parsed as JSON.
+        if (!existsSync(file) || isLfsPointer(file)) {
+          res.statusCode = 404
+          return res.end()
+        }
         res.setHeader('Content-Type', type)
         res.setHeader('Content-Length', statSync(file).size)
         createReadStream(file).pipe(res)
@@ -210,7 +220,7 @@ const copyBlenderAssets = (): Plugin => {
       for (const key of ['cfg', 'wfc', 'catalog', 'glb']) {
         const srcDir = BLENDER_ASSETS[`/assets/${key}`]
         if (srcDir && existsSync(srcDir)) {
-          cpSync(srcDir, join(outDir, 'assets', key), { recursive: true })
+          cpSync(srcDir, join(outDir, 'assets', key), { recursive: true, filter: (f) => !isLfsPointer(f) })
         }
       }
     }

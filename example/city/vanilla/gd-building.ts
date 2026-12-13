@@ -302,12 +302,12 @@ for (const rf of GD_ROOF_STYLES) {
   elRoof.appendChild(opt)
 }
 
-// Page-relative: root-absolute /assets/ 404s under the /demo/ base (common 103). The GLB export is not in git.
+// Page-relative: root-absolute /assets/ 404s under the /demo/ base (common 103). The GLBs are in Git LFS.
 const glbBase = new URL('../../assets/glb/', location.href).href
 const manifestUrl = `${glbBase}manifest.json`
 const notBuilt = (err: unknown) =>
   new Error(
-    `Building module GLBs not found under ${glbBase} (scripts/blender/assets/glb/ is a local Blender export: run scripts/blender/export_glb.py). ${err}`
+    `Building module GLBs not found under ${glbBase} (scripts/blender/assets/glb/ is in Git LFS: run git lfs pull -I 'scripts/blender/assets/glb/**'). ${err}`
   )
 const manifestTask = demoLoader.task('assets', 70, 'Fetching GD asset manifest…')
 const manifest = await loadGdAssetManifest(manifestUrl).catch((err) => {

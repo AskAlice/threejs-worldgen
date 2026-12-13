@@ -368,7 +368,7 @@ function Scene() {
         if (!cancelled) {
           loader.fail(
             new Error(
-              `Building module GLBs not found under ${GLB_BASE} (local Blender export: run scripts/blender/export_glb.py). ${err}`
+              `Building module GLBs not found under ${GLB_BASE} (scripts/blender/assets/glb/ is in Git LFS: run git lfs pull -I 'scripts/blender/assets/glb/**'). ${err}`
             )
           )
         }

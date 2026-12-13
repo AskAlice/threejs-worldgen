@@ -80,4 +80,5 @@ tarball. Options:
 - **2026-12-10** — Related bug in common 103: the production build (`example/vite.config.ts:207`) copies the Blender
   assets into `example/dist` instead of the build output folder, and `blender-assets.ts:272` requests root-absolute
   `/assets/...` URLs that 404 under `/demo/`. So the deployed site doesn't load the Blender models either.
-
+- **2026-12-13** — Common 134 LFS-tracks `scripts/blender/assets/glb/` (merged to main)
+  and has the Pages build pull the GD building subset, so the demo site works. npm distribution is still open here.
