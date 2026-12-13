@@ -21,3 +21,31 @@ Something in the shared demo world marks a DataTexture `needsUpdate` every frame
   can show the fix: upload should drop at the views that don't need the textures, then re-record the baseline.
 
 - **2026-12-13** — Claimed by a delegated agent from the forest coordinator (own worktree, pushes to `main`).
+
+- **2026-12-13** — Per-frame upload log (`?texlog`, `example/shared/upload-log.ts`). It wraps the `needsUpdate` setter
+  and `GPUQueue.writeTexture`, and its report lists each texture's name, size, uploads per frame, KB per frame and
+  calling functions. **Before**, uncapped rAF, load 17–23 on 48 cores. On heightfield, scatter, scatter-r3f, gallery
+  and grass r3f, only the nine ocean FFT maps (3 cascades × displacement/slope/moments, 64×64 RGBA32F, each with a
+  7-level CPU mip chain) are re-uploaded every frame. One upload is 63 `writeTexture` calls and ~786 KB. Caller:
+  `uploadFft (water/src/material.ts) < Ocean.update (water/src/ocean.ts)`. Sky, weathering, the heightfield survey
+  and the grass map upload only when changed. heightfield 265 KB/frame, scatter ground 184, scatter-r3f ground 100,
+  scatter orbit 78, gallery 718 (twice the others: see below), grass r3f 172.
+  Root causes:
+  1. `Ocean.update` re-synthesised and re-uploaded the FFT at `fftRate` (30 Hz) whenever any view ray was below the
+     horizon, whatever the distance. Now `fftRateNow` (`packages/water/src/ocean.ts:477`) scales the rate by how fast
+     the longest wave moves one 4K pixel at the nearest sea in view. That sea is bounded by the camera's altitude and
+     by the new `WorldTerrain.distanceBelow` (`packages/biomes/src/terrain.ts:438`, the nearest drawn chunk reaching
+     below sea level). The rate is 0 when no sea is in view. `stats.fftRate` reports it.
+  2. The gallery called `ocean.update(dt)`/`rivers.update(dt)` itself on top of the scene hook `createDemoWorld`
+     installs. That doubled the uploads and also ran the waves at 2× speed. Fixed at
+     `example/worldgen/shared/gallery-scene.ts:707`; gallery-r3f shares `tick`.
+  **After (1+2)**, same harness, load 17–18: orbit 78 → 5 KB/frame, gallery 718 → 362. heightfield 232 and grass
+  r3f 199 are unchanged, because their cameras sit within ~600 m of the sea, where 30 Hz is what the waves need.
+  CPU profile (`writeTexture` self ms/frame, fps; better of 2 runs each):
+  heightfield 9.49 → 9.54 ms, 66.8 → 67.1 fps; gallery 7.93 → 4.97 ms, 42.5 → 61.7 fps;
+  grass r3f 4.31 → 3.43 ms, 107 → 121 fps.
+  Each upload stalls 12 ms at the median and over 100 ms at p90 on heightfield. That is a wait on Chrome's GPU process,
+  not copy work, so coastal views stay above the < 1 ms target. Next: half-float maps (half the bytes); the full fix
+  for coastal views is the GPU FFT in water 88.
+  Forest gate **before** (vsync 60 fps, main@60e74731): 387–407 KB/frame upload at every view, inland ground to
+  orbit, on both backends; 24/24 ok.
