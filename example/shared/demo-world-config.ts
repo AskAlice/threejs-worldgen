@@ -147,9 +147,9 @@ export async function detectWebGPU(params?: URLSearchParams | string): Promise<b
 }
 
 /**
- * Picks `reversedDepthBuffer` / `logarithmicDepthBuffer` flags for `THREE.WebGPURenderer`:
- * in `'auto'` mode, WebGPU scenes combining `water` or `particles` (`viewportDepthTexture`) with
- * `RenderPipeline` (`bloom`) select logarithmic depth so PassNode depth matches cleanly.
+ * Picks `reversedDepthBuffer` / `logarithmicDepthBuffer` flags for `THREE.WebGPURenderer`. `'auto'` is reversed
+ * float depth on WebGPU: water, sky and particles copy scene depth in the pass's own format (`sceneDepthTexture`),
+ * so a bloom `RenderPipeline` no longer needs logarithmic depth and its per-fragment depth writes (common 90).
  */
 export function resolveDepthBufferMode(options: {
   depthBuffer?: DepthBufferMode
@@ -158,11 +158,10 @@ export function resolveDepthBufferMode(options: {
   hasBloom: boolean
   hasParticles?: boolean
 }): { reversedDepthBuffer: boolean; logarithmicDepthBuffer: boolean } {
-  const { depthBuffer = 'auto', webgpu, hasWater, hasBloom, hasParticles = false } = options
+  const { depthBuffer = 'auto', webgpu } = options
   if (!webgpu) return { reversedDepthBuffer: false, logarithmicDepthBuffer: false }
   if (depthBuffer === 'logarithmic') return { reversedDepthBuffer: false, logarithmicDepthBuffer: true }
   if (depthBuffer === 'reversed') return { reversedDepthBuffer: true, logarithmicDepthBuffer: false }
   if (depthBuffer === 'standard') return { reversedDepthBuffer: false, logarithmicDepthBuffer: false }
-  if ((hasWater || hasParticles) && hasBloom) return { reversedDepthBuffer: false, logarithmicDepthBuffer: true }
   return { reversedDepthBuffer: true, logarithmicDepthBuffer: false }
 }

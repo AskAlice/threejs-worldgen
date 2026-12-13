@@ -76,11 +76,15 @@ test('createExclusionPredicate guards focus stage, custom mask, and camera lens'
   assert.equal(excluded(205, 202, true), true)
 })
 
-test('resolveDepthBufferMode avoids PassNode + Ocean depth mismatch in auto mode', () => {
+test('resolveDepthBufferMode picks reversed depth on WebGPU, water and bloom included', () => {
   assert.deepEqual(resolveDepthBufferMode({ webgpu: true, hasWater: true, hasBloom: true }), {
-    reversedDepthBuffer: false,
-    logarithmicDepthBuffer: true
+    reversedDepthBuffer: true,
+    logarithmicDepthBuffer: false
   })
+  assert.deepEqual(
+    resolveDepthBufferMode({ depthBuffer: 'logarithmic', webgpu: true, hasWater: true, hasBloom: true }),
+    { reversedDepthBuffer: false, logarithmicDepthBuffer: true }
+  )
   assert.deepEqual(resolveDepthBufferMode({ webgpu: true, hasWater: false, hasBloom: true }), {
     reversedDepthBuffer: true,
     logarithmicDepthBuffer: false
