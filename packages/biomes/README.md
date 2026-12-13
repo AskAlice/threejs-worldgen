@@ -152,6 +152,17 @@ floor wherever there is forest. `shrub`s grow densest at medium cover and thin o
 in `understory`, as `threejs-trees` species with a niche. Near the camera the terrain paints the ground inside stands
 with the biome's `floor` colour: leaf litter, needle duff, or moss where the ground is wet.
 
+### Distant canopy
+
+Past the trees, the terrain shades the forest itself. With a worker `pool`, `WorldTerrain` keeps a camera-centred
+cover texture (`CanopyCover`): three 512² layers of the cover lattice at 32, 128 and 512 m (16, 65 and 262 km across).
+Each layer moves in whole 2 km / 8 km / 33 km tiles and writes only the tiles that enter it, at most `canopy.uploadKB`
+(64) per frame; a 100 m/s flight averages under 1 KB/frame. The terrain material fades it in from `canopy.start` to
+`canopy.end` (600–1,400 m from the camera by default; set `end` to where your tree instances stop) and shades crowns
+where cover is high: each biome's `canopy` colour, crown light and shadow from the sun, shadowed ground in the gaps,
+crown relief in the bump (`relief`, `height`) and rough, low-specular foliage. Weathering, fog and night lighting apply
+on top as they do to bare ground. Without a pool there is no canopy texture and the terrain shades ground only.
+
 ## Creeks
 
 Off by default (`creeks.enabled`). Creeks are routed from the terrain on a 16 m lattice in 1 km tiles with a 512 m halo
@@ -207,7 +218,9 @@ frame, within 60° of `origin`.
 `resolution 33` (vertices per chunk side) · `rootSize 4096` · `lodFactor 2` · `lodMargin 0.1` (hysteresis) ·
 `minChunkSize 1` (use `0.25` for ants) · `viewDistance 24000` · `skirt 0.03` · `buildBudget 6` ms ·
 `castShadow` · `receiveShadow` · `origin` ·
-`material: { debug: 'none' | 'biomes' | 'lod' | 'splat', detail, detailScale, detailDistance, bump, brightness, saturation, wireframe }`.
+`material: { debug: 'none' | 'biomes' | 'lod' | 'splat', detail, detailScale, detailDistance, bump, brightness, saturation, wireframe }` ·
+`canopy: { enabled, levels [1, 3, 5], size 512, start 600, end 1400, relief 1.1, height 18, floor 0.82, uploadKB 64 }` (see
+Distant canopy).
 
 Levels swap without a pop: a chunk morphs from its parent level's surface to its own over the last stretch of
 its range (`ChunkData.morph` drives it in the shader), the split distance carries `lodMargin` hysteresis so a
