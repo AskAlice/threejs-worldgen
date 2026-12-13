@@ -59,7 +59,7 @@ export function worldOptions(lineup: boolean) {
           castShadow: false,
           material: { detail: 1.3, detailScale: 1.5, bump: 1.35, detailDistance: 260 },
           // Distant canopy is full where the trees' last LOD cuts off.
-          canopy: { start: SCATTER_START.maxDistance * 0.5, end: SCATTER_START.maxDistance }
+          canopy: { start: SCATTER_START.maxDistance * 0.8, end: SCATTER_START.maxDistance }
         },
     groundClearance: 1
   } satisfies Partial<DemoWorldOptions>
