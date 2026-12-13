@@ -24,7 +24,7 @@ import {
 import type { Vec3 } from './noise.ts'
 import { detailOffset, farDetailOffset } from './detail.ts'
 import type { World, WorldRegion } from './world.ts'
-import { CHUNK_JOB, type ChunkJobResult, type SharedWorld } from './worker-jobs.ts'
+import { CHUNK_JOB, type ChunkJob, type ChunkJobResult, type SharedWorld } from './worker-jobs.ts'
 import { isJobCancelled, WorldWorkers } from './world-workers.ts'
 
 /** Every terrain setting (plain data). Change at runtime with {@link WorldTerrain.set}. */
@@ -116,6 +116,8 @@ interface Entry {
   stale: boolean
   building: boolean
   lastSeen: number
+  /** Its pool job, made on first submission (a `clear()` drops the entry, so the key's generation stays valid). */
+  job?: { key: string; request: ChunkJob }
 }
 
 /**
@@ -394,12 +396,18 @@ export class WorldTerrain {
     // Build.
     const todo = queue.filter((e) => !e.building)
     if (this.pool?.size) {
-      // Chunks the camera left: drop their jobs before they run (running ones finish and stay cached).
-      const wanted = new Set(queue)
-      for (const e of this.pending) if (!wanted.has(e)) this.pool.cancel(this.jobKey(e))
-      // Missing chunks by urgency, then stale rebuilds; a job already waiting only takes its new priority.
+      // Chunks the camera left (not needed, drawn or used by the LOD walk this frame): drop their jobs before they
+      // run. Running ones finish and stay cached.
+      for (const e of this.pending) if (e.lastSeen !== this.frame) this.pool.cancel(e.job!.key)
+      // Missing chunks by urgency, then stale rebuilds; a job already waiting only takes its new priority. At most
+      // twice what the pool runs at once wait per terrain: enough to refill workers between frames, the rest stays
+      // queued here so a frame never re-prioritises hundreds of jobs.
       const after = (priority[priority.length - 1] ?? 0) + 1
-      for (let i = 0; i < queue.length; i++) this.submit(queue[i], i < priority.length ? priority[i] : after + i)
+      const depth = 2 * this.pool.size * this.pool.jobsPerWorker
+      for (let i = 0; i < queue.length; i++) {
+        if (!queue[i].building && this.pending.size >= depth) continue
+        this.submit(queue[i], i < priority.length ? priority[i] : after + i)
+      }
     } else {
       const start = performance.now()
       for (const e of todo) {
@@ -474,21 +482,18 @@ export class WorldTerrain {
     )
   }
 
-  private jobKey(e: Entry): string {
-    return `${this.shareKey}/${this.gen}/${chunkId(e.key)}`
-  }
-
   private submit(e: Entry, priority: number) {
     const o = this.options
-    const job = this.pool!.run(
-      CHUNK_JOB,
-      {
+    e.job ??= {
+      key: `${this.shareKey}/${this.gen}/${chunkId(e.key)}`,
+      request: {
         world: this.shareKey,
         key: e.key,
         settings: { resolution: o.resolution, rootSize: o.rootSize, skirt: o.skirt }
-      },
-      { key: this.jobKey(e), priority }
-    )
+      }
+    }
+    // A job already waiting only takes its new priority (same promise).
+    const job = this.pool!.run(CHUNK_JOB, e.job.request, { key: e.job.key, priority })
     if (e.building) return
     e.building = true
     e.stale = false
@@ -510,6 +515,8 @@ export class WorldTerrain {
   private onFailed(e: Entry, err: unknown) {
     this.pending.delete(e)
     e.building = false
+    // A rebuild that never landed: the cached data is still out of date.
+    if (e.data) e.stale = true
     if (isJobCancelled(err) || this.warned) return
     this.warned = true
     console.warn('threejs-biomes: a terrain chunk failed to build in a worker; retrying.', err)
@@ -591,7 +598,7 @@ export class WorldTerrain {
   }
 
   private clear() {
-    for (const e of this.pending) this.pool?.cancel(this.jobKey(e))
+    for (const e of this.pending) this.pool?.cancel(e.job!.key)
     this.pending.clear()
     this.gen++
     for (const [id, e] of this.entries) this.drop(id, e)

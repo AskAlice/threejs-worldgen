@@ -113,3 +113,24 @@ test('WorldTerrain drops waiting chunk jobs once the camera has left those chunk
   terrain.dispose()
   pool.dispose()
 })
+
+test('WorldTerrain on a busy pool rebuilds every chunk a world change made stale', async () => {
+  const world = new World({ seed: 3 })
+  const camera = new PerspectiveCamera()
+  camera.position.set(10, 25, 10)
+  camera.updateMatrixWorld()
+  // One job at a time, so the stale rebuilds wait across frames while their chunks keep drawing.
+  const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 1, jobsPerWorker: 1 })
+  const terrain = new WorldTerrain({ world, camera, pool, resolution: 9, rootSize: 512, viewDistance: 600 })
+  await settle(terrain)
+  world.set({ seed: 4 })
+  await settle(terrain)
+  type Cached = { data?: { version: number }; mesh?: Mesh }
+  const entries = (terrain as unknown as { entries: Map<string, Cached> }).entries
+  const drawn = [...entries].filter(([, e]) => e.mesh?.visible)
+  assert.ok(drawn.length > 1)
+  const old = drawn.filter(([, e]) => e.data?.version !== world.version).map(([id]) => id)
+  assert.deepEqual(old, [], 'drawn chunks still built from the old world')
+  terrain.dispose()
+  pool.dispose()
+})
