@@ -173,6 +173,23 @@ export class SurfaceControls {
     return this
   }
 
+  /**
+   * Jumps so the camera sits at `position` looking at `focus` (both planet-centred, or flat-world, metres, like
+   * {@link focus}): distance and angles come from `position - focus` in the local frame at the focus. As with
+   * {@link lookAt}, the focus snaps to the ground and the elevation clamps to the settings.
+   */
+  lookFrom(position: Vec3, focus: Vec3): this {
+    const d: Vec3 = [position[0] - focus[0], position[1] - focus[1], position[2] - focus[2]]
+    const distance = Math.hypot(...d)
+    if (!(distance > 0)) return this.lookAt(focus)
+    const { up, east, north } = this.frameAt(focus)
+    const dot = (a: Vec3) => a[0] * d[0] + a[1] * d[1] + a[2] * d[2]
+    return this.lookAt(focus, distance, {
+      azimuth: Math.atan2(dot(north), dot(east)),
+      elevation: Math.asin(Math.min(1, Math.max(-1, dot(up) / distance)))
+    })
+  }
+
   /** Applies input and places the camera. Call once per frame. */
   update(): this {
     const now = performance.now()

@@ -130,6 +130,9 @@ function Biomes() {
       made = s
       // Before the terrain mounts, so it streams the chosen view first.
       applyInitialView(world, controls, s, P)
+      // The demo-shot bridge applied `?cam=` when the controls mounted, before this view: apply it again on top, as
+      // the vanilla page (which installs it after the view) does, so the same URL frames the same shot.
+      ;(window as { __DEMO_SHOT__?: { applyView(search: string): void } }).__DEMO_SHOT__?.applyView(location.search)
       skyRef.current = s
       setSky(s)
       setSandbox({ 'sun longitude': s.sunState.azimuth, 'sun tilt': s.sunState.elevation })

@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu'
-import { installUploadLog } from './upload-log'
+import { installUploadLog } from './upload-log.ts'
 
 /** Minimal OrbitControls / SurfaceControls shape supported by {@link installDemoShot}. */
 export type DemoShotControlsLike = object
@@ -7,7 +7,17 @@ export type DemoShotControlsLike = object
 interface OrbitTargetControls {
   target?: THREE.Vector3
   update?: () => void
-  lookAt?: (target: readonly [number, number, number], distance?: number) => void
+  /** SurfaceControls: planet-centred focus, which is render-space zero (the floating origin). */
+  origin?: readonly number[]
+  /** SurfaceControls: puts the camera at `position` looking at `focus`, both planet-centred. */
+  lookFrom?: (position: [number, number, number], focus: [number, number, number]) => void
+}
+
+/** True for SurfaceControls-like controls: render space is relative to their planet-centred `origin`. */
+function isSurface(
+  ctrl: OrbitTargetControls | null | undefined
+): ctrl is Required<Pick<OrbitTargetControls, 'origin' | 'lookFrom'>> & OrbitTargetControls {
+  return typeof ctrl?.lookFrom === 'function' && Array.isArray(ctrl.origin)
 }
 
 /** Configuration passed to {@link installDemoShot}. */
@@ -78,7 +88,8 @@ export function urlSun(search: string): [number, number] | null {
  * Installs `window.__DEMO_SHOT__` for deterministic screenshot framing and clean-chrome toggling
  * across both vanilla and React Three Fiber demo pages. A later install keeps the fields it leaves unset from the
  * earlier one, so an R3F page's camera bridge and `createDemoWorld` (which brings `setSun`) add up instead of
- * replacing each other. Every install applies the URL's view, `?cam=x,y,z,tx,ty,tz` (world metres) and
+ * replacing each other. Every install applies the URL's view, `?cam=x,y,z,tx,ty,tz` (render-space metres, as
+ * `getCamera` reports them; on SurfaceControls pages that is relative to the focus at that moment) and
  * `?sun=elevation,azimuth` (degrees), so a reference view opens from its URL (forest gate, common 110).
  */
 export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShotTarget | null)): void {
@@ -125,9 +136,10 @@ export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShot
           ctrl.update?.()
           camera.position.set(pos[0], pos[1], pos[2])
           camera.lookAt(ctrl.target)
-        } else if (typeof ctrl?.lookAt === 'function') {
-          const dist = Math.hypot(pos[0] - target[0], pos[1] - target[1], pos[2] - target[2]) || 10
-          ctrl.lookAt(target, dist)
+        } else if (isSurface(ctrl)) {
+          // Render space is relative to the focus at call time; lookFrom wants planet-centred points.
+          const [ox, oy, oz] = ctrl.origin
+          ctrl.lookFrom([pos[0] + ox, pos[1] + oy, pos[2] + oz], [target[0] + ox, target[1] + oy, target[2] + oz])
           ctrl.update?.()
         } else {
           camera.lookAt(target[0], target[1], target[2])
@@ -152,7 +164,12 @@ export function installDemoShot(targetOrGetter: DemoShotTarget | (() => DemoShot
       const t = ctrl?.target instanceof THREE.Vector3 ? ctrl.target : null
       return {
         position: [p.x, p.y, p.z] as [number, number, number],
-        target: t ? ([t.x, t.y, t.z] as [number, number, number]) : null
+        // SurfaceControls orbit their focus, which is render-space zero.
+        target: t
+          ? ([t.x, t.y, t.z] as [number, number, number])
+          : isSurface(ctrl)
+            ? ([0, 0, 0] as [number, number, number])
+            : null
       }
     },
     setChrome: setDemoChrome,
