@@ -292,6 +292,7 @@ export class NetworkTiles {
 
   private placePylons(p: Vector3) {
     this.pylonAt.copy(p)
+    this.pylonFrame = this.frame
     const r2 = this.pylonDistance ** 2
     const near: PropPlacement[] = []
     for (const t of this.tiles.values())
