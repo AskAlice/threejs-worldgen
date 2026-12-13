@@ -20,7 +20,7 @@ npm i threejs-biomes three
 
 ```ts
 import * as THREE from 'three/webgpu'
-import { World, WorldTerrain, SurfaceControls } from 'threejs-biomes'
+import { World, WorldTerrain, WorldWorkers, SurfaceControls } from 'threejs-biomes'
 import TerrainWorker from 'threejs-biomes/worker?worker' // Vite; optional, builds chunks off the main thread
 
 const renderer = new THREE.WebGPURenderer({ antialias: true, reversedDepthBuffer: true })
@@ -30,7 +30,8 @@ const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight)
 
 const world = new World({ seed: 'pangaea', surface: 'sphere', radius: 60_000 })
 const controls = new SurfaceControls(camera, renderer.domElement, world)       // 1 cm … orbit
-const terrain = await WorldTerrain.create({ world, camera, scene, createWorker: () => new TerrainWorker() })
+const pool = new WorldWorkers({ createWorker: () => new TerrainWorker() }) // one per page, shared by every system
+const terrain = await WorldTerrain.create({ world, camera, scene, pool })
 
 renderer.setAnimationLoop(() => {
   controls.update()
@@ -64,6 +65,7 @@ function Scene() {
 | `BIOMES` | The 20 biomes as plain JSON data: climate centre, ground mix, terrain shaping, grass preset, vegetation and rock scatter tables |
 | `LocalFrame` | A locally flat `(x, z) => y` view of any spot on a planet, for packages that think in height functions |
 | `WorldTerrain` | Streaming quadtree terrain (grid on flat worlds, cube-sphere on planets), worker builds, floating origin, TSL ground material |
+| `WorldWorkers` | One worker pool per page for terrain chunks, planet map bands and later world tiles: priority queue (nearest first), cancel by key, values shared with every worker, results transferred. `serveJobs` is the worker side; spread `biomesJobs` into your own worker to add job kinds |
 | `SurfaceControls` | Camera controls from 1 cm to orbit, with automatic near/far planes |
 | `FloatingOrigin` | Keeps the camera near render-space zero at planet scale |
 | `renderWorldMap` | Top-down RGBA maps: biomes, height, temperature, moisture, rivers, ground |
@@ -135,7 +137,8 @@ neighbouring level can open.
 
 Every level samples the same unfiltered world, so a level change only alters tessellation: elevation, biome
 weights, rivers and vertex colours stay identical at shared world positions. A 33² level-0 chunk at full
-detail takes about 20 ms to build on a 60 km planet, so build chunks in workers.
+detail takes about 20 ms to build on a 60 km planet, so build chunks in workers: pass the page's `WorldWorkers` as
+`pool` (also to `bakePlanetMapsAsync`). Waiting jobs for chunks the camera has left are dropped before they run.
 
 ## License
 
