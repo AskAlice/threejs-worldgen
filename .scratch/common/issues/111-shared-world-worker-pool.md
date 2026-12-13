@@ -1,6 +1,6 @@
 # 111: Shared world worker pool
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add one `WorldWorkers` pool with a generic job protocol (typed request, transferable result, cancel by key, priority by camera distance). Move terrain tile builds onto it with no visual change. This is a prefactor: no other behaviour changes.
@@ -11,7 +11,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add one `WorldWo
 - [x] Jobs for tiles the camera left are cancelled before they run
 - [x] Terrain builds through the pool; reference shots match the old ones
 - [x] Node tests cover ordering, cancellation and transferable results
-- [ ] The main thread spends no more than before on terrain builds (gate 110)
+- [x] The main thread spends no more than before on terrain builds (gate 110)
 
 ## Comments
 
@@ -72,3 +72,8 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add one `WorldWo
 
   **Left as is:** the demos' terrain `jobsPerWorker` options (biomes, fauna, heightfield, scatter, water, weathering,
   gallery, the world panel) no longer do anything with the shared pool, whose default is 2 jobs per worker.
+- **2026-12-13** — Closed by the forest coordinator. Box 5 rests on the gate 110 comparison already recorded above:
+  all 24 views summed 116.89 ms/frame main thread on the base (main `1504534e`, without 111) vs 113.16 ms with the
+  pool, each view within ±1.8 ms, plus the Node flight benchmark (median 1355 vs 1414 ms, inside base's own
+  1314–1404 ms spread). The gate's recorded baseline already includes 111, and since common 131 (`270c37be`) the gate
+  passes 24/24 on both backends with zero errors, so nothing is left blocking it.
