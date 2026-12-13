@@ -88,6 +88,12 @@ export interface BiomeDef {
    * (see `coverAt`). Default 0 (no trees).
    */
   cover?: number
+  /**
+   * Farmland mix: the share of the best land around settlements farmed as fields (arable), pasture (rangeland, hay
+   * meadows) and orchards (olive groves, vineyards, plantations). Their sum is how much of it is farmed at all (see
+   * `farmlandAt`). Default none (no farmland).
+   */
+  farmland?: { fields: number; pasture: number; orchard: number }
 }
 
 const s = (species: string, spacing: number, probability: number, cluster = 0.3): ScatterEntry => ({
@@ -128,6 +134,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('bermudaGrass', 0.25, 0.7),
     cover: 0.1,
+    farmland: { fields: 0.15, pasture: 0.25, orchard: 0.05 },
     scatter: [s('palm', 14, 0.25, 0.5), s('pebble', 3, 0.15)]
   },
   {
@@ -143,6 +150,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('kentuckyBluegrass', 1, 1.1),
     cover: 0.15,
+    farmland: { fields: 0.6, pasture: 0.3, orchard: 0.05 },
     scatter: [
       s('oak', 45, 0.22, 0.7),
       s('cottonwood', 45, 0.22, 0.75),
@@ -167,6 +175,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('fineFescue', 0.55, 0.8),
     cover: 0.85,
+    farmland: { fields: 0.55, pasture: 0.3, orchard: 0.1 },
     scatter: [
       s('oak', 7, 0.8, 0.6),
       s('beech', 7, 0.7, 0.6),
@@ -190,6 +199,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('perennialRyegrass', 0.6, 0.7),
     cover: 0.9,
+    farmland: { fields: 0.15, pasture: 0.5, orchard: 0.1 },
     scatter: [s('redwood', 10, 0.8, 0.5), s('fir', 8, 0.6, 0.5), s('fern', 2.5, 0.6, 0.6), s('boulder', 15, 0.35, 0.5)]
   },
   {
@@ -205,6 +215,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('fineFescue', 0.45, 0.7),
     cover: 0.75,
+    farmland: { fields: 0.15, pasture: 0.25, orchard: 0 },
     scatter: [s('spruce', 6, 0.85, 0.5), s('pine', 7, 0.5, 0.5), s('birch', 10, 0.3, 0.7), s('rock', 14, 0.2, 0.4)]
   },
   {
@@ -220,6 +231,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0.6,
     grass: g('frostbite', 0.7, 0.45),
     cover: 0.01,
+    farmland: { fields: 0, pasture: 0.15, orchard: 0 },
     scatter: [
       s('dwarfShrub', 4, 0.5, 0.6),
       s('bunchgrass', 4.5, 0.25, 0.6),
@@ -255,6 +267,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('fineFescue', 0.85, 0.5),
     cover: 0.05,
+    farmland: { fields: 0, pasture: 0.5, orchard: 0 },
     scatter: [
       s('boulder', 12, 0.35, 0.5),
       s('rock', 6, 0.35, 0.4),
@@ -291,6 +304,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 9,
     grass: g(null, 0),
     cover: 0,
+    farmland: { fields: 0.03, pasture: 0.02, orchard: 0.05 },
     scatter: [
       s('creosote', 14, 0.28, 0.55),
       s('yucca', 22, 0.2, 0.5),
@@ -313,6 +327,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 14,
     grass: g('goldenSavanna', 0.12, 0.6),
     cover: 0.12,
+    farmland: { fields: 0.02, pasture: 0.2, orchard: 0 },
     scatter: [
       s('pinyon', 16, 0.38, 0.65),
       s('juniper', 13, 0.45, 0.6),
@@ -341,6 +356,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('goldenSavanna', 1, 1.2),
     cover: 0.15,
+    farmland: { fields: 0.2, pasture: 0.55, orchard: 0.05 },
     scatter: [
       s('acacia', 45, 0.45, 0.2),
       s('baobab', 160, 0.15, 0.1),
@@ -365,6 +381,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('stAugustineGrass', 0.7, 1),
     cover: 0.95,
+    farmland: { fields: 0.2, pasture: 0.15, orchard: 0.4 },
     scatter: [
       s('jungleEmergent', 16, 0.6, 0.4),
       s('palm', 7, 0.6, 0.5),
@@ -385,6 +402,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('zoysiaGrass', 0.6, 0.8),
     cover: 0.6,
+    farmland: { fields: 0.35, pasture: 0.3, orchard: 0.2 },
     scatter: [
       s('maple', 9, 0.55, 0.5),
       s('scrubOak', 14, 0.25, 0.6),
@@ -407,6 +425,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('buffaloGrass', 0.7, 0.8),
     cover: 0.3,
+    farmland: { fields: 0.3, pasture: 0.15, orchard: 0.45 },
     scatter: [
       s('olive', 14, 0.5, 0.5),
       s('scrubOak', 10, 0.45, 0.65),
@@ -433,6 +452,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g('autumnHaze', 0.9, 0.7),
     cover: 0.05,
+    farmland: { fields: 0.35, pasture: 0.5, orchard: 0 },
     scatter: [
       s('sagebrush', 4.5, 0.65, 0.65),
       s('rabbitbrush', 5.5, 0.45, 0.6),
@@ -459,6 +479,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 1,
     grass: g('tallFescue', 0.8, 1.3),
     cover: 0.35,
+    farmland: { fields: 0.1, pasture: 0.4, orchard: 0 },
     scatter: [
       s('reed', 1.6, 0.7, 0.7),
       s('cottonwood', 14, 0.45, 0.65),
@@ -495,6 +516,7 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g(null, 0),
     cover: 0.02,
+    farmland: { fields: 0.1, pasture: 0.1, orchard: 0.25 },
     scatter: [s('deadSnag', 25, 0.25, 0.5), s('boulder', 10, 0.4, 0.5), s('scree', 4, 0.3, 0.5)]
   }
 ]

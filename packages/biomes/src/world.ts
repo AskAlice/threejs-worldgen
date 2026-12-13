@@ -1,6 +1,6 @@
 import { merge } from 'threejs-heightfield'
 import { BIOMES, GROUND_COLORS, GROUND_MATERIALS, type BiomeDef, type GroundMaterial } from './biomes.ts'
-import { coverAt, DEFAULT_COVER, type CoverOptions, type CoverSample } from './cover.ts'
+import { coverAt, DEFAULT_COVER, type CoverOptions, type CoverSample, type LandUse } from './cover.ts'
 import { carveCreek, creekAt, DEFAULT_CREEKS, type CreekOptions, type CreekSample } from './creeks.ts'
 import {
   cellular,
@@ -426,6 +426,12 @@ export class World {
   version = 0
   /** Local flat frame used by {@link World.height} on planets (identity on flat worlds). */
   frame!: LocalFrame
+  /**
+   * Corridors and farmland from outside the world (threejs-city's `SettlementLandUse`), read by {@link World.coverAt}
+   * and `farmlandAt`. Not a setting: set it before building cover lattices (a lattice picks a new one up at its next
+   * `request`). Workers rebuild it from `landUse.data`.
+   */
+  landUse: LandUse | null = null
 
   private seed = 0
   private climateIdx: number[] = []

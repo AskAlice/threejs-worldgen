@@ -1,5 +1,5 @@
 import { buildChunk, type ChunkData, type ChunkKey, type ChunkSettings } from './chunk.ts'
-import { buildCoverTile, COVER_JOB, type CoverJob } from './cover.ts'
+import { buildCoverTile, COVER_JOB, landUseFrom, type CoverJob } from './cover.ts'
 import { buildCreekTile, CREEK_JOB, creekTileBuffers, type CreekJob } from './creeks.ts'
 import { bakePlanetMapRows, PLANET_ROWS_JOB, type PlanetRowsJob } from './planet-maps.ts'
 import { World } from './world.ts'
@@ -9,6 +9,8 @@ import { jobKind, type JobHandler } from './world-workers.ts'
 export interface SharedWorld {
   options: World['options']
   version: number
+  /** `world.landUse.data`: the worker rebuilds the land use from it (see `setLandUseFactory`). */
+  landUse?: unknown
 }
 
 /** Request of {@link CHUNK_JOB}: one terrain chunk of the world shared under `world`. */
@@ -35,6 +37,7 @@ export function sharedWorld(shared: ReadonlyMap<string, unknown>, key: string): 
   if (!world) {
     world = new World(s.options)
     world.version = s.version
+    if (s.landUse !== undefined) world.landUse = landUseFrom(world, s.landUse)
     worlds.set(s, world)
   }
   return world

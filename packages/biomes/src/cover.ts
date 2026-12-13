@@ -9,11 +9,16 @@
  * pole-facing slopes and (in open biomes) steep hangers raise the local target, drier and sun-facing ground lowers
  * it. Cliffs, water and the treeline (krummholz band) take cover away.
  *
+ * Land use comes from outside the world (`world.landUse`, e.g. threejs-city's `SettlementLandUse`): farmland parcels
+ * on the best land inside each settlement's farming radius replace the wild cover with their own ({@link farmlandAt}),
+ * and corridors (roads, rail, power lines) clear it across their width. Both have hard edges.
+ *
  * @module
  */
 import { createCreekSample, creekAt, type CreekSample } from './creeks.ts'
-import { cellular, clamp, fbm, seedOf, smoothstep, warp, type CellSample, type Vec3 } from './noise.ts'
+import { cellular, clamp, fbm, hash01, hash4, seedOf, smoothstep, warp, type CellSample, type Vec3 } from './noise.ts'
 import { createSample, PLANE_Y, type World, type WorldSample } from './world.ts'
+import type { SharedWorld } from './worker-jobs.ts'
 import { isJobCancelled, jobKind, type WorldWorkers } from './world-workers.ts'
 
 /** Cover field settings (`world.options.cover`). Every term can be turned off with 0. */
@@ -43,6 +48,22 @@ export interface CoverOptions {
    * forest through grassland and dry country. The channel itself is bare.
    */
   riparian: number
+  /** Corridors of `world.landUse` clear tree crowns across their width (1), or are ignored (0). */
+  corridors: number
+  /** Farmland around the settlements of `world.landUse` (see {@link farmlandAt}). */
+  farmland: FarmlandOptions
+}
+
+/** Farmland settings (`world.options.cover.farmland`). */
+export interface FarmlandOptions {
+  /** Scales every biome's farmland mix (`BiomeDef.farmland`); 0 = no farmland. */
+  amount: number
+  /** Parcel grid, metres: each square of it is one field or split into two or three strips. */
+  parcel: number
+  /** Steepest ground farmed (rise/run); the best land is flat, and it gets worse from a third of this. */
+  maxSlope: number
+  /** Canopy cover of each kind of farmland: none on fields, lone trees on pasture, rows of trees in orchards. */
+  cover: Record<FarmlandKind, number>
 }
 
 /** Default {@link CoverOptions}. */
@@ -57,7 +78,9 @@ export const DEFAULT_COVER: CoverOptions = {
   hangerSlope: 0.4,
   cliffSlope: 1,
   krummholz: 150,
-  riparian: 0.7
+  riparian: 0.7,
+  corridors: 1,
+  farmland: { amount: 1, parcel: 160, maxSlope: 0.3, cover: { fields: 0, pasture: 0.04, orchard: 0.4 } }
 }
 
 /** Everything {@link coverAt} knows about one point. Reuse one object across calls (pass it as `out`). */
@@ -78,11 +101,174 @@ export interface CoverSample {
   treeline: number
   /** 0…1 riparian strip: 1 at a creek, falling to 0 at the edge of its strip (0 while creeks are off). */
   riparian: number
+  /** The farmland parcel this point is in, or null (wild land, or no `world.landUse`). */
+  farmland: FarmlandKind | null
+  /** 1 inside a corridor strip of `world.landUse` that is cleared of tree crowns, else 0. */
+  cleared: number
 }
 
 /** Creates an empty {@link CoverSample}. */
 export function createCoverSample(): CoverSample {
-  return { cover: 0, target: 0, moisture: 0, aspect: 0, slope: 0, stand: 0, treeline: 1, riparian: 0 }
+  return {
+    cover: 0,
+    target: 0,
+    moisture: 0,
+    aspect: 0,
+    slope: 0,
+    stand: 0,
+    treeline: 1,
+    riparian: 0,
+    farmland: null,
+    cleared: 0
+  }
+}
+
+// --- land use ---------------------------------------------------------------------------------
+
+/** What a {@link LandUse} says about one point. */
+export interface LandUseSample {
+  /** 1 inside a corridor strip cleared of tree crowns (a hard edge), else 0. */
+  cleared: number
+  /** Farming pressure 0…1: how much of the best land is farmed here (1 by a settlement, 0 past every farming radius). */
+  farming: number
+}
+
+/** Creates an empty {@link LandUseSample}. */
+export function createLandUseSample(): LandUseSample {
+  return { cleared: 0, farming: 0 }
+}
+
+/**
+ * Corridors and settlements from outside the world (threejs-city's `SettlementLandUse`), read by the cover field
+ * through `world.landUse`. Set it on the main thread; world jobs on the pool rebuild it in their worker from `data`
+ * with the factory that worker registered ({@link setLandUseFactory}).
+ */
+export interface LandUse {
+  /** What the land use says at local (x, z). Pure: the same on every thread. */
+  at(x: number, z: number, out: LandUseSample): LandUseSample
+  /** Plain data a worker rebuilds this land use from. */
+  readonly data: unknown
+  /** Loads what `at` reads around local (x, z) off this thread (`CoverLattice.request` calls it). */
+  request?(x: number, z: number, radius: number): Promise<void>
+}
+
+let landUseFactory: ((world: World, data: unknown) => LandUse) | null = null
+
+/** Registers how this thread (a worker) rebuilds a {@link LandUse} from its `data`; `threejs-city/worker` does. */
+export function setLandUseFactory(factory: (world: World, data: unknown) => LandUse): void {
+  landUseFactory = factory
+}
+
+/** Rebuilds a {@link LandUse} from its `data` with the registered factory (for world job handlers). */
+export function landUseFrom(world: World, data: unknown): LandUse {
+  if (!landUseFactory)
+    throw new Error('threejs-biomes: land use needs a worker that registers it (threejs-city/worker)')
+  return landUseFactory(world, data)
+}
+
+/** A kind of farmland. */
+export type FarmlandKind = 'fields' | 'pasture' | 'orchard'
+
+/** Every kind of farmland. */
+export const FARMLAND_KINDS: readonly FarmlandKind[] = ['fields', 'pasture', 'orchard']
+
+/** One farmland parcel (see {@link farmlandAt}). */
+export interface FarmlandSample {
+  /** What it is farmed as, or null (wild land). */
+  kind: FarmlandKind | null
+  /** Its rectangle `[x0, z0, x1, z1]`, local metres. */
+  parcel: [number, number, number, number]
+  /** Seeded 0…1 of the parcel (for crops, colours, row directions). */
+  random: number
+}
+
+/** Creates an empty {@link FarmlandSample}. */
+export function createFarmlandSample(): FarmlandSample {
+  return { kind: null, parcel: [0, 0, 0, 0], random: 0 }
+}
+
+// Per world: parcel key → kind index + 1 (0 = wild), for the land use and world version it was found with.
+const farmMemo = new WeakMap<World, { landUse: LandUse; version: number; kinds: Map<number, number> }>()
+let farmScratch: { s: WorldSample; n: WorldSample; use: LandUseSample } | undefined
+
+/**
+ * The farmland parcel at local (x, z). Parcels are a world-anchored grid of `farmland.parcel` metres, each square one
+ * field or split into two or three strips. A parcel is farmed when its seeded random is below the farming pressure
+ * of `world.landUse` at its centre times how good the land is there (flat, dry land; nothing on water) times the
+ * biomes' farmland mix (`BiomeDef.farmland`), so the best land near settlements is farmed first; its kind is drawn
+ * from that mix. Everything is decided at the parcel's centre, so a parcel is all one kind, with hard edges.
+ */
+export function farmlandAt(
+  world: World,
+  x: number,
+  z: number,
+  out: FarmlandSample = createFarmlandSample()
+): FarmlandSample {
+  const o = world.options
+  const f = o.cover.farmland
+  const seed = seedOf(o.seed)
+  const size = Math.max(1, f.parcel)
+  const i = Math.floor(x / size)
+  const j = Math.floor(z / size)
+  const h = hash4(i, j, seed + 43, 0)
+  const strips = 1 + (h % 3)
+  const alongX = (h >>> 2) & 1
+  const s = Math.min(strips - 1, Math.floor((alongX ? x / size - i : z / size - j) * strips))
+  const p = out.parcel
+  p[0] = (i + (alongX ? s / strips : 0)) * size
+  p[1] = (j + (alongX ? 0 : s / strips)) * size
+  p[2] = (i + (alongX ? (s + 1) / strips : 1)) * size
+  p[3] = (j + (alongX ? 1 : (s + 1) / strips)) * size
+  out.random = hash01(i, j, s, seed + 44)
+  out.kind = null
+  const landUse = world.landUse
+  if (!landUse || f.amount <= 0) return out
+
+  let memo = farmMemo.get(world)
+  if (!memo || memo.landUse !== landUse || memo.version !== world.version) {
+    memo = { landUse, version: world.version, kinds: new Map() }
+    farmMemo.set(world, memo)
+  }
+  const key = ((i + 0x100000) * 0x200000 + (j + 0x100000)) * 4 + s
+  let k = memo.kinds.get(key)
+  if (k === undefined) {
+    // ponytail: whole-memo reset when full; an LRU if misses ever thrash it.
+    if (memo.kinds.size >= 65536) memo.kinds.clear()
+    k = farmKind(world, (p[0] + p[2]) / 2, (p[1] + p[3]) / 2, out.random, hash01(i, j, s, seed + 45))
+    memo.kinds.set(key, k)
+  }
+  out.kind = k > 0 ? FARMLAND_KINDS[k - 1] : null
+  return out
+}
+
+// Kind index + 1 of the parcel centred at local (cx, cz), or 0 if it stays wild.
+function farmKind(world: World, cx: number, cz: number, r: number, pick: number): number {
+  farmScratch ??= { s: createSample(32), n: createSample(32), use: createLandUseSample() }
+  const { s, n, use } = farmScratch
+  const o = world.options
+  const f = o.cover.farmland
+  const farming = (world.landUse as LandUse).at(cx, cz, use).farming
+  if (!(farming > 0)) return 0
+  rawSample(world, cx, cz, s)
+  if (s.waterLevel > s.elevation || s.river > 0.2) return 0
+  const dx =
+    (rawSample(world, cx + SLOPE_STEP, cz, n).elevation - rawSample(world, cx - SLOPE_STEP, cz, n).elevation) / 16
+  const dz =
+    (rawSample(world, cx, cz + SLOPE_STEP, n).elevation - rawSample(world, cx, cz - SLOPE_STEP, n).elevation) / 16
+  const good = smoothstep(f.maxSlope, f.maxSlope / 3, Math.hypot(dx, dz))
+  const mix = [0, 0, 0]
+  for (let k = 0; k < s.count; k++) {
+    const m = o.biomes[s.biomes[k]].farmland
+    if (!m) continue
+    mix[0] += s.weights[k] * m.fields
+    mix[1] += s.weights[k] * m.pasture
+    mix[2] += s.weights[k] * m.orchard
+  }
+  const total = mix[0] + mix[1] + mix[2]
+  if (!(r < farming * good * Math.min(1, total * f.amount))) return 0
+  let acc = 0
+  for (let k = 0; k < 3; k++) if (pick * total < (acc += mix[k])) return k + 1
+  return 3
 }
 
 /** Half the baseline of the slope's central differences, metres. */
@@ -94,7 +280,18 @@ const PATCH_OCTAVES = 5
 const PATCH_SIGMA = 0.1414
 
 // One scratch set per thread; coverAt is not re-entrant.
-let scratch: { s: WorldSample; n: WorldSample; p: Vec3; q: Vec3; cell: CellSample; creek: CreekSample } | undefined
+let scratch:
+  | {
+      s: WorldSample
+      n: WorldSample
+      p: Vec3
+      q: Vec3
+      cell: CellSample
+      creek: CreekSample
+      use: LandUseSample
+      farm: FarmlandSample
+    }
+  | undefined
 
 /**
  * Canopy cover and its inputs at local (x, z) (the flat world, or the world's `origin` frame on a planet). A pure
@@ -115,7 +312,9 @@ export function coverAt(
     p: [0, 0, 0],
     q: [0, 0, 0],
     cell: { distance: 0, point: [0, 0, 0], random: 0 },
-    creek: createCreekSample()
+    creek: createCreekSample(),
+    use: createLandUseSample(),
+    farm: createFarmlandSample()
   }
   const { s, n, p, q, cell, creek } = scratch
   const o = world.options
@@ -182,7 +381,16 @@ export function coverAt(
   const below = ((s.temperature - r.treelineTemperature) / lapse) * 1000
   const high = smoothstep(r.alpineMinHeight * 0.7, r.alpineMinHeight, h - o.seaLevel)
   const treeline = 1 - high * (1 - (c.krummholz > 0 ? smoothstep(0, c.krummholz, below) : below > 0 ? 1 : 0))
-  cover *= treeline * smoothstep(c.cliffSlope, 0.8 * c.cliffSlope, slope) * (1 - s.river)
+  // Land use: farmland parcels replace the wild cover, corridors clear it (hard edges both).
+  const landUse = world.landUse
+  let farmland: FarmlandKind | null = null
+  let cleared = 0
+  if (landUse) {
+    farmland = farmlandAt(world, x, z, scratch.farm).kind
+    if (farmland) cover = c.farmland.cover[farmland]
+    cleared = c.corridors > 0 ? landUse.at(x, z, scratch.use).cleared : 0
+  }
+  cover *= treeline * smoothstep(c.cliffSlope, 0.8 * c.cliffSlope, slope) * (1 - s.river) * (1 - cleared)
   if (s.waterLevel > h || creek.distance < creek.width / 2 + 1) cover = 0
 
   // Stands: warped cells, so their borders are irregular.
@@ -199,6 +407,8 @@ export function coverAt(
   out.stand = stand
   out.treeline = treeline
   out.riparian = riparian
+  out.farmland = farmland
+  out.cleared = cleared
   return out
 }
 
@@ -296,6 +506,7 @@ export class CoverLattice {
   private points = new Map<string, number>()
   private readonly scratch = createCoverSample()
   private gen = 0
+  private landUse: LandUse | null
   private unsubscribe: () => void
 
   constructor({ world, pool, level = 0 }: CoverLatticeOptions) {
@@ -304,16 +515,20 @@ export class CoverLattice {
     this.level = level
     this.spacing = coverSpacing(level)
     this.tileSize = COVER_CELLS * this.spacing
+    this.landUse = world.landUse
     this.share()
     // ponytail: any world change drops every tile; rebuild only `region` once edits are frequent.
-    this.unsubscribe = world.onChange(() => {
-      for (const key of this.waiting.keys()) this.pool?.cancel(this.jobKey(key))
-      this.waiting.clear()
-      this.tiles.clear()
-      this.points.clear()
-      this.gen++
-      this.share()
-    })
+    this.unsubscribe = world.onChange(() => this.reset())
+  }
+
+  private reset() {
+    for (const key of this.waiting.keys()) this.pool?.cancel(this.jobKey(key))
+    this.waiting.clear()
+    this.tiles.clear()
+    this.points.clear()
+    this.gen++
+    this.landUse = this.world.landUse
+    this.share()
   }
 
   /** Built tiles in the cache. */
@@ -323,9 +538,11 @@ export class CoverLattice {
 
   /**
    * Builds every tile within `radius` of local (x, z), nearest first, and drops tiles (built or waiting) farther than
-   * `radius` plus one tile. Resolves once all of them are built.
+   * `radius` plus one tile. Also loads the world's land use there (`LandUse.request`; a new `world.landUse` drops every
+   * tile). Resolves once all of them are built.
    */
   request(x: number, z: number, radius: number): Promise<void> {
+    if (this.world.landUse !== this.landUse) this.reset()
     const ts = this.tileSize
     const keep = radius + ts
     for (const key of [...this.tiles.keys(), ...this.waiting.keys()]) {
@@ -368,6 +585,8 @@ export class CoverLattice {
         }
         jobs.push(job)
       }
+    const landUse = this.landUse?.request?.(x, z, radius)
+    if (landUse) jobs.push(landUse)
     return Promise.all(jobs).then(() => {})
   }
 
@@ -444,7 +663,9 @@ export class CoverLattice {
   }
 
   private share() {
-    this.pool?.share(this.shareKey, { options: this.world.options, version: this.world.version })
+    const shared: SharedWorld = { options: this.world.options, version: this.world.version }
+    if (this.landUse) shared.landUse = this.landUse.data
+    this.pool?.share(this.shareKey, shared)
   }
 
   private jobKey(tile: string): string {
