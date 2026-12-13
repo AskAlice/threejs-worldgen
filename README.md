@@ -80,6 +80,7 @@ npm install          # links the workspaces
 npm run dev          # demos at http://localhost:5173 and /r3f.html, running straight from packages/*/src
 npm run typecheck
 npm test             # node --test packages/*/test/*.test.ts
+npm run gate:forest  # forest reference views on WebGPU and WebGL: fps, main thread, upload, GPU memory, errors (needs a GPU)
 npm run build        # every package's dist/, in dependency order
 npm run build:site   # landing page, demos and API docs into site/
 npm run readme:cards # regenerate the docs map and demo cards in README.md and packages/*/README.md

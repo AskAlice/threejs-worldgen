@@ -39,6 +39,7 @@
     "readme:cards": "node landing/readme-cards.mjs",
     "check:options": "node --conditions=worldgen-source scripts/options-coverage.mjs",
     "check:manifests": "node scripts/check-manifests.mjs",
+    "gate:forest": "node scripts/forest-gate.mjs",
     "lint": "biome lint .",
     "format": "biome format --write .",
     "check": "biome check ."
