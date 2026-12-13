@@ -223,6 +223,7 @@ test('vegetation layers draw the full mesh to 40 m, crossfading into the far mes
     )
     assert.ok(Math.abs((full.fade ?? 0) - 8 * k) < 1e-9, `${layer.name}: ${full.fade} m crossfade`)
     assert.ok((far.geometry.index?.count ?? 0) / 3 <= FAR_TRIANGLES, `${layer.name}: far mesh within budget`)
-    for (const m of full.material as unknown as { maskNode: unknown }[]) assert.ok(m.maskNode, `${layer.name}: materials fade`)
+    for (const m of full.material as unknown as { maskNode: unknown }[])
+      assert.ok(m.maskNode, `${layer.name}: materials fade`)
   }
 })
