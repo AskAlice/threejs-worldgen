@@ -1123,9 +1123,12 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
   const crownLight = mix(float(0.55), float(1), phase.mul(0.5).add(0.5)).add(pow(max(phase, 0), 32).mul(0.3))
   const crownShade = mix(float(1), float(0.7), sunUp.oneMinus().mul(canopyCover))
   const canopyAlbedo = canopyRgb.mul(crownLight.mul(crownShade).mul(crowns.mul(0.3).add(1)))
-  // Ground under trees: litter and shade at every distance, plus crown shadows on the gaps once the canopy takes over.
+  // Ground under trees: shade, plus crown shadows on the gaps once the canopy takes over.
   const gapLit = pow(canopyCover.oneMinus(), float(1).div(max(sunUp, 0.08)))
-  const floorTint = mix(float(1), u.canopyFloor, canopyCover).mul(mix(float(1), gapLit.mul(0.5).add(0.5), canopyRamp))
+  // Near the camera the forest-floor litter (#125) is the ground under trees; past its fade, a darker tint stands in.
+  const floorTint = mix(float(1), u.canopyFloor, canopyCover.mul(smoothstep(140, 240, camDist))).mul(
+    mix(float(1), gapLit.mul(0.5).add(0.5), canopyRamp)
+  )
   color = mix(color.mul(floorTint), canopyAlbedo, canopyMix)
   const canopyRelief = smoothstep(0.1, 0.9, canopyCover)
     .add(crownNoise.x.mul(0.25).mul(canopyCover))
