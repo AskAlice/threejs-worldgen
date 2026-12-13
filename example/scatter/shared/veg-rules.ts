@@ -1,4 +1,4 @@
-import { CoverLattice, createSample, sharedWorld, World } from 'threejs-biomes'
+import { CoverLattice, canopyLight, createSample, sharedWorld, World } from 'threejs-biomes'
 import { SettlementLandUse } from 'threejs-city'
 import type { DensityFn, ScatterRules } from 'threejs-scatter'
 import { createCanopyDensity, createUnderstoryDensity } from '../../shared/cover-density.ts'
@@ -38,9 +38,9 @@ export interface SightClearance {
 /**
  * Per-species density: trees follow the cover field (`cover`, which marsh thins), split by the biome mix; the biomes'
  * understory by the light under that cover (young `saplings` for their saplings); shrubs, ferns and rocks by biome
- * weights with moisture/aridity/elevation fallbacks; tussocks and wet scrub crowd marsh, where dry-country plants,
- * understory and rocks thin out; dry wash beds keep only their rocks; nothing on water, in the sight clearance or in
- * the world's land-use clearings (corridors, farmland).
+ * weights with moisture/aridity/elevation fallbacks, steppe plants also by that light; tussocks and wet scrub crowd
+ * marsh, where dry-country plants, understory and rocks thin out; dry wash beds keep only their rocks; nothing on
+ * water, in the sight clearance or in the world's land-use clearings (corridors, farmland).
  */
 export function createVegDensity(
   world: World,
@@ -110,7 +110,7 @@ export function createVegDensity(
   }
 
   // Small flora's density from the biome mix, with moisture and aridity fallbacks (reads `vegSample`).
-  const small = (name: string): number => {
+  const small = (name: string, x: number, z: number): number => {
     let biomeW = 0
     for (let k = 0; k < vegSample.count; k++) {
       const entry = world.options.biomes[vegSample.biomes[k]]?.scatter.find((item) => item.species === name)
@@ -120,11 +120,14 @@ export function createVegDensity(
     const moist = Math.min(1, Math.max(0, (vegSample.moisture - 0.15) / 0.65))
     const arid = 1 - moist
 
+    // Open-ground steppe plants thin out under the canopy, as the grass does, leaving the floor to the shade layer.
     if (name === 'sagebrush' || name === 'rabbitbrush' || name === 'bunchgrass' || name === 'savannahGrass') {
-      return Math.max(baseBiome, 0.26 + 0.44 * arid)
+      return Math.max(baseBiome, 0.26 + 0.44 * arid) * canopyLight(cover(x, z))
     }
     if (name === 'creosote' || name === 'yucca') {
-      return Math.max(baseBiome, 0.12 + 0.34 * arid * smoothstep(vegSample.temperature, 11, 22))
+      return (
+        Math.max(baseBiome, 0.12 + 0.34 * arid * smoothstep(vegSample.temperature, 11, 22)) * canopyLight(cover(x, z))
+      )
     }
     if (name === 'fern' || name === 'shrub') {
       return Math.max(baseBiome, 0.24 + 0.36 * moist)
@@ -156,7 +159,7 @@ export function createVegDensity(
       return vegSample.wash > 0.5 ? 0 : understory.density(name, x, z, vegSample) * (1 - vegSample.marsh)
     if (!isSmall) return canopy.density(name, x, z, vegSample)
     if (vegSample.wash > 0.5) return 0.7 // cobbles and boulders in a dry wash bed
-    const base = small(name)
+    const base = small(name, x, z)
     return MARSH_RE.test(name) ? Math.min(1, base + vegSample.marsh) : base * (1 - vegSample.marsh)
   }
 }
