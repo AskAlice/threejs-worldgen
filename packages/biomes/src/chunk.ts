@@ -62,7 +62,7 @@ export interface ChunkData {
   colors: Float32Array
   /**
    * Per-vertex inputs for the shader's ground overrides: height above sea level (m), temperature (°C),
-   * river strength (0…1) and slope (rise/run).
+   * river or creek wetness (0…1) and slope (rise/run).
    */
   climate: Float32Array
   /** Biome debug-map colour (rgb, sRGB 0…1). */
@@ -205,7 +205,9 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const size = chunkSize(world, key, settings.rootSize)
   // One fixed filter for every level: LOD changes tessellation, never the sampled terrain. Filtering by
   // vertex spacing here made coarse chunks flatten peaks (725 m → 47 m) and change biome between levels.
+  // Only creek channels, narrower than many vertex spacings, are band limited by it (see `World.sampleAt`).
   const minWavelength = 0
+  const stepMeters = Math.max(1e-3, size / Math.max(1, n - 1))
 
   // Base-surface point and "up" direction for grid cell (i, j), i, j in [-1, n].
   const base: Vec3 = [0, 0, 0]
@@ -247,7 +249,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   for (let j = -1; j <= n; j++)
     for (let i = -1; i <= n; i++) {
       cellBase(i, j)
-      world.sampleAt(base[0], base[1], base[2], s, minWavelength)
+      world.sampleAt(base[0], base[1], base[2], s, minWavelength, stepMeters)
       const e = s.elevation
       const gridIdx = (j + 1) * g + (i + 1)
       const gi = gridIdx * 3
@@ -267,7 +269,7 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
       if (i >= 0 && j >= 0 && i < n && j < n) {
         const vi = j * n + i
         temp[vi] = s.temperature
-        river[vi] = s.river
+        river[vi] = Math.max(s.river, s.creek)
         biomeN[vi] = s.count
         for (let k = 0; k < s.count; k++) {
           biomeIdx[vi * maxB + k] = s.biomes[k]
@@ -288,7 +290,6 @@ export function buildChunk(world: World, key: ChunkKey, settings: ChunkSettings)
   const biomeRgb = world.options.biomes.map((b) => hexToRgb(b.color))
   const weights = new Float32Array(GROUND_MATERIALS.length)
   const color = new Float32Array(3)
-  const stepMeters = Math.max(1e-3, size / Math.max(1, n - 1))
   let radius = 0
 
   for (let j = 0; j < n; j++)

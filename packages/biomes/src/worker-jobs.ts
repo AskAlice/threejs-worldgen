@@ -1,10 +1,11 @@
 import { buildChunk, type ChunkData, type ChunkKey, type ChunkSettings } from './chunk.ts'
 import { buildCoverTile, COVER_JOB, type CoverJob } from './cover.ts'
+import { buildCreekTile, CREEK_JOB, creekTileBuffers, type CreekJob } from './creeks.ts'
 import { bakePlanetMapRows, PLANET_ROWS_JOB, type PlanetRowsJob } from './planet-maps.ts'
 import { World } from './world.ts'
 import { jobKind, type JobHandler } from './world-workers.ts'
 
-/** What chunk and cover jobs read their world from: share it with `pool.share(key, { options, version })`. */
+/** What chunk, cover and creek jobs read their world from: share it with `pool.share(key, { options, version })`. */
 export interface SharedWorld {
   options: World['options']
   version: number
@@ -51,6 +52,10 @@ export const biomesJobs: Record<string, JobHandler> = {
   [COVER_JOB]: ({ world, level, x, z }: CoverJob, shared) => {
     const cover = buildCoverTile(sharedWorld(shared, world), level, x, z)
     return { result: cover, transfer: [cover.buffer] }
+  },
+  [CREEK_JOB]: ({ world, x, z }: CreekJob, shared) => {
+    const tile = buildCreekTile(sharedWorld(shared, world), x, z)
+    return { result: tile, transfer: creekTileBuffers(tile) }
   },
   [PLANET_ROWS_JOB]: ({ options, width, height, rows }: PlanetRowsJob) => {
     const out = bakePlanetMapRows(new World(options), { width, height }, rows[0], rows[1])

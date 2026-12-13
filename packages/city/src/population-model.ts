@@ -1148,6 +1148,7 @@ export function createWorldSample(): WorldSample {
     moisture: 0,
     valley: 0,
     river: 0,
+    creek: 0,
     waterLevel: NaN,
     biomes: new Int32Array(32),
     weights: new Float32Array(32),

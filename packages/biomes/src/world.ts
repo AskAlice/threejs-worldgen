@@ -1,6 +1,7 @@
 import { merge } from 'threejs-heightfield'
 import { BIOMES, GROUND_COLORS, GROUND_MATERIALS, type BiomeDef, type GroundMaterial } from './biomes.ts'
 import { coverAt, DEFAULT_COVER, type CoverOptions, type CoverSample } from './cover.ts'
+import { carveCreek, creekAt, DEFAULT_CREEKS, type CreekOptions, type CreekSample } from './creeks.ts'
 import {
   cellular,
   clamp,
@@ -256,6 +257,8 @@ export interface WorldOptions {
   ground: GroundOptions
   /** Forest cover: how biome cover targets follow the terrain (see {@link World.coverAt}). */
   cover: CoverOptions
+  /** Creeks routed from the terrain, cut into it and lining it with riparian cover (see {@link World.creekAt}). */
+  creeks: CreekOptions
   /** The biome table. Defaults to the 20 built-in {@link BIOMES}. */
   biomes: BiomeDef[]
   /** Height edits applied last (cities flatten their roads and lots here). */
@@ -340,6 +343,7 @@ export const DEFAULT_WORLD: WorldOptions = {
   volcanoes: { chance: 0.05, regionSize: 14000, radius: 2200, height: 1100, crater: 0.14 },
   ground: { rockSlope: 0.85, snowTemperature: -3, sandBand: 1.2, colors: { ...GROUND_COLORS }, grassCover: 0.8 },
   cover: { ...DEFAULT_COVER },
+  creeks: structuredClone(DEFAULT_CREEKS),
   biomes: BIOMES.map((b) => structuredClone(b)),
   modifiers: []
 }
@@ -362,6 +366,8 @@ export interface WorldSample {
   valley: number
   /** 0 … 1 strength of the river channel here. */
   river: number
+  /** 0 … 1 wet ground of a creek channel here (1 in the channel, fading over its banks); 0 while creeks are off. */
+  creek: number
   /** Water surface height (sea or river), or NaN where dry. */
   waterLevel: number
   /** Biome indices into `world.options.biomes`, strongest first (length `count`). */
@@ -383,6 +389,7 @@ export function createSample(maxBiomes = 8): WorldSample {
     moisture: 0,
     valley: 0,
     river: 0,
+    creek: 0,
     waterLevel: NaN,
     biomes: new Int32Array(maxBiomes),
     weights: new Float32Array(maxBiomes),
@@ -528,13 +535,17 @@ export class World {
   /**
    * Samples everything at a base-surface position (see the class docs for what that means).
    * @param minWavelength Skip noise detail smaller than this many metres (pass a LOD's vertex spacing ×2).
+   * @param spacing Vertex spacing of the mesh being sampled, metres: creek channels narrower than three spacings are
+   *   widened and made shallower, and skipped past four times their width, so they never alias. Default
+   *   `minWavelength / 2`.
    */
   sampleAt(
     px: number,
     py: number,
     pz: number,
     out: WorldSample = createSample(this.options.rules.maxBiomes),
-    minWavelength = 0
+    minWavelength = 0,
+    spacing = minWavelength / 2
   ): WorldSample {
     const o = this.options
     const sphere = o.surface === 'sphere'
@@ -750,6 +761,17 @@ export class World {
       h += u0.height * fbm(seed + 15, x, y, z, frac(1 / u0.scale, u0.octaves), minWavelength)
 
     if (this.modifierIndex.length) h = this.applyModifiers(sphere ? x : px, sphere ? y : 0, sphere ? z : pz, h)
+
+    // Creeks: cut the channel (its water joins any river water here) and mark its wet ground.
+    out.creek = 0
+    if (o.creeks.enabled) {
+      const c = carveCreek(this, sphere ? x : px, sphere ? y : 0, sphere ? z : pz, h, spacing)
+      if (c) {
+        h = c.height
+        out.creek = c.wet
+        if (c.surface > h && !(waterLevel >= c.surface)) waterLevel = c.surface
+      }
+    }
 
     if (h < sea) waterLevel = Number.isNaN(waterLevel) ? sea : Math.max(waterLevel, sea)
     else if (!(waterLevel > h)) waterLevel = NaN
@@ -988,6 +1010,14 @@ export class World {
    */
   coverAt(x: number, z: number, out?: CoverSample): CoverSample {
     return coverAt(this, x, z, out)
+  }
+
+  /**
+   * The nearest creek to local (x, z): distance, width, depth, bed, water surface, catchment and flow direction
+   * (`distance` is `Infinity` where none is near, or while `creeks.enabled` is off). See `creekAt` in the creeks module.
+   */
+  creekAt(x: number, z: number, out?: CreekSample): CreekSample {
+    return creekAt(this, x, z, out)
   }
 
   /** The strongest biome at local (x, z). */
@@ -1343,6 +1373,15 @@ function sanitize(o: WorldOptions): WorldOptions {
   o.volcanoes.radius = positive(o.volcanoes.radius, 0.01)
   o.rules.blend = positive(o.rules.blend, 0.01)
   o.rules.maxBiomes = Math.min(16, Math.max(1, Math.round(o.rules.maxBiomes)))
+  o.creeks.cellSize = positive(o.creeks.cellSize, 1)
+  o.creeks.tileSize = positive(o.creeks.tileSize, 4 * o.creeks.cellSize)
+  o.creeks.sourceArea = positive(o.creeks.sourceArea, o.creeks.cellSize ** 2)
+  o.creeks.maxArea = positive(o.creeks.maxArea, o.creeks.sourceArea)
+  o.creeks.minWidth = positive(o.creeks.minWidth, 0.01)
+  o.creeks.maxWidth = positive(o.creeks.maxWidth, o.creeks.minWidth)
+  const rip = o.creeks.riparian
+  if (!(Array.isArray(rip) && rip.length === 2 && rip.every(Number.isFinite)))
+    o.creeks.riparian = [...DEFAULT_CREEKS.riparian]
   if (!o.continents.curve?.length) o.continents.curve = structuredClone(DEFAULT_WORLD.continents.curve)
   if (!o.biomes?.length) o.biomes = structuredClone(DEFAULT_WORLD.biomes)
   return o

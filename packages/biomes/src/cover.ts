@@ -11,6 +11,7 @@
  *
  * @module
  */
+import { createCreekSample, creekAt, type CreekSample } from './creeks.ts'
 import { cellular, clamp, fbm, seedOf, smoothstep, warp, type CellSample, type Vec3 } from './noise.ts'
 import { createSample, PLANE_Y, type World, type WorldSample } from './world.ts'
 import { isJobCancelled, jobKind, type WorldWorkers } from './world-workers.ts'
@@ -37,6 +38,11 @@ export interface CoverOptions {
   cliffSlope: number
   /** Height of the krummholz band below the treeline, metres: cover fades to 0 across it. */
   krummholz: number
+  /**
+   * Cover gained along creeks' riparian strips (with `creeks.enabled`), scaled by how open the biome is: gallery
+   * forest through grassland and dry country. The channel itself is bare.
+   */
+  riparian: number
 }
 
 /** Default {@link CoverOptions}. */
@@ -50,7 +56,8 @@ export const DEFAULT_COVER: CoverOptions = {
   hangers: 0.3,
   hangerSlope: 0.4,
   cliffSlope: 1,
-  krummholz: 150
+  krummholz: 150,
+  riparian: 0.7
 }
 
 /** Everything {@link coverAt} knows about one point. Reuse one object across calls (pass it as `out`). */
@@ -69,11 +76,13 @@ export interface CoverSample {
   stand: number
   /** 1 below the treeline's krummholz band, falling to 0 at the treeline. */
   treeline: number
+  /** 0…1 riparian strip: 1 at a creek, falling to 0 at the edge of its strip (0 while creeks are off). */
+  riparian: number
 }
 
 /** Creates an empty {@link CoverSample}. */
 export function createCoverSample(): CoverSample {
-  return { cover: 0, target: 0, moisture: 0, aspect: 0, slope: 0, stand: 0, treeline: 1 }
+  return { cover: 0, target: 0, moisture: 0, aspect: 0, slope: 0, stand: 0, treeline: 1, riparian: 0 }
 }
 
 /** Half the baseline of the slope's central differences, metres. */
@@ -85,21 +94,30 @@ const PATCH_OCTAVES = 5
 const PATCH_SIGMA = 0.1414
 
 // One scratch set per thread; coverAt is not re-entrant.
-let scratch: { s: WorldSample; n: WorldSample; p: Vec3; q: Vec3; cell: CellSample } | undefined
+let scratch: { s: WorldSample; n: WorldSample; p: Vec3; q: Vec3; cell: CellSample; creek: CreekSample } | undefined
 
 /**
  * Canopy cover and its inputs at local (x, z) (the flat world, or the world's `origin` frame on a planet). A pure
  * function of the world's settings: the same on every worker and every call.
+ * @param level Lattice level asking (see {@link coverSpacing}). Creeks are routed on level 0 only for now, so the
+ *   riparian term is left out above it.
  */
-export function coverAt(world: World, x: number, z: number, out: CoverSample = createCoverSample()): CoverSample {
+export function coverAt(
+  world: World,
+  x: number,
+  z: number,
+  out: CoverSample = createCoverSample(),
+  level = 0
+): CoverSample {
   scratch ??= {
     s: createSample(32),
     n: createSample(32),
     p: [0, 0, 0],
     q: [0, 0, 0],
-    cell: { distance: 0, point: [0, 0, 0], random: 0 }
+    cell: { distance: 0, point: [0, 0, 0], random: 0 },
+    creek: createCreekSample()
   }
-  const { s, n, p, q, cell } = scratch
+  const { s, n, p, q, cell, creek } = scratch
   const o = world.options
   const c = o.cover
   const sphere = o.surface === 'sphere'
@@ -131,12 +149,16 @@ export function coverAt(world: World, x: number, z: number, out: CoverSample = c
 
   // Terrain moves the target around. Moisture and aspect are symmetric, scaled by 4T(1 − T) so they move clearings
   // and woodlots without pushing the local target past 0 or 1 (which would change the biome's average); hangers
-  // only add, in open biomes that grow trees at all.
+  // and riparian strips only add, in open biomes (riparian strips also where nothing else grows: gallery forest).
   const open = 1 - target
+  if (level === 0) creekAt(world, x, z, creek)
+  else creek.distance = Infinity
+  const riparian = creek.distance < Infinity ? smoothstep(creek.riparian, 0.4 * creek.riparian, creek.distance) : 0
   const local =
     target +
     4 * target * open * (c.moisture * wetter * (0.5 + open) + c.aspect * aspect * (1 - target / 2)) +
-    c.hangers * smoothstep(0.02, 0.1, target) * smoothstep(c.hangerSlope, 2 * c.hangerSlope, slope) * open * open
+    c.hangers * smoothstep(0.02, 0.1, target) * smoothstep(c.hangerSlope, 2 * c.hangerSlope, slope) * open * open +
+    c.riparian * riparian * open
 
   // Uniform rank of the stand noise (Gaussian CDF of the fBm): forest where it is below the local target.
   const nx = sphere ? p[0] : x
@@ -161,7 +183,7 @@ export function coverAt(world: World, x: number, z: number, out: CoverSample = c
   const high = smoothstep(r.alpineMinHeight * 0.7, r.alpineMinHeight, h - o.seaLevel)
   const treeline = 1 - high * (1 - (c.krummholz > 0 ? smoothstep(0, c.krummholz, below) : below > 0 ? 1 : 0))
   cover *= treeline * smoothstep(c.cliffSlope, 0.8 * c.cliffSlope, slope) * (1 - s.river)
-  if (s.waterLevel > h) cover = 0
+  if (s.waterLevel > h || creek.distance < creek.width / 2 + 1) cover = 0
 
   // Stands: warped cells, so their borders are irregular.
   const size = Math.max(1, c.standSize)
@@ -176,6 +198,7 @@ export function coverAt(world: World, x: number, z: number, out: CoverSample = c
   out.slope = slope
   out.stand = stand
   out.treeline = treeline
+  out.riparian = riparian
   return out
 }
 
@@ -219,7 +242,7 @@ export function buildCoverTile(world: World, level: number, tx: number, tz: numb
   const c = createCoverSample()
   for (let j = 0; j < n; j++)
     for (let i = 0; i < n; i++)
-      out[j * n + i] = coverAt(world, (tx * COVER_CELLS + i) * step, (tz * COVER_CELLS + j) * step, c).cover
+      out[j * n + i] = coverAt(world, (tx * COVER_CELLS + i) * step, (tz * COVER_CELLS + j) * step, c, level).cover
   return out
 }
 
@@ -404,7 +427,7 @@ export class CoverLattice {
     if (value === undefined) {
       // ponytail: whole-memo reset when full; an LRU if misses ever thrash it.
       if (this.points.size >= 65536) this.points.clear()
-      value = Math.fround(coverAt(this.world, gx * this.spacing, gz * this.spacing, this.scratch).cover)
+      value = Math.fround(coverAt(this.world, gx * this.spacing, gz * this.spacing, this.scratch, this.level).cover)
       this.points.set(key, value)
     }
     return value

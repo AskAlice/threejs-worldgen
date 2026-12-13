@@ -111,7 +111,7 @@ option (`cover` in the world options, defaults in `DEFAULT_COVER`).
 |---|---|
 | Moisture | Wetter ground gets more forest. This is the strongest term in dry biomes. |
 | Aspect | Shaded, pole-facing slopes get more forest and sun-facing slopes stay more open, more so in dry biomes. |
-| Creeks, rivers, valleys | *Planned.* Riparian strips 20–80 m wide follow the channels, even through steppe and savanna. |
+| Creeks | With `creeks.enabled`: riparian strips 20–80 m wide (growing with catchment) follow the creeks, even through steppe and savanna (`cover.riparian`). The channel itself is bare. Rivers and valleys: *planned*. |
 | Slope | Forest grows normally up to about 35°. In open biomes, steep hillsides and ravines stay wooded (land too steep to farm). Cliffs over about 45° stay bare rock. |
 | Altitude | Forest fades to krummholz over the last ~150 m below the treeline (`rules.treelineTemperature`), then stops. |
 | Ridges, exposed crests | *Planned.* Trees are thinner and wind-shaped. |
@@ -123,6 +123,31 @@ option (`cover` in the world options, defaults in `DEFAULT_COVER`).
 against fields, roads, power lines and settlements are straight and abrupt. Where two forest types meet, the species mix
 blends across an ecotone 50–200 m wide. The species come from each biome's scatter table, in its proportions. The terms
 are defined in the repository's `CONTEXT.md`.
+
+## Creeks
+
+Off by default (`creeks.enabled`). Creeks are routed from the terrain on a 16 m lattice in 1 km tiles with a 512 m halo
+(Priority-Flood, D8 and flow accumulation from `threejs-heightfield`). They start where 4 ha drain to one point, grow with
+their catchment (clamped at 0.25 km²), cut through rims up to `maxBreach` deep and end in the sea, a noise river (never
+below its surface) or a pit.
+
+```ts
+import { CreekTiles } from 'threejs-biomes'
+
+const world = new World({ creeks: { enabled: true } })
+const c = world.creekAt(x, z) // { distance, width, depth, bed, surface, area, flowX, flowZ, slope, riparian }
+const tiles = new CreekTiles({ world, pool }) // optional: builds tiles as `biomes.creek` jobs on the shared pool
+await tiles.request(cameraX, cameraZ, 1500)
+```
+
+Tiles are pure functions of the settings, and a creek's values at a lattice point always come from the tile that owns
+it, so creeks continue across tile edges without seams whichever tile is built first, and on whichever thread.
+`sampleAt` cuts the channels into the terrain (band limited by its `spacing` argument: channels narrower than three
+vertex spacings are widened and made shallower, and skipped past four times their width), reports their water in
+`waterLevel` and their wet ground in `creek`. Water surfaces never rise downstream inside a tile. Across a tile edge, a
+creek whose upstream cut lies beyond the next tile's halo can enter it up to `maxBreach` higher (about 2% of edge links);
+a larger `halo` makes that rarer at the cost of build time. On a planet, creeks use the lattice of the world's main
+frame, within 60° of `origin`.
 
 ## World options
 
@@ -137,6 +162,7 @@ are defined in the repository's `CONTEXT.md`.
 | `rules` | biome blend softness, coast height, treeline, glacier temperature, wetland and mangrove rules |
 | `volcanoes` | `chance 0.05`, `regionSize 14000`, `radius 2200`, `height 1100`, `crater 0.14` |
 | `ground` | rock slope, snow temperature, sand band, material colours, `grassCover` (how much a biome's grass coverage turns its soil to turf) |
+| `creeks` | `enabled false`, `sourceArea 40000` m², `maxArea 250000` m², `cellSize 16`, `tileSize 1024`, `halo 512`, width `0.6`–`3` m, `fill 0.7`, `maxBreach 2`, `riparian [20, 80]` |
 | `biomes` | the biome table (replace or edit freely) |
 | `modifiers` | data-only height edits (`circle`, `path`) — cities flatten their roads and lots here |
 
