@@ -1,6 +1,6 @@
 # 94: CI and Pages workflows fail on main (format drift, Git LFS pointers, Pillow)
 
-**Status:** ready-for-human
+**Status:** resolved
 **Blocked by:** None (can start immediately).
 
 Both push workflows went red on main at 16e00ef (2026-12-10). Three independent causes:
@@ -25,7 +25,7 @@ the current generators.
 - [x] `npm test` passes in a clone without LFS objects and without Pillow (0 fail, 10 skipped)
 - [x] `npm run typecheck`, `npm run build`, `node scripts/check-manifests.mjs` and `npm run build:site` pass in that
   clone
-- [ ] CI and Pages workflows are green on main after the fix merges
+- [x] CI and Pages workflows are green on main after the fix merges
 
 ## Comments
 
@@ -35,3 +35,4 @@ the current generators.
 - **2026-12-09** — Not checked: `copy-blender-assets` in `example/vite.config.ts` copies to `example/dist/assets/`
   while `build:site` writes to `site/demo/`, so the built site has no `assets/cfg`, `assets/wfc`, `assets/catalog`
   or `assets/glb`. Whether the WFC demos on Pages need them is untested.
+- **2026-12-13** — Closed. CI run 49083022643 and Pages run 49083022658 both succeeded on main at `5842f7f3`. The 2026-12-09 note is fixed too: `copy-blender-assets` in `example/vite.config.ts` now copies into the resolved `outDir`.

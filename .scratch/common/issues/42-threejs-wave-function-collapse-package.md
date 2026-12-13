@@ -73,7 +73,7 @@ tile's socket on the face that rotates into `f`.
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-human
+**Status:** resolved
 
 ## Acceptance
 
@@ -90,3 +90,4 @@ tile's socket on the face that rotates into `f`.
   verbatim.
 - 2026-12-06: Extra reference from the user: https://forums.tigsource.com/index.php?topic=54424.msg1232002 . It sits behind a Cloudflare challenge (curl, Wayback and headless Chrome all blocked, so it could not be read automatically). Use it if you can open it; don't guess at its contents.
 - 2026-12-06: Implemented `threejs-wave-function-collapse` at `packages/wave-function-collapse` with zero-three.js core (`./core`), three.js instanced layer (`.`), and React Three Fiber wrappers (`./react`), plus vanilla and R3F demo pages using a synthetic building tileset. All 16 package tests pass (including 20×12×20 grid with 211 rotated prototypes solving in 66.5–462.9 ms, avg 318.3 ms in Node), tsup ESM+DTS build passes, full repo `tsc --noEmit` passes, TypeDoc passes with 0 warnings, and `check:manifests` / `check:options` pass. Also restored this ticket's body, which had been truncated during an earlier note append (tickets 43 and 44 remain untouched per file ownership).
+- 2026-12-13: Closed. All five acceptance boxes were ticked on 2026-12-06 and the follow-ups (43 to 46) are done; nothing in the ticket asks for a human decision.

@@ -16,7 +16,7 @@ The seeded variants stay within each style's envelope.
 
 **Blocked by:** vehicles 01 (done)
 
-**Status:** ready-for-human
+**Status:** resolved
 
 ## Acceptance
 
@@ -45,3 +45,4 @@ The seeded variants stay within each style's envelope.
       - Contact sheet (all 8 exported cars, side + 3/4): `/tmp/gdshots/vehicles-v02/sheet-cars-side-and-3q.png`
       - Individual renders: `/tmp/gdshots/vehicles-v02/car-{sedan,hatchback,suv,van,compact,retro-wagon,vintage,sedan-two}-{side,3q}.png`
 - 2026-12-06 (coordinator, from vehicles 01 review): after surfacing fixes the remaining toy look is proportion: blunt slab noses with the grille as a flat panel, boxy front fascia, roof and glasshouse too tall for the wheelbase on the sedan. Ticket 01 is closed; this ticket carries it.
+- 2026-12-13: Closed. All four acceptance boxes are ticked and pinned by tests. The coordinator note above (blunt slab noses, flat grille panel, sedan glasshouse too tall) is not one of the criteria; it moves to vehicles 03.

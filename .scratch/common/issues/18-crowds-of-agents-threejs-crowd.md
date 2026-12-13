@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** in-progress (all but the baked far LOD tier, split to common 84)
+**Status:** resolved
 
 The imported request, box by box:
 
@@ -22,7 +22,7 @@ The imported request, box by box:
       back to animation
 - [x] LOD near and mid: an active ragdoll or full-rate animation near the focus, reduced-rate animation with
       staggered ticks beyond `lodDistance`
-- [ ] LOD far: baked bone-matrix textures (GPU animation): split to common 84
+- [x] LOD far: baked bone-matrix textures (GPU animation): landed in common 84 (`bakeClips`, `BakedCrowd` in `packages/crowd/src/baked.ts`)
 - [x] Grass interactors for the agents nearest the focus (`crowd.interactors`, `threejs-grass` `Interactor` shape)
 - [x] Instanced rendering: 15 `InstancedMesh` draw calls (one per body part) for any number of agents
 - [x] Demo (vanilla and R3F, each with the FPS counter): a crowd of 120 runs across a clearing among props, balls
@@ -75,3 +75,4 @@ Per CHARACTERS.md: parametric spawning, navigation over terrain and city road gr
   - Demos: `example/crowd/vanilla/crowd.html` and `example/crowd/react/crowd-r3f.html`, 120 agents, FPS counter.
     WebGPU 50.7–53.8 / R3F 50–58.1 fps; WebGL 48.4–55.8 / R3F 43.7–55.6 fps (headless Chrome, load average 19–33).
   - Gates: typecheck, `npm test` 806/806, check:options and check:manifests all pass.
+- **2026-12-13** — Closed. The far tier shipped with common 84 (resolved): `packages/crowd/src/baked.ts`, used from `crowd.ts`, covered by `packages/crowd/test/baked.test.ts`.
