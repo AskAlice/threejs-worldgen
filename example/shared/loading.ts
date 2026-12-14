@@ -194,6 +194,8 @@ export class DemoLoader {
   private timerId: ReturnType<typeof setInterval> | null = null
   private onWinError: ((ev: ErrorEvent) => void) | null = null
   private onUnhandledRejection: ((ev: PromiseRejectionEvent) => void) | null = null
+  private readonly holds = new Map<string, { count: () => number; detail: string; maxMs: number }>()
+  private holdStart = 0
 
   constructor(options: DemoLoaderOptions = {}) {
     const docTitle = typeof document !== 'undefined' ? document.title.trim() : ''
@@ -242,6 +244,7 @@ export class DemoLoader {
     this.isVisible = true
     this.startMs = nowMs()
     this.lastYieldMs = this.startMs
+    this.holdStart = 0
     this.ensureDom()
     this.attachListeners()
     this.renderDom()
@@ -335,6 +338,28 @@ export class DemoLoader {
   }
 
   /** Returns `true` while at least one registered task has not completed. */
+  /**
+   * Keeps the dismiss helpers ({@link createShaderWarmupDismiss}, the R3F auto-dismiss) from hiding the loader while
+   * `count()` is above 0, at most `maxMs` from when they first wait on it, so work the first frames start (the first
+   * view's impostor bakes) happens behind the loader. A later call with the same `id` replaces the hold.
+   */
+  holdWhile(id: string, count: () => number, detail: string, maxMs = 60_000): void {
+    this.holds.set(id, { count, detail, maxMs })
+  }
+
+  /** How much a hold still waits for (shown in the detail line); 0 once nothing holds the loader. */
+  held(): number {
+    this.holdStart ||= nowMs()
+    for (const h of this.holds.values()) {
+      const left = nowMs() - this.holdStart < h.maxMs ? h.count() : 0
+      if (left > 0) {
+        this.set(0.99, `${h.detail} (${left} left)…`)
+        return left
+      }
+    }
+    return 0
+  }
+
   hasPendingTasks(): boolean {
     for (const t of this.tasks.values()) {
       if (!t.done) return true
@@ -649,25 +674,17 @@ export interface ShaderWarmupDismiss {
  * Dismisses `loader` only after rendering at least `minFrames` initial frames and waiting for
  * WebGPU's `device.queue.onSubmittedWorkDone()` (or a 15 s failsafe timeout) so Frame 1-2 shader
  * pipeline compilation completes behind the loading overlay rather than stalling the first live frame.
- * With `pending` (work the first frames started, e.g. impostor bakes), it also waits until that count is 0, at most
- * `pendingMaxMs` from the first frame, so the first view's one-time work is behind the overlay too.
+ * It also waits for the loader's holds ({@link DemoLoader.holdWhile}).
  */
-export function createShaderWarmupDismiss(
-  loader: DemoLoader,
-  renderer?: unknown,
-  minFrames = 4,
-  pending?: { count: () => number; detail: string; maxMs?: number }
-): ShaderWarmupDismiss {
+export function createShaderWarmupDismiss(loader: DemoLoader, renderer?: unknown, minFrames = 4): ShaderWarmupDismiss {
   let frames = 0
   let gpuWaitStarted = false
   let gpuSettled = false
-  let firstFrameAt = 0
   return {
     reset() {
       frames = 0
       gpuWaitStarted = false
       gpuSettled = false
-      firstFrameAt = 0
     },
     beforeRender() {
       if (!loader.visible || loader.failed || loader.hasPendingTasks()) {
@@ -697,10 +714,7 @@ export function createShaderWarmupDismiss(
           gpuSettled = true
         }
       }
-      firstFrameAt ||= nowMs()
-      const left = pending && nowMs() - firstFrameAt < (pending.maxMs ?? 60_000) ? pending.count() : 0
-      if (pending && left > 0) loader.set(0.99, `${pending.detail} (${left} left)…`)
-      else if (frames >= minFrames && gpuSettled && !loader.hasPendingTasks()) {
+      if (frames >= minFrames && gpuSettled && !loader.hasPendingTasks() && !loader.held()) {
         loader.done()
       }
     }

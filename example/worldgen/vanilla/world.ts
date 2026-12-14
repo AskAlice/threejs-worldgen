@@ -184,7 +184,13 @@ const loop = () => {
     dismissFrame++
   }
   renderer.render(rt.scene, rt.camera)
-  if (demoLoader.visible && !demoLoader.failed && dismissFrame >= 2 && !demoLoader.hasPendingTasks()) {
+  if (
+    demoLoader.visible &&
+    !demoLoader.failed &&
+    dismissFrame >= 2 &&
+    !demoLoader.hasPendingTasks() &&
+    !demoLoader.held()
+  ) {
     demoLoader.done()
   }
   showcase.afterRender()

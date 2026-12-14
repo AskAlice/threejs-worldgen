@@ -15,7 +15,7 @@ import {
 import { createPlanetNightLightsTexture, generatePlanetPopulationAsync, renderPlanetNightLights } from 'threejs-city'
 import { Fauna } from 'threejs-fauna'
 import { Grass, presets as grassPresets, type PresetName as GrassPresetName } from 'threejs-grass'
-import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
+import { Scatter, disposeLayers, impostorStats, type ScatterLayer } from 'threejs-scatter'
 import { Sky } from 'threejs-sky'
 import { setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { Ocean, Rivers } from 'threejs-water'
@@ -750,6 +750,8 @@ export async function createSurfaceRuntime(
     }
   })
 
+  // The first view's impostors bake (or fill from the cache) behind the loader (world.ts's dismiss waits for it).
+  if (ctx.impostors) demoLoader.holdWhile('impostors', () => impostorStats.pending, 'Baking tree impostors')
   await coverReady
   const scatter = await Scatter.createAsync({
     camera,

@@ -163,7 +163,7 @@ test('createShaderWarmupDismiss waits for tasks, minFrames, and queue.onSubmitte
   assert.equal(loader.visible, true)
 })
 
-test('createShaderWarmupDismiss waits for pending first-view work, up to its cap', () => {
+test('createShaderWarmupDismiss waits for the loader holds, each up to its cap', () => {
   const frames = (dismiss: { beforeRender(): void; afterRender(): void }, n: number) => {
     for (let i = 0; i < n; i++) {
       dismiss.beforeRender()
@@ -173,7 +173,8 @@ test('createShaderWarmupDismiss waits for pending first-view work, up to its cap
   let left = 2
   const loader = new DemoLoader({ title: 'Bakes' })
   loader.task('world', 1).done()
-  const dismiss = createShaderWarmupDismiss(loader, undefined, 4, { count: () => left, detail: 'Baking' })
+  loader.holdWhile('bakes', () => left, 'Baking')
+  const dismiss = createShaderWarmupDismiss(loader, undefined, 4)
   frames(dismiss, 6)
   assert.equal(loader.visible, true)
   assert.match(loader.detail, /Baking \(2 left\)/)
@@ -184,7 +185,8 @@ test('createShaderWarmupDismiss waits for pending first-view work, up to its cap
   // A count stuck above 0 holds the loader for at most maxMs.
   const stuck = new DemoLoader({ title: 'Stuck' })
   stuck.task('world', 1).done()
-  const capped = createShaderWarmupDismiss(stuck, undefined, 4, { count: () => 1, detail: 'Baking', maxMs: 0 })
+  stuck.holdWhile('bakes', () => 1, 'Baking', 0)
+  const capped = createShaderWarmupDismiss(stuck, undefined, 4)
   frames(capped, 4)
   assert.equal(stuck.visible, false)
 })

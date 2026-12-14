@@ -144,7 +144,7 @@ function LoaderAutoDismiss({ autoDone }: { autoDone: boolean }) {
         gpuSettledRef.current = true
       }
     }
-    if (compileFramesRef.current >= 6 && gpuSettledRef.current) {
+    if (compileFramesRef.current >= 6 && gpuSettledRef.current && !loader.held()) {
       loader.done()
     }
   })

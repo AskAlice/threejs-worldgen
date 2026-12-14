@@ -1550,14 +1550,10 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
-  // The first view's impostors bake (or fill from the cache) behind the loader, not in the first seconds of the page.
-  const autoDismiss =
-    autoDone && loader
-      ? createShaderWarmupDismiss(loader, activeRenderer, 4, {
-          count: () => impostorStats.pending,
-          detail: 'Baking tree impostors'
-        })
-      : null
+  // The first view's impostors bake (or fill from the cache) behind the loader, not in the first seconds of the page
+  // (the R3F DemoWorld builds with `loading: false` and dismisses the same shared loader).
+  getDemoLoader().holdWhile('impostors', () => impostorStats.pending, 'Baking tree impostors')
+  const autoDismiss = autoDone && loader ? createShaderWarmupDismiss(loader, activeRenderer, 4) : null
   const allowAdaptiveDpr = ownedRenderer && !search.includes('shot=')
   let dprFrames = 0
   let dprLastTs = 0
