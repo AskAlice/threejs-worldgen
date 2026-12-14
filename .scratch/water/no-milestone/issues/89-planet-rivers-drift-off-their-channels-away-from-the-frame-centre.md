@@ -34,3 +34,11 @@ of metres off their valleys. Creek ribbons place their vertices radially and are
 
 - **2026-12-13** — Measured with `World.frameAt(60, 30)` on the demo globe settings: `toWorld(x, localHeight(x, z, e), z)`
   against `normalize(basePoint(x, z)) · (R + e)`.
+- **2026-12-14** — The d³ / 2R² part is gone with the common 140 frame fix (`46aa0760`).
+  - `basePoint(x, z)` is now the radial through the base sphere straight below render (x, z).
+  - `localHeight` is the exact height of a shell straight below (x, z).
+  - So a river vertex at `(x, waterLevel, z)` sits on its water shell at render (x, z).
+
+  What is left: the vertex is d·level/R horizontally from the radial it sampled, 2.5 m at 15 km for a 20 m level. That
+  is the same residual as [common 152](../../../common/issues/152-placement-off-the-ground-on-high-slopes-far-out.md),
+  so take it there.
