@@ -1,6 +1,6 @@
 # 125: Floor and understory flora
 
-**Status:** in-progress (placing the understory split to 138, blocked by 133)
+**Status:** resolved
 **Blocked by:** [112 — Cover field v1](112-cover-field-v1.md)
 
 Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add forest-floor and understory generators from the spec. Understory is dense where the canopy lets light through and sparse under closed canopy. Add the litter, duff and moss floor material, plus deadfall, stumps and saplings.
@@ -8,7 +8,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add forest-floor
 ## Acceptance
 
 - [x] Each new generator has a gallery entry and a test for its triangle budget
-- [ ] Understory density follows canopy light (rule and biome tables landed; placement is [138](138-place-understory-by-canopy-light.md))
+- [x] Understory density follows canopy light (rule and biome tables here; placement [138](138-place-understory-by-canopy-light.md))
 - [x] The forest floor uses the litter/duff/moss material inside stands
 - [x] Gate 110 passes
 
@@ -39,3 +39,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Add forest-floor
 - **2026-12-13** — Gate 110 (`--base` on the branch's dev server): WebGPU 12/12 views at 60 fps (scatter ground main
   thread 7.53 ms against the 8.54 ms baseline), WebGL 12/12 at 60 fps, no regressions flagged. A first full run at load
   average 50–66 flagged dips on three scatter WebGPU views that the re-run did not reproduce. `npm test` 961/961.
+- **2026-12-13** — Understory placed by canopy light on the scatter pages ([138](138-place-understory-by-canopy-light.md),
+  resolved): under closed canopy within 45 m forestHerb 419, fungi 12, deadfall 6, stumps 2, hazel 9, saplings 3; at a
+  clearing edge hazel 5 and a sapling; none on open grassland. Tests `example/cover-density.test.ts:92`,
+  `example/scatter-rules.test.ts:91`. Gate 110 24/24 at 58.7–60 fps. Last open box, so resolved.
