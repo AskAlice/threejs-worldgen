@@ -131,7 +131,7 @@ export function vegetationTierDistances(
 }
 
 /** Bump when what the bake materials draw changes in a way their factories' source (hashed into the key) misses. */
-const TREES_BAKE_VERSION = 1
+const TREES_BAKE_VERSION = 2 // 2: baked from the far mesh with 64px leaf textures
 const BAKE_CODE = String([createBarkMaterial, createLeafMaterial, createFruitMaterial, createRockMaterial])
 let defaultCache: ImpostorCache | null | undefined
 
@@ -212,7 +212,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
     // Baked from clear-weather, unvaried copies; the live weather and each instance's colour shift and thinning are
     // applied on top (applyImpostorWeather), as on the meshes, so nothing is baked in twice or frozen at bake time.
     // Bake targets have no MSAA, so the leaves cut out (common 137).
-    const bakeSource = (full: BufferGeometry) => {
+    const bakeSource = (geometry: BufferGeometry) => {
       const zero = float(0)
       const bakeMaterials = materialsFor({
         calm: true,
@@ -223,7 +223,7 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
       const mats = Array.isArray(bakeMaterials) ? bakeMaterials : [bakeMaterials]
       const foliage = new Set(mats.slice(1))
       return {
-        object: new Group().add(new Mesh(full, mats.length > 1 ? mats : mats[0])),
+        object: new Group().add(new Mesh(geometry, mats.length > 1 ? mats : mats[0])),
         mask: (m: Material) => impostorFoliageMask(foliage.has(m)),
         dispose: () => {
           for (const m of mats) m.dispose() // only ever cloned by the bake (never rendered themselves)
@@ -286,16 +286,18 @@ export async function createVegetationLayers(options: VegetationOptions): Promis
         receiveShadow: true
       })
       const layer = layers[layers.length - 1]
+      // Baked from the far mesh it takes over from, so crown coverage and shading match at the hand-off; its
+      // geometry is usually on the GPU already (the full mesh is not, beyond 40 m).
       const attach = () => {
         const impostor = createLazyImpostor({
-          bounds: impostorBounds(new Mesh(full)),
+          bounds: impostorBounds(new Mesh(simple)),
           impostor: impostorOptions,
-          build: () => bakeSource(full),
+          build: () => bakeSource(simple),
           cache: cache
             ? {
                 store: cache,
                 name: `trees/${sp.name}#${v}/${slot}`,
-                key: impostorCacheKey(TREES_BAKE_VERSION, BAKE_CODE, geometryKey(full))
+                key: impostorCacheKey(TREES_BAKE_VERSION, BAKE_CODE, geometryKey(simple))
               }
             : undefined
         })

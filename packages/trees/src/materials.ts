@@ -57,7 +57,7 @@ import {
   vec4,
   vertexColor
 } from 'three/tsl'
-import { scatterFadeMask, scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
+import { enableAlphaToCoverage, scatterFadeMask, scatterParamsNode, type ImpostorSurface } from 'threejs-scatter'
 import { createVoxelUniforms, voxelizeMaterial } from 'threejs-heightfield'
 import { backlitSSSNode, contactAONode, specularAARoughnessNode, worldMicroReliefNode } from 'threejs-sky'
 import { drawLeafImage } from './leaf-texture.ts'
@@ -478,16 +478,40 @@ function makeDataTexture(data: Uint8Array, size: number): DataTexture {
   return tex
 }
 
-function getLeafTextureSet(shape: LeafShape | LeafStyle, style?: LeafStyle): LeafTextureSet {
+/** Each `f × f` block of a square RGBA image averaged into one texel, as the GPU's mip chain does. */
+function boxDown(src: Uint8Array, size: number, f: number): Uint8Array {
+  const n = size / f
+  const out = new Uint8Array(n * n * 4)
+  for (let y = 0; y < n; y++)
+    for (let x = 0; x < n; x++)
+      for (let c = 0; c < 4; c++) {
+        let sum = 0
+        for (let j = 0; j < f; j++) for (let i = 0; i < f; i++) sum += src[((y * f + j) * size + x * f + i) * 4 + c]
+        out[(y * n + x) * 4 + c] = Math.round(sum / (f * f))
+      }
+  return out
+}
+
+/**
+ * The 512px card textures, or with `bake` their 64px mip (an 8×8 box average): a 128px impostor view samples the
+ * cards around mip 5–7, so the bake looks the same, and a species' first bake uploads 48 KB instead of 3 MB.
+ */
+function getLeafTextureSet(shape: LeafShape | LeafStyle, style?: LeafStyle, bake = false): LeafTextureSet {
   const effectiveStyle = style && style !== 'default' ? style : 'default'
-  const key = `${shape}:${effectiveStyle}`
+  const key = `${shape}:${effectiveStyle}${bake ? ':bake' : ''}`
   let set = leafTextureSets.get(key)
   if (!set) {
-    const img = drawLeafImage(shape, 512, style)
-    set = {
-      albedo: makeDataTexture(img.data, img.size),
-      normal: makeDataTexture(img.normalData, img.size),
-      surface: makeDataTexture(img.surfaceData, img.size)
+    if (bake) {
+      const full = getLeafTextureSet(shape, style)
+      const down = (t: DataTexture) => makeDataTexture(boxDown(t.image.data as Uint8Array, 512, 8), 64)
+      set = { albedo: down(full.albedo), normal: down(full.normal), surface: down(full.surface) }
+    } else {
+      const img = drawLeafImage(shape, 512, style)
+      set = {
+        albedo: makeDataTexture(img.data, img.size),
+        normal: makeDataTexture(img.normalData, img.size),
+        surface: makeDataTexture(img.surfaceData, img.size)
+      }
     }
     leafTextureSets.set(key, set)
   }
@@ -541,9 +565,9 @@ export function createLeafMaterial(
   const w = weatherOf(options)
   const m = new MeshStandardNodeMaterial({ side: DoubleSide, roughness: 0.48, metalness: 0 })
   m.name = 'leaves'
-  m.alphaToCoverage = true
+  enableAlphaToCoverage(m)
   const uvNode = uv()
-  const texSet = getLeafTextureSet(p.leafShape === 'none' ? 'broad' : p.leafShape, p.leafStyle)
+  const texSet = getLeafTextureSet(p.leafShape === 'none' ? 'broad' : p.leafShape, p.leafStyle, options.bake)
   const sample = texture(texSet.albedo, uvNode)
   const surf = texture(texSet.surface, uvNode)
   // Alpha -> coverage (common 137): an anti-aliased cutout edge, at 0.45 where the texture is magnified and, once the
@@ -708,7 +732,7 @@ export function applyImpostorWeather(
   let alpha: any = s.alpha
   if (options.rock) color = s.color.mul(float(1).sub(w.burn.mul(0.75)))
   else {
-    material.alphaToCoverage = true
+    enableAlphaToCoverage(material)
     foliage = smoothstep(0.45, 0.56, surface.mask)
     const branch = smoothstep(0.01, 0.08, s.mask)
       .mul(float(1).sub(foliage))

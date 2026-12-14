@@ -1,6 +1,7 @@
 import {
   Box3,
   Color,
+  CustomBlending,
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -10,7 +11,9 @@ import {
   NearestFilter,
   NoBlending,
   NoColorSpace,
+  NormalBlending,
   type NodeMaterial,
+  OneFactor,
   OrthographicCamera,
   PlaneGeometry,
   RenderTarget,
@@ -21,6 +24,7 @@ import {
   UnsignedByteType,
   Vector2,
   Vector3,
+  ZeroFactor,
   type BufferGeometry,
   type Material,
   type Node,
@@ -505,12 +509,28 @@ function bakeMaterial(source: Material, pass: 'albedo' | 'normal', mask: Node<'f
   const m = (source as NodeMaterial).clone()
   m.transparent = false
   m.depthWrite = true
+  m.blending = NormalBlending // the normal pass writes the mask as alpha (see enableAlphaToCoverage)
   if (m.alphaTest <= 0 && (source as NodeMaterial).transparent) m.alphaTest = 0.5
   m.outputNode =
     pass === 'albedo'
       ? vec4(diffuseColor.rgb, 1)
       : vec4(octEncodeNode(normalize(normalWorld), false), roughnessOf(m), mask)
   return m
+}
+
+/**
+ * Turns on alpha-to-coverage, writing colour only. three draws A2C materials unblended, so their alpha (the coverage)
+ * lands in the target and the canvas shows the page through it: dark dotted outlines on WebGPU, light halos on
+ * WebGL2 (common 116). Blending colour One/Zero and alpha Zero/One keeps the target's alpha.
+ */
+export function enableAlphaToCoverage<M extends Material>(material: M): M {
+  material.alphaToCoverage = true
+  material.blending = CustomBlending
+  material.blendSrc = OneFactor
+  material.blendDst = ZeroFactor
+  material.blendSrcAlpha = ZeroFactor
+  material.blendDstAlpha = OneFactor
+  return material
 }
 
 /** TSL: the roughness a material shades with: its `roughnessNode`, else its `roughness` number. */
@@ -659,7 +679,7 @@ function createImpostorMaterial(
   const material = new MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0 })
   // Alpha is coverage (see `surface.alpha` below), drawn with alpha-to-coverage and no alpha test: three's A2C ramp
   // starts at `alphaTest`, which would thin far impostors whose mipmapped alpha falls below it (common 137).
-  material.alphaToCoverage = true
+  enableAlphaToCoverage(material)
   material.positionNode = center.add(
     view.right.mul(positionGeometry.x).add(view.up.mul(positionGeometry.y)).mul(bounds.radius).mul(aPos.w)
   )

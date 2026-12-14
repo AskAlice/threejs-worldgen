@@ -30,7 +30,7 @@ export { poissonDisk } from './poisson.ts'
 export { selectLod } from './lod.ts'
 export { directionToFrame, frameDirection, octDecode, octEncode } from './octahedral.ts'
 export type { Vec3Tuple } from './octahedral.ts'
-export { DEFAULT_IMPOSTOR, bakeImpostor, impostorBounds } from './impostor.ts'
+export { DEFAULT_IMPOSTOR, bakeImpostor, enableAlphaToCoverage, impostorBounds } from './impostor.ts'
 export type { Impostor, ImpostorOptions, ImpostorPixels, ImpostorSurface } from './impostor.ts'
 export {
   IMPOSTOR_BAKE_VERSION,
