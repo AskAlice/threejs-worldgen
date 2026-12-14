@@ -340,6 +340,8 @@ const scorched = (c: any, w: Weather) =>
 /** TSL: share of leaf cards the weather removes (on top of the per-instance `densityVariation`). */
 const leafLoss = (w: Weather) => w.damage.add(w.burn.mul(0.8))
 const CHAR = vec3(0.025, 0.022, 0.02)
+/** Share of the sun an impostor crown receives where its mesh shades itself (see `applyImpostorWeather`). */
+const CROWN_SELF_SHADOW = 0.47
 
 /**
  * Bark (and the solid parts of cacti, succulents, bamboo and lily pads): vertex colours from the generator, sharp
@@ -762,6 +764,11 @@ export function applyImpostorWeather(
   material.colorNode = vec4(look.color, alpha)
   material.roughnessNode = specularAARoughnessNode(look.roughness, 0.35)
   if (!options.rock) {
+    // A flat quad cannot shade its own crown in the shadow map, so it got the full sun the mesh's inner leaves lose
+    // (18–21 % brighter at the hand-off). Scales only the sun's shadowed term, so it is off where shadows are off.
+    // ponytail: one factor for every species and sun angle (fit at sun 28°: 0.45–0.50); bake per-texel sun
+    // occlusion into the atlas if crowns or sun angles start to disagree. (three types it `() => Node`.)
+    material.receivedShadowNode = ((shadow: Node<'float'>) => shadow.mul(CROWN_SELF_SHADOW)) as unknown as () => Node
     // The leaves' back-light scales with their thinness, which the atlas does not keep: its mean stands in.
     const sssStrength = float((options.translucency ?? 0.5) * 0.72 * meanLeafThinness(p))
       .mul(float(1).sub(w.burn))
