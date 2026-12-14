@@ -44,7 +44,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Where corridors 
     water), [city 64](../../city/no-milestone/issues/64-network-jobs-route-creek-tiles-along-every-link.md) (network jobs
     pay for creek tiles along every link), [city 65](../../city/no-milestone/issues/65-network-links-run-through-ponds.md)
     (links through 121's ponds).
-  - **Shots pending (box 3 open).** Five `flock -w 1800` waits on the GPU lock (2.5 h, 14:52–17:25) all timed out
+  - **Shots pending (box 3 open).** Five `flock -w 1800` waits on the GPU lock (2.5 h in all) timed out
     behind other batches; nothing was captured. The job is ready: `~/.cache/threejs-worldgen-coord/forest-124-shots.sh`
     (own Vite on 5324, scatter vanilla + R3F on WebGPU, WebGL spot checks; shots to `shots/forest-124/`). Cameras
     (`?worldseed=11&sun=35,210&cam=…`, absolute local y): road culvert `-2170.8,-86.8,-4347.9,-2176.0,-90.2,-4357.2`,
