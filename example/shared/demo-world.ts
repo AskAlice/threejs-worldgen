@@ -38,7 +38,7 @@ import {
   type PopulationInput
 } from 'threejs-city'
 import type { Props } from 'threejs-props'
-import { Scatter, disposeLayers, type ScatterLayer } from 'threejs-scatter'
+import { Scatter, disposeLayers, impostorStats, type ScatterLayer } from 'threejs-scatter'
 import { Sky, shadowFocus, type SkyInput } from 'threejs-sky'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { Fleet, circlePoints, type VehicleType } from 'threejs-vehicles'
@@ -1550,7 +1550,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
-  const autoDismiss = autoDone && loader ? createShaderWarmupDismiss(loader, activeRenderer, 4) : null
+  // The first view's impostors bake (or fill from the cache) behind the loader, not in the first seconds of the page.
+  const autoDismiss =
+    autoDone && loader
+      ? createShaderWarmupDismiss(loader, activeRenderer, 4, {
+          count: () => impostorStats.pending,
+          detail: 'Baking tree impostors'
+        })
+      : null
   const allowAdaptiveDpr = ownedRenderer && !search.includes('shot=')
   let dprFrames = 0
   let dprLastTs = 0

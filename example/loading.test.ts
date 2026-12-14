@@ -163,6 +163,32 @@ test('createShaderWarmupDismiss waits for tasks, minFrames, and queue.onSubmitte
   assert.equal(loader.visible, true)
 })
 
+test('createShaderWarmupDismiss waits for pending first-view work, up to its cap', () => {
+  const frames = (dismiss: { beforeRender(): void; afterRender(): void }, n: number) => {
+    for (let i = 0; i < n; i++) {
+      dismiss.beforeRender()
+      dismiss.afterRender()
+    }
+  }
+  let left = 2
+  const loader = new DemoLoader({ title: 'Bakes' })
+  loader.task('world', 1).done()
+  const dismiss = createShaderWarmupDismiss(loader, undefined, 4, { count: () => left, detail: 'Baking' })
+  frames(dismiss, 6)
+  assert.equal(loader.visible, true)
+  assert.match(loader.detail, /Baking \(2 left\)/)
+  left = 0
+  frames(dismiss, 1)
+  assert.equal(loader.visible, false)
+
+  // A count stuck above 0 holds the loader for at most maxMs.
+  const stuck = new DemoLoader({ title: 'Stuck' })
+  stuck.task('world', 1).done()
+  const capped = createShaderWarmupDismiss(stuck, undefined, 4, { count: () => 1, detail: 'Baking', maxMs: 0 })
+  frames(capped, 4)
+  assert.equal(stuck.visible, false)
+})
+
 test('installDemoFpsCounter is safely DOM-guarded in Node', () => {
   assert.equal(installDemoFpsCounter(), null)
 })

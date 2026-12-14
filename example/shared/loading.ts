@@ -649,16 +649,25 @@ export interface ShaderWarmupDismiss {
  * Dismisses `loader` only after rendering at least `minFrames` initial frames and waiting for
  * WebGPU's `device.queue.onSubmittedWorkDone()` (or a 15 s failsafe timeout) so Frame 1-2 shader
  * pipeline compilation completes behind the loading overlay rather than stalling the first live frame.
+ * With `pending` (work the first frames started, e.g. impostor bakes), it also waits until that count is 0, at most
+ * `pendingMaxMs` from the first frame, so the first view's one-time work is behind the overlay too.
  */
-export function createShaderWarmupDismiss(loader: DemoLoader, renderer?: unknown, minFrames = 4): ShaderWarmupDismiss {
+export function createShaderWarmupDismiss(
+  loader: DemoLoader,
+  renderer?: unknown,
+  minFrames = 4,
+  pending?: { count: () => number; detail: string; maxMs?: number }
+): ShaderWarmupDismiss {
   let frames = 0
   let gpuWaitStarted = false
   let gpuSettled = false
+  let firstFrameAt = 0
   return {
     reset() {
       frames = 0
       gpuWaitStarted = false
       gpuSettled = false
+      firstFrameAt = 0
     },
     beforeRender() {
       if (!loader.visible || loader.failed || loader.hasPendingTasks()) {
@@ -688,7 +697,10 @@ export function createShaderWarmupDismiss(loader: DemoLoader, renderer?: unknown
           gpuSettled = true
         }
       }
-      if (frames >= minFrames && gpuSettled && !loader.hasPendingTasks()) {
+      firstFrameAt ||= nowMs()
+      const left = pending && nowMs() - firstFrameAt < (pending.maxMs ?? 60_000) ? pending.count() : 0
+      if (pending && left > 0) loader.set(0.99, `${pending.detail} (${left} left)…`)
+      else if (frames >= minFrames && gpuSettled && !loader.hasPendingTasks()) {
         loader.done()
       }
     }
