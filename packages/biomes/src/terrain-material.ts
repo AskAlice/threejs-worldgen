@@ -246,7 +246,7 @@ export function createTerrainUniforms(o: TerrainMaterialOptions = DEFAULT_TERRAI
     /** Canopy height for the relief, metres. */
     canopyHeight: uniform(18),
     /** Forest floor albedo under full cover, × the ground's. */
-    canopyFloor: uniform(0.82)
+    canopyFloor: uniform(0.5)
   }
 }
 

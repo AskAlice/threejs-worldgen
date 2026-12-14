@@ -229,7 +229,7 @@ frame, within 60° of `origin`.
 `minChunkSize 1` (use `0.25` for ants) · `viewDistance 24000` · `skirt 0.03` · `buildBudget 6` ms ·
 `castShadow` · `receiveShadow` · `origin` ·
 `material: { debug: 'none' | 'biomes' | 'lod' | 'splat', detail, detailScale, detailDistance, bump, brightness, saturation, wireframe }` ·
-`canopy: { enabled, levels [1, 3, 5], size 512, start 600, end 1400, relief 1.1, height 18, floor 0.82, uploadKB 64 }` (see
+`canopy: { enabled, levels [1, 3, 5], size 512, start 600, end 1400, relief 1.1, height 18, floor 0.5, uploadKB 64 }` (see
 Distant canopy).
 
 Levels swap without a pop: a chunk morphs from its parent level's surface to its own over the last stretch of

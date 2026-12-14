@@ -66,7 +66,7 @@ export const DEFAULT_CANOPY: CanopyOptions = {
   end: 1400,
   relief: 1.1,
   height: 18,
-  floor: 0.82,
+  floor: 0.5, // the lit/shadowed ground ratio under the near shadow map (common 116)
   uploadKB: 64,
   mapStart: 10_000,
   mapEnd: 30_000
