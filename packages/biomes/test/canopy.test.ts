@@ -6,6 +6,7 @@ import {
   canopySlot,
   canopyWindow,
   COVER_CELLS,
+  coverAt,
   CoverLattice,
   coverSpacing,
   enteringTiles,
@@ -100,4 +101,24 @@ test('canopy lattices load no land use: their coarse levels span hundreds of kil
   assert.deepEqual(radii, [], 'a lattice read only from its tiles')
   await new CoverLattice({ world, level: 5 }).request(0, 0, 0)
   assert.deepEqual(radii, [0], 'a sampled lattice still loads it')
+})
+
+test('cover reads land use only on lattices no coarser than a farmland parcel (common 140)', () => {
+  const world = new World({ seed: 2 })
+  let reads = 0
+  world.landUse = {
+    data: null,
+    at: (_x, _z, out) => {
+      reads++
+      return out
+    },
+    request: async () => {}
+  }
+  const parcel = world.options.cover.farmland.parcel
+  for (let level = 0; level <= 5; level++) {
+    reads = 0
+    for (let i = 0; i < 20; i++) coverAt(world, i * 997, -i * 613, undefined, level)
+    if (coverSpacing(level) <= parcel) assert.ok(reads > 0, `level ${level} reads land use`)
+    else assert.equal(reads, 0, `level ${level} (${coverSpacing(level)} m) reads none`)
+  }
 })

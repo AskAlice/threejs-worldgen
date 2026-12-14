@@ -315,6 +315,7 @@ let scratch:
  * function of the world's settings: the same on every worker and every call.
  * @param level Lattice level asking (see {@link coverSpacing}). Creeks are routed on level 0 only for now, so the
  *   riparian term is left out above it, and the running channel the sample marks stands in for the open banks.
+ *   Land use is read on levels no coarser than a farmland parcel.
  */
 export function coverAt(
   world: World,
@@ -403,8 +404,11 @@ export function coverAt(
   const below = ((s.temperature - r.treelineTemperature) / lapse) * 1000
   const high = smoothstep(r.alpineMinHeight * 0.7, r.alpineMinHeight, h - o.seaLevel)
   const treeline = 1 - high * (1 - (c.krummholz > 0 ? smoothstep(0, c.krummholz, below) : below > 0 ? 1 : 0))
-  // Land use: farmland parcels replace the wild cover, corridors clear it (hard edges both).
-  const landUse = world.landUse
+  // Land use: farmland parcels replace the wild cover, corridors clear it (hard edges both). Only on lattices no
+  // coarser than a parcel: a coarser cell resolves neither parcels nor corridors, and reading land use there builds
+  // the settlement network out to the far canopy's ~185 km, in every worker at once (common 140: a level-5 tile took
+  // ten times the time and twenty times the heap, and the gallery's renderer ran out of memory).
+  const landUse = coverSpacing(level) <= c.farmland.parcel ? world.landUse : null
   let farmland: FarmlandKind | null = null
   let cleared = 0
   if (landUse) {
