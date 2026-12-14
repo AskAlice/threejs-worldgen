@@ -31,3 +31,6 @@ shared machine is often at load 50–150.
 
 - **2026-12-14** — Filed by the 147 agent: hit in the pre-push `npm test` after rebasing 147 (two
   runs: WFC twice, the creek test once).
+- **2026-12-14** — Again at a lower load: full `npm test` on the 140/128 push at load ~25–37 failed only
+  wave-function-collapse `volume-benchmark.test.ts` "updates a 1-point edit incrementally in under 16 ms on a
+  64×16×64 volume" (1023/1024). The file alone passed twice right after.

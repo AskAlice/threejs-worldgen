@@ -31,7 +31,7 @@ Changes to the gallery between those two points: `f384650a` (tree presets: seed 
 
 - [ ] Reproduced at a quiet load (< 30), or shown to need the load
 - [ ] Cause found: what the GPU process is doing while the renderer waits (Chrome trace of the GPU process)
-- [ ] Gallery overview, hills, 1km and focus run the gate without a hang or crash, vanilla and R3F, both backends
+- [x] Gallery overview, hills, 1km and focus run the gate without a hang or crash, vanilla and R3F, both backends
 
 ## Comments
 - **2026-12-14** — Triaged by the forest coordinator; priority, since it fails gallery views in the gates of 116 and
@@ -47,3 +47,20 @@ Changes to the gallery between those two points: `f384650a` (tree presets: seed 
   3/16 at load 15–19 and 2/16 at load 20–23 (`a0a30645` plus 147), then 4/16 on plain `a0a30645`
   (`--only gallery`, `gate-main-gallery/`, at load 20–21). So it showed at loads as low as 15–23. Free RAM stayed
   at ~46 GB and earlyoom killed nothing. 147 changes nothing in the gallery (its world has creeks off).
+- **2026-12-14** — From the 140/128 agent: a cause, and a fix, `f55d0a88` (pushed with 128). Details and numbers in
+  [140](140-white-ground-band-far-from-the-demo-origin.md).
+  - **Cause.** The canopy's far cover tiles (level 5: 512 m cells, out to ~185 km on the 120 km globe) read land use
+    at every sample, and each read builds that part of the settlement network. In node a level-5 tile took 23 s and
+    833 MB with land use, against 2 s and 41 MB without. The pool's eight workers build them at once, so the
+    renderer peaked at ~4.3 GB while the gallery loaded, even before `46aa0760` (SwiftShader probe; the main-thread
+    heap stayed at ~250 MB, so the peak is in the workers). `46aa0760` made those tiles reach the frame's whole
+    hemisphere (482 network regions against 338); the peak then reached ~5 GB and outlasted the first view change.
+    Only the gallery has land use, so the scatter pages kept passing. Framing the overview or moving to hills asks
+    for new far tiles, which fits the hang after `frameOverview`.
+  - **Bisect** (gallery on WebGPU, interleaved, twice each): the pre-140 base passes 4/4 both times; `a0a30645`
+    crashes both times (`shots/forest-128/gate-bisect/`).
+  - **Fix.** `coverAt` reads land use only on lattices no coarser than a farmland parcel (levels 0–3). A level-5
+    tile then takes 2.3 s and 40 MB; the gallery's canopy tiles build 149 regions in 44 s, against 338 in 113 s
+    before 140. Node test in `canopy.test.ts`.
+  - **Gate.** On the push (`gate-full4`, load 79), gallery and gallery-r3f pass 16/16 on both backends; the box
+    below is ticked on that. Not checked here: the GPU-process trace (box 2) and 145's probe.

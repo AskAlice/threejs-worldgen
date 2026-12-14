@@ -1,6 +1,6 @@
 # 140: White band on the ground far from the demo origin
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** [113 — Canopy shading at distance (T4)](113-canopy-shading-at-distance.md)
 
 Found while shooting [123 — Corridors and land use](123-corridors-and-land-use.md). On the scatter sandbox
@@ -21,8 +21,8 @@ terrain or ground materials. Local `y` is below sea level everywhere more than a
 
 ## Acceptance
 
-- [ ] The cause is found, and ground 17 km out looks like ground near the origin in the same light (shots)
-- [ ] Gate 110 passes
+- [x] The cause is found, and ground 17 km out looks like ground near the origin in the same light (shots)
+- [x] Gate 110 passes
 
 ## Comments
 
@@ -69,3 +69,44 @@ terrain or ground materials. Local `y` is below sea level everywhere more than a
   Checks: node test in `packages/biomes/test/world.test.ts`; `npm test` 1015/1015 on the pushed tree; tsc and biome
   clean. Shots and gate to follow. Also filed while ruling out the fog:
   [153 — Demo fog too thick between 2 and 9.5 km up](153-demo-fog-too-thick-between-2-and-9-km-up.md).
+- **2026-12-14** — Shots, all three backends (WebGPU, `?webgl`, R3F), `worldseed=11&sun=28,50&clean&shot=gate`, in
+  `~/.cache/threejs-worldgen-coord/shots/forest-140/`:
+  - `before/far--base.jpg`: the original 140 camera. Trees float over a white-blue band and the grass is gone.
+  - `fixed/far--base.jpg`, `fixed/far-webgl--base.jpg`, `fixed/far-r3f--base.jpg`: same x, z and view direction with
+    the camera at eye height (1.72 m) over the ground as it now reads (y −1277.41; the old y −1253.1 was 25 m up).
+    Grass, trees and ground all sit together, with no pale band, and match the near shots.
+  - `fixed/near--base.jpg`, `fixed/near-webgl--base.jpg`, `fixed/near-r3f--base.jpg`: near the origin, for comparison.
+  No new console errors on any backend; only the existing TSL "Vertex attribute normal not found" warning, and the
+  THREE.Clock deprecation on R3F.
+- **2026-12-14** — Regression from `46aa0760`, fixed by `f55d0a88`: the worldgen gallery crashed (`page crashed`) in
+  gate 110 on both backends.
+  - **Bisect.** Gallery on WebGPU, twice each, interleaved: the pre-140 base passes 4/4 both times; main with 140
+    alone (`a0a30645`) crashes both times, with the renderer at about 5 GB.
+  - **Cause, older than 140.** The canopy's far cover tiles (level 5: 512 m cells, out to ~185 km on the 120 km globe)
+    read land use at every sample, and each read builds that part of the settlement network. A level-5 tile took
+    about 10× the time and 20× the heap of one without land use (23 s and 833 MB against 2 s and 41 MB, in node). The
+    pool's eight workers do it at once, so the gallery's renderer peaked at about 4.3 GB while loading, even on the
+    base (measured on SwiftShader; the main-thread heap stayed at about 250 MB).
+  - **What 140 changed.** Local (x, z) now reads the ground straight below it, so those tiles reach across the frame's
+    whole hemisphere: 482 network regions against 338. The peak lasted past the gate's first view change and the
+    page crashed. The scatter pages have no land use and kept passing.
+  - **Fix.** `coverAt` reads land use only on lattices no coarser than a farmland parcel (160 m: levels 0–3), as
+    creeks already stop at level 0. A coarser cell resolves neither parcels nor corridors, and from 10 km up the
+    canopy hands off to the planet maps, which have no land use either. In node the gallery's canopy tiles now build
+    149 regions in 44 s, against 338 in 113 s before 140. Node test in `canopy.test.ts`.
+- **2026-12-14** — Gate 110 on the push (fix `f55d0a88` and 128 `cdb74c15`, rebased onto `9248d036`), `gate-full4`
+  at load 79: 34/40. All 16 gallery and gallery-r3f views pass on both backends; they crashed before the fix. The 6
+  failures are the whole scatter-r3f page on WebGPU: `page not ready in 150 s`, with only
+  `net::ERR_NETWORK_CHANGED` in the console (host network churn, filed as
+  [157](157-gate-fails-a-whole-page-when-the-host-network-changes.md)). Re-run alone (`gate-full4-r3f`, load 176):
+  6/6 at 60 fps. So every one of the 40 views passes on this push.
+  - Before the rebase, `gate-full3` passed 37/40. Its 3 failures were scatter main-thread regressions at 60 fps
+    (`500m` and `30km` on WebGPU, `orbit` on WebGL). An interleaved A/B (`gate-ab2`: pre-140 base against this push,
+    scatter on both backends, twice, load 20–164) put this push at or under the base in every pair: `500m` WebGPU
+    10.7 and 17.0 ms on the base against 3.9 and 6.2 ms; `30km` WebGPU 11.3 and 9.7 against 2.0 and 6.3; `orbit`
+    WebGL 2.25 and 8.77 against 2.26 and 8.59. That is load, not code.
+  - `npm test` on the push: 1023/1024. The one failure is a WFC timing budget
+    ([156](156-timing-budget-tests-fail-npm-test-under-load.md)); that file alone passes 2/2. tsc is clean, and
+    biome reports no new warnings.
+  - The gallery crash is the same as [154](154-gallery-renderer-hangs-or-crashes-after-framing-the-overview.md)'s;
+    the cause and the numbers are there too.
