@@ -23,7 +23,9 @@ npm i threejs-water threejs-biomes three
   `origin`.
 - **`Rivers`**: river surfaces for the world's rivers, streamed in camera-centred tiles under a per-frame time budget.
   Flow follows the slope of the river surface; flow-mapped ripples and rapids foam move downstream. With the world's
-  `creeks` on it also draws the creeks that run and the ponds in wet hollows; dry washes carry no water.
+  `creeks` on it also draws the creeks that run and the ponds in wet hollows; dry washes carry no water. Creek ribbons
+  rise with camera distance (`creekLift`) over terrain whose coarser meshes no longer reach their water, and keep
+  `creekMinPixels` of width on screen, fading as they thin, so far creeks never break into dashes.
 - **Hydrology** for bounded maps (pure functions, no three.js): Priority-Flood+ε depression filling (Barnes et al.
   2014), D8 flow routing, flow accumulation, rivers by catchment area (widening downstream), lakes at their spill
   level, and `path` height modifiers that carve the rivers into the world. **`Lakes`** draws the result.

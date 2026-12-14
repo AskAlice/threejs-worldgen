@@ -814,11 +814,40 @@ const carve: CreekCarve = { height: 0, surface: NaN, wet: 0, wash: 0 }
 const near = createCreekSample()
 const local: [number, number] = [0, 0]
 
+/** Ground at height `h`, `d` metres from creek `c`'s centreline, after its channel is cut in at full resolution. */
+function channelCut(c: CreekSample, o: CreekOptions, d: number, h: number): number {
+  const half = c.width / 2
+  const bank = c.bed + c.depth
+  // Gully walls rise from the banks into higher ground, up to where the deepest allowed cut meets the terrain.
+  const reach = gullyReach(c.width, c.depth, o)
+  if (d >= reach) return h
+  const cut = Math.min(
+    h,
+    d < half ? c.bed + c.depth * smoothstep(0, half, d) : bank + (d - half) * Math.max(0.05, o.bankSlope)
+  )
+  // Inside the channel the floor also fills dips below the bed (the water sits on it), fading out by the banks.
+  const fillIn = Math.max(0, c.bed - h) * (1 - smoothstep(half * 0.5, half, d))
+  return h + (cut - h) * smoothstep(reach, reach * 0.7, d) + fillIn
+}
+
+/** Metres² {@link channelCut} takes out of level ground at `h` on one side of the centreline (negative: fills). */
+function crossSection(c: CreekSample, o: CreekOptions, h: number): number {
+  const half = c.width / 2
+  const reach = gullyReach(c.width, c.depth, o)
+  let a = 0
+  // Midpoint rule, 8 steps across the channel and 16 up its gully walls.
+  for (let k = 0; k < 8; k++) a += ((h - channelCut(c, o, ((k + 0.5) * half) / 8, h)) * half) / 8
+  for (let k = 0; k < 16; k++)
+    a += ((h - channelCut(c, o, half + ((k + 0.5) * (reach - half)) / 16, h)) * (reach - half)) / 16
+  return a
+}
+
 /**
  * Cuts the creek channel at a base-surface point (planet-centred on a planet) into raw elevation `h`, for
- * `World.sampleAt`. Band limited: channels narrower than three vertex `spacing`s are widened and made shallower (about
- * the same cross-section), but always kept deep enough to hold their water surface, which never moves: water drawn at
- * {@link CreekSample.surface} sits in the channel at every level of detail. Returns null where no channel reaches.
+ * `World.sampleAt`. Band limited: a channel narrower than three vertex `spacing`s becomes a smooth trough three spacings
+ * wide that takes out the same cross-section from the ground at this sample's height (full strength from twice the
+ * channel's width), so coarse meshes keep the fine ground's level with no edge they cannot draw. Such a trough may not
+ * reach the water surface; `Rivers` lifts far creek ribbons over it. Returns null where no channel reaches.
  */
 export function carveCreek(
   world: World,
@@ -833,23 +862,18 @@ export function carveCreek(
   const c = creekAt(world, local[0], local[1], near)
   if (c.distance === Infinity) return null
   const w = Math.max(c.width, 3 * spacing)
-  const bank = c.bed + c.depth
-  const runs = c.running > 0
-  // Shallower as it widens, but never above its water surface (plus a little, so the water shows).
-  const depth = Math.min(c.depth, Math.max((c.depth * c.width) / w, runs ? bank - c.surface + 0.15 * c.depth : 0))
-  const bed = bank - depth
   const half = w / 2
   const d = c.distance
-  const slope = Math.max(0.05, o.bankSlope)
-  // Gully walls rise from the banks into higher ground, up to where the deepest allowed cut meets the terrain.
-  const reach = gullyReach(w, depth, o)
-  if (d >= reach) return null
-  let cut = d < half ? bed + depth * smoothstep(0, half, d) : bank + (d - half) * slope
-  cut = Math.min(h, cut)
-  // Inside the channel the floor also fills dips below the bed (the water sits on it), fading out by the banks.
-  const fillIn = Math.max(0, bed - h) * (1 - smoothstep(half * 0.5, half, d))
-  carve.height = h + (cut - h) * smoothstep(reach, reach * 0.7, d) + fillIn
-  carve.surface = d < half && runs ? c.surface : NaN
+  if (d >= Math.max(half + 1.5, gullyReach(c.width, c.depth, o))) return null
+  const spread = clamp(w / c.width - 1, 0, 1)
+  const fine = spread < 1 ? channelCut(c, o, d, h) : h
+  let trough = h
+  if (spread > 0 && d < half) {
+    trough = h - ((4 * crossSection(c, o, h)) / w) * (1 - smoothstep(0, half, d))
+    trough = clamp(trough, Math.min(h, c.bed), Math.max(h, c.bed)) // never past the bed
+  }
+  carve.height = fine + (trough - fine) * spread
+  carve.surface = d < half && c.running > 0 ? c.surface : NaN
   // Widened channels are less wet (about the same wet area across the creek at every level of detail).
   const channel = smoothstep(half + 1.5, half, d) * Math.min(1, (c.width + 3) / (w + 3))
   carve.wet = channel * c.running

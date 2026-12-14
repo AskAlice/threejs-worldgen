@@ -6,9 +6,26 @@ import {
   Vector3,
   type Camera,
   type MeshBasicNodeMaterial,
+  type Node,
   type Object3D
 } from 'three/webgpu'
-import { uniform } from 'three/tsl'
+import {
+  attribute,
+  cameraProjectionMatrix,
+  clamp,
+  Fn,
+  length,
+  max,
+  min,
+  modelViewMatrix,
+  positionLocal,
+  screenSize,
+  select,
+  uniform,
+  varyingProperty,
+  vec3,
+  vec4
+} from 'three/tsl'
 import {
   CreekTiles,
   createCreekSample,
@@ -86,6 +103,18 @@ export interface RiversSettings extends WaterAppearance, RiverFlowOptions {
   creeks: boolean
   /** `foamWidth` of creek water, metres: creeks are a few decimetres deep, so the rivers' band would whiten them. */
   creekFoamWidth: number
+  /**
+   * Creek ribbons rise this many metres per metre of camera distance (less near the camera: see
+   * {@link creekRibbonLift}). Terrain meshes coarsen with distance, so their creek channels turn into shallow troughs
+   * that no longer reach the water; the lift keeps far ribbons above them and their depth precision. 0 draws ribbons
+   * at the water surface at every distance.
+   */
+  creekLift: number
+  /**
+   * Narrowest on-screen creek ribbon, pixels. A creek thinner than this is drawn this wide and as much more
+   * transparent, so a far creek fades out as a whole instead of breaking into dashes between pixels.
+   */
+  creekMinPixels: number
 }
 
 /** Partial settings accepted by {@link Rivers.create}, {@link Rivers.set} and `<Rivers>`. */
@@ -148,6 +177,8 @@ export const DEFAULT_RIVERS: RiversSettings = {
   reframeDistance: 20_000,
   creeks: true,
   creekFoamWidth: 0.05,
+  creekLift: 0.003,
+  creekMinPixels: 1.5,
   minStrength: 0.02,
   flowSpeed: 1,
   minFlowSpeed: 0.15,
@@ -207,6 +238,8 @@ export class Rivers {
     ...this.uniforms,
     foamWidth: uniform(DEFAULT_RIVERS.creekFoamWidth)
   }
+  private readonly creekLift = uniform(DEFAULT_RIVERS.creekLift)
+  private readonly creekMinPixels = uniform(DEFAULT_RIVERS.creekMinPixels)
   private environment: unknown = undefined
   private materialPrepass: WaterPrepass | null = null
   private layoutKey = ''
@@ -283,6 +316,8 @@ export class Rivers {
     this.uniforms.flowPeriod.value = Math.max(0.1, s.flowPeriod)
     this.uniforms.rapids.value = s.rapids
     this.creekUniforms.foamWidth.value = Math.max(1e-4, s.creekFoamWidth)
+    this.creekLift.value = Math.max(0, s.creekLift)
+    this.creekMinPixels.value = Math.max(0, s.creekMinPixels)
     this.layoutKey = JSON.stringify([
       s.tileSize,
       s.resolution,
@@ -306,7 +341,11 @@ export class Rivers {
         this.material?.dispose()
         this.creekMaterial?.dispose()
         this.material = createWaterMaterial(this.uniforms, 'flow', s.environment, this.prepass)
-        this.creekMaterial = createWaterMaterial(this.creekUniforms, 'flow', s.environment, this.prepass)
+        this.creekMaterial = creekRibbon(
+          createWaterMaterial(this.creekUniforms, 'flow', s.environment, this.prepass),
+          this.creekLift,
+          this.creekMinPixels
+        )
         for (const t of this.tiles.values()) if (t.mesh) t.mesh.material = this.material
         for (const t of this.creekMeshes.values()) if (t.mesh) t.mesh.material = this.creekMaterial
       }
@@ -514,6 +553,7 @@ export class Rivers {
     const pos: number[] = []
     const flows: number[] = []
     const local: number[] = []
+    const across: number[] = []
     const tris: number[] = []
     let anchor: [number, number, number] | null = null
     for (let o = 0; o < seg.length; o += SEGMENT_STRIDE) {
@@ -530,6 +570,7 @@ export class Rivers {
       for (let e = 0; e < 2; e++) {
         const j = o + 8 * e
         const half = seg[j + 5] / 2
+        const c = place(seg[j], seg[j + 1], seg[j + 4] + s.surfaceOffset, _b)
         for (const side of [-1, 1]) {
           const v = place(
             seg[j] - seg[j + 3] * half * side,
@@ -541,6 +582,7 @@ export class Rivers {
           pos.push(v[0] - anchor[0], v[1] - anchor[1], v[2] - anchor[2])
           flows.push(fx, fz)
           local.push(v[0], v[2])
+          across.push(v[0] - c[0], v[1] - c[1], v[2] - c[2])
         }
       }
       tris.push(base, base + 1, base + 2, base + 1, base + 3, base + 2)
@@ -558,6 +600,7 @@ export class Rivers {
         pos.push(v[0] - anchor[0], v[1] - anchor[1], v[2] - anchor[2])
         flows.push(0, 0)
         local.push(v[0], v[2])
+        across.push(0, 0, 0)
       }
       tris.push(base, base + 2, base + 1, base + 1, base + 2, base + 3)
     }
@@ -566,6 +609,7 @@ export class Rivers {
     geometry.setAttribute('position', new Float32BufferAttribute(pos, 3))
     geometry.setAttribute('aFlow', new Float32BufferAttribute(flows, 2))
     geometry.setAttribute('aLocal', new Float32BufferAttribute(local, 2))
+    geometry.setAttribute('aAcross', new Float32BufferAttribute(across, 3))
     geometry.setIndex(tris)
     geometry.computeBoundingSphere()
     geometry.userData.anchor = anchor
@@ -959,6 +1003,55 @@ export function waterAt(
 
 const _v = new Vector3()
 const _l: [number, number, number] = [0, 0, 0]
+/** Distance (metres) below which {@link creekRibbonLift} grows with its square: ground views keep their creeks as they are. */
+const LIFT_NEAR = 30
+
+/**
+ * How far {@link Rivers} lifts a creek ribbon `distance` metres from the camera, metres: `creekLift · d² / (d + 30)`,
+ * about `creekLift · d` far away and much less near (6.9 cm at 40 m for 0.003). Mirrors the creek ribbon shader.
+ */
+export function creekRibbonLift(distance: number, creekLift: number): number {
+  const d = Math.max(0, distance)
+  return (Math.max(0, creekLift) * d * d) / (d + LIFT_NEAR)
+}
+
+/**
+ * Turns the creek water material into a ribbon one: each vertex rises by {@link creekRibbonLift} (`lift` per metre)
+ * along the mesh's up axis, and a ribbon narrower on screen than `minPixels` (the `aAcross` attribute: centreline to
+ * vertex) is widened to it, its alpha cut by the same share. Vertices with no `aAcross` (ponds) only rise.
+ */
+function creekRibbon(
+  material: MeshBasicNodeMaterial,
+  lift: Node<'float'>,
+  minPixels: Node<'float'>
+): MeshBasicNodeMaterial {
+  const ink = varyingProperty('float', 'vCreekInk')
+  const inner = (material.positionNode as Node<'vec3'> | null) ?? positionLocal
+  material.positionNode = Fn(() => {
+    const across = attribute('aAcross', 'vec3')
+    const centre = positionLocal.sub(across)
+    const view = modelViewMatrix.mul(vec4(centre, 1))
+    const d = length(view.xyz)
+    const rise = lift.mul(d).mul(d).div(d.add(LIFT_NEAR))
+    // Half the ribbon's on-screen width, pixels: its centre and this edge projected.
+    const a = cameraProjectionMatrix.mul(view)
+    const b = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1)))
+    const ndc = b.xy.div(max(b.w, 1e-6)).sub(a.xy.div(max(a.w, 1e-6)))
+    const halfPx = length(ndc.mul(screenSize).mul(0.5))
+    const want = max(minPixels.mul(0.5), 1e-6)
+    const ribbon = length(across).greaterThan(1e-6)
+    const grow = select(ribbon, clamp(want.div(max(halfPx, 1e-6)), 1, 32), 1)
+    ink.assign(select(ribbon, min(halfPx.div(want), 1), 1))
+    return inner.add(across.mul(grow.sub(1))).add(vec3(0, rise, 0))
+  })()
+  const color = material.colorNode as Node<'vec4'>
+  material.colorNode = Fn(() => {
+    const c = color.toVar()
+    return vec4(c.rgb, c.a.mul(ink))
+  })()
+  return material
+}
+
 const _p: [number, number, number] = [0, 0, 0]
 const _a: [number, number, number] = [0, 0, 0]
 const _b: [number, number, number] = [0, 0, 0]

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PerspectiveCamera, type BufferAttribute, type Mesh } from 'three/webgpu'
-import { createSample, creekTile, World } from '../../biomes/src/index.ts'
-import { Rivers, waterAt } from '../src/rivers.ts'
+import { createSample, creekSegments, creekTile, SEGMENT_STRIDE, World } from '../../biomes/src/index.ts'
+import { creekRibbonLift, DEFAULT_RIVERS, Rivers, waterAt } from '../src/rivers.ts'
 
 const world = new World({ seed: 11, creeks: { enabled: true } })
 
@@ -22,8 +22,21 @@ test('Rivers draws creek ribbons at the creek water surface, sitting in the carv
     const mesh = child as Mesh
     const pos = mesh.geometry.getAttribute('position') as BufferAttribute
     const flow = mesh.geometry.getAttribute('aFlow') as BufferAttribute
+    const across = mesh.geometry.getAttribute('aAcross') as BufferAttribute
     // Quads: (left, right) at the segment start, then at its end.
     for (let v = 0; v < pos.count; v += 2) {
+      // aAcross runs from the centreline to the vertex: the two edges sit either side of it (ponds have none).
+      for (const k of across.getX(v) || across.getZ(v) ? [0, 1, 2] : []) {
+        assert.ok(Math.abs(across.getComponent(v, k) + across.getComponent(v + 1, k)) < 1e-4)
+        assert.ok(
+          Math.abs(
+            across.getComponent(v + 1, k) -
+              across.getComponent(v, k) -
+              pos.getComponent(v + 1, k) +
+              pos.getComponent(v, k)
+          ) < 1e-4
+        )
+      }
       const x = (pos.getX(v) + pos.getX(v + 1)) / 2 + mesh.position.x
       const y = (pos.getY(v) + pos.getY(v + 1)) / 2 + mesh.position.y
       const z = (pos.getZ(v) + pos.getZ(v + 1)) / 2 + mesh.position.z
@@ -38,6 +51,68 @@ test('Rivers draws creek ribbons at the creek water surface, sitting in the carv
   assert.ok(centres > 50, `${centres} ribbon centres on creeks`)
   assert.ok(wet / centres > 0.95, `${wet} of ${centres} ribbon centres above the carved ground`)
   rivers.dispose()
+})
+
+test('far creek ribbons rise over the coarse terrain drawn at their distance', () => {
+  // The demo globe's terrain (lodFactor 1.35, 33-vertex chunks) draws ground d metres away with vertices d/110 … d/55
+  // apart, geomorphing towards twice its own spacing. Its band-limited creek channels are shallow troughs that often
+  // stand above the water: a ribbon left at the water surface shows only in dashes. Lifted, it must clear such a mesh
+  // by the water's shoreline band (6 cm, or a quarter of a pixel's footprint at 720p and fov 50) to show in full.
+  const s = createSample(8)
+  const heights = new Map<string, number>()
+  const vertex = (i: number, j: number, grid: number, carve: number) => {
+    const key = `${grid},${carve},${i},${j}`
+    let h = heights.get(key)
+    if (h === undefined) heights.set(key, (h = world.sampleAt(i * grid, 0, j * grid, s, 0, carve).elevation))
+    return h
+  }
+  // A terrain chunk's mesh (triangles split as `chunkIndex` splits them), vertices `grid` apart, carved for `carve`.
+  const mesh = (x: number, z: number, grid: number, carve: number) => {
+    const i = Math.floor(x / grid)
+    const j = Math.floor(z / grid)
+    const u = x / grid - i
+    const v = z / grid - j
+    if (u + v <= 1) {
+      const a = vertex(i, j, grid, carve)
+      return a + u * (vertex(i + 1, j, grid, carve) - a) + v * (vertex(i, j + 1, grid, carve) - a)
+    }
+    const d = vertex(i + 1, j + 1, grid, carve)
+    return d + (1 - u) * (vertex(i, j + 1, grid, carve) - d) + (1 - v) * (vertex(i + 1, j, grid, carve) - d)
+  }
+  const centres: [x: number, z: number, surface: number][] = []
+  const seg = creekSegments(world, 0, 0)
+  for (let o = 0; o < seg.length; o += SEGMENT_STRIDE) {
+    if (!(seg[o + 16] > 0 && seg[o + 17] > 0)) continue // dry washes have no ribbon
+    const len = Math.hypot(seg[o + 8] - seg[o], seg[o + 9] - seg[o + 1])
+    for (let t = 0; t < len; t += 2) {
+      const f = t / len
+      centres.push([
+        seg[o] + (seg[o + 8] - seg[o]) * f,
+        seg[o + 1] + (seg[o + 9] - seg[o + 1]) * f,
+        seg[o + 4] + (seg[o + 12] - seg[o + 4]) * f
+      ])
+    }
+  }
+  assert.ok(centres.length > 300, `${centres.length} ribbon centres`)
+  for (const d of [60, 150, 600, 1200]) {
+    const band = Math.max(0.06, 0.25 * 0.0013 * d)
+    const lift = creekRibbonLift(d, DEFAULT_RIVERS.creekLift)
+    let flat = 0
+    let hidden = 0
+    let thin = 0
+    for (const [x, z, y] of centres) {
+      const [fine, coarse] = [d / 110, d / 55]
+      const over = Math.max(mesh(x, z, fine, fine), mesh(x, z, coarse, coarse), mesh(x, z, coarse, fine)) - y
+      if (over > 0.002) flat++
+      if (lift - over < 0.002) hidden++
+      if (lift - over < band) thin++
+    }
+    const n = centres.length
+    if (d >= 150)
+      assert.ok(flat / n > 0.5, `at ${d} m, ${flat} of ${n} ribbon centres would be under the terrain unlifted`)
+    assert.ok(hidden / n < 0.03, `at ${d} m, ${hidden} of ${n} lifted ribbon centres under the terrain`)
+    assert.ok(thin / n < 0.12, `at ${d} m, ${thin} of ${n} lifted ribbon centres in the shoreline band`)
+  }
 })
 
 test('waterAt reports creek water: level, depth and flow downstream', () => {

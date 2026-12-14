@@ -218,6 +218,35 @@ test('creeks cut channels into the terrain, hold water in them and are band limi
   }
 })
 
+test('band-limited channels keep the banks at their full-resolution height, with no trench for a coarse mesh to alias', () => {
+  // A mesh with vertices metres apart cannot draw a 0.6–3 m channel; it gets a smooth trough three spacings wide that
+  // takes out the same cross-section. Beside the channel, where plants stand (placed on full-resolution heights), a
+  // coarse mesh keeps the full-resolution ground: plants neither float nor sink at any level of detail, and no trench
+  // with steep walls is left to break into a sawtooth along the vertex grid.
+  const world = new World(INPUT)
+  const fine = createSample(8)
+  const coarse = createSample(8)
+  for (const spacing of [2, 4, 8, 12]) {
+    const gaps: number[] = []
+    for (let z = 0; z < 1024; z += spacing)
+      for (let x = 0; x < 1024; x += spacing) {
+        if (!(world.creekAt(x, z).distance < 40)) continue
+        world.sampleAt(x, 0, z, fine, 0, 0)
+        if (fine.creek > 0.5 || fine.wash > 0.5 || fine.waterLevel >= fine.elevation) continue // plants skip these
+        world.sampleAt(x, 0, z, coarse, 0, spacing)
+        gaps.push(Math.abs(fine.elevation - coarse.elevation))
+      }
+    gaps.sort((a, b) => a - b)
+    const p99 = gaps[Math.floor(0.99 * gaps.length)]
+    assert.ok(gaps.length > 300, `${gaps.length} bank samples`)
+    assert.ok(
+      p99 < 0.08,
+      `spacing ${spacing}: 99% of the banks within 8 cm of full resolution, not ${p99.toFixed(2)} m`
+    )
+    assert.ok(gaps.at(-1)! < 0.25, `spacing ${spacing}: largest bank gap ${gaps.at(-1)!.toFixed(2)} m`)
+  }
+})
+
 test('riparian strips raise cover along creeks; the channel itself is bare', () => {
   const world = new World(INPUT)
   const without = new World({ ...INPUT, cover: { riparian: 0 } })
