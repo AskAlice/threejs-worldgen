@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PerspectiveCamera, type BufferAttribute, type Mesh } from 'three/webgpu'
+import { PerspectiveCamera, type BufferAttribute, type Material, type Mesh } from 'three/webgpu'
 import { createSample, creekSegments, creekTile, SEGMENT_STRIDE, World } from '../../biomes/src/index.ts'
 import { creekRibbonLift, DEFAULT_RIVERS, Rivers, waterAt } from '../src/rivers.ts'
 
@@ -145,11 +145,31 @@ test('Rivers draws ponds as still water at their level, and nothing along dry wa
   }
   let rivers = draw(wet, 512, 0)
   let still = 0
+  let pondTris = 0
   for (const child of rivers.object.children) {
     if (!child.name.startsWith('Creek tile')) continue
     const mesh = child as Mesh
     const pos = mesh.geometry.getAttribute('position') as BufferAttribute
     const flow = mesh.geometry.getAttribute('aFlow') as BufferAttribute
+    // Ponds draw in their own group with the plain creek water, not the ribbon material (it lost them on the GPU).
+    const materials = mesh.material as Material[]
+    assert.ok(
+      Array.isArray(materials) && materials.length === 2 && materials[0] !== materials[1],
+      'ribbon and pond materials'
+    )
+    const [ribbons, ponds] = mesh.geometry.groups
+    assert.equal(ribbons.materialIndex, 0)
+    assert.equal(ponds.materialIndex, 1)
+    const index = mesh.geometry.getIndex()!
+    for (let i = ponds.start; i < ponds.start + ponds.count; i++) {
+      const v = index.getX(i)
+      assert.ok(flow.getX(v) === 0 && flow.getY(v) === 0, 'pond group holds only pond water')
+      pondTris++
+    }
+    for (let i = ribbons.start; i < ribbons.start + ribbons.count; i++) {
+      const v = index.getX(i)
+      assert.ok(flow.getX(v) !== 0 || flow.getY(v) !== 0, 'ribbon group holds no pond water')
+    }
     for (let v = 0; v < pos.count; v++) {
       if (flow.getX(v) !== 0 || flow.getY(v) !== 0) continue
       // Ponds are drawn as they are: no ribbon edge to widen, no lift (their basins stay in coarse terrain).
@@ -164,6 +184,7 @@ test('Rivers draws ponds as still water at their level, and nothing along dry wa
     }
   }
   assert.ok(still >= 8, `${still} pond vertices`)
+  assert.ok(pondTris >= 6, `${pondTris} pond triangle corners`)
   const w = waterAt(wet, ...pondPoint(wet))
   assert.equal(w.kind, 'pond')
   rivers.dispose()

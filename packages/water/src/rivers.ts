@@ -20,7 +20,6 @@ import {
   modelViewMatrix,
   positionLocal,
   screenSize,
-  select,
   uniform,
   varyingProperty,
   vec3,
@@ -190,7 +189,8 @@ interface Tile {
   iz: number
   /** Key of the settings/world/frame the current mesh was built for. */
   built: string
-  mesh: Mesh<BufferGeometry, MeshBasicNodeMaterial> | null
+  /** Creek tiles: ribbons (group 0) and ponds (group 1), each with its own material. */
+  mesh: Mesh<BufferGeometry, MeshBasicNodeMaterial | MeshBasicNodeMaterial[]> | null
   seen: number
   dist: number
 }
@@ -234,6 +234,8 @@ export class Rivers {
   private material: MeshBasicNodeMaterial | null = null
   /** Creek ribbons' material: the rivers' uniforms but their own foam band. */
   private creekMaterial: MeshBasicNodeMaterial | null = null
+  /** Ponds' material: the creek water as it is (ponds are no ribbons: never widened or lifted). */
+  private pondMaterial: MeshBasicNodeMaterial | null = null
   private readonly creekUniforms: WaterUniforms = {
     ...this.uniforms,
     foamWidth: uniform(DEFAULT_RIVERS.creekFoamWidth)
@@ -331,23 +333,34 @@ export class Rivers {
     if (s.environment !== this.environment || this.prepass !== this.materialPrepass) {
       const envNode = this.material?.userData?.environmentNode as { value?: unknown } | null | undefined
       const creekEnvNode = this.creekMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
-      if (this.prepass === this.materialPrepass && this.environment && s.environment && envNode && creekEnvNode) {
+      const pondEnvNode = this.pondMaterial?.userData?.environmentNode as { value?: unknown } | null | undefined
+      if (
+        this.prepass === this.materialPrepass &&
+        this.environment &&
+        s.environment &&
+        envNode &&
+        creekEnvNode &&
+        pondEnvNode
+      ) {
         this.environment = s.environment
         envNode.value = s.environment
         creekEnvNode.value = s.environment
+        pondEnvNode.value = s.environment
       } else {
         this.environment = s.environment
         this.materialPrepass = this.prepass
         this.material?.dispose()
         this.creekMaterial?.dispose()
+        this.pondMaterial?.dispose()
         this.material = createWaterMaterial(this.uniforms, 'flow', s.environment, this.prepass)
         this.creekMaterial = creekRibbon(
           createWaterMaterial(this.creekUniforms, 'flow', s.environment, this.prepass),
           this.creekLift,
           this.creekMinPixels
         )
+        this.pondMaterial = createWaterMaterial(this.creekUniforms, 'flow', s.environment, this.prepass)
         for (const t of this.tiles.values()) if (t.mesh) t.mesh.material = this.material
-        for (const t of this.creekMeshes.values()) if (t.mesh) t.mesh.material = this.creekMaterial
+        for (const t of this.creekMeshes.values()) if (t.mesh) t.mesh.material = [this.creekMaterial, this.pondMaterial]
       }
     }
     return this
@@ -509,7 +522,7 @@ export class Rivers {
         const geometry = this.creekGeometry(tx, tz)
         tile.built = key
         if (!geometry) continue
-        const mesh = new Mesh(geometry, this.creekMaterial!)
+        const mesh = new Mesh(geometry, [this.creekMaterial!, this.pondMaterial!])
         mesh.name = `Creek tile ${id}`
         mesh.renderOrder = 1
         const [ax, ay, az] = geometry.userData.anchor as [number, number, number]
@@ -595,6 +608,7 @@ export class Rivers {
       }
       tris.push(base, base + 1, base + 2, base + 1, base + 3, base + 2)
     }
+    const ribbons = tris.length
     for (let o = 0; o < ponds.length; o += 5) {
       const base = pos.length / 3
       for (const [x, z] of [
@@ -621,6 +635,9 @@ export class Rivers {
     geometry.setAttribute('aAcross', new Float32BufferAttribute(across, 3))
     geometry.setAttribute('aRise', new Float32BufferAttribute(rise, 1))
     geometry.setIndex(tris)
+    // Ribbons draw with the ribbon material (0), ponds with the plain creek water (1).
+    geometry.addGroup(0, ribbons, 0)
+    geometry.addGroup(ribbons, tris.length - ribbons, 1)
     geometry.computeBoundingSphere()
     geometry.userData.anchor = anchor
     return geometry
@@ -764,6 +781,7 @@ export class Rivers {
     this.retired = []
     this.material?.dispose()
     this.creekMaterial?.dispose()
+    this.pondMaterial?.dispose()
     this.object.removeFromParent()
   }
 }
@@ -1030,8 +1048,8 @@ export function creekRibbonLift(distance: number, creekLift: number, over = Infi
 /**
  * Turns the creek water material into a ribbon one: each ribbon vertex rises by {@link creekRibbonLift} (`lift` per
  * metre, at most its `aRise` attribute plus the margin) along the mesh's up axis, and a ribbon narrower on screen than
- * `minPixels` (the `aAcross` attribute: centreline to vertex) is widened to it, its alpha cut by the same share.
- * Vertices with no `aAcross` (ponds: their basins stay in coarse meshes) are left as they are.
+ * `minPixels` (the `aAcross` attribute: centreline to vertex) is widened to it, its alpha cut by the same share. Ponds
+ * keep the plain creek water (their basins stay in coarse meshes, and under this material they were not drawn at all).
  */
 function creekRibbon(
   material: MeshBasicNodeMaterial,
@@ -1052,10 +1070,9 @@ function creekRibbon(
     const ndc = b.xy.div(max(b.w, 1e-6)).sub(a.xy.div(max(a.w, 1e-6)))
     const halfPx = length(ndc.mul(screenSize).mul(0.5))
     const want = max(minPixels.mul(0.5), 1e-6)
-    const ribbon = length(across).greaterThan(1e-6)
-    const grow = select(ribbon, clamp(want.div(max(halfPx, 1e-6)), 1, 32), 1)
-    const rise = select(ribbon, min(lift.mul(d).mul(d).div(d.add(LIFT_NEAR)), cap), 0)
-    ink.assign(select(ribbon, min(halfPx.div(want), 1), 1))
+    const grow = clamp(want.div(max(halfPx, 1e-6)), 1, 32)
+    const rise = min(lift.mul(d).mul(d).div(d.add(LIFT_NEAR)), cap)
+    ink.assign(min(halfPx.div(want), 1))
     return inner.add(across.mul(grow.sub(1))).add(vec3(0, rise, 0))
   })()
   const color = material.colorNode as Node<'vec4'>

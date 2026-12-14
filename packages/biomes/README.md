@@ -126,7 +126,7 @@ option (`cover` in the world options, defaults in `DEFAULT_COVER`).
 |---|---|
 | Moisture | Wetter ground gets more forest. This is the strongest term in dry biomes. |
 | Aspect | Shaded, pole-facing slopes get more forest and sun-facing slopes stay more open, more so in dry biomes. |
-| Creeks | With `creeks.enabled`: riparian strips 20–80 m wide (growing with catchment) follow the creeks, even through steppe and savanna (`cover.riparian`); along dry washes they are about a third as strong. The channel itself is bare. Marsh thins forest (`cover.marsh`) and ponds have none. Rivers and valleys: *planned*. |
+| Creeks | With `creeks.enabled`: riparian strips 20–80 m wide (growing with catchment) follow the creeks, even through steppe and savanna (`cover.riparian`); along dry washes they are about a third as strong. The channel itself is bare, and running creeks keep 4 m of open bank either side. Marsh thins forest (`cover.marsh`) and ponds have none. Rivers and valleys: *planned*. |
 | Slope | Forest grows normally up to about 35°. In open biomes, steep hillsides and ravines stay wooded (land too steep to farm). Cliffs over about 45° stay bare rock. |
 | Altitude | Forest fades to krummholz over the last ~150 m below the treeline (`rules.treelineTemperature`), then stops. |
 | Ridges, exposed crests | *Planned.* Trees are thinner and wind-shaped. |

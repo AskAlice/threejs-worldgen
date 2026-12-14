@@ -53,7 +53,8 @@ export interface CoverOptions {
   krummholz: number
   /**
    * Cover gained along creeks' riparian strips (with `creeks.enabled`), scaled by how open the biome is: gallery
-   * forest through grassland and dry country, a third of it along dry washes. The channel itself is bare.
+   * forest through grassland and dry country, a third of it along dry washes. The channel itself is bare, and so is
+   * a running creek's bank, 4 m either side.
    */
   riparian: number
   /** Cover lost in marsh (with `creeks.enabled`: wet hollows, the shores of ponds); ponds themselves are bare. */
@@ -289,6 +290,8 @@ const SLOPE_STEP = 8
 /** Noise detail finer than this is skipped (it is below the slope baseline). */
 const MIN_WAVELENGTH = 2 * SLOPE_STEP
 const PATCH_OCTAVES = 5
+/** Open bank either side of a running creek's channel, metres: no canopy over its water (a dry wash's is 1 m). */
+const CREEK_BANK = 4
 /** Standard deviation of 5-octave fBm (lacunarity 2, gain 0.5); maps the stand noise to a uniform rank. */
 const PATCH_SIGMA = 0.1414
 
@@ -415,7 +418,9 @@ export function coverAt(
     (1 - s.river) *
     (1 - cleared) *
     (1 - c.marsh * s.marsh)
-  if (s.waterLevel > h || pond > h - 0.25 || creek.distance < creek.width / 2 + 1) cover = 0
+  // Creeks: the channel is bare, and a running creek's banks stay open (CREEK_BANK) over its water.
+  const bank = creek.running > 0 ? CREEK_BANK : 1
+  if (s.waterLevel > h || pond > h - 0.25 || creek.distance < creek.width / 2 + bank) cover = 0
 
   // Stands: warped cells, so their borders are irregular.
   const size = Math.max(1, c.standSize)
