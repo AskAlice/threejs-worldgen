@@ -9,7 +9,9 @@ import {
   COVER_JOB,
   CoverLattice,
   coverSpacing,
+  createCreekSample,
   createSample,
+  riparianStrip,
   World,
   WorldWorkers,
   type CoverJob,
@@ -255,7 +257,7 @@ test('stands are 0.5 to 200 hectares', () => {
 test('understory follows canopy light: shade plants under closed canopy, shrubs and pioneers where light gets in', () => {
   for (let c = 0; c < 1; c += 0.05) assert.ok(canopyLight(c + 0.05) < canopyLight(c), 'more cover, less light')
   assert.equal(canopyLight(0), 1)
-  // Open land is grassland's: no understory away from the forest.
+  // Open land is grassland's: no understory away from the forest (clearing plants are below).
   for (const niche of ['shade', 'shrub', 'edge'] as const) assert.equal(understoryDensity(0, niche), 0, niche)
   // Closed canopy: a full shade layer, sparse shrubs, almost no pioneers.
   assert.ok(understoryDensity(1, 'shade') > 0.99)
@@ -276,4 +278,59 @@ test('understory follows canopy light: shade plants under closed canopy, shrubs 
       `${b.id} regenerates at its edges`
     )
   }
+})
+
+test('edges and clearings: an edge band of shrubs along stands, clearing plants in the open of forest biomes', () => {
+  const edge = (c: number) => understoryDensity(c, 'edge')
+  const clearing = (c: number) => understoryDensity(c, 'clearing')
+  // The edge band peaks where stands thin out (cover ~0.2), well above both the open and the closed canopy.
+  const peak = [0.15, 0.2, 0.25].map(edge)
+  assert.ok(Math.min(...peak) > 0.6, `${peak}`)
+  assert.ok(Math.max(...peak) > 10 * edge(1) && edge(0) === 0)
+  // Clearing plants fill open ground and the fringe, and are gone under half cover and in closed forest.
+  assert.equal(clearing(0), 1)
+  assert.ok(clearing(0.1) > 0.95 && clearing(0.25) > 0.3, `${clearing(0.25)}`)
+  assert.equal(clearing(0.5), 0)
+  assert.equal(clearing(1), 0)
+  // Only forest biomes (and grassland's woodlots) list clearing plants: their open ground is clearings and corridors.
+  for (const b of BIOMES)
+    if (b.understory?.some((e) => e.niche === 'clearing'))
+      assert.ok((b.cover ?? 0) >= 0.15 && b.placement === 'climate', `${b.id} lists clearing plants`)
+})
+
+test('riparian strip: 1 along a creek, 0 at the edge of its strip and away from creeks; waterside plants listed', () => {
+  const creek = createCreekSample()
+  assert.equal(riparianStrip(creek), 0, 'no creek near')
+  creek.riparian = 20
+  for (const [d, want] of [
+    [0, 1],
+    [8, 1],
+    [20, 0],
+    [30, 0]
+  ])
+    assert.equal(riparianStrip({ ...creek, distance: d }), want, `${d} m`)
+  const mid = riparianStrip({ ...creek, distance: 14 })
+  assert.ok(mid > 0 && mid < 1)
+  // A real creek: the strip is 1 at its centreline and matches the cover sample's riparian term.
+  const world = new World({ seed: 11, creeks: { enabled: true } })
+  let found = 0
+  for (const [x, z] of grid(4000, 37)) {
+    const c = world.creekAt(x, z)
+    if (c.distance > 2) continue
+    found++
+    assert.equal(riparianStrip(c), 1)
+    assert.equal(world.coverAt(x, z).riparian, 1)
+    if (found > 5) break
+  }
+  assert.ok(found > 0, 'a creek within 4 km')
+  // Every temperate forest and grassland biome lines its creeks; lily pads only float.
+  for (const id of ['grassland', 'deciduousForest', 'temperateRainforest', 'taiga', 'wetland']) {
+    const b = BIOMES.find((b) => b.id === id)!
+    assert.ok(
+      b.riparian?.some((e) => e.zone === 'bank'),
+      id
+    )
+  }
+  for (const e of BIOMES.flatMap((b) => b.riparian ?? []))
+    assert.equal(e.zone === 'water', e.species === 'lilyPad', `${e.species} ${e.zone}`)
 })

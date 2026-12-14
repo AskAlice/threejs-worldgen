@@ -150,9 +150,15 @@ understoryDensity(cover, 'edge') // 0…1; scale by the entry's probability
 
 The understory follows the light the canopy lets through. `shade` plants (herbs, ferns, fungi, deadfall) fill the
 floor wherever there is forest. `shrub`s grow densest at medium cover and thin out under closed canopy. `edge` plants
-(saplings, pioneers) crowd stand edges and clearings. Open land grows none of them. Each forest biome lists its plants
-in `understory`, as `threejs-trees` species with a niche. Near the camera the terrain paints the ground inside stands
-with the biome's `floor` colour: leaf litter, needle duff, or moss where the ground is wet.
+(saplings, pioneers, bramble, hawthorn) crowd the thin margin of a stand, about cover 0.2, and grow sparsely inside it.
+`clearing` plants (bracken, fireweed, tall grass) fill the open ground where half the light or more reaches the floor.
+Open land grows no shade, shrub or edge plants. Each biome lists these in `understory`, as `threejs-trees` species
+with a niche. Near the camera the terrain paints the ground inside stands with the biome's `floor` colour: leaf
+litter, needle duff, or moss where the ground is wet.
+
+Each biome lists its waterside plants in `riparian`: `bank` plants (willow, alder, sedge) grow in a creek's riparian
+strip (`riparianStrip(world.creekAt(x, z))`, 1 on the bank, 0 at its outer edge) and in marsh; `water` plants (lily
+pads) float on shallow still water. A biome's `orchard` names the tree its orchard parcels grow.
 
 ### Distant canopy
 

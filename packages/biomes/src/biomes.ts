@@ -50,13 +50,26 @@ export interface ScatterEntry {
 /**
  * Where an understory plant grows under the canopy (see `understoryDensity`): `shade` plants (ferns, herbs, fungi,
  * deadfall) fill the forest floor even under closed canopy; `shrub`s grow densest at medium cover and thin out under
- * closed canopy; `edge` plants (saplings, pioneers) need light, so they crowd stand edges and clearings.
+ * closed canopy; `edge` plants (saplings, bramble, hawthorn) need light, so they crowd the band along stand edges;
+ * `clearing` plants (bracken, fireweed, tall grass) fill the open ground of a forest biome: its clearings, corridors
+ * and the fringe of its stands.
  */
-export type UnderstoryNiche = 'shade' | 'shrub' | 'edge'
+export type UnderstoryNiche = 'shade' | 'shrub' | 'edge' | 'clearing'
 
 /** A forest understory or floor plant: placed like a {@link ScatterEntry}, thinned by the canopy light of its niche. */
 export interface UnderstoryEntry extends ScatterEntry {
   niche: UnderstoryNiche
+}
+
+/**
+ * Where a waterside plant grows: `bank` plants (willow, alder, sedge) line creeks' riparian strips (`riparianStrip`)
+ * and crowd marsh; `water` plants (lily pads) float on still water (ponds, lakes, wetland pools).
+ */
+export type RiparianZone = 'bank' | 'water'
+
+/** A waterside plant: placed like a {@link ScatterEntry}, by its zone's water instead of by canopy light. */
+export interface RiparianEntry extends ScatterEntry {
+  zone: RiparianZone
 }
 
 /** Grass a biome grows (a `threejs-grass` preset name, or `null` for none). */
@@ -107,6 +120,11 @@ export interface BiomeDef {
    */
   farmland?: { fields: number; pasture: number; orchard: number }
   /**
+   * The tree of this biome's orchards (its `farmland` orchard parcels), from `threejs-trees`: apple, olive, palm.
+   * Default none: orchards grow the biome's own canopy mix.
+   */
+  orchard?: string
+  /**
    * Forest-floor colour under canopy (`#rrggbb`): leaf litter, needle duff or moss. The terrain blends it in where
    * the cover field puts trees, near the camera (see `ChunkData.floor`). Default {@link DEFAULT_FLOOR}.
    */
@@ -116,6 +134,8 @@ export interface BiomeDef {
    * trees of the biome's canopy species). Their density follows the canopy light (`understoryDensity`). Default none.
    */
   understory?: UnderstoryEntry[]
+  /** Waterside plants along this biome's creeks, in its marsh and on its still water, from `threejs-trees`. Default none. */
+  riparian?: RiparianEntry[]
   /**
    * Mean crown colour of the biome's canopy trees (`#rrggbb`), seen from far away: the leaf colours of its scatter
    * table's trees, weighted by their probability. Terrain shades distant forest with it. Default {@link DEFAULT_CANOPY_COLOR}.
@@ -145,6 +165,20 @@ const u = (
   niche: UnderstoryNiche,
   cluster = 0.5
 ): UnderstoryEntry => ({ species, spacing, probability, cluster, niche })
+const r = (species: string, spacing: number, probability: number, zone: RiparianZone = 'bank', cluster = 0.5) => ({
+  species,
+  spacing,
+  probability,
+  cluster,
+  zone
+})
+/** Temperate creeks: willow and alder over sedge tussocks, lily pads on still water. */
+const TEMPERATE_RIPARIAN: RiparianEntry[] = [
+  r('willow', 8, 0.45, 'bank', 0.6),
+  r('alder', 7, 0.5, 'bank', 0.6),
+  r('sedge', 1.2, 0.4, 'bank', 0.7),
+  r('lilyPad', 1.5, 0.5, 'water', 0.7)
+]
 
 /** The 20 built-in biomes (see WORLDGEN.md). Copy and edit, or pass your own to the world. */
 export const BIOMES: readonly BiomeDef[] = [
@@ -178,7 +212,7 @@ export const BIOMES: readonly BiomeDef[] = [
     cover: 0.1,
     canopy: '#4f7a2a',
     farmland: { fields: 0.15, pasture: 0.25, orchard: 0.05 },
-    scatter: [s('palm', 14, 0.25, 0.5), s('pebble', 3, 0.15)]
+    scatter: [s('palm', 14, 0.25, 0.5), s('pebble', 3, 0.15), s('succulent', 2.5, 0.2, 0.6)]
   },
   {
     id: 'grassland',
@@ -196,6 +230,7 @@ export const BIOMES: readonly BiomeDef[] = [
     cover: 0.15,
     canopy: '#5b7c2a',
     farmland: { fields: 0.6, pasture: 0.3, orchard: 0.05 },
+    orchard: 'apple',
     scatter: [
       s('oak', 45, 0.22, 0.7),
       s('cottonwood', 45, 0.22, 0.75),
@@ -204,8 +239,17 @@ export const BIOMES: readonly BiomeDef[] = [
       s('shrub', 12, 0.15, 0.6),
       s('savannahGrass', 2.8, 0.45, 0.7),
       s('bunchgrass', 3.5, 0.35, 0.6),
+      s('flowers', 1.6, 0.3, 0.7),
+      s('gorse', 8, 0.12, 0.75),
       s('rock', 18, 0.15, 0.5)
-    ]
+    ],
+    // Hedgerow and woodlot edges; tall grass where the woods open up.
+    understory: [
+      u('hawthorn', 6, 0.45, 'edge', 0.6),
+      u('bramble', 3, 0.45, 'edge', 0.7),
+      u('tallGrassTuft', 1.4, 0.3, 'clearing', 0.6)
+    ],
+    riparian: TEMPERATE_RIPARIAN
   },
   {
     id: 'deciduousForest',
@@ -223,6 +267,7 @@ export const BIOMES: readonly BiomeDef[] = [
     cover: 0.85,
     canopy: '#4d7028',
     farmland: { fields: 0.55, pasture: 0.3, orchard: 0.1 },
+    orchard: 'apple',
     scatter: [
       s('oak', 7, 0.8, 0.6),
       s('beech', 7, 0.7, 0.6),
@@ -238,8 +283,18 @@ export const BIOMES: readonly BiomeDef[] = [
       u('deadfall', 14, 0.35, 'shade'),
       u('stump', 16, 0.25, 'shade'),
       u('hazel', 5, 0.55, 'shrub', 0.6),
-      u('sapling', 5, 0.5, 'edge', 0.6)
-    ]
+      u('sapling', 5, 0.5, 'edge', 0.6),
+      u('bramble', 3, 0.55, 'edge', 0.7),
+      u('hawthorn', 6, 0.5, 'edge', 0.6),
+      u('berryBush', 3.5, 0.4, 'edge', 0.6),
+      u('apple', 9, 0.07, 'edge', 0.4),
+      u('bracken', 1.8, 0.55, 'clearing', 0.75),
+      u('fireweed', 1.6, 0.3, 'clearing', 0.7),
+      u('flowers', 1.4, 0.3, 'clearing', 0.6),
+      u('tallGrassTuft', 1.4, 0.45, 'clearing', 0.6),
+      u('gorse', 4, 0.12, 'clearing', 0.75)
+    ],
+    riparian: TEMPERATE_RIPARIAN
   },
   {
     id: 'temperateRainforest',
@@ -257,6 +312,7 @@ export const BIOMES: readonly BiomeDef[] = [
     cover: 0.9,
     canopy: '#2e4a32',
     farmland: { fields: 0.15, pasture: 0.5, orchard: 0.1 },
+    orchard: 'apple',
     scatter: [s('redwood', 10, 0.8, 0.5), s('fir', 8, 0.6, 0.5), s('fern', 2.5, 0.6, 0.6), s('boulder', 15, 0.35, 0.5)],
     understory: [
       u('forestHerb', 1.6, 0.4, 'shade', 0.7),
@@ -265,8 +321,12 @@ export const BIOMES: readonly BiomeDef[] = [
       u('deadfall', 12, 0.5, 'shade'),
       u('stump', 16, 0.3, 'shade'),
       u('rhododendron', 6, 0.45, 'shrub', 0.7),
-      u('sapling', 5, 0.4, 'edge', 0.6)
-    ]
+      u('sapling', 5, 0.4, 'edge', 0.6),
+      u('berryBush', 3.5, 0.4, 'edge', 0.6),
+      u('bracken', 1.8, 0.6, 'clearing', 0.75),
+      u('fireweed', 1.6, 0.25, 'clearing', 0.7)
+    ],
+    riparian: TEMPERATE_RIPARIAN
   },
   {
     id: 'taiga',
@@ -290,7 +350,17 @@ export const BIOMES: readonly BiomeDef[] = [
       u('fungi', 7, 0.3, 'shade', 0.8),
       u('deadfall', 12, 0.45, 'shade'),
       u('stump', 14, 0.3, 'shade'),
-      u('sapling', 5, 0.5, 'edge', 0.6)
+      u('sapling', 5, 0.5, 'edge', 0.6),
+      u('berryBush', 3.5, 0.4, 'edge', 0.6),
+      u('fireweed', 1.4, 0.55, 'clearing', 0.7),
+      u('bracken', 2, 0.25, 'clearing', 0.75),
+      u('tallGrassTuft', 1.4, 0.3, 'clearing', 0.6)
+    ],
+    riparian: [
+      r('willow', 8, 0.4, 'bank', 0.6),
+      r('alder', 7, 0.4, 'bank', 0.6),
+      r('sedge', 1.2, 0.4, 'bank', 0.7),
+      r('cottonGrass', 0.9, 0.5, 'bank', 0.7)
     ]
   },
   {
@@ -311,9 +381,12 @@ export const BIOMES: readonly BiomeDef[] = [
     scatter: [
       s('dwarfShrub', 4, 0.5, 0.6),
       s('bunchgrass', 4.5, 0.25, 0.6),
+      s('cushionPlant', 2, 0.35, 0.6),
+      s('cottonGrass', 1.2, 0.3, 0.75),
       s('rock', 9, 0.35, 0.4),
       s('pebble', 3, 0.3, 0.3)
-    ]
+    ],
+    riparian: [r('sedge', 1.2, 0.4, 'bank', 0.7), r('cottonGrass', 0.9, 0.6, 'bank', 0.7)]
   },
   {
     id: 'glacier',
@@ -350,8 +423,11 @@ export const BIOMES: readonly BiomeDef[] = [
       s('rock', 6, 0.35, 0.4),
       s('dwarfShrub', 5, 0.25, 0.6),
       s('bunchgrass', 3.5, 0.35, 0.6),
-      s('juniper', 20, 0.15, 0.6)
-    ]
+      s('juniper', 20, 0.15, 0.6),
+      s('cushionPlant', 1.8, 0.4, 0.6),
+      s('flowers', 1.2, 0.4, 0.7)
+    ],
+    riparian: [r('sedge', 1.2, 0.4, 'bank', 0.7), r('cottonGrass', 0.9, 0.6, 'bank', 0.7)]
   },
   {
     id: 'mountainPeaks',
@@ -366,7 +442,8 @@ export const BIOMES: readonly BiomeDef[] = [
     shapeAmount: 0,
     grass: g(null, 0),
     cover: 0,
-    scatter: [s('cliffChunk', 14, 0.35, 0.4), s('scree', 4, 0.3, 0.5)]
+    // Cushion plants in the scree, above the treeline.
+    scatter: [s('cliffChunk', 14, 0.35, 0.4), s('scree', 4, 0.3, 0.5), s('cushionPlant', 2.5, 0.25, 0.6)]
   },
   {
     id: 'desert',
@@ -382,12 +459,15 @@ export const BIOMES: readonly BiomeDef[] = [
     grass: g(null, 0),
     cover: 0,
     farmland: { fields: 0.03, pasture: 0.02, orchard: 0.05 },
+    orchard: 'palm',
     scatter: [
       s('creosote', 14, 0.28, 0.55),
       s('yucca', 22, 0.2, 0.5),
       s('sagebrush', 12, 0.2, 0.6),
       s('bunchgrass', 6, 0.2, 0.6),
       s('deadSnag', 90, 0.15, 0.3),
+      s('agave', 16, 0.2, 0.5),
+      s('succulent', 6, 0.2, 0.6),
       s('rock', 26, 0.18, 0.5)
     ]
   },
@@ -417,6 +497,8 @@ export const BIOMES: readonly BiomeDef[] = [
       s('bunchgrass', 3.5, 0.4, 0.6),
       s('cactus', 18, 0.25, 0.4),
       s('thornShrub', 14, 0.2, 0.5),
+      s('agave', 10, 0.3, 0.55),
+      s('succulent', 4, 0.3, 0.6),
       s('boulder', 14, 0.3, 0.5),
       s('scree', 6, 0.25, 0.5)
     ]
@@ -446,7 +528,8 @@ export const BIOMES: readonly BiomeDef[] = [
       s('yucca', 22, 0.18, 0.5),
       s('creosote', 16, 0.15, 0.5),
       s('rock', 30, 0.1, 0.5)
-    ]
+    ],
+    riparian: [r('sedge', 1.2, 0.35, 'bank', 0.7)]
   },
   {
     id: 'jungle',
@@ -464,6 +547,7 @@ export const BIOMES: readonly BiomeDef[] = [
     cover: 0.95,
     canopy: '#477228',
     farmland: { fields: 0.2, pasture: 0.15, orchard: 0.4 },
+    orchard: 'palm',
     scatter: [
       s('jungleEmergent', 16, 0.6, 0.4),
       s('palm', 7, 0.6, 0.5),
@@ -477,6 +561,11 @@ export const BIOMES: readonly BiomeDef[] = [
       u('fungi', 8, 0.2, 'shade', 0.8),
       u('deadfall', 14, 0.3, 'shade'),
       u('sapling', 5, 0.4, 'edge', 0.6)
+    ],
+    riparian: [
+      r('bamboo', 7, 0.5, 'bank', 0.7),
+      r('sedge', 1.2, 0.35, 'bank', 0.7),
+      r('lilyPad', 1.5, 0.6, 'water', 0.7)
     ]
   },
   {
@@ -503,7 +592,14 @@ export const BIOMES: readonly BiomeDef[] = [
       s('baobab', 120, 0.2, 0.2),
       s('rock', 20, 0.15, 0.5)
     ],
-    understory: [u('deadfall', 18, 0.3, 'shade'), u('stump', 20, 0.2, 'shade'), u('sapling', 6, 0.4, 'edge', 0.6)]
+    understory: [
+      u('deadfall', 18, 0.3, 'shade'),
+      u('stump', 20, 0.2, 'shade'),
+      u('sapling', 6, 0.4, 'edge', 0.6),
+      // Bamboo thickets where the canopy opens.
+      u('bamboo', 9, 0.3, 'shrub', 0.8)
+    ],
+    riparian: [r('bamboo', 7, 0.5, 'bank', 0.7), r('sedge', 1.2, 0.35, 'bank', 0.7)]
   },
   {
     id: 'mediterranean',
@@ -521,6 +617,7 @@ export const BIOMES: readonly BiomeDef[] = [
     cover: 0.3,
     canopy: '#708153',
     farmland: { fields: 0.3, pasture: 0.15, orchard: 0.45 },
+    orchard: 'olive',
     scatter: [
       s('olive', 14, 0.5, 0.5),
       s('scrubOak', 10, 0.45, 0.65),
@@ -531,8 +628,12 @@ export const BIOMES: readonly BiomeDef[] = [
       s('shrub', 3.5, 0.55, 0.6),
       s('cypress', 30, 0.15, 0.6),
       s('bunchgrass', 3.5, 0.45, 0.6),
+      s('maquis', 4, 0.45, 0.65),
+      s('succulent', 5, 0.15, 0.6),
       s('rock', 10, 0.3, 0.5)
-    ]
+    ],
+    understory: [u('bramble', 3, 0.4, 'edge', 0.7), u('hawthorn', 7, 0.25, 'edge', 0.6)],
+    riparian: [r('willow', 8, 0.35, 'bank', 0.6), r('sedge', 1.2, 0.35, 'bank', 0.7)]
   },
   {
     id: 'steppe',
@@ -560,7 +661,8 @@ export const BIOMES: readonly BiomeDef[] = [
       s('cottonwood', 65, 0.15, 0.8),
       s('dwarfShrub', 8, 0.25, 0.5),
       s('rock', 16, 0.25, 0.5)
-    ]
+    ],
+    riparian: [r('willow', 9, 0.35, 'bank', 0.6), r('sedge', 1.2, 0.35, 'bank', 0.7)]
   },
   {
     id: 'wetland',
@@ -583,8 +685,11 @@ export const BIOMES: readonly BiomeDef[] = [
       s('cottonwood', 14, 0.45, 0.65),
       s('cypress', 12, 0.4, 0.6),
       s('savannahGrass', 3.2, 0.35, 0.6),
+      s('sedge', 1.4, 0.5, 0.7),
+      s('cottonGrass', 1.2, 0.25, 0.75),
       s('deadSnag', 40, 0.2, 0.4)
-    ]
+    ],
+    riparian: TEMPERATE_RIPARIAN
   },
   {
     id: 'mangrove',

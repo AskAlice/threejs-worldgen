@@ -371,7 +371,7 @@ export function coverAt(
     creekAt(world, x, z, creek)
     pond = wetlandAt(world, x, z, scratch.wetland).pond
   } else creek.distance = Infinity
-  const riparian = creek.distance < Infinity ? smoothstep(creek.riparian, 0.4 * creek.riparian, creek.distance) : 0
+  const riparian = riparianStrip(creek)
   const local =
     target +
     4 * target * open * (c.moisture * wetter * (0.5 + open) + c.aspect * aspect * (1 - target / 2)) +
@@ -458,6 +458,15 @@ function erf(x: number): number {
 // --- lattices ---------------------------------------------------------------------------------
 
 /**
+ * 0…1 riparian strip of the creek `creek` (from `creekAt`): 1 within 40 % of its strip's half-width of the centreline,
+ * falling to 0 at the strip's edge; 0 where no creek is near. Cover rises along it (`CoverOptions.riparian`) and
+ * waterside plants line it (`BiomeDef.riparian`).
+ */
+export function riparianStrip(creek: CreekSample): number {
+  return creek.distance < Infinity ? smoothstep(creek.riparian, 0.4 * creek.riparian, creek.distance) : 0
+}
+
+/**
  * Light reaching the forest floor through canopy cover `cover` (0 open … 1 closed), as a share of full sun: a closed
  * canopy lets about a tenth through.
  */
@@ -468,15 +477,19 @@ export function canopyLight(cover: number): number {
 /**
  * How densely (0…1) understory of a niche grows under canopy cover `cover`, from the light the canopy lets through
  * ({@link canopyLight}); scale it by the entry's own probability (`BiomeDef.understory`). Open ground, with no forest
- * around, grows none: it is grassland's.
+ * around, grows none of the first three: it is grassland's.
  *
  * - `shade` (ferns, herbs, fungi, deadfall): wherever there is forest, at full density under closed canopy.
  * - `shrub` (hazel, rhododendron): densest at medium cover and stand edges, ~15 % of that under closed canopy.
- * - `edge` (saplings, pioneers): densest at stand edges, clearings and corridors, ~5 % under closed canopy.
+ * - `edge` (saplings, bramble, hawthorn): densest in the band along stand edges (cover ~0.15–0.25), ~5 % under closed
+ *   canopy, none in the open.
+ * - `clearing` (bracken, fireweed, tall grass): full on open ground and at the fringe of stands, gone under half cover.
+ *   It grows on any open ground, so only forest biomes list it: their open ground is clearings and corridors.
  */
 export function understoryDensity(cover: number, niche: UnderstoryNiche): number {
   const light = canopyLight(cover)
   if (niche === 'shade') return smoothstep(0.75, 0.45, light)
+  if (niche === 'clearing') return smoothstep(0.55, 0.9, light)
   const wooded = smoothstep(0.98, 0.85, light)
   return niche === 'shrub'
     ? wooded * (0.15 + 0.85 * smoothstep(0.1, 0.45, light))
