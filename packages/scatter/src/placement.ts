@@ -242,6 +242,12 @@ export function tilePlacer(
   const needNormal = layers.some((l) => l.minSlope > 0 || Number.isFinite(l.maxSlope) || l.align > 0)
   const clusterSeeds = layers.map((l) => hash(seed, hashString(l.name), 7))
   const densities = new Float64Array(layers.length)
+  const densityOf = (i: number, x: number, z: number) => {
+    const l = layers[i]
+    let d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
+    if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
+    return d > 0 ? d : 0
+  }
   const probs = new Float64Array(layers.length)
   const pointCount = points.length / 3
   const grid =
@@ -256,24 +262,14 @@ export function tilePlacer(
   return (deadline) => {
     for (let p = next; p < points.length; p += 3) {
       // One point can cost several terrain samples, so the clock is read before each (after the first of this call).
-      if (p !== next && performance.now() > deadline) {
+      if (p !== next && deadline < Infinity && performance.now() > deadline) {
         next = p
         return null
       }
       const x = points[p]
       const z = points[p + 1]
       const u = points[p + 2]
-      // Densities need no height. A point that no layer could take even with every filter passing is skipped before
-      // the terrain is sampled (the dearest part when heights come from a world); the filters below only lower them.
-      let bound = 0
-      for (let i = 0; i < layers.length; i++) {
-        const l = layers[i]
-        let d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
-        if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
-        densities[i] = d > 0 ? d : 0
-        bound += densities[i]
-      }
-      if (u >= bound) continue
+      let known = false
       let y = NaN
       let dx = 0
       let dz = 0
@@ -296,7 +292,18 @@ export function tilePlacer(
           }
         }
       }
-      if (y !== y) y = height(x, z)
+      if (y !== y) {
+        // The exact height costs a terrain sample (five with the slope). Densities need no height and the filters
+        // below only lower them, so a point no layer could take is ruled out first.
+        let bound = 0
+        for (let i = 0; i < layers.length; i++) {
+          densities[i] = densityOf(i, x, z)
+          bound += densities[i]
+        }
+        if (u >= bound) continue
+        known = true
+        y = height(x, z)
+      }
       if (y !== y) continue
       let slope = 0
       if (needNormal) {
@@ -313,7 +320,12 @@ export function tilePlacer(
       let total = 0
       for (let i = 0; i < layers.length; i++) {
         const l = layers[i]
-        probs[i] = slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight ? densities[i] : 0
+        probs[i] =
+          slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight
+            ? known
+              ? densities[i]
+              : densityOf(i, x, z)
+            : 0
         total += probs[i]
       }
       if (total <= 0) continue
