@@ -105,3 +105,60 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Bake octahedral 
     | gallery WebGL2 | 58.2 → 60 | 2,109 → 17,044 | 16.8 ms |
 
     The world pages' ~880 KB uploads every other frame are on main as well (877 / 821 KB before).
+- **2026-12-14** — Round 3 (`r3/`, `r4/`, run on 2026-12-13): impostor self-shadow, a second hand-off and pop sweep,
+  gallery load and main-thread time. The first hand-off and sweep of this round ran at load 90–170 (someone else's
+  build and VM; bakes took ~40 s and were still pending at the shots) and are discarded; `handoff2`/`sweep2` ran at
+  load 24.
+  - **Self-shadow.** `fix(trees)`: an impostor crown receives 0.47 of the sun's shadowed term
+    (`receivedShadowNode`, in `applyImpostorWeather`); the far mesh's inner leaves sit in its own shadow, a quad
+    cannot. Off where shadows are off. One factor for every species and sun angle (fit at sun 28°: 0.45–0.50); bake
+    per-texel sun occlusion into the atlas if crowns or sun angles start to disagree.
+  - **Hand-off** (same view as round 2; flora pixels = where the unshadowed far mesh or the impostor draws):
+
+    | backend | level | coverage | luma | luma / far mesh | contrast / far mesh | 8×8 block |Δluma| vs far mesh |
+    |---|---|---|---|---|---|---|
+    | WebGPU | far mesh | 0.731 | 49.6 | | | |
+    | WebGPU | far mesh, no cast shadow | 0.715 | 56.3 | 1.137 | 1.035 | 6.77 |
+    | WebGPU | impostor (r2) | 0.917 | 59.6 | 1.213 | 1.135 | 12.1 |
+    | WebGPU | impostor | 0.891 | 50.2 | **1.014** | 0.857 | **6.68** |
+    | WebGL2 | far mesh | 0.699 | 53.0 | | | |
+    | WebGL2 | far mesh, no cast shadow | 0.694 | 59.5 | 1.124 | 0.988 | 6.97 |
+    | WebGL2 | impostor (r2) | 0.901 | 64.2 | 1.185 | 1.021 | 11.85 |
+    | WebGL2 | impostor | 0.885 | 53.8 | **1.016** | 0.938 | **6.53** |
+
+    Seen at block scale the impostor now differs from the far mesh by less than the far mesh differs from itself with
+    its cast shadows turned off. Left: impostors cover ~0.89 of the band against 0.70–0.73 (the three blended views
+    vote a texel in where one view of the mesh has a gap) and read 6–14 % flatter.
+  - **Pop sweep** (round 2's setup: far-mesh end distance 1.3 → 0.7 in 60 steps, WebGPU, crossfade): mean per-step
+    change max 0.051 (r2 0.31), pop pixels max 0.0069 % (r2 0.17 %), blob pixels 0 (r2 0.023 %). WebGL2 was already
+    0.093 / 0 in r2.
+  - **Gallery while loading.** Raising the reach to 1.5 km takes the gallery from 163 scatter tiles / 2,109 instances
+    to 399 / 35,604, and the first ~14 s after ready then have ~8 frames/s over 50 ms (98 on the bake visit, 119 on
+    the cache visit; `?impostors=0`: 0 and 2; main: 1). The far tiles generate on the main thread a whole tile at a
+    time: [common 149](149-demo-world-pages-hitch-while-far-scatter-tiles-stream.md). Steady state is 60 fps (round 2).
+  - **Cache slower than baking on 1024² atlases.** At 128 KB a frame an 8 MB atlas takes 64 frames, so the gallery's
+    cache visit finishes 27 s after ready against 15 s for the bake visit. The scatter page (512²) is twice as fast
+    from cache. Larger strips would break the upload budget; storing the atlas compressed, or baking the trees'
+    atlases smaller, would fix it.
+  - **Renderer crashes** on the gallery in headless Chrome, intermittent, on main too:
+    [common 150](150-gallery-renderer-crashes-intermittently-in-headless-chrome.md).
+    Chrome's log shows a V8 out-of-memory in an isolate the page starts (a worker), on main and on this branch alike.
+  - **Main thread per frame** (`r4/`; every `requestAnimationFrame` callback timed, three's loop included; 5 s after
+    every impostor is filled, wind frozen, load 20–70; before = main `3e7fe30b`):
+
+    | page | backend | fps before → after | main ms before (mean / p95) | main ms after (mean / p95) | Δ mean |
+    |---|---|---|---|---|---|
+    | scatter | WebGPU | 60 → 60 | 5.20 / 6.8 | 5.34 / 7.2 | +0.14 |
+    | world | WebGPU | 60 → 60 | 7.92 / 10.9 | 8.12 / 11.0 | +0.20 |
+    | gallery | WebGPU | 57.2 → 60 | 8.42 / 11.6 | 9.03 / 11.4 | +0.61 |
+    | scatter | WebGL2 | 60 → 60 | 7.42 / 9.6 | 6.72 / 9.3 | −0.70 |
+    | gallery | WebGL2 | 52.4 → 60 | 13.1 / 16.3 | 11.73 / 15.4 | −1.37 |
+
+    The extra tiers cost at most 0.61 ms a frame on WebGPU and nothing measurable on WebGL2 (load noise is ±1 ms).
+    Every page was already far over 109's absolute budgets (1 ms WebGPU, 2 ms WebGL2) before this ticket; the gate
+    reports that as over budget, not as a regression. While the impostors fill (scatter, ready → last impostor):
+    WebGPU bake visit 5.80 / 9.1 ms, cache visit 5.53 / 8.8 ms, no frame over 16.8 ms, at most 128 KB per frame;
+    WebGL2 bake visit 8.45 / 13.8, cache visit 9.17 / 13.4, one 83 ms frame at page load. The WebGL2 window also
+    carries the mesh tiers' first leaf-set uploads (35–42 frames over 256 KB,
+    [trees 08](../../trees/no-milestone/issues/08-leaf-texture-set-uploads-3-mb-in-one-frame.md)), so it overstates
+    the impostors' share.
