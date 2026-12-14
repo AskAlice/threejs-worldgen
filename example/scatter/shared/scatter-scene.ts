@@ -410,19 +410,31 @@ export async function buildVegetationLayers(
   onProgress?: (done: number, total: number, detail: string) => void
 ) {
   const t = performance.now()
-  const layers = await createVegetationLayers({
-    species: SPECIES.map((s) => ({ ...s, variants: s.variants ?? veg.variants, density: veg.density[s.name] })),
-    variants: veg.variants,
-    seed: veg.seed,
-    farTriangles: veg.farTriangles,
-    crossfade: veg.crossfade,
-    castShadow: veg.castShadow,
-    renderer: veg.impostors ? renderer : null,
-    lodDistances: [40, 120, 340],
-    impostor: veg.impostor as VegetationImpostor,
-    density,
-    onProgress
-  })
+  const impostor = veg.impostor as VegetationImpostor
+  // Two calls, each reporting half of the progress: the understory (plants ≤ 4.5 m, impostors only past 10–130 m)
+  // bakes at half the atlas size, a quarter of the GPU memory of its 14 species (gate 110's WebGL budget).
+  const build = (part: VegetationSpecies[], i: number, atlas: VegetationImpostor) =>
+    createVegetationLayers({
+      species: part.map((s) => ({ ...s, variants: s.variants ?? veg.variants, density: veg.density[s.name] })),
+      variants: veg.variants,
+      seed: veg.seed,
+      farTriangles: veg.farTriangles,
+      crossfade: veg.crossfade,
+      castShadow: veg.castShadow,
+      renderer: veg.impostors ? renderer : null,
+      lodDistances: [40, 120, 340],
+      impostor: atlas,
+      density,
+      onProgress: onProgress && ((done, total, detail) => onProgress(i * total + done, 2 * total, detail))
+    })
+  const layers = [
+    ...(await build(
+      SPECIES.filter((s) => !UNDERSTORY.includes(s)),
+      0,
+      impostor
+    )),
+    ...(await build(UNDERSTORY, 1, { ...impostor, size: (impostor.size ?? 1024) / 2 }))
+  ]
   console.log(`vegetation layers: ${(performance.now() - t).toFixed(0)} ms`)
   return layers
 }
