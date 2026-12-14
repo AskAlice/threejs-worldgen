@@ -38,6 +38,7 @@ export {
   impostorCacheKey,
   impostorStats,
   indexedDBImpostorCache,
+  requestAllImpostors,
   requestImpostor
 } from './impostor-cache.ts'
 export type { ImpostorCache, ImpostorSource, LazyImpostorOptions } from './impostor-cache.ts'

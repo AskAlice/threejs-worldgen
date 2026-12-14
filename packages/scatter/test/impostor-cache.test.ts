@@ -7,6 +7,7 @@ import {
   createLazyImpostor,
   impostorCacheKey,
   impostorStats,
+  requestAllImpostors,
   requestImpostor
 } from '../src/index.ts'
 import { setNextFrame, uploadRows } from '../src/impostor-cache.ts'
@@ -201,4 +202,27 @@ test('lazy impostor: the strip budget bounds the bytes uploaded each frame, and 
   await done
   assert.equal(built, 0)
   assert.equal(log2.renders + log2.copies.length, 0)
+})
+
+test('requestAllImpostors: starts every lazy impostor not yet drawn, skips disposed ones, returns the pending count', async () => {
+  setNextFrame(async () => {})
+  const bounds = new Sphere(new Vector3(), 1)
+  let built = 0
+  const make = () =>
+    createLazyImpostor({
+      bounds,
+      impostor: { size: 64, frames: 4 },
+      build: () => {
+        built++
+        return { object: box() }
+      }
+    })
+  const a = make()
+  const b = make()
+  make().dispose()
+  const { renderer } = stubRenderer()
+  assert.equal(requestAllImpostors(renderer), 2, 'the two live impostors are pending, the disposed one is not')
+  await Promise.all([requestImpostor(a, renderer), requestImpostor(b, renderer)])
+  assert.equal(built, 2)
+  assert.equal(requestAllImpostors(renderer), 0, 'nothing left to start')
 })

@@ -38,7 +38,7 @@ import {
   type PopulationInput
 } from 'threejs-city'
 import type { Props } from 'threejs-props'
-import { Scatter, disposeLayers, impostorStats, type ScatterLayer } from 'threejs-scatter'
+import { Scatter, disposeLayers, requestAllImpostors, type ScatterLayer } from 'threejs-scatter'
 import { Sky, shadowFocus, type SkyInput } from 'threejs-sky'
 import { createVegetationLayers, setTreeEnvironment, type VegetationSpecies } from 'threejs-trees'
 import { Fleet, circlePoints, type VehicleType } from 'threejs-vehicles'
@@ -1550,9 +1550,10 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
-  // The first view's impostors bake (or fill from the cache) behind the loader, not in the first seconds of the page
-  // (the R3F DemoWorld builds with `loading: false` and dismisses the same shared loader).
-  getDemoLoader().holdWhile('impostors', () => impostorStats.pending, 'Baking tree impostors')
+  // Every impostor bakes (or fills from the cache) behind the loader, drawn by the first view or not: one baked later
+  // compiles its bake material in the frame the camera first turns to it (common 116). The R3F DemoWorld builds with
+  // `loading: false` and dismisses the same shared loader.
+  getDemoLoader().holdWhile('impostors', () => requestAllImpostors(activeRenderer), 'Baking tree impostors')
   const autoDismiss = autoDone && loader ? createShaderWarmupDismiss(loader, activeRenderer, 4) : null
   const allowAdaptiveDpr = ownedRenderer && !search.includes('shot=')
   let dprFrames = 0

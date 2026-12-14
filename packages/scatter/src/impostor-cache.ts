@@ -86,6 +86,23 @@ export function requestImpostor(impostor: Pick<Impostor, 'material'>, renderer: 
   return requests.get(impostor.material)?.(renderer) ?? Promise.resolve()
 }
 
+/** Lazy impostors not yet requested (weak: one dropped without `dispose` is not kept, nor baked). */
+const unrequested = new Set<WeakRef<object>>()
+
+/**
+ * Starts filling every {@link createLazyImpostor} not yet requested or disposed, drawn or not (each still waits its
+ * turn), and returns how many requests are pending. For a loading screen: what the first view does not draw would
+ * otherwise bake when the camera first turns to it, a few frames that each compile a bake material.
+ */
+export function requestAllImpostors(renderer: Renderer): number {
+  for (const ref of unrequested) {
+    const material = ref.deref()
+    if (material) void requests.get(material)?.(renderer)
+    else unrequested.delete(ref)
+  }
+  return impostorStats.pending
+}
+
 /**
  * An impostor (`ScatterLayer.impostor`) that bakes itself the first time it is drawn: until then, and while the bake
  * waits its turn, it draws nothing; once its atlases are filled it dithers in. With a `cache`, a later visit fills
@@ -98,13 +115,17 @@ export function createLazyImpostor(options: LazyImpostorOptions): Impostor {
   let state: 'idle' | 'loading' | 'ready' | 'failed' | 'disposed' = 'idle'
   let readyAt = 0
   let loaded: Promise<void> | null = null
+  const ref = new WeakRef<object>(shell.impostor.material)
+  unrequested.add(ref)
   const dispose = shell.impostor.material.dispose
   shell.impostor.material.dispose = () => {
     state = 'disposed'
+    unrequested.delete(ref)
     dispose()
   }
   const request = (renderer: Renderer) => {
     if (loaded || state === 'disposed') return loaded ?? Promise.resolve()
+    unrequested.delete(ref)
     state = 'loading'
     impostorStats.pending++
     loaded = (queues.get(renderer) ?? Promise.resolve())
