@@ -37,3 +37,34 @@ buffer earlier in the frame and kept the two processes working in parallel. Not 
   53.7 to 42.7 (R3F WebGL), main thread ~15 to ~24 ms. Same page, same symptom (more draw work per frame), so this
   ticket covers both: find where the main thread waits (draw / `setIndexBuffer` / pipeline switches per frame), cut
   it, and get the gallery overview to ≥ 50 fps at vsync on both backends. Claimed; a delegated agent is on it.
+- **2026-12-13** — First numbers (probe `~/.cache/threejs-worldgen-coord/shots/fix-145/probe145.mjs`: per-frame
+  WebGPU/WebGL call counts, a per-object breakdown of `renderer._renderObjectDirect` by pass, GPU timestamps, CPU
+  profile; vsync on; one Chrome at a time under the GPU lock; load 16–26 on 48 cores). Gallery `?seed=7` overview:
+
+  | page | viewport | fps | object draws/frame | render passes | `executeBundles` |
+  |---|---|---|---|---|---|
+  | gallery WebGPU | 1280×720 (gate) | 60 | 567 (377 main, 175 shadow) | 29 | 20 |
+  | gallery WebGL | 1280×720 | 34.5 | 578 | – | – |
+  | gallery-r3f WebGPU / WebGL | 1280×720 | 58.2 / 33.9 | 578 / 575 | 30 | 20 |
+  | gallery WebGPU | 1512×982 @2 (this ticket's harness) | 26.6 | – | – | – |
+  | heightfield WebGPU | 1280×720 | – | 216 | 5 | 0 |
+  | heightfield WebGPU | 1512×982 @2 | 60 | – | – | – |
+  | scatter ground WebGPU | 1280×720 | – | 187 | 9 | 0 |
+
+  - The exhibits are a third of the draws: two `suburban-modern-farmhouse` (29 meshes each) and two
+    `rural-machine-shed` (19 each), Blender catalog GLBs, are 116 + 69 draws/frame (main + shadow); props 34,
+    vehicles 28.
+  - Runtime A/B on the same page (`&x=`), 1512×982 @2 WebGPU: hiding the exhibits takes 26.6 → **57.8 fps**; the sun
+    shadow off 26.7, the scatter off 28.5. WebGL 1280×720: exhibits hidden 34.5 → 40.1; exhibit shadows off 35.0, grass
+    off 34.9, scatter off 36.0, ocean and rivers off 34.1, sun shadow off 33.7.
+  - The stall this ticket saw is pixel-bound: at 1280×720 WebGPU holds 60 with no wait, at 2× DPR the main thread
+    waits 20 ms/frame in `setIndexBuffer` (or `setPipeline` with the exhibits hidden). GPU timestamps (summed per
+    pass, so they overstate): gallery 44.9 ms/frame vs heightfield 24.5 at 2× DPR. So this is the GPU (or Chrome's
+    GPU process) falling behind, not the main thread.
+  - Suspect inside the exhibits: their GLBs carry `KHR_materials_transmission` (`Window Glass` 1.0, `Bulb Glow`
+    0.65; 28 of 44 catalog GLBs and 100 of 196 module GLBs do, by design since common 31). three r186 renders every
+    transmissive material by copying the framebuffer and rebuilding its full mip chain on every render
+    (`viewportOpaqueMipTexture` for the front, `viewportMipTexture` for back sides): that is the 20 `executeBundles`
+    (mip levels) and the 20 extra render passes the gallery has and heightfield and scatter don't. Confirming next.
+  - WebGL also spends ~25 ms/frame of the main thread in native `(program)` at the root, outside any GL call; the
+    main thread is never idle there. Tracing the GPU process next.
