@@ -439,8 +439,11 @@ export class Scatter {
     this.set(input)
     if (scene) {
       scene.add(this.object)
-      this.unhook = subscribeScene(scene, () => {
-        if (performance.now() - this.lastUpdateMs < 4) return
+      this.unhook = subscribeScene(scene, (_renderer, _scene, camera) => {
+        // Every shadow map renders the scene too. Updating on each would spend the build budget once per pass, so
+        // only this camera's render updates, or any render once none has for 100 ms (a page drawing another camera).
+        const since = performance.now() - this.lastUpdateMs
+        if (since < 4 || (camera !== this.camera && since < 100)) return
         this.update()
       })
     }

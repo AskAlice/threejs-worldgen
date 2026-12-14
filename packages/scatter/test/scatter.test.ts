@@ -681,7 +681,7 @@ test('a disposed scatter stays inert: late update() calls and scene renders neve
   const scene = new Mesh()
   const a = Scatter.create({ camera, scene, tileSize: 20, layers })
   const b = Scatter.create({ camera, scene, tileSize: 20, layers })
-  const render = () => (scene.onBeforeRender as () => void)()
+  const render = () => (scene.onBeforeRender as (...args: unknown[]) => void)(null, scene, camera)
   const calls = [0, 0]
   for (const [i, s] of [a, b].entries()) {
     const update = s.update.bind(s)
@@ -697,6 +697,38 @@ test('a disposed scatter stays inert: late update() calls and scene renders neve
   assert.doesNotThrow(render, 'scene render after both scatters are disposed')
   assert.deepEqual(calls, [0, 1], 'neither runs after both are disposed')
   assert.equal(a.object.children.length + b.object.children.length, 0)
+})
+
+test('a scene render updates the scatter once a frame: on its camera, not on each shadow map (common 116)', () => {
+  const camera = new PerspectiveCamera()
+  const shadowCamera = new PerspectiveCamera()
+  const geometry = new BoxGeometry()
+  const scene = new Mesh()
+  const scatter = Scatter.create({
+    camera,
+    scene,
+    tileSize: 20,
+    layers: [{ name: 'box', spacing: 4, lods: [{ distance: 60, geometry, material: new MeshBasicNodeMaterial() }] }]
+  })
+  let updates = 0
+  const update = scatter.update.bind(scatter)
+  scatter.update = (budget?: number) => {
+    updates++
+    update(budget)
+  }
+  const render = (cam: PerspectiveCamera, afterMs: number) => {
+    const until = performance.now() + afterMs
+    while (performance.now() < until);
+    ;(scene.onBeforeRender as (...args: unknown[]) => void)(null, scene, cam)
+  }
+  render(camera, 5)
+  render(shadowCamera, 5)
+  render(camera, 5)
+  assert.equal(updates, 2, 'the shadow pass between two frames does not update')
+  render(shadowCamera, 101)
+  assert.equal(updates, 3, 'a page that never draws this camera still streams, every 100 ms')
+  scatter.dispose()
+  geometry.dispose()
 })
 
 test('stationary scatter finishes pending tiles, skips settled scans and honours invalidation', () => {
