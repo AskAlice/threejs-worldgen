@@ -68,3 +68,20 @@ buffer earlier in the frame and kept the two processes working in parallel. Not 
     (mip levels) and the 20 extra render passes the gallery has and heightfield and scatter don't. Confirming next.
   - WebGL also spends ~25 ms/frame of the main thread in native `(program)` at the root, outside any GL call; the
     main thread is never idle there. Tracing the GPU process next.
+- **2026-12-13** — Second round (same probe, GPU lock, load 16–28 on 48 cores). Corrections and what is ruled out:
+  - **Transmission is not it.** Turning transmission off on every exhibit material (`&x=notrans`) gives 26.6 → 27.1 fps
+    at 1512×982 @2 and saves ~3 ms of the ~20 ms the exhibits add (GPU timestamps 45.8 → 42.9 ms/frame). The 20
+    `executeBundles` are its mip chains, but they are cheap.
+  - **The WebGL `ReadPixels` stall was the probe's own Chrome flags**, not the page: the probe launched WebGL pages with
+    the WebGPU-only `--disable-vulkan-surface` / `--enable-unsafe-webgpu`, which the gate leaves out for WebGL. With
+    the gate's flags (1280×720, load ~25): heightfield 60, gallery hills 60, gallery overview **42.3 / 53.4**, R3F
+    overview 47.6 / 42.9, gallery overview with the exhibits hidden **60**. So WebGL has the same cause as WebGPU: the
+    exhibits.
+  - Not it either (1512×982 @2 WebGPU, fps or GPU ms/frame vs 26.1 fps / 45.4 ms): clearcoat off 28.3, sheen off 28.0,
+    every exhibit material `FrontSide` 27.7, anisotropy 1 on all 96 anisotropic exhibit textures 47.4 ms, every exhibit
+    texture swapped for a 1×1 copy (same shaders) 45.3 ms. The exhibit textures are all ≤ 512² with full mip chains.
+    (Nulling the maps looked like a win, 52 fps, but threw in `TextureNode.update` and stopped rendering: discarded.)
+  - **Per-exhibit sweep** (GPU ms/frame with one exhibit hidden at a time, 60 frames each): all 48.3, none 25.2;
+    single hides range 43.1 (farmhouse) to 52.8 (airplane), i.e. no single exhibit carries it, and hiding vehicles or
+    props one at a time does not help while hiding all vehicles and props together takes 26.6 → 38.5 fps. The cost is
+    shared by the exhibits, not additive per exhibit. Narrowing by category and mesh kind next.
