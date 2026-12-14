@@ -70,3 +70,15 @@ kept per probe run as `<out>-chrome.log`.
   Its gallery loads in gate 110 went from 0 of 4 crashed (r9, before that rebase) to 3 of 4 (r10) and 4 of 4 (r11, load
   23–45). That fits 154's range, so the gate crashes since r10 are most likely 154's, not 116's. Check this ticket
   against 154 once it has a cause.
+- **2026-12-14** — r11 two-visit gallery run on WebGL2 (116's branch on `9331a8ba`, load 24–29;
+  `r11/cache-gallery-webgl-chrome.log`). An isolate run by a thread other than the renderer's main thread (tid ≠ pid,
+  so most likely a worker) did two last-resort Mark-Compacts at 25.6 s that freed nothing (432.8 MB heap). Then it
+  logged `V8 javascript OOM (CALL_AND_RETRY_LAST)`. The page stopped answering CDP. So a worker can hold over 400 MB,
+  which points at a worker whose heap grows (a cache or a queue) more than at one big allocation.
+- **2026-12-14** — The r11 two-visit run on WebGPU crashed as well (`r11/cache-gallery-webgpu-chrome.log`, not ready
+  in time). The isolate that failed was 221 ms old with a 3.4 MB heap. Its last-resort Mark-Compacts freed nothing,
+  then `V8 javascript OOM (CALL_AND_RETRY_LAST)`. A new isolate that cannot get past 3.4 MB is not at its own limit. So
+  the memory running out is the whole process's (the pointer-compression cage that Chrome's isolates share is 4 GB).
+  Across the crashes, the failing isolates held 3.4, 66, 86, 115, 390, 433 and 517 MB. That spread fits one shared
+  budget used up by the page's isolates together (main thread plus workers), not one isolate's limit. A heap snapshot
+  of the main thread and of each worker ~20 s after load would show which one holds it. For main's common 154.
