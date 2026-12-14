@@ -220,7 +220,7 @@ export function placeTile(
 
 /**
  * {@link placeTile} in steps: each call of the returned function places points until `performance.now()` passes
- * `deadline` (at least one batch per call) and returns null, or the tile's arrays once every point is placed. The
+ * `deadline` (at least one point per call) and returns null, or the tile's arrays once every point is placed. The
  * result is the same as {@link placeTile}'s, however it is split.
  */
 export function tilePlacer(
@@ -241,6 +241,7 @@ export function tilePlacer(
   const points = poissonDisk(x0, z0, size, layers[0].spacing, seed)
   const needNormal = layers.some((l) => l.minSlope > 0 || Number.isFinite(l.maxSlope) || l.align > 0)
   const clusterSeeds = layers.map((l) => hash(seed, hashString(l.name), 7))
+  const densities = new Float64Array(layers.length)
   const probs = new Float64Array(layers.length)
   const pointCount = points.length / 3
   const grid =
@@ -254,14 +255,25 @@ export function tilePlacer(
   let next = 0
   return (deadline) => {
     for (let p = next; p < points.length; p += 3) {
-      // The clock is read every 32 points, after the first batch of this call.
-      if (p !== next && (p / 3) % 32 === 0 && performance.now() > deadline) {
+      // One point can cost several terrain samples, so the clock is read before each (after the first of this call).
+      if (p !== next && performance.now() > deadline) {
         next = p
         return null
       }
       const x = points[p]
       const z = points[p + 1]
       const u = points[p + 2]
+      // Densities need no height. A point that no layer could take even with every filter passing is skipped before
+      // the terrain is sampled (the dearest part when heights come from a world); the filters below only lower them.
+      let bound = 0
+      for (let i = 0; i < layers.length; i++) {
+        const l = layers[i]
+        let d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
+        if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
+        densities[i] = d > 0 ? d : 0
+        bound += densities[i]
+      }
+      if (u >= bound) continue
       let y = NaN
       let dx = 0
       let dz = 0
@@ -301,12 +313,7 @@ export function tilePlacer(
       let total = 0
       for (let i = 0; i < layers.length; i++) {
         const l = layers[i]
-        let d = 0
-        if (slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight) {
-          d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
-          if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
-        }
-        probs[i] = d > 0 ? d : 0
+        probs[i] = slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight ? densities[i] : 0
         total += probs[i]
       }
       if (total <= 0) continue

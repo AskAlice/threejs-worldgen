@@ -126,12 +126,12 @@ test('placement: deterministic, respects density and filters', () => {
   for (let o = 0; o < east.length; o += INSTANCE_STRIDE) assert.ok(east[o + 12] > 15)
 })
 
-test('placement in steps: a tile placed one batch per call equals the tile placed at once (common 149)', () => {
+test('placement in steps: a tile placed a point per call equals the tile placed at once (common 149)', () => {
   const layers = [layer('oak', { density: 0.5 }), layer('fern', { density: 0.7 })]
   const hill = (x: number, z: number) => 0.3 * x + 0.1 * z
   const whole = placeTile(layers, 0, 0, 40, 3, hill)
   const step = tilePlacer(layers, 0, 0, 40, 3, hill)
-  // A deadline already past still places one batch per call, so the tile always finishes.
+  // A deadline already past still places one point per call, so the tile always finishes.
   let calls = 1
   let out = step(-Infinity)
   for (; !out; calls++) out = step(-Infinity)
@@ -140,6 +140,17 @@ test('placement in steps: a tile placed one batch per call equals the tile place
     out.map((a) => [...a]),
     whole.map((a) => [...a])
   )
+  // Where no layer could take a point, the terrain is never sampled (a small tile builds no height lattice).
+  let samples = 0
+  const counted = (x: number, z: number) => {
+    samples++
+    return hill(x, z)
+  }
+  placeTile([layer('a', { density: (x: number) => (x < 5 ? 0 : 1) })], 0, 0, 10, 3, counted)
+  const some = samples
+  samples = 0
+  placeTile([layer('a', { density: 0 })], 0, 0, 10, 3, counted)
+  assert.ok(some > 0 && samples === 0, `${some} then ${samples} samples`)
 })
 
 test('placement: a group shares one point set, so its layers never overlap', () => {
