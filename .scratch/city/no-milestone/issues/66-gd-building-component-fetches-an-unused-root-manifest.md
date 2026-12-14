@@ -12,10 +12,11 @@ it loads its own manifest relative to the page and passes `assets`.
 ## Acceptance
 
 - [x] `useGdBuildingAssets` with an empty `type` fetches nothing (`packages/city/src/gd-building-react.tsx`)
-- [ ] The live `city/react/gd-building-r3f.html` loads with no console errors
+- [x] The live `city/react/gd-building-r3f.html` loads with no console errors
 
 ## Comments
 
 - **2026-12-13** — Found by a headless check of the live GD building pages for common 134. Fixed in the hook, so every
   `<GdBuilding assets>` caller stops fetching. Type-based callers keep the root-absolute default; pass `manifestUrl`
   when the site isn't served from the root.
+- **2026-12-13** — Live check after Pages deployed the fix (`a5de3a48`): `city/react/gd-building-r3f.html` ready at 10 s, 59.8 fps, 0 console errors, brownstone drawn; vanilla 59.9 fps, 0 errors. Shots: `~/.cache/threejs-worldgen-coord/shots/live-gd2/`.
