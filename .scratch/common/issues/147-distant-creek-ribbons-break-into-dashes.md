@@ -15,6 +15,7 @@ the creek's surface, below that ground. Where the coarse surface rises above the
 
 - [ ] A creek reads as one continuous line (or fades out as a whole) at 80, 200 and 500 m camera height, with no
       dashes, in the scatter sandbox on WebGPU and WebGL
+- [ ] Channel banks at 30–150 m height show no sawtooth
 - [ ] No near-field change: the carve and ribbons at ground level look the same as now
 
 ## Comments
@@ -24,3 +25,6 @@ the creek's surface, below that ground. Where the coarse surface rises above the
   let a terrain wetness tint carry the line, or lift far ribbons to the coarse ground.
   On WebGL the same view (`run2/vanilla-webgl/pond-80m.png`) shows no distant creek water at all, only the dark
   channel line, so depth precision may also play a part there.
+- **2026-12-13** — Same family: at 30–150 m height, channel banks a few hundred metres off show a sawtooth along the
+  terrain grid (`shots/forest-121/run3/*/marsh-150m.png` bottom, `wash-30m.png`). This is likely the band-limited
+  carve on coarse vertices.

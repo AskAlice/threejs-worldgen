@@ -101,7 +101,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Build 1 km creek
       100 ms per tile). The sandbox's main-thread grass samples build them synchronously wherever `Rivers` has not
       prefetched them (above 1 km).
     - On a planet, creeks exist only within 60° of the main frame's centre (no per-face lattices).
-    - Ribbons overlap at confluences.
+    - Ribbons overlap at confluences. *Fixed in [121](121-ponds-marshes-washes.md): tributaries stop at the bank.*
     - `waterAt` gives creek flow only for a `World` source.
     - Planet rivers (not creeks) drift off their channels away from the frame centre: [water 89](../../water/no-milestone/issues/89-planet-rivers-drift-off-their-channels-away-from-the-frame-centre.md).
 
