@@ -1,6 +1,6 @@
 # 154: Gallery renderer hangs or crashes after framing the overview
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Since about 2026-12-14 03:00 (main at `a0a30645` and later), the worldgen gallery (vanilla and R3F, WebGPU and WebGL)
@@ -34,3 +34,10 @@ Changes to the gallery between those two points: `f384650a` (tree presets: seed 
 - [ ] Gallery overview, hills, 1km and focus run the gate without a hang or crash, vanilla and R3F, both backends
 
 ## Comments
+- **2026-12-14** — Triaged by the forest coordinator; priority, since it fails gallery views in the gates of 116 and
+  128. The last good probe (`d5d837b0`) and the first bad main (`a0a30645`) differ by six code commits (`git log
+  d5d837b0..a0a30645 -- example packages`): `f384650a`, `cd572bdf`, `26e11abb`, `14a5a432`, `757df24e`, `46aa0760`.
+  Bisect those at a quiet load before blaming the load. Also gone since 08:40: a headless Chrome the coordinator leaked
+  at ~19:30 on 2026-12-13 (an orphaned `demo-shot.mjs` child, ~120 % CPU, GPU process with one recent crash); it
+  showed an error page, not WebGPU, but it shared the GPU the whole time. Claimed; a delegated agent is on it.
+
