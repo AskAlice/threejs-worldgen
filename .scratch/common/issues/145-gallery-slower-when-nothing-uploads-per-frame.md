@@ -1,7 +1,7 @@
 # 145: Gallery runs slower when nothing is uploaded per frame (main thread waits in `setIndexBuffer`)
 
-**Status:** in-progress
-**Blocked by:** None (can start immediately)
+**Status:** needs-info
+**Blocked by:** [154](154-gallery-renderer-hangs-or-crashes-after-framing-the-overview.md) (gallery renderer hangs or crashes after framing the overview)
 
 Parent: [common 106](106-every-demo-above-30-fps.md). Found by [common 107](107-per-frame-writetexture-stalls-in-render.md).
 On the worldgen gallery (WebGPU, headless Chrome on the shared NVIDIA machine), the page gets slower once the ocean
@@ -106,3 +106,35 @@ buffer earlier in the frame and kept the two processes working in parallel. Not 
   - So each exhibit draw costs GPU time that scales with the render target, not with its coverage. Measuring
     exclusive GPU time per pass (each pass's end minus the previous pass's end) and per-frame pass/copy counts with
     and without the exhibits next.
+- **2026-12-14** — Stopped at the evidence (delegated agent). Nothing committed outside `.scratch/`.
+  - **Blocked.** On main since `a0a30645` the gallery overview hangs the renderer within 20 s or crashes it (filed as
+    [154](154-gallery-renderer-hangs-or-crashes-after-framing-the-overview.md)), and the machine sat at load 50–150.
+    Every measurement after the rebase timed out, so the two experiments below never ran. The exhibits also changed
+    (`f384650a`: seed 7 now opens with a different set), so the fps above are for the old set.
+  - **Where it stands.**
+    - Exhibits cost GPU time per draw, scaled by the render target (1× holds 60, 2× drops to 26–28).
+    - That cost doesn't depend on their size on screen, their draw order or any one material type.
+    - Node-material meshes cost ~4–5× a standard one: hiding the 57 node meshes gains ~11 ms, the 84 standard
+      ~3.4 ms, the 28 physical ~1.3 ms.
+    - The mechanism isn't pinned.
+  - **Two experiments, scripted and not yet run** (both in the coordinator's `shots/fix-145/`):
+    - `batch11.sh` tells whether the cost is in the draws, the shadow pass or the material variety: exhibits moved
+      50 km away (no draws), shadow-only, shadows off, one shared plain material, half the meshes hidden.
+    - The `#gpu` mode now records each pass's exclusive GPU time (end minus the previous pass's end) instead of the
+      latency-bound begin/end.
+  - **Options, with cost estimates:**
+    1. Finish the mechanism: run `batch11.sh`, then bracket the exhibit draws with in-pass timestamps
+       (`chromium-experimental-timestamp-query-inside-passes`). Needs 154 fixed and load < ~30. ~2–3 h of
+       GPU-lock time and ~2 h of work. This decides between 2 and 3.
+    2. Fewer exhibit draws: merge each Blender GLB's primitives by material when the template loads (city
+       `loadBlenderAssetTemplate`). Farmhouse 29 → ~8 draws, shed 19 → ~6. ~0.5–1 day with visual parity shots
+       of every catalog asset. Pays only if the cost is per draw.
+    3. Cheaper vehicle materials at a distance: the vehicles' `MeshPhysicalNodeMaterial` (clearcoat, anisotropy,
+       noise relief, `perturbNormal`) is the costliest per mesh. A distance LOD in `threejs-vehicles`: ~0.5 day.
+    4. Workaround, not a source fix: cap the gallery's pixel ratio at 1 (holds 60 at 1512×982 @1). ~1 h. Real
+       users already get the adaptive pixel ratio, which `shot=` turns off.
+  - **Gate viewport today** (1280×720 @1, gate flags, load ~22, old exhibit set): WebGPU vanilla 60, R3F 58.2;
+    WebGL vanilla 54.6 / 54.0 (above the 48.7 baseline and 127's 40.4), R3F 47.6 / 42.9 (b3). So 127's
+    WebGL overview is above 50 for vanilla only.
+  - Leaked headless Chromes found along the way: one of this probe's (7 h, idle; killed by PID) and one from the
+    coordinator's `demo-probe.mjs` (`wg-perf-*`, ~110% CPU for 11 h; left for its owner).
