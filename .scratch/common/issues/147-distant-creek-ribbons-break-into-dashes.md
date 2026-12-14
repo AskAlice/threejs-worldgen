@@ -1,6 +1,6 @@
 # 147: Distant creek ribbons break into dashes
 
-**Status:** needs-triage
+**Status:** ready-for-agent
 **Blocked by:** None (can start immediately)
 
 Seen from 80–200 m up, creek water a few hundred metres away shows as short dashes with gaps between them, not a
@@ -28,3 +28,7 @@ the creek's surface, below that ground. Where the coarse surface rises above the
 - **2026-12-13** — Same family: at 30–150 m height, channel banks a few hundred metres off show a sawtooth along the
   terrain grid (`shots/forest-121/run3/*/marsh-150m.png` bottom, `wash-30m.png`). This is likely the band-limited
   carve on coarse vertices.
+- **2026-12-13** — Triaged by the forest coordinator: ready-for-agent, no blockers. Start by confirming the
+  suspected cause (carve skipped on coarse terrain while ribbons keep the creek surface) with a debug view before
+  choosing a fix; prefer one place for the band limit shared by carve and ribbons. Not dispatched yet: the GPU lock
+  queue is long; it goes out when a capture slot frees.
