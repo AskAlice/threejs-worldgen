@@ -336,24 +336,53 @@ test('Sphere height is smooth at millimetre scale around the pole origin (biomes
   assert.ok(worst < 0.001, `5 mm grid at the pole: neighbours differ by ${(worst * 1000).toFixed(2)} mm`)
 })
 
-test('projecting cached raw terrain heights matches a fresh frame sample', () => {
-  const flat = new World({ seed: 9 })
-  const planet = new World(earthLike({ seed: 9, radius: 60000 }))
-  for (const [world, frame] of [
-    [flat, flat.frame],
-    [planet, planet.frameAt(-16, 32)],
-    [planet, planet.frameAt(89, 179)]
-  ] as const) {
-    for (const [x, z] of [
-      [0, 0],
-      [50, -100],
-      [-2100, 1500]
-    ]) {
-      const p = frame.basePoint(x, z)
-      const raw = world.sampleAt(p[0], p[1], p[2])
-      assert.equal(frame.localHeight(x, z, raw.elevation), frame.height(x, z))
-    }
+test('local heights sit on the rendered sphere far from the frame origin (common 140)', () => {
+  // The terrain mesh is the true sphere, (R + h)·p̂. Something placed at (x, height(x, z), z) must land on it: the old
+  // frame read heights on the radial through the tangent-plane point (x, 0, z), which meets the ground nearer the
+  // origin, so far out everything floated by about d⁴ / 2R³ (25 m here at 17.6 km, 33 m at 18.4 km). What is left is
+  // the ground's slope times d·h/R (the read is on the base sphere's radial; see `LocalFrame.localHeight`).
+  const R = 120_000
+  const world = new World({ seed: 11, surface: 'sphere', radius: R, origin: [90, 0], seaLevel: -12 })
+  const f = world.frame
+  const s = createSample(8)
+  const offSphere = (x: number, y: number, z: number) => {
+    const P = [0, 1, 2].map((i) => f.origin[i] + f.east[i] * x + f.up[i] * y - f.north[i] * z)
+    world.sampleAt(P[0], P[1], P[2], s)
+    return Math.hypot(P[0], P[1], P[2]) - (R + s.elevation)
   }
+  for (const [x, z, near] of [
+    [0, 0, 0.01],
+    [120, -340, 0.01],
+    [1500, 900, 0.01],
+    [-4800, 2600, Infinity],
+    [16583.1, -6084.3, 0.1], // the 140 view
+    [-12000, -14000, 0.1]
+  ]) {
+    const y = f.height(x, z)
+    const p = f.basePoint(x, z)
+    const h = world.sampleAt(p[0], p[1], p[2]).elevation
+    const off = Math.abs(offSphere(x, y, z))
+    assert.ok(off < near, `${x}, ${z}: ${off.toFixed(3)} m off the rendered sphere`)
+    assert.ok(
+      off < (Math.hypot(x, z) * Math.abs(h)) / R + 0.01,
+      `${x}, ${z}: ${off.toFixed(3)} m, more than slope 1 explains`
+    )
+    // A shell (sea level) straight below (x, z), and basePoint / localOf as inverses.
+    assert.ok(Math.abs(Math.hypot(x, R + f.localHeight(x, z, -12), z) - (R - 12)) < 1e-6, `sea shell at ${x}, ${z}`)
+    const [lx, lz] = f.localOf(p)
+    assert.ok(Math.abs(lx - x) < 1e-6 && Math.abs(lz - z) < 1e-6, `localOf(basePoint) at ${x}, ${z}: ${lx}, ${lz}`)
+  }
+})
+
+test('projecting cached raw terrain heights matches a fresh frame sample on a flat world', () => {
+  // (On a planet `sample` re-reads on the radial through the ground it found, see the test above.)
+  const flat = new World({ seed: 9 })
+  for (const [x, z] of [
+    [0, 0],
+    [50, -100],
+    [-2100, 1500]
+  ])
+    assert.equal(flat.frame.localHeight(x, z, flat.sampleAt(x, 0, z).elevation), flat.frame.height(x, z))
 })
 
 test('a __proto__ key in options leaves the resolved prototype alone', () => {

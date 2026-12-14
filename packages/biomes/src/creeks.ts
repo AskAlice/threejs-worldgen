@@ -925,9 +925,11 @@ export function wetlandAtPoint(
   return wetlandAt(world, local[0], local[1], wl)
 }
 
+const _p: [number, number, number] = [0, 0, 0]
+
 /**
  * Creek coordinates (local x, z, as {@link creekAt} takes them) of a point (planet-centred on a planet; any height),
- * into `out`. On a planet they are the world's main frame projected from the centre, within 60° of `origin`: false
+ * into `out`. On a planet they are the world's main frame's (`LocalFrame.localOf`), within 60° of `origin`: false
  * beyond. The way back is `world.frame.basePoint(x, z)`, scaled to the radius plus a height.
  */
 export function creekLocal(world: World, px: number, py: number, pz: number, out: [number, number]): boolean {
@@ -939,9 +941,10 @@ export function creekLocal(world: World, px: number, py: number, pz: number, out
   const f = world.frame
   const up = px * f.up[0] + py * f.up[1] + pz * f.up[2]
   if (up < FRAME_REACH * Math.hypot(px, py, pz)) return false
-  const R = world.options.radius
-  out[0] = (R * (px * f.east[0] + py * f.east[1] + pz * f.east[2])) / up
-  out[1] = (-R * (px * f.north[0] + py * f.north[1] + pz * f.north[2])) / up
+  _p[0] = px
+  _p[1] = py
+  _p[2] = pz
+  f.localOf(_p, out)
   return true
 }
 

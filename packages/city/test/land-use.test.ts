@@ -56,7 +56,7 @@ test('coverAt is 0 inside each corridor that opens the canopy and the wild value
       const [ax, az] = l.points[i - 1],
         [bx, bz] = l.points[i]
       const len = Math.hypot(bx - ax, bz - az)
-      if (len < 1 || Math.hypot(ax, az) > 30_000) continue
+      if (len < 1 || Math.hypot(ax, az) > 35_000) continue
       // Off the segment's midpoint, square to it: inside the cleared strip, and just past its edge.
       const mx = (ax + bx) / 2,
         mz = (az + bz) / 2,

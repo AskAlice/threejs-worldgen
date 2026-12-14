@@ -11,13 +11,12 @@ import { earthLike, World, type HeightModifier, type WorldInput } from 'threejs-
 export const DEMO_GLOBE_RADIUS = 120_000
 
 /**
- * Exact radial curvature drop (metres) beneath the tangent plane at `(x, z)` from the frame origin,
- * matching `threejs-biomes` `LocalFrame.height(x, z)`.
+ * Curvature drop (metres) of the sphere below local `(x, z)`: how far under the frame's tangent plane the ground of
+ * zero elevation sits there, matching `threejs-biomes` `LocalFrame.height(x, z)` (sea level is `seaLevel − globeDrop`).
  */
 export function globeDrop(x: number, z: number, radius = DEMO_GLOBE_RADIUS): number {
   if (radius <= 0) return 0
-  const len = Math.hypot(x, radius, z)
-  return radius * (1 - radius / len)
+  return radius - Math.sqrt(Math.max(radius * radius - x * x - z * z, 0))
 }
 
 /** Optional flat circular stage pad baked into a spherical `World`'s modifiers. */

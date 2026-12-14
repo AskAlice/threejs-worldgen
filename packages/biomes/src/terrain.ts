@@ -517,12 +517,7 @@ export class WorldTerrain {
     const u = this.uniforms
     const f = this.world.frame
     const o = this.options.origin
-    const d = [cam[0] - f.origin[0], cam[1] - f.origin[1], cam[2] - f.origin[2]]
-    const dot = (a: Vec3) => d[0] * a[0] + d[1] * a[1] + d[2] * a[2]
-    const R = u.canopyRadius.value
-    const s = R > 0 ? R / Math.max(R + dot(f.up), 1) : 1
-    const x = s * dot(f.east)
-    const z = -s * dot(f.north)
+    const [x, z] = f.localOf(cam)
     canopy.follow(x, z)
     const reach = canopy.reach()
     ;[u.canopyLevel0, u.canopyLevel1, u.canopyLevel2].forEach((l, k) => {

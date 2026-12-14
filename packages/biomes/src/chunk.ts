@@ -496,29 +496,23 @@ function coverGrid(world: World, pos: Float64Array, n: number, g: number): (gi: 
   const step = coverSpacing(0)
   const frame = world.frame
   const sphere = world.options.surface === 'sphere'
-  const R = world.options.radius
-  // Frame-local (x, z) of each grid point: on a planet, where its direction meets the frame's tangent plane.
+  // Frame-local (x, z) of each grid point (`LocalFrame.localOf`: on a planet, of the base-sphere point on its radial).
   const lx = new Float64Array(g * g)
   const lz = new Float64Array(g * g)
+  const p: [number, number, number] = [0, 0, 0]
+  const local: [number, number] = [0, 0]
   let x0 = Infinity,
     x1 = -Infinity,
     z0 = Infinity,
     z1 = -Infinity
   for (let k = 0; k < g * g; k++) {
-    let px = pos[k * 3],
-      py = pos[k * 3 + 1],
-      pz = pos[k * 3 + 2]
-    let x = px
-    let z = pz
+    let x = pos[k * 3]
+    let z = pos[k * 3 + 2]
     if (sphere) {
-      const len = Math.hypot(px, py, pz) || 1
-      const along = (px * frame.up[0] + py * frame.up[1] + pz * frame.up[2]) / len
-      const t = along > 1e-3 ? R / (along * len) : 0
-      px = px * t - frame.origin[0]
-      py = py * t - frame.origin[1]
-      pz = pz * t - frame.origin[2]
-      x = px * frame.east[0] + py * frame.east[1] + pz * frame.east[2]
-      z = -(px * frame.north[0] + py * frame.north[1] + pz * frame.north[2])
+      p[0] = x
+      p[1] = pos[k * 3 + 1]
+      p[2] = z
+      ;[x, z] = frame.localOf(p, local)
     }
     lx[k] = x
     lz[k] = z

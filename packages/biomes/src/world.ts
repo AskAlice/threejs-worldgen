@@ -1255,8 +1255,10 @@ function buildModifierIndex(mods: HeightModifier[]): PreparedModifier[] {
 /**
  * A locally flat frame on a world: `x` east, `z` south (three.js convention: −z is north), `y` up.
  * On a flat world it is the world itself. On a planet it is the tangent plane at a latitude/longitude,
- * accurate for tens of kilometres — enough for grass, forests, rivers and cities. Heights include the
- * planet's curvature drop, so things placed with it sit exactly on the rendered sphere.
+ * used as render space: local (x, y, z) is the point `origin + east·x + up·y − north·z`. Local (x, z) names the
+ * ground straight below that point (along −up), so `height(x, z)` is the rendered surface's y there (curvature
+ * included) and things placed at `(x, height(x, z), z)` sit on the rendered sphere at any distance; (x, z) must stay
+ * within the radius of the origin (the horizon of the tangent plane).
  */
 export class LocalFrame {
   /** Planet-centred position of the frame origin on the base sphere (zero on a flat world). */
@@ -1295,35 +1297,79 @@ export class LocalFrame {
     this.north = north
   }
 
-  /** Base-surface point under local (x, z), planet-centred. */
+  /**
+   * A planet-centred point on the radial through the base sphere straight below local (x, z) (for
+   * `World.sampleAt`, which only reads its direction): that radial meets the tangent plane at (x, z) scaled by
+   * R / √(R² − x² − z²). Common 140: this used to be the tangent-plane point (x, z) itself, whose radial meets the
+   * sphere nearer the origin (190 m nearer at 17.6 km on a 120 km planet), so heights read there and placed at
+   * (x, z) floated above the rendered terrain by about d⁴ / 2R³ (28 m at 17.6 km).
+   */
   basePoint(x: number, z: number, out: Vec3 = [0, 0, 0]): Vec3 {
-    const o = this.origin,
-      e = this.east,
-      n = this.north
-    out[0] = o[0] + e[0] * x - n[0] * z
-    out[1] = o[1] + e[1] * x - n[1] * z
-    out[2] = o[2] + e[2] * x - n[2] * z
+    return this.radial(x, z, this.baseScale(x, z), out)
+  }
+
+  /**
+   * Local (x, z) of the base-sphere point on the radial through planet-centred `p` (any point along it): the
+   * inverse of {@link basePoint}. Identity (x, z) on a flat world.
+   */
+  localOf(p: Vec3, out: [number, number] = [0, 0]): [number, number] {
+    const o = this.origin
+    let k = 1
+    if (this.world.options.surface === 'sphere') k = this.world.options.radius / (Math.hypot(p[0], p[1], p[2]) || 1)
+    const qx = p[0] * k - o[0],
+      qy = p[1] * k - o[1],
+      qz = p[2] * k - o[2]
+    out[0] = qx * this.east[0] + qy * this.east[1] + qz * this.east[2]
+    out[1] = -(qx * this.north[0] + qy * this.north[1] + qz * this.north[2])
     return out
   }
 
-  /** Everything about local (x, z). `elevation` is converted to local y (curvature included). */
+  /**
+   * Everything about the ground at local (x, z), read on the radial through the base sphere straight below it (where
+   * every field keyed by local (x, z) is read: cover, creeks, land use). `elevation` and `waterLevel` are converted to
+   * local y, curvature included (see {@link localHeight}).
+   */
   sample(x: number, z: number, out?: WorldSample, minWavelength = 0): WorldSample {
     const w = this.world
     if (w.options.surface !== 'sphere') return w.sampleAt(x, 0, z, out, minWavelength)
     const p = this.basePoint(x, z, this.p)
     const s = w.sampleAt(p[0], p[1], p[2], out, minWavelength)
-    const cosine = this.cosine(p)
-    const drop = this.drop(p)
-    s.elevation = s.elevation * cosine - drop
-    if (!Number.isNaN(s.waterLevel)) s.waterLevel = s.waterLevel * cosine - drop
+    s.elevation = this.localHeight(x, z, s.elevation)
+    if (!Number.isNaN(s.waterLevel)) s.waterLevel = this.localHeight(x, z, s.waterLevel)
     return s
   }
 
-  /** Projects a raw World.sampleAt elevation to local y without sampling the terrain again. */
+  /**
+   * Local y straight below (x, z) of the shell `elevation` above the base surface: exact for sea and lake levels. For
+   * ground read at {@link basePoint}(x, z) it is off by the ground's slope times d·elevation/R, how much further out
+   * than (x, z) that read's point sits once raised (a few cm near the origin; metres only on high, steep ground
+   * kilometres out).
+   *
+   * ponytail: heights and the fields keyed by local (x, z) share that radial, so roads, creeks and cover agree; reading
+   * the ground on the radial through the rendered point instead needs those fields read there too (common 152).
+   */
   localHeight(x: number, z: number, elevation: number): number {
     if (this.world.options.surface !== 'sphere') return elevation
-    const p = this.basePoint(x, z, this.p)
-    return elevation * this.cosine(p) - this.drop(p)
+    const R = this.world.options.radius
+    return Math.sqrt(Math.max((R + elevation) ** 2 - x * x - z * z, 0)) - R
+  }
+
+  // R / √(R² − d²): from local (x, z) to the tangent-plane point on the radial through the base sphere below it.
+  // Clamped just inside the horizon of the tangent plane (d → R), where no ground is straight below.
+  private baseScale(x: number, z: number): number {
+    if (this.world.options.surface !== 'sphere') return 1
+    const R = this.world.options.radius
+    return R / Math.sqrt(Math.max(R * R - x * x - z * z, R * R * 1e-6))
+  }
+
+  private radial(x: number, z: number, f: number, out: Vec3): Vec3 {
+    const o = this.origin,
+      e = this.east,
+      n = this.north
+    out[0] = o[0] + (e[0] * x - n[0] * z) * f
+    out[1] = o[1] + (e[1] * x - n[1] * z) * f
+    out[2] = o[2] + (e[2] * x - n[2] * z) * f
+    return out
   }
 
   /** Local height at (x, z): what a `(x, z) => y` height function should return. */
@@ -1349,18 +1395,6 @@ export class LocalFrame {
 
   private p: Vec3 = [0, 0, 0]
   private s = createSample(8)
-
-  // Distance from the tangent plane down to the sphere below a base point, and the radial→local-y factor.
-  private drop(p: Vec3): number {
-    const R = this.world.options.radius
-    const len = Math.hypot(p[0], p[1], p[2])
-    const u = this.up
-    return R - (R * (p[0] * u[0] + p[1] * u[1] + p[2] * u[2])) / len
-  }
-  private cosine(p: Vec3): number {
-    const u = this.up
-    return (p[0] * u[0] + p[1] * u[1] + p[2] * u[2]) / Math.hypot(p[0], p[1], p[2])
-  }
 }
 
 // fBm values cluster around 0 (σ ≈ 0.3); stretch them so climate fields use their whole range.

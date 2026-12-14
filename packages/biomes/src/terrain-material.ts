@@ -1072,13 +1072,17 @@ export function createTerrainMaterial(input: Partial<TerrainMaterialOptions> = {
 
   // Distant canopy (T4; common 113): where tree instances end, forest is drawn as terrain shading from the cover
   // clipmap (`CanopyCover`), a simplified Bruneton & Neyret shader-map. Cover is read in the local frame the cover
-  // field is laid out in (tangent plane, gnomonic on a planet), finest level first, each faded out before the edge of
-  // its window around the camera; unknown texels (tile not built yet) read as no cover.
+  // field is laid out in (`LocalFrame.localOf`: on a planet, the radial's base-sphere point seen from straight above),
+  // finest level first, each faded out before the edge of its window around the camera; unknown texels (tile not built
+  // yet) read as no cover.
   const toFrame = positionWorld.sub(u.canopyFrame)
   const sphereFrame = step(1, u.canopyRadius)
-  const gnomonic = mix(float(1), u.canopyRadius.div(max(u.canopyRadius.add(dot(toFrame, u.canopyUp)), 1)), sphereFrame)
-  const canopyLocal = vec2(dot(toFrame, u.canopyEast), dot(toFrame, u.canopyNorth).negate()).mul(gnomonic)
   const canopyVertical = normalize(toFrame.mul(sphereFrame).add(u.canopyUp.mul(max(u.canopyRadius, 1))))
+  const canopyLocal = mix(
+    vec2(dot(toFrame, u.canopyEast), dot(toFrame, u.canopyNorth).negate()),
+    vec2(dot(canopyVertical, u.canopyEast), dot(canopyVertical, u.canopyNorth).negate()).mul(u.canopyRadius),
+    sphereFrame
+  )
   const canopyRamp = smoothstep(u.canopyStart, u.canopyEnd, camDist).mul(
     smoothstep(u.canopyFar, u.canopyFar.mul(0.6), camDist)
   )
