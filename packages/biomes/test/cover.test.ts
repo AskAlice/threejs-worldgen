@@ -335,10 +335,9 @@ test('riparian strip: 1 along a creek, 0 at the edge of its strip and away from 
     assert.equal(e.zone === 'water', e.species === 'lilyPad', `${e.species} ${e.zone}`)
 })
 
-test('running creeks keep open banks: no canopy within 4 m of the channel, however creek channels are band-limited', () => {
-  // The demo globe: forest along its creeks, so the open bank is what clears them. Cover samples the ground at 8 m,
-  // where creek channels are averaged into shallow troughs that seldom reach the water: the bank must not depend on it.
-  const world = new World({
+/** The demo globe (seed 11) with creeks: forest along its creeks, so open banks are what clear them. */
+function creekGlobe(): World {
+  return new World({
     seed: 11,
     surface: 'sphere',
     radius: 120_000,
@@ -348,6 +347,12 @@ test('running creeks keep open banks: no canopy within 4 m of the channel, howev
     continents: { landBias: 0.22 },
     creeks: { enabled: true }
   })
+}
+
+test('running creeks keep open banks: no canopy within 4 m of the channel, however creek channels are band-limited', () => {
+  // Cover samples the ground at 8 m, where creek channels are averaged into shallow troughs that seldom reach the
+  // water: the bank must not depend on it.
+  const world = creekGlobe()
   let open = 0
   let wooded = 0
   for (let z = 0; z <= 400; z += 16)
@@ -363,4 +368,23 @@ test('running creeks keep open banks: no canopy within 4 m of the channel, howev
     }
   assert.ok(open >= 10, `${open} lattice points by running creeks`)
   assert.ok(wooded >= 5, `${wooded} wooded points just beyond the banks`)
+})
+
+test('canopy lattice levels keep running creeks open as well, with no creek routing there', () => {
+  // Levels above 0 route no creeks: the running channel the sample marks at cover's 8 m spacing is bare instead, so
+  // the canopy layers keep the clearings along creeks that the trees near the camera have.
+  const world = creekGlobe()
+  const tile = buildCoverTile(world, 1, 0, 0)
+  const step = coverSpacing(1)
+  const n = COVER_CELLS + 1
+  const s = createSample(32)
+  let open = 0
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      const b = world.frame.basePoint(i * step, j * step)
+      if (!(world.sampleAt(b[0], b[1], b[2], s, 16).creek > 0)) continue
+      assert.equal(tile[j * n + i], 0, `(${i * step}, ${j * step}) by a running creek`)
+      open++
+    }
+  assert.ok(open >= 20, `${open} level-1 points by running creeks`)
 })

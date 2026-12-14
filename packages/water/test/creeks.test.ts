@@ -20,6 +20,8 @@ test('Rivers draws creek ribbons at the creek water surface, sitting in the carv
   for (const child of rivers.object.children) {
     if (!child.name.startsWith('Creek tile')) continue
     const mesh = child as Mesh
+    // No empty draw groups: WebGPU warns on a draw of no indices (most creek tiles hold no pond).
+    assert.ok(mesh.geometry.groups.length > 0 && mesh.geometry.groups.every((g) => g.count > 0), 'no empty groups')
     const pos = mesh.geometry.getAttribute('position') as BufferAttribute
     const flow = mesh.geometry.getAttribute('aFlow') as BufferAttribute
     const across = mesh.geometry.getAttribute('aAcross') as BufferAttribute
@@ -157,19 +159,22 @@ test('Rivers draws ponds as still water at their level, and nothing along dry wa
       Array.isArray(materials) && materials.length === 2 && materials[0] !== materials[1],
       'ribbon and pond materials'
     )
-    const [ribbons, ponds] = mesh.geometry.groups
-    assert.equal(ribbons.materialIndex, 0)
-    assert.equal(ponds.materialIndex, 1)
+    // Every triangle is in one group and no group is empty (WebGPU warns on a draw of no indices).
+    const groups = mesh.geometry.groups
     const index = mesh.geometry.getIndex()!
-    for (let i = ponds.start; i < ponds.start + ponds.count; i++) {
-      const v = index.getX(i)
-      assert.ok(flow.getX(v) === 0 && flow.getY(v) === 0, 'pond group holds only pond water')
-      pondTris++
-    }
-    for (let i = ribbons.start; i < ribbons.start + ribbons.count; i++) {
-      const v = index.getX(i)
-      assert.ok(flow.getX(v) !== 0 || flow.getY(v) !== 0, 'ribbon group holds no pond water')
-    }
+    assert.ok(groups.length > 0 && groups.every((g) => g.count > 0), 'no empty groups')
+    assert.equal(
+      groups.reduce((n, g) => n + g.count, 0),
+      index.count,
+      'every triangle drawn'
+    )
+    for (const g of groups)
+      for (let i = g.start; i < g.start + g.count; i++) {
+        const v = index.getX(i)
+        const pond = flow.getX(v) === 0 && flow.getY(v) === 0
+        assert.equal(pond, g.materialIndex === 1, 'ponds alone in group 1, ribbons in group 0')
+        if (pond) pondTris++
+      }
     for (let v = 0; v < pos.count; v++) {
       if (flow.getX(v) !== 0 || flow.getY(v) !== 0) continue
       // Ponds are drawn as they are: no ribbon edge to widen, no lift (their basins stay in coarse terrain).

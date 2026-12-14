@@ -635,9 +635,10 @@ export class Rivers {
     geometry.setAttribute('aAcross', new Float32BufferAttribute(across, 3))
     geometry.setAttribute('aRise', new Float32BufferAttribute(rise, 1))
     geometry.setIndex(tris)
-    // Ribbons draw with the ribbon material (0), ponds with the plain creek water (1).
-    geometry.addGroup(0, ribbons, 0)
-    geometry.addGroup(ribbons, tris.length - ribbons, 1)
+    // Ribbons draw with the ribbon material (0), ponds with the plain creek water (1); no group is empty (WebGPU
+    // warns on a draw of no indices).
+    if (ribbons > 0) geometry.addGroup(0, ribbons, 0)
+    if (tris.length > ribbons) geometry.addGroup(ribbons, tris.length - ribbons, 1)
     geometry.computeBoundingSphere()
     geometry.userData.anchor = anchor
     return geometry

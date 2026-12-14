@@ -314,7 +314,7 @@ let scratch:
  * Canopy cover and its inputs at local (x, z) (the flat world, or the world's `origin` frame on a planet). A pure
  * function of the world's settings: the same on every worker and every call.
  * @param level Lattice level asking (see {@link coverSpacing}). Creeks are routed on level 0 only for now, so the
- *   riparian term is left out above it.
+ *   riparian term is left out above it, and the running channel the sample marks stands in for the open banks.
  */
 export function coverAt(
   world: World,
@@ -418,9 +418,12 @@ export function coverAt(
     (1 - s.river) *
     (1 - cleared) *
     (1 - c.marsh * s.marsh)
-  // Creeks: the channel is bare, and a running creek's banks stay open (CREEK_BANK) over its water.
+  // Creeks: the channel is bare, and a running creek's banks stay open (CREEK_BANK) over its water. Coarser levels
+  // route no creeks: there the running channel the sample marks at cover's 8 m spacing (about 13 m either side) is
+  // bare instead, so the canopy layers keep the clearings along creeks that the trees near the camera have.
   const bank = creek.running > 0 ? CREEK_BANK : 1
-  if (s.waterLevel > h || pond > h - 0.25 || creek.distance < creek.width / 2 + bank) cover = 0
+  if (s.waterLevel > h || pond > h - 0.25 || creek.distance < creek.width / 2 + bank || (level > 0 && s.creek > 0))
+    cover = 0
 
   // Stands: warped cells, so their borders are irregular.
   const size = Math.max(1, c.standSize)
