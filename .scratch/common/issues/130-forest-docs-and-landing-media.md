@@ -10,3 +10,9 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Update the READM
 - [ ] Docs describe `coverAt`, `creekAt`, `corridorAt`, tiers and `forestDetail` as shipped
 - [ ] The landing page no longer says forests are planned
 - [ ] Thumbnails are recaptured from gate 110 views
+
+## Comments
+
+- **2026-12-14** — 123 and 128 are done, so this is formally unblocked, but the coordinator holds it until 116, 117,
+  118 and 129 land: its docs name the tiers and `forestDetail`, and its thumbnails should show the finished ladder.
+

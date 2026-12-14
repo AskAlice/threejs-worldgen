@@ -1,7 +1,7 @@
 # 145: Gallery runs slower when nothing is uploaded per frame (main thread waits in `setIndexBuffer`)
 
-**Status:** needs-info
-**Blocked by:** [154](154-gallery-renderer-hangs-or-crashes-after-framing-the-overview.md) (gallery renderer hangs or crashes after framing the overview)
+**Status:** ready-for-agent
+**Blocked by:** None (154 is fixed)
 
 Parent: [common 106](106-every-demo-above-30-fps.md). Found by [common 107](107-per-frame-writetexture-stalls-in-render.md).
 On the worldgen gallery (WebGPU, headless Chrome on the shared NVIDIA machine), the page gets slower once the ocean
@@ -138,3 +138,7 @@ buffer earlier in the frame and kept the two processes working in parallel. Not 
     WebGL overview is above 50 for vanilla only.
   - Leaked headless Chromes found along the way: one of this probe's (7 h, idle; killed by PID) and one from the
     coordinator's `demo-probe.mjs` (`wg-perf-*`, ~110% CPU for 11 h; left for its owner).
+- **2026-12-14** — 154 is fixed (`f55d0a88`), so this is unblocked. Re-measure first: 126 changed the seed-7 exhibit set.
+  The fps work needs the machine below ~30 load (it was 65–96 when this note was written); the coordinator holds it
+  until then. At 2× the gallery is under the 30 fps floor (26–28), so this stays a priority.
+

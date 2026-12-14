@@ -1,6 +1,6 @@
 # 157: Gate 110 fails a whole page when the host's network changes during its load
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 `scripts/forest-gate.mjs` loads each page once per backend. If the page is not ready within 150 s, every view of
@@ -21,3 +21,5 @@ its WebGPU views passed 6/6 when re-run alone (`gate-full4-r3f`).
 - [ ] A page that is not ready for any other reason still fails the gate (exit 1)
 
 ## Comments
+- **2026-12-14** — Triaged and claimed by the forest coordinator; a delegated agent is on it.
+

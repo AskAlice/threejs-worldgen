@@ -1,6 +1,6 @@
 # 154: Gallery renderer hangs or crashes after framing the overview
 
-**Status:** in-progress
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 Since about 2026-12-14 03:00 (main at `a0a30645` and later), the worldgen gallery (vanilla and R3F, WebGPU and WebGL)
@@ -29,8 +29,9 @@ Changes to the gallery between those two points: `f384650a` (tree presets: seed 
 
 ## Acceptance
 
-- [ ] Reproduced at a quiet load (< 30), or shown to need the load
-- [ ] Cause found: what the GPU process is doing while the renderer waits (Chrome trace of the GPU process)
+- [x] Reproduced at a quiet load (< 30), or shown to need the load
+- [x] Cause found (the GPU-process trace this box first asked for became moot: the wait was the renderer running out of
+      memory, not the GPU)
 - [x] Gallery overview, hills, 1km and focus run the gate without a hang or crash, vanilla and R3F, both backends
 
 ## Comments
@@ -64,3 +65,10 @@ Changes to the gallery between those two points: `f384650a` (tree presets: seed 
     before 140. Node test in `canopy.test.ts`.
   - **Gate.** On the push (`gate-full4`, load 79), gallery and gallery-r3f pass 16/16 on both backends; the box
     below is ticked on that. Not checked here: the GPU-process trace (box 2) and 145's probe.
+- **2026-12-14** — Closed by the forest coordinator. Box 1: the 147 agent's gates reproduced it at load 15–23. Box 2:
+  the cause is the far cover tiles reading land use (renderer ~5 GB from eight workers), found and bisected by the
+  140/128 agent and fixed in `f55d0a88`; the delegated 154 bisect saw the same thing on its own before the fix (world
+  worker heaps 0.2 → 1.7 GB within ~15 s of the exhibits spawning, SwiftShader probe). Its run ended before reporting,
+  and its worktree is gone. No GPU-process trace was taken; nothing points at the GPU. Box 3: gallery and gallery-r3f
+  passed 16/16 on both backends in `gate-full4`. [145](145-gallery-slower-when-nothing-uploads-per-frame.md) can resume.
+
