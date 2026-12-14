@@ -56,6 +56,7 @@ import {
   DEMO_PACKAGES,
   createExclusionPredicate,
   detectWebGPU,
+  impostorBuildBudget,
   impostorReach,
   resolveDepthBufferMode,
   resolveDemoPackages,
@@ -288,6 +289,8 @@ export interface DemoWorldOptions {
 
 /** Minimum time between progressive preview frames while the world builds (they share the main thread with it). */
 const PREVIEW_FRAME_MS = 66
+/** Milliseconds a frame the flora scatter builds tiles in while the loader is up (the page's own after that). */
+const LOADING_BUILD_BUDGET = 12
 
 /** Configuration for `#demo-loader` integration inside {@link createDemoWorld}. */
 export interface DemoWorldLoadingOptions {
@@ -532,6 +535,8 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let ocean: Ocean | null = null
   let rivers: Rivers | null = null
   let scatter: Scatter | null = null
+  /** The scatter's own build budget while the loader is up and it builds at {@link LOADING_BUILD_BUDGET}. */
+  let scatterBudget: number | null = null
   let scatterLayers: ScatterLayer[] = []
   let cover: CoverReader | null = null
   let grass: Grass | null = null
@@ -1070,6 +1075,9 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       const density = (name: string, x: number, z: number): number => {
         const isTall = !TALL_TREE_REGEX.test(name)
         if (isExcluded(x, z, isTall) || vegLandUse?.clears(x, z, isTall)) return 0
+        // A tree's density is the cover there times its share: no cover, no tree, and no world sample, which is most of
+        // what a far tile costs to place (common 116). About 40 % of the gallery's ground has no cover.
+        if (canopy.trees.has(name) && !(coverReader.at(x, z) > 0)) return 0
         sampleVegAt(x, z)
         const isAquatic = AQUATIC.has(name)
         if (!isAquatic) {
@@ -1535,6 +1543,11 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   }
 
   function update(dt = 0.016, target?: THREE.Vector3, updateOpts?: { updatePrepass?: boolean }) {
+    if (scatter && scatterBudget !== null && !getDemoLoader().visible) {
+      // Past the loader a camera jump restreams the far tiles at T2's main-thread budget, not the page's (common 116).
+      scatter.set({ buildBudget: scatterBudget, farBuildBudget: impostorBuildBudget(isWebGPU) })
+      scatterBudget = null
+    }
     if (ownedControls && controls) {
       controls.update()
       // Far out, orbit the planet centre rather than a spot on the ground (see globe-pivot.ts).
@@ -1554,6 +1567,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   // compiles its bake material in the frame the camera first turns to it (common 116). The R3F DemoWorld builds with
   // `loading: false` and dismisses the same shared loader.
   getDemoLoader().holdWhile('impostors', () => requestAllImpostors(activeRenderer), 'Baking tree impostors')
+  // So do the far tiles, at a loading screen's budget until the loader goes (`update` puts the page's back): at 3 ms a
+  // frame the trees to 1.5 km took ~15 s after ready to fill in on the gallery (common 116).
+  if (scatter) {
+    const s = scatter
+    scatterBudget = s.settings.buildBudget
+    s.set({ buildBudget: LOADING_BUILD_BUDGET })
+    getDemoLoader().holdWhile('scatter', () => s.stats.pending, 'Scattering the far trees')
+  }
   const autoDismiss = autoDone && loader ? createShaderWarmupDismiss(loader, activeRenderer, 4) : null
   const allowAdaptiveDpr = ownedRenderer && !search.includes('shot=')
   let dprFrames = 0

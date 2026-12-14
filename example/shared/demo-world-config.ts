@@ -3,6 +3,11 @@ export function impostorReach(webgpu: boolean): number {
   return webgpu ? 1500 : 1000
 }
 
+/** Milliseconds a frame the far-flora tiles (the T2 band) may take on the main thread: 1 on WebGPU, 2 on WebGL2 (common 116). */
+export function impostorBuildBudget(webgpu: boolean): number {
+  return webgpu ? 1 : 2
+}
+
 /** Common environment/scenery packages managed automatically by {@link createDemoWorld} and `<DemoWorld>`. */
 export const DEMO_PACKAGES = [
   'biomes',

@@ -42,7 +42,7 @@ import {
 import { installDemoFpsCounter, keepAboveGround } from '../../shared/shared'
 import { exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
 import { worldWorkers } from '../../shared/world-workers'
-import { impostorReach } from '../../shared/demo-world-config'
+import { impostorBuildBudget, impostorReach } from '../../shared/demo-world-config'
 import { createCanopyDensity, createCoverReader, type CoverReader } from '../../shared/cover-density'
 import { getDemoLoader, warmGrassAsync, warmRiversAsync, warmTerrainAsync, yieldToMain } from '../../shared/loading'
 
@@ -94,6 +94,8 @@ export interface SurfaceRuntime {
   rivers: Rivers
   layers: ScatterLayer[]
   scatter: Scatter
+  /** Milliseconds a frame the scatter's far tiles may take once the loader is gone (the T2 budget, common 116). */
+  farBuildBudget: number
   /** The cover field the scatter's trees follow, read through lattice tiles built on the worker pool. */
   cover: CoverReader
   grass: Grass
@@ -699,6 +701,8 @@ export async function createSurfaceRuntime(
         if (Math.hypot(x - p[0], z - p[2]) < 22) return 0
       }
     }
+    // A tree's density is the cover there times its share: no cover, no tree, and none of the (five) world samples below.
+    if (canopy.trees.has(name) && !(cover.at(x, z) > 0)) return 0
     let s: typeof vegSample
     if (name === 'reed') {
       s = sampleVegCached(x, z)
@@ -768,6 +772,8 @@ export async function createSurfaceRuntime(
   })
   scene.add(scatter.object)
   exposeScatterForDebug(scatter)
+  // The far tiles build behind the loader too, at a loading screen's budget (the per-frame update below).
+  demoLoader.holdWhile('scatter', () => scatter.stats.pending, 'Scattering the far trees')
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)
@@ -931,6 +937,7 @@ export async function createSurfaceRuntime(
     rivers,
     layers,
     scatter,
+    farBuildBudget: impostorBuildBudget(isWebGPU),
     cover,
     grass,
     fauna,
@@ -1558,7 +1565,13 @@ export class WorldShowcase {
     s.rivers.update(dt)
     s.scatter.setOrigin(s.world.frame.origin, s.world.frame)
     void s.cover.follow(s.camera.position.x, s.camera.position.z, s.scatter.settings.maxDistance)
-    s.scatter.update()
+    // Behind the loader the tiles build at a loading screen's budget; past it, a camera jump restreams the far ones at
+    // T2's main-thread budget (common 116).
+    if (getDemoLoader().visible) s.scatter.update(12)
+    else {
+      if (s.scatter.settings.farBuildBudget !== s.farBuildBudget) s.scatter.set({ farBuildBudget: s.farBuildBudget })
+      s.scatter.update()
+    }
     s.grass.setOrigin(s.world.frame.origin, s.world.frame)
     s.grass.update()
     s.fauna.update(dt)
