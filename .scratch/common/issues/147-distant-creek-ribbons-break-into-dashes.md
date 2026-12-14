@@ -1,6 +1,6 @@
 # 147: Distant creek ribbons break into dashes
 
-**Status:** ready-for-agent
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Seen from 80–200 m up, creek water a few hundred metres away shows as short dashes with gaps between them, not a
@@ -32,3 +32,4 @@ the creek's surface, below that ground. Where the coarse surface rises above the
   suspected cause (carve skipped on coarse terrain while ribbons keep the creek surface) with a debug view before
   choosing a fix; prefer one place for the band limit shared by carve and ribbons. Not dispatched yet: the GPU lock
   queue is long; it goes out when a capture slot frees.
+- **2026-12-13** — Claimed by a delegated agent (own worktree, pushes to `main`).
