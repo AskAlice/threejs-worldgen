@@ -32,3 +32,9 @@ the main thread. The scatter page uses density rules and builds on workers. `Sca
       the machine load noted
 
 ## Comments
+- **2026-12-13** — Main-thread time per frame (every `requestAnimationFrame` callback timed, three's loop included), one
+  more two-visit gallery run on 116's branch (`r3/cache-gallery-webgpu-c.json`), from ready until every impostor is
+  filled. Bake visit: 236 frames, mean 43.0 ms, median 33.1, p95 98.6, max 117.7. Cache visit: 1,033 frames, mean
+  21.6 ms, median 9.7, p95 107.9, max 170.8. Baking and cache loads are very different work, yet both visits show the
+  same run of 50–170 ms frames, which points at the tile streaming rather than the impostors. A CPU profile (box 1)
+  would settle it. 116's own per-frame cost is measured on the scatter page, which builds its tiles on workers.

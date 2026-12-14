@@ -74,6 +74,7 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [147: Distant creek ribbons break into dashes](issues/147-distant-creek-ribbons-break-into-dashes.md) — ready-for-human
 - [148: Understory by canopy light on createDemoWorld and the world showcase](issues/148-understory-on-demo-world-and-showcase.md) — needs-triage
 - [149: Demo-world pages hitch for ~14 s after ready while far scatter tiles stream on the main thread](issues/149-demo-world-pages-hitch-while-far-scatter-tiles-stream.md) — needs-triage
+- [150: Gallery's renderer process crashes intermittently in headless Chrome (WebGPU)](issues/150-gallery-renderer-crashes-intermittently-in-headless-chrome.md) — needs-triage
 - [151: Grass and sedge show under the pond water at pond margins](issues/151-flora-shows-under-pond-water-at-margins.md) — needs-triage
 - [155: The GPU lock stays held by a job's leftover Vite](issues/155-gpu-lock-held-by-a-leftover-vite.md) — needs-triage
 - [156: Timing-budget tests fail `npm test` under machine load](issues/156-timing-budget-tests-fail-npm-test-under-load.md) — needs-triage
