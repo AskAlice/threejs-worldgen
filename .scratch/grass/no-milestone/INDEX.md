@@ -8,3 +8,4 @@ Tickets touching this package and milestone. Each links to its single canonical 
 - [04: `Grass.update()` after `dispose()` throws "tiles were updated before the material was created"](issues/04-grass-update-after-dispose-throws-tiles-updated-before-material.md) — bug · resolved
 - [05: Fauna `?world` drops from 60 to ~45 fps on WebGPU after the denser ambient grass](issues/05-fauna-world-drops-to-45-fps-after-denser-ambient-grass.md) — perf · resolved
 - [29: A grass tile whose centre is a hole rebuilds every frame, at any camera height](issues/29-a-tile-whose-centre-is-a-hole-rebuilds-every-frame-at-any-height.md) — bug · resolved
+- [30: Alpha-to-coverage blades write their coverage into the canvas alpha](issues/30-alpha-to-coverage-blades-write-coverage-into-the-canvas-alpha.md) — bug · ready-for-agent

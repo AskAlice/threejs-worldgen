@@ -76,3 +76,7 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Build a camera-c
     - `tsc` clean. `biome check` on the changed files: pre-existing warnings only.
     - `check:options` needed a skip for `canopy.levels` in the world panel; fixed here.
     - `check:manifests` clean.
+- **2026-12-13** — [116](116-impostors-to-1-5-km.md) changed the `canopy.floor` default from 0.82 to 0.5 (README
+  too). Impostors cast no shadows, so past the near shadow map the ground under a stand was lit; 0.5 is the
+  shadowed/lit ground luma ratio measured under the near shadow map on WebGPU (0.498). At 0.82 a floor/no-floor
+  pair at 500 m changed 8 % of pixels with a median ratio of 0.971. No shader change; the mechanism is 113's.
