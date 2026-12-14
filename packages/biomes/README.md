@@ -196,9 +196,10 @@ await tiles.request(cameraX, cameraZ, 1500)
 
 Tiles are pure functions of the settings, and a creek's values at a lattice point always come from the tile that owns
 it, so creeks continue across tile edges without seams whichever tile is built first, and on whichever thread.
-`sampleAt` cuts the channels into the terrain (band limited by its `spacing` argument: a channel narrower than three
-vertex spacings becomes a smooth trough three spacings wide that takes out the same cross-section, so banks keep their
-full-resolution height; past four times `maxWidth` the terrain is left uncut), reports their water in
+`sampleAt` cuts the channels into the terrain (band limited by its `spacing` argument: the cut is averaged across the
+creek over `3 · spacing − width / 2` metres either side, so a channel the mesh cannot draw becomes a shallow trough about
+six vertex spacings wide that takes out the same cross-section, with no crease to break into a sawtooth and banks close
+to their full-resolution height; past four times `maxWidth` the terrain is left uncut), reports their water in
 `waterLevel`, their wet ground in `creek`, dry wash beds in `wash` and marsh in `marsh`, and lowers pond basins under
 their level. Water surfaces never rise downstream inside a tile. Across a tile edge, a
 creek whose upstream cut lies beyond the next tile's halo can enter it up to `maxBreach` higher (about 2% of edge links);

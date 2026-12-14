@@ -218,32 +218,65 @@ test('creeks cut channels into the terrain, hold water in them and are band limi
   }
 })
 
-test('band-limited channels keep the banks at their full-resolution height, with no trench for a coarse mesh to alias', () => {
-  // A mesh with vertices metres apart cannot draw a 0.6–3 m channel; it gets a smooth trough three spacings wide that
-  // takes out the same cross-section. Beside the channel, where plants stand (placed on full-resolution heights), a
-  // coarse mesh keeps the full-resolution ground: plants neither float nor sink at any level of detail, and no trench
-  // with steep walls is left to break into a sawtooth along the vertex grid.
+test('band-limited channels: coarse meshes keep the ground plants stand on, with no sawtooth along the vertex grid', () => {
+  // A terrain mesh with vertices metres apart (twice that where it geomorphs) cannot draw a 0.6–3 m channel; the cut is
+  // averaged across the creek instead. Between vertices too, such a mesh must stay on the full-resolution ground plants
+  // are placed on (outside the channel), and close to the smooth surface it samples: no teeth where it crosses a creek.
   const world = new World(INPUT)
-  const fine = createSample(8)
-  const coarse = createSample(8)
-  for (const spacing of [2, 4, 8, 12]) {
-    const gaps: number[] = []
-    for (let z = 0; z < 1024; z += spacing)
-      for (let x = 0; x < 1024; x += spacing) {
-        if (!(world.creekAt(x, z).distance < 40)) continue
-        world.sampleAt(x, 0, z, fine, 0, 0)
-        if (fine.creek > 0.5 || fine.wash > 0.5 || fine.waterLevel >= fine.elevation) continue // plants skip these
-        world.sampleAt(x, 0, z, coarse, 0, spacing)
-        gaps.push(Math.abs(fine.elevation - coarse.elevation))
-      }
-    gaps.sort((a, b) => a - b)
-    const p99 = gaps[Math.floor(0.99 * gaps.length)]
-    assert.ok(gaps.length > 300, `${gaps.length} bank samples`)
+  const s = createSample(8)
+  const heights = new Map<string, number>()
+  const vertex = (i: number, j: number, grid: number, carve: number) => {
+    const key = `${grid},${carve},${i},${j}`
+    let h = heights.get(key)
+    if (h === undefined) heights.set(key, (h = world.sampleAt(i * grid, 0, j * grid, s, 0, carve).elevation))
+    return h
+  }
+  // Triangles split as the terrain's `chunkIndex` splits them, vertices `grid` apart, carved for `carve`.
+  const mesh = (x: number, z: number, grid: number, carve: number) => {
+    const i = Math.floor(x / grid)
+    const j = Math.floor(z / grid)
+    const u = x / grid - i
+    const v = z / grid - j
+    if (u + v <= 1) {
+      const a = vertex(i, j, grid, carve)
+      return a + u * (vertex(i + 1, j, grid, carve) - a) + v * (vertex(i, j + 1, grid, carve) - a)
+    }
+    const d = vertex(i + 1, j + 1, grid, carve)
+    return d + (1 - u) * (vertex(i, j + 1, grid, carve) - d) + (1 - v) * (vertex(i + 1, j, grid, carve) - d)
+  }
+  let seed = 7
+  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+  const plants: [x: number, z: number, ground: number][] = []
+  const creek: [x: number, z: number][] = []
+  while (plants.length < 1500 || creek.length < 1500) {
+    const [x, z] = [1024 * random(), 1024 * random()]
+    const d = world.creekAt(x, z).distance
+    if (d < 8 && creek.length < 1500) creek.push([x, z])
+    if (!(d < 15) || plants.length >= 1500) continue
+    world.sampleAt(x, 0, z, s, 0, 0)
+    if (s.creek > 0.5 || s.wash > 0.5 || s.waterLevel >= s.elevation) continue // plants skip these
+    plants.push([x, z, s.elevation])
+  }
+  const p99 = (v: number[]) => v.sort((a, b) => a - b)[Math.floor(0.99 * v.length)]
+  for (const spacing of [2, 4, 6]) {
+    const gaps = plants.map(([x, z, y]) => mesh(x, z, spacing, spacing) - y)
+    const floating = gaps.filter((g) => g < -0.1).length / gaps.length
     assert.ok(
-      p99 < 0.08,
-      `spacing ${spacing}: 99% of the banks within 8 cm of full resolution, not ${p99.toFixed(2)} m`
+      floating < 0.01,
+      `spacing ${spacing}: ${(100 * floating).toFixed(1)}% of plants over 10 cm above the mesh`
     )
-    assert.ok(gaps.at(-1)! < 0.25, `spacing ${spacing}: largest bank gap ${gaps.at(-1)!.toFixed(2)} m`)
+    const gap = p99(gaps.map(Math.abs))
+    assert.ok(gap < 0.1, `spacing ${spacing}: 99% of plants within 10 cm of the mesh, not ${gap.toFixed(2)} m`)
+    for (const grid of [spacing, 2 * spacing]) {
+      const teeth = p99(
+        creek.map(([x, z]) => Math.abs(mesh(x, z, grid, spacing) - world.sampleAt(x, 0, z, s, 0, spacing).elevation))
+      )
+      const most = grid === spacing ? 0.07 : 0.12
+      assert.ok(
+        teeth < most,
+        `spacing ${spacing}, vertices ${grid} m apart: sawtooth ${teeth.toFixed(3)} m by creeks (p99)`
+      )
+    }
   }
 })
 

@@ -556,9 +556,10 @@ export class World {
   /**
    * Samples everything at a base-surface position (see the class docs for what that means).
    * @param minWavelength Skip noise detail smaller than this many metres (pass a LOD's vertex spacing ×2).
-   * @param spacing Vertex spacing of the mesh being sampled, metres: a creek channel narrower than three spacings
-   *   becomes a smooth trough three spacings wide with the same cross-section, and creeks are skipped past four times
-   *   their widest, so they never alias. Default `minWavelength / 2`.
+   * @param spacing Vertex spacing of the mesh being sampled, metres: creek channels are averaged across over
+   *   `3 · spacing − width / 2` metres either side (a shallow trough about six spacings wide with the same
+   *   cross-section where the mesh cannot draw the channel), and skipped past four times their widest, so they never
+   *   alias. Default `minWavelength / 2`.
    */
   sampleAt(
     px: number,

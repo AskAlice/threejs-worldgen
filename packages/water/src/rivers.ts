@@ -104,10 +104,10 @@ export interface RiversSettings extends WaterAppearance, RiverFlowOptions {
   /** `foamWidth` of creek water, metres: creeks are a few decimetres deep, so the rivers' band would whiten them. */
   creekFoamWidth: number
   /**
-   * Creek ribbons rise this many metres per metre of camera distance (less near the camera: see
-   * {@link creekRibbonLift}). Terrain meshes coarsen with distance, so their creek channels turn into shallow troughs
-   * that no longer reach the water; the lift keeps far ribbons above them and their depth precision. 0 draws ribbons
-   * at the water surface at every distance.
+   * Creek ribbons rise this many metres per metre of camera distance (less near the camera), but never more than the
+   * creek's uncut ground stands over its water plus a shoreline margin: see {@link creekRibbonLift}. Terrain meshes
+   * coarsen with distance, so their creek channels turn into shallow troughs that no longer reach the water; the lift
+   * keeps far ribbons above them. 0 draws ribbons at the water surface at every distance.
    */
   creekLift: number
   /**
@@ -177,7 +177,7 @@ export const DEFAULT_RIVERS: RiversSettings = {
   reframeDistance: 20_000,
   creeks: true,
   creekFoamWidth: 0.05,
-  creekLift: 0.003,
+  creekLift: 0.01,
   creekMinPixels: 1.5,
   minStrength: 0.02,
   flowSpeed: 1,
@@ -554,6 +554,12 @@ export class Rivers {
     const flows: number[] = []
     const local: number[] = []
     const across: number[] = []
+    const rise: number[] = []
+    // How far the uncut ground (no channel: the coarsest mesh's) stands over the water drawn at local (x, z).
+    const over = (x: number, z: number, h: number) => {
+      const p = sphere ? world.frame.basePoint(x, z, _p) : null
+      return Math.max(0, world.sampleAt(p ? p[0] : x, p ? p[1] : 0, p ? p[2] : z, _g, 0, Infinity).elevation - h)
+    }
     const tris: number[] = []
     let anchor: [number, number, number] | null = null
     for (let o = 0; o < seg.length; o += SEGMENT_STRIDE) {
@@ -571,6 +577,7 @@ export class Rivers {
         const j = o + 8 * e
         const half = seg[j + 5] / 2
         const c = place(seg[j], seg[j + 1], seg[j + 4] + s.surfaceOffset, _b)
+        const up = over(seg[j], seg[j + 1], seg[j + 4] + s.surfaceOffset)
         for (const side of [-1, 1]) {
           const v = place(
             seg[j] - seg[j + 3] * half * side,
@@ -583,6 +590,7 @@ export class Rivers {
           flows.push(fx, fz)
           local.push(v[0], v[2])
           across.push(v[0] - c[0], v[1] - c[1], v[2] - c[2])
+          rise.push(up)
         }
       }
       tris.push(base, base + 1, base + 2, base + 1, base + 3, base + 2)
@@ -601,6 +609,7 @@ export class Rivers {
         flows.push(0, 0)
         local.push(v[0], v[2])
         across.push(0, 0, 0)
+        rise.push(0)
       }
       tris.push(base, base + 2, base + 1, base + 1, base + 2, base + 3)
     }
@@ -610,6 +619,7 @@ export class Rivers {
     geometry.setAttribute('aFlow', new Float32BufferAttribute(flows, 2))
     geometry.setAttribute('aLocal', new Float32BufferAttribute(local, 2))
     geometry.setAttribute('aAcross', new Float32BufferAttribute(across, 3))
+    geometry.setAttribute('aRise', new Float32BufferAttribute(rise, 1))
     geometry.setIndex(tris)
     geometry.computeBoundingSphere()
     geometry.userData.anchor = anchor
@@ -1008,17 +1018,20 @@ const LIFT_NEAR = 30
 
 /**
  * How far {@link Rivers} lifts a creek ribbon `distance` metres from the camera, metres: `creekLift · d² / (d + 30)`,
- * about `creekLift · d` far away and much less near (6.9 cm at 40 m for 0.003). Mirrors the creek ribbon shader.
+ * about `creekLift · d` far away and much less near (23 cm at 40 m for 0.01), but at most `over` (how far the creek's
+ * uncut ground stands over its water: the most a coarse terrain mesh can rise there) plus a shoreline margin of
+ * `0.05 + 0.0005 · d`. Mirrors the creek ribbon shader.
  */
-export function creekRibbonLift(distance: number, creekLift: number): number {
+export function creekRibbonLift(distance: number, creekLift: number, over = Infinity): number {
   const d = Math.max(0, distance)
-  return (Math.max(0, creekLift) * d * d) / (d + LIFT_NEAR)
+  return Math.min((Math.max(0, creekLift) * d * d) / (d + LIFT_NEAR), over + 0.05 + 0.0005 * d)
 }
 
 /**
- * Turns the creek water material into a ribbon one: each vertex rises by {@link creekRibbonLift} (`lift` per metre)
- * along the mesh's up axis, and a ribbon narrower on screen than `minPixels` (the `aAcross` attribute: centreline to
- * vertex) is widened to it, its alpha cut by the same share. Vertices with no `aAcross` (ponds) only rise.
+ * Turns the creek water material into a ribbon one: each ribbon vertex rises by {@link creekRibbonLift} (`lift` per
+ * metre, at most its `aRise` attribute plus the margin) along the mesh's up axis, and a ribbon narrower on screen than
+ * `minPixels` (the `aAcross` attribute: centreline to vertex) is widened to it, its alpha cut by the same share.
+ * Vertices with no `aAcross` (ponds: their basins stay in coarse meshes) are left as they are.
  */
 function creekRibbon(
   material: MeshBasicNodeMaterial,
@@ -1032,7 +1045,7 @@ function creekRibbon(
     const centre = positionLocal.sub(across)
     const view = modelViewMatrix.mul(vec4(centre, 1))
     const d = length(view.xyz)
-    const rise = lift.mul(d).mul(d).div(d.add(LIFT_NEAR))
+    const cap = attribute('aRise', 'float').add(0.05).add(d.mul(0.0005))
     // Half the ribbon's on-screen width, pixels: its centre and this edge projected.
     const a = cameraProjectionMatrix.mul(view)
     const b = cameraProjectionMatrix.mul(modelViewMatrix.mul(vec4(positionLocal, 1)))
@@ -1041,6 +1054,7 @@ function creekRibbon(
     const want = max(minPixels.mul(0.5), 1e-6)
     const ribbon = length(across).greaterThan(1e-6)
     const grow = select(ribbon, clamp(want.div(max(halfPx, 1e-6)), 1, 32), 1)
+    const rise = select(ribbon, min(lift.mul(d).mul(d).div(d.add(LIFT_NEAR)), cap), 0)
     ink.assign(select(ribbon, min(halfPx.div(want), 1), 1))
     return inner.add(across.mul(grow.sub(1))).add(vec3(0, rise, 0))
   })()
@@ -1056,6 +1070,7 @@ const _p: [number, number, number] = [0, 0, 0]
 const _a: [number, number, number] = [0, 0, 0]
 const _b: [number, number, number] = [0, 0, 0]
 const _c: [number, number] = [0, 0]
+const _g = createSample(8)
 const _c2 = createCreekSample()
 const _w = createWetlandSample()
 const pick = (p: [number, number, number]): [number, number] => [p[0], p[2]]

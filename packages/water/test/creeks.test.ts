@@ -23,6 +23,8 @@ test('Rivers draws creek ribbons at the creek water surface, sitting in the carv
     const pos = mesh.geometry.getAttribute('position') as BufferAttribute
     const flow = mesh.geometry.getAttribute('aFlow') as BufferAttribute
     const across = mesh.geometry.getAttribute('aAcross') as BufferAttribute
+    const rise = mesh.geometry.getAttribute('aRise') as BufferAttribute
+    for (let v = 0; v < pos.count; v++) assert.ok(rise.getX(v) >= 0 && rise.getX(v) < 50, 'ground over the water')
     // Quads: (left, right) at the segment start, then at its end.
     for (let v = 0; v < pos.count; v += 2) {
       // aAcross runs from the centreline to the vertex: the two edges sit either side of it (ponds have none).
@@ -53,11 +55,12 @@ test('Rivers draws creek ribbons at the creek water surface, sitting in the carv
   rivers.dispose()
 })
 
-test('far creek ribbons rise over the coarse terrain drawn at their distance', () => {
+test('far creek ribbons rise over the coarse terrain drawn at their distance, no higher than their ground', () => {
   // The demo globe's terrain (lodFactor 1.35, 33-vertex chunks) draws ground d metres away with vertices d/110 … d/55
   // apart, geomorphing towards twice its own spacing. Its band-limited creek channels are shallow troughs that often
   // stand above the water: a ribbon left at the water surface shows only in dashes. Lifted, it must clear such a mesh
-  // by the water's shoreline band (6 cm, or a quarter of a pixel's footprint at 720p and fov 50) to show in full.
+  // by the water's shoreline band (6 cm, or a quarter of a pixel's footprint at 720p and fov 50) to show in full, while
+  // rising no more than the creek's uncut ground stands over its water (plus that margin).
   const s = createSample(8)
   const heights = new Map<string, number>()
   const vertex = (i: number, j: number, grid: number, carve: number) => {
@@ -79,28 +82,27 @@ test('far creek ribbons rise over the coarse terrain drawn at their distance', (
     const d = vertex(i + 1, j + 1, grid, carve)
     return d + (1 - u) * (vertex(i, j + 1, grid, carve) - d) + (1 - v) * (vertex(i + 1, j, grid, carve) - d)
   }
-  const centres: [x: number, z: number, surface: number][] = []
+  const centres: [x: number, z: number, surface: number, over: number][] = []
   const seg = creekSegments(world, 0, 0)
   for (let o = 0; o < seg.length; o += SEGMENT_STRIDE) {
     if (!(seg[o + 16] > 0 && seg[o + 17] > 0)) continue // dry washes have no ribbon
     const len = Math.hypot(seg[o + 8] - seg[o], seg[o + 9] - seg[o + 1])
     for (let t = 0; t < len; t += 2) {
       const f = t / len
-      centres.push([
-        seg[o] + (seg[o + 8] - seg[o]) * f,
-        seg[o + 1] + (seg[o + 9] - seg[o + 1]) * f,
-        seg[o + 4] + (seg[o + 12] - seg[o + 4]) * f
-      ])
+      const [x, z] = [seg[o] + (seg[o + 8] - seg[o]) * f, seg[o + 1] + (seg[o + 9] - seg[o + 1]) * f]
+      const y = seg[o + 4] + (seg[o + 12] - seg[o + 4]) * f
+      centres.push([x, z, y, Math.max(0, world.sampleAt(x, 0, z, s, 0, Infinity).elevation - y)])
     }
   }
   assert.ok(centres.length > 300, `${centres.length} ribbon centres`)
-  for (const d of [60, 150, 600, 1200]) {
+  for (const d of [40, 150, 600, 1200]) {
     const band = Math.max(0.06, 0.25 * 0.0013 * d)
-    const lift = creekRibbonLift(d, DEFAULT_RIVERS.creekLift)
     let flat = 0
     let hidden = 0
     let thin = 0
-    for (const [x, z, y] of centres) {
+    for (const [x, z, y, ground] of centres) {
+      const lift = creekRibbonLift(d, DEFAULT_RIVERS.creekLift, ground)
+      assert.ok(lift <= ground + 0.05 + 0.0005 * d + 1e-9, 'no higher than the ground stands over the water')
       const [fine, coarse] = [d / 110, d / 55]
       const over = Math.max(mesh(x, z, fine, fine), mesh(x, z, coarse, coarse), mesh(x, z, coarse, fine)) - y
       if (over > 0.002) flat++
@@ -150,6 +152,9 @@ test('Rivers draws ponds as still water at their level, and nothing along dry wa
     const flow = mesh.geometry.getAttribute('aFlow') as BufferAttribute
     for (let v = 0; v < pos.count; v++) {
       if (flow.getX(v) !== 0 || flow.getY(v) !== 0) continue
+      // Ponds are drawn as they are: no ribbon edge to widen, no lift (their basins stay in coarse terrain).
+      assert.equal(mesh.geometry.getAttribute('aAcross').getX(v), 0)
+      assert.equal(mesh.geometry.getAttribute('aRise').getX(v), 0)
       const x = pos.getX(v) + mesh.position.x
       const z = pos.getZ(v) + mesh.position.z
       const level = wet.wetlandAt(x + (x % 16 === 0 ? 0.01 : 0), z).pond
