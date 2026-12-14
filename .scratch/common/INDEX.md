@@ -78,3 +78,4 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [151: Grass and sedge show under the pond water at pond margins](issues/151-flora-shows-under-pond-water-at-margins.md) — needs-triage
 - [155: The GPU lock stays held by a job's leftover Vite](issues/155-gpu-lock-held-by-a-leftover-vite.md) — needs-triage
 - [156: Timing-budget tests fail `npm test` under machine load](issues/156-timing-budget-tests-fail-npm-test-under-load.md) — needs-triage
+- [154: Scene-hooked packages update again for every shadow map the scene renders](issues/154-scene-hooked-packages-update-on-every-shadow-pass.md) — needs-triage
