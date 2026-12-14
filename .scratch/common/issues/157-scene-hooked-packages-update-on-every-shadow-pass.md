@@ -1,4 +1,4 @@
-# 154: Scene-hooked packages update again for every shadow map the scene renders
+# 157: Scene-hooked packages update again for every shadow map the scene renders
 
 **Status:** needs-triage
 **Blocked by:** None (can start immediately)

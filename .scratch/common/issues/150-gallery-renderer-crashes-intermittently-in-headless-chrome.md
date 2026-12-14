@@ -19,7 +19,7 @@ waits for it, then `Page.reload`s it. An fps run loads it once. Shots and JSON a
 | common 116 branch | cache, impostors on | 8 | 4 (three on visit 2, one `targetCrashed` ~1 s into the reload, loader at "Baking sky & cloud volume…"; one on visit 1, ~33 s after load) |
 | common 116 branch | cache, `?impostors=0` | 2 | 1 (visit 1, ~16 s after ready) |
 | common 116 branch | fps (one visit) | 7 (vanilla, R3F, WebGL2) | 1 (WebGPU vanilla, V8 OOM ~40 s after load) |
-| common 116 branch | gate 110 (one load, four views) | 4 gallery loads (vanilla and R3F, both backends) | 1 (WebGL2 vanilla, "page crashed" at the third view) |
+| common 116 branch | gate 110 (one load, four views) | 6 gallery loads (vanilla and R3F, both backends) | 3 (WebGL2 vanilla at the third view; on 2026-12-14 WebGPU vanilla before ready and WebGL2 vanilla at the second view) |
 
 No chrome was in D state and the kernel logged no NVIDIA Xid. earlyoom killed nothing, and ~70 % of RAM was free.
 The one crash with Chrome's stderr kept (main `3e7fe30b`, `r3/cache-gallery-main-webgpu-c-chrome.log`) is a **V8
@@ -53,3 +53,20 @@ kept per probe run as `<out>-chrome.log`.
   rather than one worker leaking; the per-worker heap logging suggested above would still name them. (2) Gate 110
   (`gate-r6`): the WebGL2 gallery reported "page crashed" on its third view (1 km) and stopped answering on the
   fourth, so the crash is not WebGPU-only. That run kept no Chrome stderr.
+- **2026-12-14** — Two more in gate 110 run r11 on 116's branch (load 23–45). `gallery` on WebGPU was not ready within
+  150 s, and then the page crashed. `gallery` on WebGL2 measured the overview (59.3 fps) and crashed on the second view
+  (`hills`: `CDP timeout: Runtime.evaluate`, then "page crashed"). The gate keeps no Chrome stderr, so the reason for
+  these two is unknown. Box 1 needs a probe run with stderr kept (the probe keeps it), not the gate.
+- **2026-12-14** — A second V8 OOM signature, from the two gallery crashes in probe run r10 (116's branch at
+  `9067388d`, Chrome stderr kept as `r10/cache-gallery-webgpu-chrome.log` and `r10/prof-gallery-overview-webgpu-chrome.log`).
+  One isolate's heap was large and growing fast: 376.8 → 390.7 MB in 30 ms at 75 s in one run, and 512.8 → 517.5 MB at
+  27.8 s in the other, each logged as "Scavenge (during sweeping)". Then 8 and 13 threads of that process logged
+  `V8 javascript OOM (MarkCompactCollector: young object promotion failed)` at once. The earlier signature (r7, r9) was
+  `CALL_AND_RETRY_LAST` after last-resort Mark-Compacts at 66–115 MB. So there are two failure modes: a small isolate
+  at its limit, and a large one allocating about 0.5 MB/ms when it fails. The log does not name either isolate.
+- **2026-12-14** — Main's common 154 (`154-gallery-renderer-hangs-or-crashes-after-framing-the-overview.md`, filed
+  08:39 by another agent, in progress) tracks the same gallery hangs and crashes. It dates them to main at `a0a30645`
+  and later, and is bisecting six code commits. 116's branch was rebased onto `9331a8ba` (after `a0a30645`) at 05:49.
+  Its gallery loads in gate 110 went from 0 of 4 crashed (r9, before that rebase) to 3 of 4 (r10) and 4 of 4 (r11, load
+  23–45). That fits 154's range, so the gate crashes since r10 are most likely 154's, not 116's. Check this ticket
+  against 154 once it has a cause.

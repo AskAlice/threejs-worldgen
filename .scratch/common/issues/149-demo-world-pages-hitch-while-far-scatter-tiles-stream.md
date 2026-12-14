@@ -62,7 +62,7 @@ the main thread. The scatter page uses density rules and builds on workers. `Sca
        the candidate out.
     3. `subscribeScene` runs on `scene.onBeforeRender`, and every shadow map renders the scene. So `Scatter.update`,
        and with it the warmup budget, ran once more for each shadow pass.
-       [common 154](154-scene-hooked-packages-update-on-every-shadow-pass.md) lists the other packages hooked this way.
+       [common 157](157-scene-hooked-packages-update-on-every-shadow-pass.md) lists the other packages hooked this way.
     4. 116 had given the 1.5 km reach to the small flora as well as the trees.
   - **Fixes** (all on `t3/forest-impostor-rendering`):
     - `fix(scatter)` `34ae8cce`: tiles are placed a budget at a time. `tilePlacer` stops at the deadline between two
