@@ -1094,17 +1094,32 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         return 0
       }
       const numSeed = typeof options.seed === 'number' ? Math.max(1, Math.round(options.seed)) : 11
-      scatterLayers = await createVegetationLayers({
-        species: speciesList,
-        variants: treesOpts.variants ?? 1,
-        seed: numSeed,
-        castShadow: treesOpts.castShadow ?? true,
-        impostors,
-        ...(impostors ? { lodDistances: [40, 120, reach] as [number, number, number] } : {}),
-        density,
-        weather: weatherUniforms ?? undefined,
-        onProgress: (done, total, d) => report(0.72 + (total > 0 ? done / total : 1) * 0.09, d)
-      })
+      // Trees carry impostors out to the T2 reach. The small flora (shrubs, grasses, ferns, rocks) keeps its mesh levels
+      // and the reach it had: at its spacing, impostors to 1.5 km × its size would multiply its tiles (common 116).
+      const vegetation = (species: typeof speciesList, trees: boolean, part: number) =>
+        createVegetationLayers({
+          species,
+          variants: treesOpts.variants ?? 1,
+          seed: numSeed,
+          castShadow: treesOpts.castShadow ?? true,
+          impostors: impostors && trees,
+          ...(impostors && trees ? { lodDistances: [40, 120, reach] as [number, number, number] } : {}),
+          density,
+          weather: weatherUniforms ?? undefined,
+          onProgress: (done, total, d) => report(0.72 + ((part + (total > 0 ? done / total : 1)) / 2) * 0.09, d)
+        })
+      scatterLayers = [
+        ...(await vegetation(
+          speciesList.filter((s) => !TALL_TREE_REGEX.test(s.name)),
+          true,
+          0
+        )),
+        ...(await vegetation(
+          speciesList.filter((s) => TALL_TREE_REGEX.test(s.name)),
+          false,
+          1
+        ))
+      ]
       checkAborted()
       await coverReady
       checkAborted()

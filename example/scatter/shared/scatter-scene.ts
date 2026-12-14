@@ -458,7 +458,9 @@ export async function buildVegetationLayers(
   // Two calls, each reporting half of the progress: the table flora (understory, edge, clearing, waterside and
   // open-ground plants, nearly all ≤ 5 m) bakes at half the atlas size, a quarter of the GPU memory of its 33 species
   // (gate 110's WebGL budget).
-  const build = (part: VegetationSpecies[], i: number, atlas: VegetationImpostor) =>
+  // Trees draw impostors out to IMPOSTOR_REACH; the table flora keeps the 340 m it had (× its size): at its spacing a
+  // 1.5 km reach would multiply its tiles (common 116).
+  const build = (part: VegetationSpecies[], i: number, atlas: VegetationImpostor, reach: number) =>
     createVegetationLayers({
       species: part.map((s) => ({ ...s, variants: s.variants ?? veg.variants, density: veg.density[s.name] })),
       variants: veg.variants,
@@ -467,7 +469,7 @@ export async function buildVegetationLayers(
       crossfade: veg.crossfade,
       castShadow: veg.castShadow,
       impostors: veg.impostors,
-      lodDistances: [40, 120, veg.impostors ? IMPOSTOR_REACH : 340],
+      lodDistances: [40, 120, veg.impostors ? reach : 340],
       impostor: atlas,
       density,
       onProgress: onProgress && ((done, total, detail) => onProgress(i * total + done, 2 * total, detail))
@@ -476,9 +478,10 @@ export async function buildVegetationLayers(
     ...(await build(
       SPECIES.filter((s) => !TABLE_FLORA.includes(s)),
       0,
-      impostor
+      impostor,
+      IMPOSTOR_REACH
     )),
-    ...(await build(TABLE_FLORA, 1, { ...impostor, size: (impostor.size ?? 1024) / 2 }))
+    ...(await build(TABLE_FLORA, 1, { ...impostor, size: (impostor.size ?? 1024) / 2 }, 340))
   ]
   console.log(`vegetation layers: ${(performance.now() - t).toFixed(0)} ms`)
   return layers
