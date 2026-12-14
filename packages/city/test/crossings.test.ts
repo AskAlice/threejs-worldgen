@@ -4,6 +4,7 @@ import { createCreekSample, creekSegments, SEGMENT_STRIDE, World, type WorldInpu
 import {
   corridorRibbons,
   creekNear,
+  creekWater,
   DEFAULT_CORRIDOR_DRAW,
   linkCrossings,
   NetworkRegions,
@@ -55,7 +56,13 @@ function areaLinks(): NetworkLink[] {
 
 const links = areaLinks()
 const crossings = links.map((l) => linkCrossings(l, world, frame, draw.surface[l.type as DrawnKind], draw.crossings))
-const ribbons = corridorRibbons(links, frame, draw, (_, i) => crossings[i])
+const ribbons = corridorRibbons(
+  links,
+  frame,
+  draw,
+  (_, i) => crossings[i],
+  (x, z) => creekWater(world, frame, x, z)
+)
 
 /** Corridor kind of each ribbon vertex's `kind` (its whole part). */
 const KINDS: DrawnKind[] = ['highway', 'road', 'track', 'rail']
@@ -177,6 +184,8 @@ test('roads stay above the water at every crossing, and bridges stand on the gro
       if (
         k.kind === own &&
         d <= k.half + draw.surface[k.kind] / 2 &&
+        // on its level stretch (past it the ramps come down to the ground, or the water a creek beside the link)
+        Math.abs((x - k.x) * k.dirX + (z - k.z) * k.dirZ) <= k.half &&
         !(near && d >= Math.hypot(near.x - x, near.z - z))
       )
         near = k
@@ -217,5 +226,6 @@ test('crossings are the same on a fresh world, links taken in the opposite order
     .map((l) => linkCrossings(l, fresh, f, draw.surface[l.type as DrawnKind], draw.crossings))
     .reverse()
   assert.deepEqual(again, crossings)
-  assert.deepEqual(corridorRibbons(links, f, draw, (_, i) => again[i]).position, ribbons.position)
+  const water = (x: number, z: number) => creekWater(fresh, f, x, z)
+  assert.deepEqual(corridorRibbons(links, f, draw, (_, i) => again[i], water).position, ribbons.position)
 })

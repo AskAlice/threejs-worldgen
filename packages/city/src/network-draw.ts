@@ -90,13 +90,16 @@ interface Row {
  * Ground-draped ribbons for every link except power lines (each side follows the ground on its own), raised over the
  * creeks they cross: `crossings(link)` gives a link's (see {@link linkCrossings}), asked once per link just before it
  * is drawn, so the creek tiles both read stay cached. Bridges get a deck, parapets and abutments; culverts a headwall
- * with a pipe on each side; raised ramps earth embankments; fords a wet track at the water.
+ * with a pipe on each side; raised ramps earth embankments; fords a wet track at the water. `water(x, z)` is the creek
+ * water's local y there (−Infinity where dry, see {@link creekWater}): an edge over a creek running beside the link,
+ * not under its centre line, lies over the water instead of the channel's bed.
  */
 export function corridorRibbons(
   links: readonly NetworkLink[],
   frame: LocalFrame,
   draw: CorridorDrawOptions = DEFAULT_CORRIDOR_DRAW,
-  crossings: (link: NetworkLink, index: number) => readonly Crossing[] = () => []
+  crossings: (link: NetworkLink, index: number) => readonly Crossing[] = () => [],
+  water: (x: number, z: number) => number = () => -Infinity
 ): CorridorRibbons {
   const m = new Geometry()
   const clear = draw.clear
@@ -129,8 +132,8 @@ export function corridorRibbons(
         rz = z + sz * hw
       const gl = frame.height(lx, lz),
         gr = frame.height(rx, rz)
-      let ly = gl + draw.lift,
-        ry = gr + draw.lift
+      let ly = Math.max(gl, water(lx, lz)) + draw.lift,
+        ry = Math.max(gr, water(rx, rz)) + draw.lift
       if (cr.length) {
         ly = crossingTop(cr, s, lx, lz, ly, grade)
         ry = crossingTop(cr, s, rx, rz, ry, grade)

@@ -102,6 +102,14 @@ export function creekNear(world: World, frame: LocalFrame, x: number, z: number,
   return out
 }
 
+const wet = createCreekSample()
+
+/** Local y of the creek water over local `[x, z]` of `frame`, or −Infinity outside every creek's channel. */
+export function creekWater(world: World, frame: LocalFrame, x: number, z: number): number {
+  const c = creekNear(world, frame, x, z, wet)
+  return c.distance < c.width / 2 ? frame.localHeight(x, z, c.surface) : -Infinity
+}
+
 /**
  * Every place where `link`'s centre line crosses a creek, in order along it, with the crossing {@link crossingType}
  * picks and the heights that keep its surface out of the water. A pure function of the link and the world (the same on
@@ -134,12 +142,15 @@ export function linkCrossings(
   for (let i = 0; i <= n; i++) ds[i] = distance((i / n) * length)
   const out: Crossing[] = []
   const overFord: number[] = [] // the road height each ford would have over a culvert, in order
-  for (let i = 0; i <= n; i++) {
-    const d = ds[i]
-    if (!(d < SCAN) || d > (i > 0 ? ds[i - 1] : Infinity) || d > (i < n ? ds[i + 1] : Infinity)) continue
-    // Nearest approach between the neighbouring scan points (the distance is V-shaped across a creek).
-    let a = (Math.max(0, i - 1) / n) * length,
-      b = (Math.min(n, i + 1) / n) * length
+  const step = length / n
+  for (let i = 0; i < n; i++) {
+    // The distance to the nearest creek changes by at most a metre per metre, so between two scan points it stays above
+    // (d₀ + d₁ − step) / 2: search every gap that could reach a channel. (Only searching around the scan points nearer
+    // than both neighbours missed one of two creeks a few metres apart, where the distance dips twice between them.)
+    if (!((ds[i] + ds[i + 1] - step) / 2 < SCAN)) continue
+    // Nearest approach between the two scan points (the distance is V-shaped across a creek).
+    let a = i * step,
+      b = (i + 1) * step
     for (let k = 0; k < SEARCH; k++) {
       const m1 = a + (b - a) / 3,
         m2 = b - (b - a) / 3
@@ -147,6 +158,9 @@ export function linkCrossings(
       else a = m1
     }
     const s = (a + b) / 2
+    // A nearest approach on the gap's end belongs to the next gap when the distance still falls past it.
+    const end = s - i * step < 0.01 ? -1 : (i + 1) * step - s < 0.01 ? 1 : 0
+    if (end && distance(s + end * 0.05) < distance(s)) continue
     const prev = out[out.length - 1]
     if (prev && s - prev.along < prev.half) continue // the same creek found from the next scan point
     at(s, p)

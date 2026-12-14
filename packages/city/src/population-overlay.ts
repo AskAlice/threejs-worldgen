@@ -828,6 +828,17 @@ function refinePolyline(
   const ys = new Array<number>(n)
   const ds = new Array<number>(n)
   let distAcc = 0
+  // The highest cell top under each segment between stations: both its ends clear it, so the straight ribbon between
+  // them never dips into a prism whose edge the boundary search above missed (two edges within one quarter).
+  const segTop = new Array<number>(Math.max(0, n - 1)).fill(-Infinity)
+  if (cellTops.size > 0)
+    for (let k = 0; k < n - 1; k++) {
+      const dx = xs[k + 1] - xs[k],
+        dz = zs[k + 1] - zs[k]
+      const l = Math.hypot(dx, dz) || 1
+      for (const t of [0.25, 0.5, 0.75])
+        segTop[k] = Math.max(segTop[k], topAt(xs[k] + dx * t, zs[k] + dz * t, (-dz / l) * probeW, (dx / l) * probeW))
+    }
 
   for (let k = 0; k < n; k++) {
     if (k > 0) distAcc += Math.hypot(xs[k] - xs[k - 1], zs[k] - zs[k - 1])
@@ -887,7 +898,9 @@ function refinePolyline(
     const cellMax = Math.max(
       tops[k],
       cellTops.get(grid.cellAtLocal(lx, lz, res)) ?? -Infinity,
-      cellTops.get(grid.cellAtLocal(rx, rz, res)) ?? -Infinity
+      cellTops.get(grid.cellAtLocal(rx, rz, res)) ?? -Infinity,
+      k > 0 ? segTop[k - 1] : -Infinity,
+      k < n - 1 ? segTop[k] : -Infinity
     )
     ys[k] = Math.max(groundMax, cellMax) + networkOffset + layerLift
   }

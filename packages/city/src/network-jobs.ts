@@ -1,6 +1,6 @@
 import { jobKind, sharedWorld, type JobHandler, type World } from 'threejs-biomes'
 import type { PropPlacement } from 'threejs-props'
-import { linkCrossings, type Crossing } from './crossings.ts'
+import { creekWater, linkCrossings, type Crossing } from './crossings.ts'
 import { corridorPylons, corridorRibbons, type CorridorDrawOptions, type CorridorRibbons } from './network-draw.ts'
 import {
   buildLandUseArea,
@@ -51,11 +51,17 @@ export function runNetworkJob(world: World, job: NetworkJob): NetworkJobResult {
   const draw = job.draw
   // Each link's crossings just before it is drawn: both read the same creek tiles, still cached.
   const crossings: Crossing[] = []
-  const ribbons = corridorRibbons(drawn, frame, draw, (l) => {
-    const c = l.type === 'powerline' ? [] : linkCrossings(l, world, frame, draw.surface[l.type], draw.crossings)
-    crossings.push(...c)
-    return c
-  })
+  const ribbons = corridorRibbons(
+    drawn,
+    frame,
+    draw,
+    (l) => {
+      const c = l.type === 'powerline' ? [] : linkCrossings(l, world, frame, draw.surface[l.type], draw.crossings)
+      crossings.push(...c)
+      return c
+    },
+    world.options.creeks.enabled ? (x, z) => creekWater(world, frame, x, z) : undefined
+  )
   return {
     ...region,
     ribbons,
