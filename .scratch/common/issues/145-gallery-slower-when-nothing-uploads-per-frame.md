@@ -85,3 +85,24 @@ buffer earlier in the frame and kept the two processes working in parallel. Not 
     single hides range 43.1 (farmhouse) to 52.8 (airplane), i.e. no single exhibit carries it, and hiding vehicles or
     props one at a time does not help while hiding all vehicles and props together takes 26.6 → 38.5 fps. The cost is
     shared by the exhibits, not additive per exhibit. Narrowing by category and mesh kind next.
+- **2026-12-14** — Third round (1512×982 @2 WebGPU unless noted, vsync fps, GPU lock, load 20–40 on 48 cores; shots and
+  logs in the coordinator's `shots/fix-145/`, `b5`–`b9`).
+  - **Correction to the second round:** the per-pass GPU timestamps measure queueing latency, not GPU work (the main
+    pass reads ~34 ms per render in every variant, including the 60 fps one), so the "GPU ms/frame" figures above and
+    the per-exhibit sweep built on them don't hold. From here on: fps at vsync, Chrome traces of the GPU process, and
+    `Queue::Submit` time.
+  - GPU-process trace (`gpu.dawn`): `CrGpuMain` is ~99% busy either way; `Queue::Submit` takes 8.0 ms on average (4
+    per frame, ~32 ms/frame) with the exhibits and 3.5 ms (~14 ms/frame) without. `vkQueueSubmit` blocks because the
+    GPU is behind; the renderer's main thread then waits wherever the command buffer fills (`setIndexBuffer`,
+    `setVertexBuffer`, `writeBuffer`, `getCurrentTexture`). The GPU is the limit, and it is pixel-scaled: at 1512×982
+    @1 the overview holds 60 with or without the exhibits.
+  - Hiding exhibit groups (fps; base 26–28, none 58–60): only vehicles 45.7, only Blender buildings 40.1, only props
+    38.5; node materials hidden 39.7, standard 30.7, physical 28.8; terrain hidden 37.9, grass 29.7, ocean and rivers
+    26.3.
+  - **The cost is not the exhibits' own pixels.** Every exhibit scaled ×0.001 in place (same draws, same materials,
+    a few pixels each): 26.3 / 26.8 fps. Drawing them last (`renderOrder` +10) 28.1 / 26.0, or first 26.4: no change,
+    so they don't slow what is drawn after them (early-Z) either. WebGL 1280×720 with the gate's flags: 54.6 / 54.0,
+    exhibits last 54.6 / 53.6.
+  - So each exhibit draw costs GPU time that scales with the render target, not with its coverage. Measuring
+    exclusive GPU time per pass (each pass's end minus the previous pass's end) and per-frame pass/copy counts with
+    and without the exhibits next.
