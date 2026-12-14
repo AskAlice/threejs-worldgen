@@ -58,7 +58,7 @@ kept per probe run as `<out>-chrome.log`.
   (`hills`: `CDP timeout: Runtime.evaluate`, then "page crashed"). The gate keeps no Chrome stderr, so the reason for
   these two is unknown. Box 1 needs a probe run with stderr kept (the probe keeps it), not the gate.
 - **2026-12-14** — A second V8 OOM signature, from the two gallery crashes in probe run r10 (116's branch at
-  `9067388d`, Chrome stderr kept as `r10/cache-gallery-webgpu-chrome.log` and `r10/prof-gallery-overview-webgpu-chrome.log`).
+  `b291dba5`, Chrome stderr kept as `r10/cache-gallery-webgpu-chrome.log` and `r10/prof-gallery-overview-webgpu-chrome.log`).
   One isolate's heap was large and growing fast: 376.8 → 390.7 MB in 30 ms at 75 s in one run, and 512.8 → 517.5 MB at
   27.8 s in the other, each logged as "Scavenge (during sweeping)". Then 8 and 13 threads of that process logged
   `V8 javascript OOM (MarkCompactCollector: young object promotion failed)` at once. The earlier signature (r7, r9) was
