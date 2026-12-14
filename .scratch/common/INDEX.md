@@ -71,6 +71,8 @@ Tickets that do not belong to one published package. Flat, no milestone grouping
 - [144: Pages build fails on a scatter doc link to an unexported function](issues/144-pages-build-fails-on-a-scatter-typedoc-link.md) — resolved
 - [146: CI fails on main: format drift in trees materials.ts](issues/146-ci-fails-on-a-trees-format-drift.md) — resolved
 - [145: Gallery runs slower when nothing is uploaded per frame (main thread waits in `setIndexBuffer`)](issues/145-gallery-slower-when-nothing-uploads-per-frame.md) — needs-triage
-- [147: Distant creek ribbons break into dashes](issues/147-distant-creek-ribbons-break-into-dashes.md) — needs-triage
+- [147: Distant creek ribbons break into dashes](issues/147-distant-creek-ribbons-break-into-dashes.md) — ready-for-human
 - [148: Understory by canopy light on createDemoWorld and the world showcase](issues/148-understory-on-demo-world-and-showcase.md) — needs-triage
 - [151: Grass and sedge show under the pond water at pond margins](issues/151-flora-shows-under-pond-water-at-margins.md) — needs-triage
+- [155: The GPU lock stays held by a job's leftover Vite](issues/155-gpu-lock-held-by-a-leftover-vite.md) — needs-triage
+- [156: Timing-budget tests fail `npm test` under machine load](issues/156-timing-budget-tests-fail-npm-test-under-load.md) — needs-triage

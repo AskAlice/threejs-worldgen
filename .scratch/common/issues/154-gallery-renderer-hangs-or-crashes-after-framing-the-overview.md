@@ -40,4 +40,10 @@ Changes to the gallery between those two points: `f384650a` (tree presets: seed 
   Bisect those at a quiet load before blaming the load. Also gone since 08:40: a headless Chrome the coordinator leaked
   at ~19:30 on 2026-12-13 (an orphaned `demo-shot.mjs` child, ~120 % CPU, GPU process with one recent crash); it
   showed an error page, not WebGPU, but it shared the GPU the whole time. Claimed; a delegated agent is on it.
-
+- **2026-12-14** — From the 147 agent's forest gates (same machine; shots and logs in the coordinator's
+  `shots/forest-147/`). The gallery rows passed 16/16 on `1bc1bf38` plus 147 round 1 (2026-12-13 ~23:45, gate
+  40/40). After that they failed with `page crashed`, mostly when the camera moved to hills
+  (`cam=60,16,20,-600,120,0`), sometimes already at the overview, and every later view on that page timed out:
+  3/16 at load 15–19 and 2/16 at load 20–23 (`a0a30645` plus 147), then 4/16 on plain `a0a30645`
+  (`--only gallery`, `gate-main-gallery/`, at load 20–21). So it showed at loads as low as 15–23. Free RAM stayed
+  at ~46 GB and earlyoom killed nothing. 147 changes nothing in the gallery (its world has creeks off).
