@@ -1,6 +1,7 @@
 // The forest gate's GPU lock wait (common 136): a lock still busy after --lock-wait exits 75 with a message, not 1
 // like a failed gate. Holds a lock file of its own ($GPU_LOCK), never the shared one, so the gate itself never starts.
-// And what --record writes (common 143), on synthetic results: no GPU.
+// And what --record writes (common 143) and what a failed page load and the run come to (common 157), on synthetic
+// results: no GPU.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -8,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { recordViews } from './forest-gate-record.mjs'
+import { exitStatus, pageLoadStatus, recordViews } from './forest-gate-record.mjs'
 
 const GATE = fileURLToPath(new URL('./forest-gate.mjs', import.meta.url))
 const noFlock = spawnSync('flock', ['--version']).status !== 0
@@ -74,4 +75,30 @@ test('--record merges its passes: worse upload, GPU memory and main thread, bett
   assert.deepEqual(views['scatter|ground|webgpu'], prev['scatter|ground|webgpu'])
   assert.equal('gallery|hills|webgpu' in views, false)
   assert.deepEqual(skipped, [])
+})
+
+const NC = 'network: Failed to load resource: net::ERR_NETWORK_CHANGED'
+const ok = (key) => ({ key, status: 'ok', fps: 60, errors: [] })
+const unloaded = (key, status) => ({ key, status, error: 'page not ready in 150 s' })
+
+test('a page load aborted by a host network change is retried once, then exits 75 (retry later), not 1', () => {
+  assert.equal(pageLoadStatus(1, ['page not ready in 150 s', NC]), 'retry')
+  assert.equal(pageLoadStatus(1, ['navigation failed: net::ERR_NETWORK_CHANGED']), 'retry')
+  assert.equal(pageLoadStatus(2, ['page not ready in 150 s', NC]), 'LATER')
+  assert.equal(pageLoadStatus(2, ['navigation failed: net::ERR_NETWORK_CHANGED']), 'LATER')
+  // The forest-128 run (common 157): scatter-r3f lost its WebGPU load, everything else passed.
+  const run = [ok('scatter-r3f|ground|webgl'), unloaded('scatter-r3f|ground|webgpu', 'LATER')]
+  assert.equal(exitStatus(run, []), 75)
+  assert.equal(exitStatus([...run, { ...ok('gallery|1km|webgpu'), status: 'FAIL' }], []), 1)
+  assert.equal(exitStatus([...run, unloaded('gallery|1km|webgpu', 'FAIL')], []), 1)
+})
+
+test('a page not ready for any other reason still fails the gate (exit 1)', () => {
+  assert.equal(pageLoadStatus(1, ['page not ready in 150 s', 'TypeError: x is undefined']), 'FAIL')
+  assert.equal(pageLoadStatus(1, ['navigation failed: net::ERR_CONNECTION_REFUSED']), 'FAIL')
+  // A retry that fails some other way is a real failure.
+  assert.equal(pageLoadStatus(2, ['page not ready in 150 s']), 'FAIL')
+  assert.equal(exitStatus([ok('scatter|ground|webgl'), unloaded('scatter|ground|webgpu', 'FAIL')], []), 1)
+  assert.equal(exitStatus([ok('scatter|ground|webgl')], []), 0)
+  assert.equal(exitStatus([ok('scatter|ground|webgl')], [{ key: 'scatter|ground|webgl' }]), 75)
 })
