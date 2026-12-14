@@ -28,13 +28,18 @@
 // ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock, waiting up to --lock-wait S or $GPU_LOCK_WAIT seconds
 // (default 900). A lock still busy after the wait exits 75 (EX_TEMPFAIL: retry later) with
 // `forest-gate: GPU lock busy for N s`, so it never reads as a failed gate (1). One Chrome at a time, ~5 minutes a pass.
+//
+// A page load that Chrome aborts with net::ERR_NETWORK_CHANGED (seen in the navigation's result or the page's console;
+// the host's network interfaces changed, as when Docker starts or stops a container) is navigated to once more
+// (common 157). If that load is aborted the same way, the page gets a `LATER` line, its views are not run, and the gate
+// exits 75 (retry later), unless another view failed (1). A page not ready for any other reason fails as before.
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { recordViews } from './forest-gate-record.mjs'
+import { exitStatus, NETWORK_CHANGED, pageLoadStatus, recordViews, TEMPFAIL } from './forest-gate-record.mjs'
 import { findWorkingChrome, screenshotPage } from './photorealism/capture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -117,8 +122,6 @@ const has = (k) => args.includes(k)
 
 // Re-run under the shared GPU lock: the NVIDIA driver wedges when several headless WebGPU Chromes run at once.
 const LOCK = process.env.GPU_LOCK ?? join(homedir(), '.cache/threejs-worldgen-coord/gpu.lock')
-/** Exit status for "retry later" (sysexits EX_TEMPFAIL): the lock wait timed out, or --record skipped busy views. */
-const TEMPFAIL = 75
 if (!has('--no-lock') && !process.env.FOREST_GATE_LOCKED) {
   if (spawnSync('flock', ['--version']).status === 0 && existsSync(dirname(LOCK))) {
     const wait = flag('--lock-wait', process.env.GPU_LOCK_WAIT ?? '900')
@@ -433,20 +436,45 @@ for (const page of Array.from({ length: RUNS }, () => PAGES).flat()) {
       `${base}${page.page}?${[v.cam && `cam=${v.cam}`, page.query, SHOT_QUERY, backend === 'webgl' && 'webgl'].filter(Boolean).join('&')}`
     const b = new Browser(bin, backend === 'webgpu')
     let readySec = null
-    try {
-      await b.start()
-      await b.send('Page.navigate', { url: url(views[0]) })
-      readySec = await b.waitReady()
-      if (readySec == null) throw new Error('page not ready in 150 s')
-      console.log(`${page.id} on ${backend}: ready in ${readySec} s`)
-    } catch (err) {
-      console.log(`FAIL ${page.id} on ${backend}: ${err.message}`)
-      for (const e of [...new Set(b.errors.map(signature))].slice(0, 3)) console.log(`       ${e}`)
-      for (const v of views)
-        results.push({ key: `${page.id}|${v.name}|${backend}`, backend, url: url(v), error: String(err.message) })
+    for (let attempt = 1; readySec == null; attempt++) {
+      try {
+        if (attempt === 1) await b.start()
+        const { errorText } = await b.send('Page.navigate', { url: url(views[0]) })
+        if (errorText) throw new Error(`navigation failed: ${errorText}`)
+        readySec = await b.waitReady()
+        if (readySec == null) throw new Error('page not ready in 150 s')
+      } catch (err) {
+        const status = pageLoadStatus(attempt, [err.message, ...b.errors])
+        if (status === 'retry') {
+          console.log(
+            `retry ${page.id} on ${backend}: ${err.message}, load aborted by ${NETWORK_CHANGED}; navigating once more`
+          )
+          b.errors.length = 0
+          continue
+        }
+        console.log(
+          `${status} ${page.id} on ${backend}: ${err.message}` +
+            (status === 'LATER'
+              ? `, load aborted by ${NETWORK_CHANGED} twice (the host's network changed); ${views.length} view(s) not run, retry the gate later`
+              : '')
+        )
+        for (const e of [...new Set(b.errors.map(signature))].slice(0, 3)) console.log(`       ${e}`)
+        for (const v of views)
+          results.push({
+            key: `${page.id}|${v.name}|${backend}`,
+            backend,
+            url: url(v),
+            error: String(err.message),
+            status
+          })
+        break
+      }
+    }
+    if (readySec == null) {
       await b.close()
       continue
     }
+    console.log(`${page.id} on ${backend}: ready in ${readySec} s`)
     for (const v of views) {
       const key = `${page.id}|${v.name}|${backend}`
       const rec = { key, backend, url: url(v), readySec }
@@ -514,8 +542,10 @@ if (RECORD) {
         (s.kept ? 'kept its previous entry' : 'left out, no previous entry')
     )
   const knownErrors = { ...baseline.knownErrors }
-  for (const r of results) knownErrors[pageBackend(r.key)] = []
-  for (const r of results) knownErrors[pageBackend(r.key)].push(...(r.errors ?? []))
+  // Only pages that loaded: one that did not (a failed or `LATER` load) keeps its previous list.
+  const loaded = results.filter((r) => r.errors)
+  for (const r of loaded) knownErrors[pageBackend(r.key)] = []
+  for (const r of loaded) knownErrors[pageBackend(r.key)].push(...r.errors)
   for (const k in knownErrors) knownErrors[k] = [...new Set(knownErrors[k])].sort()
   writeFileSync(
     BASELINE,
@@ -532,4 +562,4 @@ if (skipped.length)
     `--record skipped ${skipped.length} view(s) measured at load ≥ ${BUSY_LOAD}: ${skipped.map((s) => s.key).join(', ')}; ` +
       're-record them with --only once the machine is quiet'
   )
-process.exit(failed.length ? 1 : skipped.length ? TEMPFAIL : 0)
+process.exit(exitStatus(results, skipped))
