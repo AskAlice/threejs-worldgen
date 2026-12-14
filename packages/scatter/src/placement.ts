@@ -215,8 +215,26 @@ export function placeTile(
   voxel: VoxelOptions = DEFAULT_VOXEL,
   heights: TileHeights | null = null
 ): Float32Array[] {
+  return tilePlacer(layers, x0, z0, size, seed, height, voxel, heights)(Infinity) as Float32Array[]
+}
+
+/**
+ * {@link placeTile} in steps: each call of the returned function places points until `performance.now()` passes
+ * `deadline` (at least one batch per call) and returns null, or the tile's arrays once every point is placed. The
+ * result is the same as {@link placeTile}'s, however it is split.
+ */
+export function tilePlacer(
+  layers: readonly PlacementRules[],
+  x0: number,
+  z0: number,
+  size: number,
+  seed: number,
+  height: HeightFn,
+  voxel: VoxelOptions = DEFAULT_VOXEL,
+  heights: TileHeights | null = null
+): (deadline: number) => Float32Array[] | null {
   const out = layers.map(() => [] as number[])
-  if (!layers.length) return out.map(() => new Float32Array(0))
+  if (!layers.length) return () => out.map(() => new Float32Array(0))
   for (const l of layers)
     if (typeof l.density === 'object')
       throw new Error(`placeTile: density rule '${l.density.rule}' of layer '${l.name}' is not resolved`)
@@ -233,94 +251,104 @@ export function placeTile(
   const cols = grid ? grid.cells + 3 : 0
   const inv = grid ? grid.cells / grid.size : 0
 
-  for (let p = 0; p < points.length; p += 3) {
-    const x = points[p]
-    const z = points[p + 1]
-    const u = points[p + 2]
-    let y = NaN
-    let dx = 0
-    let dz = 0
-    let fromGrid = false
-    if (grid) {
-      const fx = (x - grid.x0) * inv
-      const fz = (z - grid.z0) * inv
-      if (fx >= 0 && fx < grid.cells && fz >= 0 && fz < grid.cells) {
-        const gi = Math.floor(fx)
-        const gj = Math.floor(fz)
-        if (grid.smooth[gj * grid.cells + gi]) {
-          const tx = fx - gi
-          const tz = fz - gj
-          dx = bilerpGrid(grid.dx, grid.cells + 1, gi, gj, tx, tz)
-          dz = bilerpGrid(grid.dz, grid.cells + 1, gi, gj, tx, tz)
-          fromGrid = true
-          // Steep ground takes the exact height, so trunks on slopes neither float nor sink.
-          if (dx * dx + dz * dz <= EXACT_SLOPE * EXACT_SLOPE) y = bilerpGrid(grid.heights, cols, gi + 1, gj + 1, tx, tz)
+  let next = 0
+  return (deadline) => {
+    for (let p = next; p < points.length; p += 3) {
+      // The clock is read every 32 points, after the first batch of this call.
+      if (p !== next && (p / 3) % 32 === 0 && performance.now() > deadline) {
+        next = p
+        return null
+      }
+      const x = points[p]
+      const z = points[p + 1]
+      const u = points[p + 2]
+      let y = NaN
+      let dx = 0
+      let dz = 0
+      let fromGrid = false
+      if (grid) {
+        const fx = (x - grid.x0) * inv
+        const fz = (z - grid.z0) * inv
+        if (fx >= 0 && fx < grid.cells && fz >= 0 && fz < grid.cells) {
+          const gi = Math.floor(fx)
+          const gj = Math.floor(fz)
+          if (grid.smooth[gj * grid.cells + gi]) {
+            const tx = fx - gi
+            const tz = fz - gj
+            dx = bilerpGrid(grid.dx, grid.cells + 1, gi, gj, tx, tz)
+            dz = bilerpGrid(grid.dz, grid.cells + 1, gi, gj, tx, tz)
+            fromGrid = true
+            // Steep ground takes the exact height, so trunks on slopes neither float nor sink.
+            if (dx * dx + dz * dz <= EXACT_SLOPE * EXACT_SLOPE)
+              y = bilerpGrid(grid.heights, cols, gi + 1, gj + 1, tx, tz)
+          }
         }
       }
-    }
-    if (y !== y) y = height(x, z)
-    if (y !== y) continue
-    let slope = 0
-    if (needNormal) {
-      if (!fromGrid) {
-        const e = 0.5
-        dx = (height(x + e, z) - height(x - e, z)) / (2 * e)
-        dz = (height(x, z + e) - height(x, z - e)) / (2 * e)
-        if (dx !== dx || dz !== dz) continue
+      if (y !== y) y = height(x, z)
+      if (y !== y) continue
+      let slope = 0
+      if (needNormal) {
+        if (!fromGrid) {
+          const e = 0.5
+          dx = (height(x + e, z) - height(x - e, z)) / (2 * e)
+          dz = (height(x, z + e) - height(x, z - e)) / (2 * e)
+          if (dx !== dx || dz !== dz) continue
+        }
+        slope = Math.hypot(dx, dz)
+        _n.set(-dx, 1, -dz).normalize()
       }
-      slope = Math.hypot(dx, dz)
-      _n.set(-dx, 1, -dz).normalize()
-    }
 
-    let total = 0
-    for (let i = 0; i < layers.length; i++) {
-      const l = layers[i]
-      let d = 0
-      if (slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight) {
-        d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
-        if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
+      let total = 0
+      for (let i = 0; i < layers.length; i++) {
+        const l = layers[i]
+        let d = 0
+        if (slope >= l.minSlope && slope <= l.maxSlope && y >= l.minHeight && y <= l.maxHeight) {
+          d = typeof l.density === 'number' ? l.density : (l.density as DensityFn)(x, z)
+          if (d > 0 && l.cluster && l.cluster.strength > 0) d *= clusterFactor(l.cluster, x, z, clusterSeeds[i])
+        }
+        probs[i] = d > 0 ? d : 0
+        total += probs[i]
       }
-      probs[i] = d > 0 ? d : 0
-      total += probs[i]
-    }
-    if (total <= 0) continue
-    const norm = total > 1 ? total : 1
-    let pick = -1
-    let acc = 0
-    for (let i = 0; i < layers.length; i++) {
-      acc += probs[i] / norm
-      if (u < acc) {
-        pick = i
-        break
+      if (total <= 0) continue
+      const norm = total > 1 ? total : 1
+      let pick = -1
+      let acc = 0
+      for (let i = 0; i < layers.length; i++) {
+        acc += probs[i] / norm
+        if (u < acc) {
+          pick = i
+          break
+        }
       }
-    }
-    if (pick < 0) continue
+      if (pick < 0) continue
 
-    const l = layers[pick]
-    const rand = mulberry32(hash(Math.floor(u * 4294967296), seed, pick))
-    const yaw = voxelSnap(l.randomYaw ? rand() * Math.PI * 2 : 0, voxel.voxel, Math.PI / 2)
-    const s = l.scale[0] + (l.scale[1] - l.scale[0]) * rand()
-    const tint = 1 + (rand() * 2 - 1) * l.colorVariation
-    _q.setFromAxisAngle(UP, yaw)
-    if (l.tilt > 0) {
-      const dir = rand() * Math.PI * 2
-      _q.premultiply(_qt.setFromAxisAngle(_p.set(Math.cos(dir), 0, Math.sin(dir)), rand() * l.tilt))
+      const l = layers[pick]
+      const rand = mulberry32(hash(Math.floor(u * 4294967296), seed, pick))
+      const yaw = voxelSnap(l.randomYaw ? rand() * Math.PI * 2 : 0, voxel.voxel, Math.PI / 2)
+      const s = l.scale[0] + (l.scale[1] - l.scale[0]) * rand()
+      const tint = 1 + (rand() * 2 - 1) * l.colorVariation
+      _q.setFromAxisAngle(UP, yaw)
+      if (l.tilt > 0) {
+        const dir = rand() * Math.PI * 2
+        _q.premultiply(_qt.setFromAxisAngle(_p.set(Math.cos(dir), 0, Math.sin(dir)), rand() * l.tilt))
+      }
+      if (l.align > 0 && needNormal) {
+        _qa.setFromUnitVectors(UP, _n)
+        _q.premultiply(_qt.slerpQuaternions(IDENTITY, _qa, Math.min(1, l.align)))
+      }
+      _p.set(x, y - l.sink, z)
+      if (voxel.voxel > 0) {
+        const { voxel: a, voxelSize: vs } = voxel
+        _p.set(voxelSnap(x - vs / 2, a, vs) + vs / 2, voxelSnap(_p.y, a, vs), voxelSnap(z - vs / 2, a, vs) + vs / 2)
+      }
+      _m.compose(_p, _q, _s.set(s, s, s))
+      const o = out[pick]
+      for (let k = 0; k < 16; k++) o.push(_m.elements[k])
+      o.push(yaw, s, tint, u)
     }
-    if (l.align > 0 && needNormal) {
-      _qa.setFromUnitVectors(UP, _n)
-      _q.premultiply(_qt.slerpQuaternions(IDENTITY, _qa, Math.min(1, l.align)))
-    }
-    _p.set(x, y - l.sink, z)
-    if (voxel.voxel > 0) {
-      const { voxel: a, voxelSize: vs } = voxel
-      _p.set(voxelSnap(x - vs / 2, a, vs) + vs / 2, voxelSnap(_p.y, a, vs), voxelSnap(z - vs / 2, a, vs) + vs / 2)
-    }
-    _m.compose(_p, _q, _s.set(s, s, s))
-    const o = out[pick]
-    for (let k = 0; k < 16; k++) o.push(_m.elements[k])
-    o.push(yaw, s, tint, u)
+    next = points.length
+    return out.map((a) => new Float32Array(a))
   }
-  return out.map((a) => new Float32Array(a))
 }
 
 /** 0..1 clumping multiplier of a {@link ScatterCluster} at (x, z). */

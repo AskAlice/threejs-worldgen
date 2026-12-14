@@ -31,10 +31,10 @@ import {
   DEFAULT_PLACEMENT,
   groupSeed,
   INSTANCE_STRIDE,
-  placeTile,
   type PlacementRules,
   type RuleSpec,
-  type TileHeights
+  type TileHeights,
+  tilePlacer
 } from './placement.ts'
 
 /**
@@ -292,6 +292,10 @@ interface Tile {
   dist: number
   seen: number
   groups: Map<string, TileGroup>
+  /** Groups being placed on the main thread a budget at a time ({@link tilePlacer}). */
+  placers: Map<string, (deadline: number) => Float32Array[] | null>
+  /** Terrain height at the tile's centre (NaN off the terrain). */
+  ground: number
   heights: TileHeights | null
   /** Id of the worker job building its pending groups (0 = none). */
   job: number
@@ -636,26 +640,43 @@ export class Scatter {
       const cj = Math.floor(cam.z / ts)
       for (let i = ci - r; i <= ci + r; i++) {
         for (let j = cj - r; j <= cj + r; j++) {
-          const dist = Math.hypot(
+          const flat = Math.hypot(
             Math.max(i * ts - cam.x, 0, cam.x - (i + 1) * ts),
             Math.max(j * ts - cam.z, 0, cam.z - (j + 1) * ts)
           )
-          if (dist >= reach * h) continue
+          if (flat >= reach * h) continue
           const key = `${L}:${i},${j}`
           let tile = this.tiles.get(key)
           if (!tile) {
-            tile = { level: L, ix: i, iz: j, size: ts, dist, seen: 0, groups: new Map(), heights: null, job: 0 }
+            const ground = this.sampleHeight((i + 0.5) * ts, (j + 0.5) * ts)
+            tile = {
+              level: L,
+              ix: i,
+              iz: j,
+              size: ts,
+              dist: flat,
+              seen: 0,
+              groups: new Map(),
+              placers: new Map(),
+              ground,
+              heights: null,
+              job: 0
+            }
             this.tiles.set(key, tile)
           }
+          // The camera's height above the tile counts too (less the tile's size, for its relief), so a camera far
+          // above the ground streams none of what is under it.
+          const dy = cam.y - tile.ground - ts
+          const dist = dy > 0 ? Math.hypot(flat, dy) : flat
           tile.seen = frame
           tile.dist = dist
           for (const group of this.groups) {
             const range = group.reach[L]
             const has = tile.groups.has(group.key)
             if (!has && dist < range) pending.push({ tile, group })
-            else if (has && dist >= range * h) {
+            else if (dist >= range * h) {
+              if (has) this.dirty = true
               this.dropGroup(tile, group)
-              this.dirty = true
             }
           }
         }
@@ -676,7 +697,10 @@ export class Scatter {
     if (this.jobTerrain) this.submit(pending, this.jobTerrain)
     else
       for (const { tile, group } of pending) {
-        tile.groups.set(group.key, this.generate(tile, group))
+        // A big tile resumes where it stopped next frame, so the budget holds inside a tile too.
+        const tg = this.generate(tile, group, start + budget)
+        if (!tg) break
+        tile.groups.set(group.key, tg)
         builtCount++
         this.dirty = true
         if (performance.now() - start > budget) break
@@ -714,10 +738,23 @@ export class Scatter {
           const key = `${L}:${i},${j}`
           let tile = this.tiles.get(key) ?? built.get(key)
           if (!tile) {
-            tile = { level: L, ix: i, iz: j, size: ts, dist: 0, seen: 0, groups: new Map(), heights: null, job: 0 }
+            tile = {
+              level: L,
+              ix: i,
+              iz: j,
+              size: ts,
+              dist: 0,
+              seen: 0,
+              groups: new Map(),
+              placers: new Map(),
+              ground: NaN,
+              heights: null,
+              job: 0
+            }
             built.set(key, tile)
           }
           const tg = tile.groups.get(group.key) ?? this.generate(tile, group)
+          if (!tg) continue
           group.layers.forEach((li, k) => {
             const data = tg.layers[k].data
             for (let o = 0; o < data.length; o += INSTANCE_STRIDE) {
@@ -753,14 +790,27 @@ export class Scatter {
     this.object.removeFromParent()
   }
 
-  private generate(tile: Tile, group: LayerGroup): TileGroup {
-    const s = this.settings
-    const x0 = tile.ix * tile.size
-    const z0 = tile.iz * tile.size
-    if (s.heightCells > 0)
-      tile.heights ??= buildTileHeights(x0, z0, tile.size, this.sampleHeight, s.heightCells, 0.05 * 4 ** tile.level)
-    const layers = group.layers.map((i) => this.placing[i])
-    const data = placeTile(layers, x0, z0, tile.size, groupSeed(s.seed, group.key), this.sampleHeight, s, tile.heights)
+  /**
+   * Places a group on a tile until `deadline` (a `performance.now()` time): null if not done yet, and the next call
+   * resumes where this one stopped. The default places it all at once.
+   */
+  private generate(tile: Tile, group: LayerGroup, deadline = Infinity): TileGroup | null {
+    let placer = tile.placers.get(group.key)
+    if (!placer) {
+      const s = this.settings
+      const x0 = tile.ix * tile.size
+      const z0 = tile.iz * tile.size
+      if (s.heightCells > 0)
+        tile.heights ??= buildTileHeights(x0, z0, tile.size, this.sampleHeight, s.heightCells, 0.05 * 4 ** tile.level)
+      const layers = group.layers.map((i) => this.placing[i])
+      placer = tilePlacer(layers, x0, z0, tile.size, groupSeed(s.seed, group.key), this.sampleHeight, s, tile.heights)
+    }
+    const data = placer(deadline)
+    if (!data) {
+      tile.placers.set(group.key, placer)
+      return null
+    }
+    tile.placers.delete(group.key)
     return this.tileGroup(group, data)
   }
 
@@ -843,6 +893,7 @@ export class Scatter {
 
   /** Takes a group's instances out of the slabs and forgets it. */
   private dropGroup(tile: Tile, group: LayerGroup) {
+    tile.placers.delete(group.key)
     const tg = tile.groups.get(group.key)
     tile.groups.delete(group.key)
     if (!tg) return

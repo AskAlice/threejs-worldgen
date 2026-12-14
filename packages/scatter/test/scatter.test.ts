@@ -34,6 +34,7 @@ import {
   scatterFadeMask,
   selectLod
 } from '../src/index.ts'
+import { tilePlacer } from '../src/placement.ts'
 
 function minDistance(points: Float32Array | number[], stride = 3) {
   let best = Infinity
@@ -123,6 +124,22 @@ test('placement: deterministic, respects density and filters', () => {
   // Function densities see world coordinates.
   const east = placeTile([layer('a', { density: (x: number) => (x > 15 ? 1 : 0) })], 0, 0, 30, 9, flat)[0]
   for (let o = 0; o < east.length; o += INSTANCE_STRIDE) assert.ok(east[o + 12] > 15)
+})
+
+test('placement in steps: a tile placed one batch per call equals the tile placed at once (common 149)', () => {
+  const layers = [layer('oak', { density: 0.5 }), layer('fern', { density: 0.7 })]
+  const hill = (x: number, z: number) => 0.3 * x + 0.1 * z
+  const whole = placeTile(layers, 0, 0, 40, 3, hill)
+  const step = tilePlacer(layers, 0, 0, 40, 3, hill)
+  // A deadline already past still places one batch per call, so the tile always finishes.
+  let calls = 1
+  let out = step(-Infinity)
+  for (; !out; calls++) out = step(-Infinity)
+  assert.ok(calls > 3, `${calls} calls`)
+  assert.deepEqual(
+    out.map((a) => [...a]),
+    whole.map((a) => [...a])
+  )
 })
 
 test('placement: a group shares one point set, so its layers never overlap', () => {

@@ -136,6 +136,39 @@ test('same seed, same instances whatever path the camera took (tiles of every py
   for (const s of [a, b, c]) s.dispose()
 })
 
+test('a tiny build budget places tiles a batch at a time and ends with the same instances (common 149)', () => {
+  const options = { terrain: hills, seed: 5, maxDistance: 340, layers: forest() }
+  const whole = Scatter.create({ camera: camera(0, 0), ...options })
+  const sliced = new Scatter({ camera: camera(0, 0), ...options })
+  const step = (sliced as unknown as { stepWarmup(budget: number): number }).stepWarmup.bind(sliced)
+  let updates = 1
+  while (step(-1) > 0) updates++
+  const tiles = (sliced as unknown as { tiles: Map<string, { groups: Map<string, unknown> }> }).tiles
+  const built = [...tiles.values()].reduce((n, t) => n + t.groups.size, 0)
+  assert.ok(updates > built, `${updates} updates for ${built} tile groups: some tiles took several`)
+  assert.deepEqual(drawn(sliced), drawn(whole))
+  assert.deepEqual(sliced.query(20, -30, 80), whole.query(20, -30, 80))
+  for (const s of [whole, sliced]) s.dispose()
+})
+
+test('a camera high above the terrain streams nothing under it; coming down streams the same tiles (common 116)', () => {
+  // No hysteresis: levels picked on the way down would otherwise stay a band longer than in a fresh scatter.
+  const options = { terrain: hills, seed: 5, maxDistance: 900, lodHysteresis: 0, layers: forest(900) }
+  const high = Scatter.create({ camera: camera(0, 0, 5000), ...options })
+  assert.equal(high.stats.instances, 0)
+  assert.equal(high.stats.visible, 0)
+  high.camera.position.y = 600
+  moveTo(high, 0, 0)
+  const at600 = high.stats.instances
+  assert.ok(at600 > 0, 'the far impostor tiles reach 600 m up')
+  high.camera.position.y = 20
+  moveTo(high, 0, 0)
+  assert.ok(high.stats.instances > at600)
+  const low = Scatter.create({ camera: camera(0, 0), ...options })
+  assert.deepEqual(drawn(high), drawn(low))
+  for (const s of [high, low]) s.dispose()
+})
+
 test('flying at 100 m/s uploads only what joins the slabs: within 256 KB a frame, never a whole slab', () => {
   const scatter = Scatter.create({ camera: camera(0, 0), terrain: hills, seed: 3, maxDistance: 340, layers: forest() })
   const slabBytes = () => {
