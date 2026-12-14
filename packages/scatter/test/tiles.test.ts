@@ -136,19 +136,44 @@ test('same seed, same instances whatever path the camera took (tiles of every py
   for (const s of [a, b, c]) s.dispose()
 })
 
-test('a tiny build budget places tiles a batch at a time and ends with the same instances (common 149)', () => {
+test('a tiny build budget places tiles a batch at a time, counts what is left, and ends with the same instances (common 149)', () => {
   const options = { terrain: hills, seed: 5, maxDistance: 340, layers: forest() }
   const whole = Scatter.create({ camera: camera(0, 0), ...options })
   const sliced = new Scatter({ camera: camera(0, 0), ...options })
-  const step = (sliced as unknown as { stepWarmup(budget: number): number }).stepWarmup.bind(sliced)
+  // `stats.pending` counts the tile groups still to build: a loading screen can wait for it (common 116).
+  sliced.update(-1)
   let updates = 1
-  while (step(-1) > 0) updates++
+  while (sliced.stats.pending > 0) {
+    sliced.update(-1)
+    updates++
+  }
+  sliced.update()
+  assert.equal(sliced.stats.pending, 0, 'none once every tile is in, at rest too')
   const tiles = (sliced as unknown as { tiles: Map<string, { groups: Map<string, unknown> }> }).tiles
   const built = [...tiles.values()].reduce((n, t) => n + t.groups.size, 0)
   assert.ok(updates > built, `${updates} updates for ${built} tile groups: some tiles took several`)
   assert.deepEqual(drawn(sliced), drawn(whole))
   assert.deepEqual(sliced.query(20, -30, 80), whole.query(20, -30, 80))
   for (const s of [whole, sliced]) s.dispose()
+})
+
+test('a far build budget holds the far tiles back while the near ones fill in; they resume to the same instances', () => {
+  const options = { terrain: hills, seed: 5, maxDistance: 900, layers: forest(900) }
+  const whole = Scatter.create({ camera: camera(0, 0), ...options })
+  // The impostors reach 900 m, so they stream on the far (256 m) tiles; a cap of 0 gives those one point a frame.
+  const capped = new Scatter({ camera: camera(0, 0), ...options, farBuildBudget: 0 })
+  capped.update(Infinity)
+  const near = (keys: string[]) => keys.filter((k) => !k.split('|')[0].endsWith(':impostor'))
+  assert.deepEqual(near(drawn(capped)), near(drawn(whole)), 'every near tile is in after one frame')
+  const left = capped.stats.pending
+  assert.ok(left > 0, 'the far ones are still to come')
+  capped.update(Infinity)
+  assert.equal(capped.stats.pending, left, 'a point a frame finishes no far tile')
+  capped.set({ farBuildBudget: Infinity })
+  capped.update(Infinity)
+  assert.equal(capped.stats.pending, 0)
+  assert.deepEqual(drawn(capped), drawn(whole))
+  for (const s of [whole, capped]) s.dispose()
 })
 
 test('a camera high above the terrain streams nothing under it; coming down streams the same tiles (common 116)', () => {

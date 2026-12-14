@@ -121,6 +121,13 @@ export interface ScatterSettings {
   maxDistance: number
   /** Milliseconds per frame spent generating tiles, nearest first. */
   buildBudget: number
+  /**
+   * Of `buildBudget`, the most milliseconds per frame the tiles of the far pyramid levels (above the first) may take.
+   * The near tiles keep the rest, so after a camera jump the ground around the camera fills in first and the far
+   * tiles cost no more than this while they catch up (one step of one tile a frame at least, so 0 still gets there).
+   * Infinity (the default) caps nothing. Tiles built by worker jobs (rule specs) are not capped.
+   */
+  farBuildBudget: number
   /** Fractional band around LOD distances that an instance must cross before switching level (stops flicker). */
   lodHysteresis: number
   /**
@@ -189,6 +196,8 @@ export interface ScatterStats {
   uploaded: number
   /** Tile groups outside the view frustum at the last refresh (levels that cast shadows are never culled). */
   culled: number
+  /** Tile groups in range still to build after the last update (on this thread or the workers); 0 once all are in. */
+  pending: number
 }
 
 /** One placed instance, as returned by {@link Scatter.query}. */
@@ -214,6 +223,7 @@ const DEFAULTS: Omit<ScatterSettings, 'layers' | 'origin' | 'frame'> = {
   tileSize: 64,
   maxDistance: 600,
   buildBudget: 4,
+  farBuildBudget: Infinity,
   lodHysteresis: 0.1,
   refreshDistance: 1,
   tileReach: [600, 2400],
@@ -347,7 +357,7 @@ export class Scatter {
   /** Root of all pooled meshes. Added to `scene` for you when one is passed to {@link Scatter.create}. */
   readonly object = new Group()
   /** Live counters, refreshed on every {@link Scatter.update}. */
-  readonly stats: ScatterStats = { tiles: 0, instances: 0, visible: 0, meshes: 0, uploaded: 0, culled: 0 }
+  readonly stats: ScatterStats = { tiles: 0, instances: 0, visible: 0, meshes: 0, uploaded: 0, culled: 0, pending: 0 }
   /** Camera the tiles follow. Can be swapped at any time. */
   camera: Camera
   /** Resolved settings. Read-only: change them with {@link Scatter.set} / {@link Scatter.reset}. */
@@ -627,6 +637,7 @@ export class Scatter {
     // Streaming depends only on local position. A budget-limited pass must resume even at rest; a turn only re-culls.
     if (!this.dirty && this.settledCamera.equals(cam)) {
       if (this.viewChanged()) this.refresh(cam, false)
+      this.stats.pending = 0
       return 0
     }
     this.settledCamera.set(NaN, NaN, NaN)
@@ -698,16 +709,29 @@ export class Scatter {
     const start = performance.now()
     let builtCount = 0
     if (this.jobTerrain) this.submit(pending, this.jobTerrain)
-    else
+    else {
+      let farMs = 0
+      let farStepped = false // the far tiles get one step a frame at least, whatever the cap
       for (const { tile, group } of pending) {
-        // A big tile resumes where it stopped next frame, so the budget holds inside a tile too.
-        const tg = this.generate(tile, group, start + budget)
-        if (!tg) break
-        tile.groups.set(group.key, tg)
-        builtCount++
-        this.dirty = true
+        const far = tile.level > 0
+        if (far && farStepped && farMs >= s.farBuildBudget) continue
+        const t0 = performance.now()
+        // A big tile resumes where it stopped next frame, so the budget holds inside a tile too (a far one's at what
+        // is left of the far budget, and the near tiles after it still get the rest).
+        const deadline = far ? Math.min(start + budget, t0 + s.farBuildBudget - farMs) : start + budget
+        const tg = this.generate(tile, group, deadline)
+        if (far) {
+          farMs += performance.now() - t0
+          farStepped = true
+        }
+        if (tg) {
+          tile.groups.set(group.key, tg)
+          builtCount++
+          this.dirty = true
+        } else if (!far) break
         if (performance.now() - start > budget) break
       }
+    }
     // A tile's height lattice is only needed while some of its groups are still to build.
     for (const tile of this.tiles.values())
       if (tile.heights && this.groups.every((g) => !(tile.dist < g.reach[tile.level]) || tile.groups.has(g.key)))
@@ -717,7 +741,8 @@ export class Scatter {
     if (this.dirty || moved) this.refresh(cam, true)
     else if (this.viewChanged()) this.refresh(cam, false)
     if (builtCount === pending.length) this.settledCamera.copy(cam)
-    return Math.max(0, pending.length - builtCount)
+    this.stats.pending = Math.max(0, pending.length - builtCount)
+    return this.stats.pending
   }
 
   /**

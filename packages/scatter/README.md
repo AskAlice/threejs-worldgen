@@ -81,6 +81,7 @@ function, and `ref` gives you the `ScatterImpl` instance (for `query` and `stats
 | `heightCells` | `16` | Cells per side of the height lattice a tile samples once for all its layers; steep or rough ground still takes the exact height. `0` = exact heights only. |
 | `maxDistance` | `600` | Nothing beyond this (each layer also stops at its last LOD distance). |
 | `buildBudget` | `4` | Milliseconds per frame for generating tiles, nearest first. |
+| `farBuildBudget` | `Infinity` | Of `buildBudget`, the most milliseconds per frame the far pyramid levels' tiles may take (at least one step each frame), so after a camera jump the near tiles fill in first and the far ones cost no more than this. Tiles built on the worker pool are not capped. |
 | `lodHysteresis` | `0.1` | Fractional band an instance must cross to switch level. |
 | `refreshDistance` | `1` | Camera movement (m) that re-picks levels; only tiles straddling a level's distance are re-sorted per instance. |
 | `rules` | `null` | `ScatterRules`: named functions built from rule specs, `{ density: { name: (params, shared) => (x, z) => d }, height: { name: (params, shared) => (x, z) => y } }`. |
@@ -170,9 +171,11 @@ per-instance effects. There is still one draw call per level: the impostor is a 
 Each pool is a persistent slab: a tile's instances take slots when they enter a level and give them back when they
 leave (the slab's last instance moves into the hole), so a moving camera uploads only the slots that changed, one
 update range per run of them (`stats.uploaded` counts the bytes). Tiles outside the view frustum leave the levels that
-don't cast shadows (`stats.culled`). Pools start at 1100 instances and double as needed. That keeps three.js on its vertex-attribute instancing path (a
-smaller pool would put its matrices in a uniform buffer that is reallocated when the pool grows). Replaced pools are
-dropped (and garbage-collected) rather than `dispose()`d, because their geometry buffers are shared with the layer.
+don't cast shadows (`stats.culled`). `stats.pending` counts the tile groups in range still to build (a loading screen can
+wait for it to reach 0). Pools start at 1100 instances and double as needed. That keeps three.js on its vertex-attribute
+instancing path (a smaller pool would put its matrices in a uniform buffer that is reallocated when the pool grows).
+Replaced pools are dropped (and garbage-collected) rather than `dispose()`d, because their geometry buffers are shared
+with the layer.
 
 Multi-material levels are split into single-material meshes. In a shadow pass three.js draws every object with one
 override material and keys its render object by object, so the groups of a material-array mesh would share one
