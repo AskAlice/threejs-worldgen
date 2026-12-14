@@ -51,3 +51,14 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Where corridors 
     road bridge `-3146.5,-93.9,-4062.2,-3152.0,-97.3,-4072.5`, track bridge
     `-2081.5,-79.6,-4188.8,-2086.0,-83.0,-4195.0`, track ford `-2579.9,-85.7,-4117.1,-2583.5,-88.1,-4114.8`. The heights
     the shots are to show are covered by the Node test (no ribbon vertex under water; abutments buried at both ends).
+- **2026-12-13** — Coordinator's shot attempts for box 3, still no images:
+  1. The script pointed at the 124 agent's worktree, which was removed when the task ended, and Vite refused a second
+     dev server in the fallback checkout (`vite:command-lock`). Stopped.
+  2. Re-run from the coordinator's checkout with `--bypass-lock`: it waited ~1.5 h for the GPU lock, then ran ~30 min
+     (culvert and road bridge pages loaded at 55–60 fps, 0 errors) until the 2 h task limit stopped it. No image was
+     kept: `demo-shot.mjs --targets` splits its list on commas, so each `cam=` / `sun=` value became its own target
+     and the single-file `mv` failed.
+  Fixed in both scripts (`forest-124-shots.sh`, `forest-124-shots-main.sh` in the coordinator's directory): commas in
+  the query are sent as `%2C`, which `URLSearchParams` decodes. The `-main` copy runs from a checkout the coordinator
+  owns. The shots take ~12 min once the lock is held; run under `flock -w 7000` when the queue is short.
+
