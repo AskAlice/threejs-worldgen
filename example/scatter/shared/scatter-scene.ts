@@ -19,16 +19,31 @@ import {
 import { globeDrop } from '../../shared/globe'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
-import { type CoverReader, saplingOf, understorySpecies } from '../../shared/cover-density'
+import {
+  type CoverReader,
+  riparianSpecies,
+  saplingOf,
+  scatterSpecies,
+  understorySpecies
+} from '../../shared/cover-density'
 import { worldWorkers } from '../../shared/world-workers'
-import { SMALL_FLORA_RE, type SightClearance, VEG_COVER, VEG_RULES, VEG_WORLD, type VegParams } from './veg-rules'
+import {
+  OPEN_FLORA,
+  SMALL_FLORA_RE,
+  type SightClearance,
+  VEG_COVER,
+  VEG_RULES,
+  VEG_WORLD,
+  type VegParams
+} from './veg-rules'
 
 export type { SightClearance }
 
 // Shared scene of the threejs-scatter sandboxes (scatter.ts and scatter-r3f.tsx): tree, shrub, understory and
 // rock species from threejs-trees streamed by threejs-scatter over the globe world, trees where the world's cover field
-// puts forest (threejs-biomes `coverAt`), the biomes' understory and forest floor by the light under that cover,
-// shrubs and rocks by biome, all kept off water, a clear overlook kept free of tall trees, and ambient biome-tinted
+// puts forest (threejs-biomes `coverAt`), the biomes' understory, forest floor, edge band and clearing plants by the
+// light under that cover, waterside plants along creeks (lily pads on still water), shrubs, open-ground and dry-country
+// flora and rocks by biome, all kept off water, a clear overlook kept free of tall trees, and ambient biome-tinted
 // threejs-grass. `?lineup` shows every species preset in a row instead;
 // `?cam=x,y,z,tx,ty,tz` overrides the view; `?noimpostors` turns off impostor baking; `?treeline=°C` sets the world's
 // treeline temperature (its mountains are below the default 2 °C treeline); `?nocreeks` turns the world's creeks off.
@@ -174,6 +189,35 @@ const UNDERSTORY: VegetationSpecies[] = [...understory].flatMap(([name, { spacin
     ...rules
   }))
 })
+/**
+ * Waterside plants (`BiomeDef.riparian`) and open-ground flora (`OPEN_FLORA` from the scatter tables) not already in
+ * the understory (common 126), each at its closest table spacing; their density comes from `createFloraDensity` (in
+ * the `veg` rule). Willow and alder share the broadleaf trees' points, so they never stand in a canopy tree's trunk.
+ */
+const FLORA: VegetationSpecies[] = (() => {
+  const near = new Map(riparianSpecies(BIOMES))
+  for (const [name, e] of scatterSpecies(BIOMES, OPEN_FLORA)) {
+    const o = near.get(name)
+    near.set(name, o ? { spacing: Math.min(o.spacing, e.spacing), cluster: Math.max(o.cluster, e.cluster) } : e)
+  }
+  return [...near]
+    .filter(([name]) => !understory.has(name))
+    .map(([name, { spacing, cluster }]) => ({
+      name,
+      density: 1,
+      variants: 1,
+      spacing,
+      cluster: clump(cluster),
+      ...(name === 'willow' || name === 'alder' ? { group: 'broadleaf' } : {}),
+      // Lily pads float on the water surface (the `world` height rule puts it under them).
+      ...(name === 'lilyPad' ? { sink: 0, maxSlope: Infinity } : {})
+    }))
+})()
+for (const s of UNDERSTORY) if (s.name === 'apple') s.group = 'broadleaf' // edge and orchard apples, among the trees
+/** The plants placed by the biome tables (understory, waterside and open-ground flora), baked at half the atlas size. */
+const TABLE_FLORA = [...UNDERSTORY, ...FLORA]
+/** Orchard trees (`BiomeDef.orchard`) the canopy grows in farmland orchards: apples. */
+const ORCHARD_TREES = new Set(BIOMES.flatMap((b) => b.orchard ?? []))
 
 // Trees (all but SMALL_FLORA_RE and the understory) draw the cover field: `density` 1 keeps as many as the cover asks
 // for, split between them in each biome's proportions; lower it to thin a species out. They take no `cluster`: the
@@ -308,7 +352,7 @@ export const SPECIES: VegetationSpecies[] = [
   // Geological boulders & rocks
   { name: 'boulder', density: 0.16, variants: 1 },
   { name: 'rock', density: 0.22, variants: 1 },
-  ...UNDERSTORY
+  ...TABLE_FLORA
 ]
 
 /** The overlook the default view searches around, and the direction it looks. */
@@ -351,7 +395,7 @@ export function vegScatter(world: World, sight: SightClearance, camOverride: boo
   // ponytail: tiles built before an edit keep the old world; regenerate the scatter if the sandbox ever edits it live.
   world.onChange(share)
   const trees = SPECIES.map((s) => s.name).filter(
-    (n) => !SMALL_FLORA_RE.test(n) && !UNDERSTORY.some((u) => u.name === n)
+    (n) => !SMALL_FLORA_RE.test(n) && (!TABLE_FLORA.some((u) => u.name === n) || ORCHARD_TREES.has(n))
   )
   const params: Omit<VegParams, 'species' | 'share'> = { sight, camOverride, trees, saplings: SAPLINGS }
   const density: RuleSpec = { rule: 'veg', params }
@@ -411,8 +455,9 @@ export async function buildVegetationLayers(
 ) {
   const t = performance.now()
   const impostor = veg.impostor as VegetationImpostor
-  // Two calls, each reporting half of the progress: the understory (plants ≤ 4.5 m, impostors only past 10–130 m)
-  // bakes at half the atlas size, a quarter of the GPU memory of its 14 species (gate 110's WebGL budget).
+  // Two calls, each reporting half of the progress: the table flora (understory, edge, clearing, waterside and
+  // open-ground plants, nearly all ≤ 5 m) bakes at half the atlas size, a quarter of the GPU memory of its 33 species
+  // (gate 110's WebGL budget).
   const build = (part: VegetationSpecies[], i: number, atlas: VegetationImpostor) =>
     createVegetationLayers({
       species: part.map((s) => ({ ...s, variants: s.variants ?? veg.variants, density: veg.density[s.name] })),
@@ -429,11 +474,11 @@ export async function buildVegetationLayers(
     })
   const layers = [
     ...(await build(
-      SPECIES.filter((s) => !UNDERSTORY.includes(s)),
+      SPECIES.filter((s) => !TABLE_FLORA.includes(s)),
       0,
       impostor
     )),
-    ...(await build(UNDERSTORY, 1, { ...impostor, size: (impostor.size ?? 1024) / 2 }))
+    ...(await build(TABLE_FLORA, 1, { ...impostor, size: (impostor.size ?? 1024) / 2 }))
   ]
   console.log(`vegetation layers: ${(performance.now() - t).toFixed(0)} ms`)
   return layers

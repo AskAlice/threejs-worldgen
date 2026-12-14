@@ -112,8 +112,9 @@ test('marsh and dry washes shape the sandbox scatter, the same in a worker as on
       { key: 'k', layers: [{ ...DEFAULT_PLACEMENT, name: `${species}#0`, spacing: 2, density: veg(species, 1) }] }
     ]
     const [[data]] = buildScatterTile(job, VEG_RULES, new Map<string, unknown>([[VEG_WORLD, world]]))
-    const out: { x: number; z: number }[] = []
-    for (let o = 0; o < data.length; o += INSTANCE_STRIDE) out.push({ x: data[o + 12], z: data[o + 14] })
+    const out: { x: number; y: number; z: number }[] = []
+    for (let o = 0; o < data.length; o += INSTANCE_STRIDE)
+      out.push({ x: data[o + 12], y: data[o + 13], z: data[o + 14] })
     return out
   }
   const wet = createGlobeWorld({ creeks: { enabled: true } })
@@ -125,8 +126,8 @@ test('marsh and dry washes shape the sandbox scatter, the same in a worker as on
       [3232, 2240]
     ])[0] > 0
   )
-  // Marsh: more tussocks, fewer rocks than the same ground without creeks.
-  const tussocks = [count(wet, 704, -480, 'bunchgrass').length, count(dry, 704, -480, 'bunchgrass').length]
+  // Marsh: sedge tussocks, fewer rocks than the same ground without creeks.
+  const tussocks = [count(wet, 704, -480, 'sedge').length, count(dry, 704, -480, 'sedge').length]
   const rocks = [count(wet, 704, -480, 'rock').length, count(dry, 704, -480, 'rock').length]
   assert.ok(tussocks[0] > tussocks[1], `tussocks ${tussocks[0]} in marsh vs ${tussocks[1]}`)
   assert.ok(rocks[0] < rocks[1], `rocks ${rocks[0]} in marsh vs ${rocks[1]}`)
@@ -142,4 +143,58 @@ test('marsh and dry washes shape the sandbox scatter, the same in a worker as on
     }
   }
   assert.ok(bed > 0, `${bed} rocks in dry wash beds`)
+
+  // Lily pads float on the pond's surface (the height rule's water level there), and nowhere on dry ground.
+  const pads = count(wet, 704, -480, 'lilyPad')
+  assert.ok(pads.length > 0, 'lily pads on the pond')
+  for (const d of pads) {
+    const s = wet.sample(d.x, d.z)
+    assert.ok(s.waterLevel > s.elevation && Math.abs(d.y - s.waterLevel) < 0.05, `pad at ${d.y} on ${s.waterLevel}`)
+  }
+  assert.equal(count(dry, 704, -480, 'lilyPad').length, 0, 'no pond without creeks')
+})
+
+test('on worker tiles waterside plants line the creeks, brambles crowd stand edges and bracken fills clearings', () => {
+  const world = createGlobeWorld({ creeks: { enabled: true } })
+  const lattice = new CoverLattice({ world })
+  const shared = new Map<string, unknown>([
+    [VEG_WORLD, world],
+    [VEG_COVER, (x: number, z: number) => lattice.sample(x, z)]
+  ])
+  const instances = (x0: number, z0: number, species: string, spacing: number) => {
+    const job = tileJob(x0, z0)
+    job.groups = [
+      { key: 'k', layers: [{ ...DEFAULT_PLACEMENT, name: `${species}#0`, spacing, density: veg(species, 1) }] }
+    ]
+    const [[data]] = buildScatterTile(job, VEG_RULES, shared)
+    const out: { x: number; z: number }[] = []
+    for (let o = 0; o < data.length; o += INSTANCE_STRIDE) out.push({ x: data[o + 12], z: data[o + 14] })
+    return out
+  }
+  // Sedge and willow stand within their creek's riparian strip (or marsh), never away from water.
+  let near = 0
+  for (const [x0, z0] of [
+    [704, -480],
+    [640, -448],
+    [768, -512]
+  ])
+    for (const species of ['sedge', 'willow']) {
+      for (const d of instances(x0, z0, species, species === 'sedge' ? 1.2 : 8)) {
+        const creek = world.creekAt(d.x, d.z)
+        const wet = creek.distance < creek.riparian || world.sample(d.x, d.z).marsh > 0
+        assert.ok(wet, `${species} at ${d.x}, ${d.z} is by water`)
+        near++
+      }
+    }
+  assert.ok(near > 0, 'waterside plants grow')
+
+  // Brambles stand in or by a stand and crowd its edge (a 0.2-cover margin) over its deep shade; bracken keeps to
+  // clearings, where half the light or more reaches the ground.
+  const edge = instances(1280, 128, 'bramble', 3)
+  const deep = instances(0, 512, 'bramble', 3)
+  for (const d of [...edge, ...deep]) assert.ok(lattice.sample(d.x, d.z) > 0.02, `bramble at ${d.x}, ${d.z} by a stand`)
+  assert.ok(edge.length > 2 * deep.length, `${edge.length} brambles at the edge, ${deep.length} deep in`)
+  const bracken = instances(1280, 128, 'bracken', 1.8)
+  assert.ok(bracken.length > 0, 'bracken grows in the clearing')
+  for (const d of bracken) assert.ok(lattice.sample(d.x, d.z) < 0.5, `bracken at ${d.x}, ${d.z} in the open`)
 })

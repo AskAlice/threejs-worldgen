@@ -1,19 +1,36 @@
-import { CoverLattice, canopyLight, createSample, sharedWorld, World } from 'threejs-biomes'
+import {
+  CoverLattice,
+  canopyLight,
+  createFarmlandSample,
+  createSample,
+  farmlandAt,
+  sharedWorld,
+  World
+} from 'threejs-biomes'
 import { SettlementLandUse } from 'threejs-city'
 import type { DensityFn, ScatterRules } from 'threejs-scatter'
-import { createCanopyDensity, createUnderstoryDensity } from '../../shared/cover-density.ts'
+import { createCanopyDensity, createFloraDensity, stillWater } from '../../shared/cover-density.ts'
 import { globeDrop } from '../../shared/globe-world.ts'
 
 // The scatter sandbox's vegetation density and terrain as threejs-scatter rules, so its tiles build on the world
 // worker pool (example/shared/world-worker.ts serves them) and on the main thread to the same instances. No three.js
 // here: workers import this file.
 
-/** Low flora and rocks (cleared close to the camera only); trees, shrubs and saplings are cleared wider. */
+/**
+ * Low flora and rocks (cleared close to the camera only, and left in power-line corridors); trees, tall shrubs and
+ * saplings are cleared wider.
+ */
 export const SMALL_FLORA_RE =
-  /^(?:fern|shrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|rock|boulder|forestHerb|tropicalHerb|bilberry|fungi|deadfall|stump)(?:#|$)/
+  /^(?:fern|shrub|sagebrush|rabbitbrush|creosote|yucca|savannahGrass|bunchgrass|rock|boulder|forestHerb|tropicalHerb|bilberry|fungi|deadfall|stump|bramble|berryBush|gorse|maquis|bracken|fireweed|flowers|tallGrassTuft|sedge|cottonGrass|cushionPlant|succulent|agave|lilyPad)(?:#|$)/
 const ROCK_RE = /^(?:rock|boulder)(?:#|$)/
-/** Marsh plants: tussocks (sedge) and wet scrub (willow, fern). */
-const MARSH_RE = /^(?:bunchgrass|savannahGrass|shrub|fern)(?:#|$)/
+/** Ferns crowd marsh with the waterside plants (sedge, willow, alder: `BiomeDef.riparian`). */
+const MARSH_RE = /^fern(?:#|$)/
+
+/**
+ * Open-ground flora placed by the biomes' scatter tables alone (no fallbacks): flowers, heath and dry-country plants,
+ * cushion plants and bog cotton.
+ */
+export const OPEN_FLORA = ['flowers', 'gorse', 'maquis', 'succulent', 'agave', 'cushionPlant', 'cottonGrass', 'sedge']
 
 function distToSegmentXZ(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
   const abx = bx - ax
@@ -37,10 +54,12 @@ export interface SightClearance {
 
 /**
  * Per-species density: trees follow the cover field (`cover`, which marsh thins), split by the biome mix; the biomes'
- * understory by the light under that cover (young `saplings` for their saplings); shrubs, ferns and rocks by biome
- * weights with moisture/aridity/elevation fallbacks, steppe plants also by that light; tussocks and wet scrub crowd
- * marsh, where dry-country plants, understory and rocks thin out; dry wash beds keep only their rocks; nothing on
- * water, in the sight clearance or in the world's land-use clearings (corridors, farmland).
+ * understory, edge and clearing plants by the light under that cover (young `saplings` for their saplings), their
+ * open-ground flora (`OPEN_FLORA`) by that light too, their waterside plants along creeks and in marsh, lily pads on
+ * still water (`createFloraDensity`); shrubs, ferns and rocks by biome weights with moisture/aridity/elevation
+ * fallbacks, steppe plants also by that light; ferns crowd marsh, where dry-country plants, understory and rocks thin
+ * out; dry wash beds keep only their rocks; nothing else on water, in the sight clearance or in the world's land-use
+ * clearings (corridors, farmland).
  */
 export function createVegDensity(
   world: World,
@@ -56,8 +75,27 @@ export function createVegDensity(
       bestSpecies[entry.species] = Math.max(bestSpecies[entry.species] ?? 0, entry.probability)
     }
   }
-  const canopy = createCanopyDensity(world, trees, cover)
-  const understory = createUnderstoryDensity(world, saplings, cover)
+  // Orchard parcels grow their biome's orchard tree (apples), at the parcel's exact edges.
+  const farm = createFarmlandSample()
+  let orchardX = Number.NaN
+  let orchardZ = Number.NaN
+  let inOrchard = false
+  const orchard = (x: number, z: number) => {
+    if (x !== orchardX || z !== orchardZ) {
+      orchardX = x
+      orchardZ = z
+      inOrchard = farmlandAt(world, x, z, farm).kind === 'orchard'
+    }
+    return inOrchard
+  }
+  const canopy = createCanopyDensity(world, trees, cover, world.landUse ? orchard : undefined)
+  const flora = createFloraDensity(
+    world,
+    saplings,
+    OPEN_FLORA,
+    cover,
+    (x, z) => world.options.seaLevel - globeDrop(x, z)
+  )
   // Corridor strips and farmland at their exact edges (the 16 m cover lattice blurs them).
   const landUse = world.landUse instanceof SettlementLandUse ? world.landUse : null
 
@@ -151,12 +189,16 @@ export function createVegDensity(
     if (!isSmall && distCorridor < sightClearance.corridorRadius) return 0
     if (hasCamOverride && isSmall && distCorridor < 2.1) return 0
     if (landUse?.clears(x, z, !isSmall)) return 0
+    if (flora.floats.has(name)) return flora.density(name, x, z, sampleVegPoint(x, z))
 
     if (!isWaterSafe(x, z, isSmall ? 1.0 : 2.2, isSmall ? 0.65 : 1.0, isSmall ? 0.5 : 0.7, ROCK_RE.test(name))) return 0
 
     // `isWaterSafe` already filled `vegSample` for `(x, z)`
-    if (understory.species.has(name))
-      return vegSample.wash > 0.5 ? 0 : understory.density(name, x, z, vegSample) * (1 - vegSample.marsh)
+    if (flora.species.has(name)) {
+      if (vegSample.wash > 0.5) return 0
+      const rows = canopy.trees.has(name) ? canopy.density(name, x, z, vegSample) : 0 // orchard apples
+      return flora.density(name, x, z, vegSample) + rows
+    }
     if (!isSmall) return canopy.density(name, x, z, vegSample)
     if (vegSample.wash > 0.5) return 0.7 // cobbles and boulders in a dry wash bed
     const base = small(name, x, z)
@@ -195,7 +237,7 @@ function worldOf(shared: ReadonlyMap<string, unknown>): World {
 const covers = new WeakMap<World, CoverLattice>()
 const densities = new WeakMap<World, Map<string, ReturnType<typeof createVegDensity>>>()
 
-/** Rules of the sandbox scatter: `veg` density per species, `world` terrain height. */
+/** Rules of the sandbox scatter: `veg` density per species, `world` terrain height (water height under lily pads). */
 export const VEG_RULES: ScatterRules = {
   density: {
     veg: ({ sight, camOverride, trees, saplings, species, share }: VegParams, shared): DensityFn => {
@@ -218,5 +260,15 @@ export const VEG_RULES: ScatterRules = {
       return (x, z) => share * density(species, x, z)
     }
   },
-  height: { world: (_params, shared) => worldOf(shared).height }
+  // Ground height, or the surface of still water, where only floating plants grow (lily pads).
+  height: {
+    world: (_params, shared) => {
+      const world = worldOf(shared)
+      const s = createSample(8)
+      return (x, z) => {
+        world.sample(x, z, s)
+        return stillWater(s, world.options.seaLevel - globeDrop(x, z)) > 0 ? s.waterLevel : s.elevation
+      }
+    }
+  }
 }
