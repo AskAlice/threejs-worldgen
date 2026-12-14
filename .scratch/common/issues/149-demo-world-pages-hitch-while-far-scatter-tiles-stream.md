@@ -62,31 +62,31 @@ the main thread. The scatter page uses density rules and builds on workers. `Sca
        the candidate out.
     3. `subscribeScene` runs on `scene.onBeforeRender`, and every shadow map renders the scene. So `Scatter.update`,
        and with it the warmup budget, ran once more for each shadow pass.
-       [common 157](157-scene-hooked-packages-update-on-every-shadow-pass.md) lists the other packages hooked this way.
+       [common 158](158-scene-hooked-packages-update-on-every-shadow-pass.md) lists the other packages hooked this way.
     4. 116 had given the 1.5 km reach to the small flora as well as the trees.
   - **Fixes** (all on `t3/forest-impostor-rendering`):
-    - `fix(scatter)` `5dc06ca2`: tiles are placed a budget at a time. `tilePlacer` stops at the deadline between two
+    - `fix(scatter)` `d7dcbfa6`: tiles are placed a budget at a time. `tilePlacer` stops at the deadline between two
       points and resumes on the next frame, and its output equals whole-tile placement (unit test). The streaming
       distance now counts the camera's height above the tile.
-    - `perf(scatter)` `a304ad2b` and `fd481c9f`: densities come first, and the exact terrain sample is taken only for
+    - `perf(scatter)` `2237c2d2` and `dcaef327`: densities come first, and the exact terrain sample is taken only for
       points some layer could keep. Smooth cells use the lattice height, as before. The output is unchanged in 36
       compared tiles, and worker tiles on the scatter page take 45–47 ms each, as they did before.
-    - `fix(scatter)` `215501c2`: the scene hook updates the scatter once a frame, on its own camera's render. A
+    - `fix(scatter)` `f5948bfe`: the scene hook updates the scatter once a frame, on its own camera's render. A
       shadow pass updates it only when no render has done so for 100 ms (unit test).
-    - `fix(demo)` `b291dba5`: only trees reach 1.5 km. The small flora keeps the distances it had before 116.
+    - `fix(demo)` `4bf3dc72`: only trees reach 1.5 km. The small flora keeps the distances it had before 116.
   - **Result on the same view and window:**
 
     | run | commit | frames in 4 s | main ms/frame | scatter warmup ms/s |
     |---|---|---|---|---|
     | r5 | before | 56 | 71.6 | (whole tiles) |
-    | r6 | `5dc06ca2` | 237 | 15.9 | 495 |
-    | r7 | `fd481c9f` | | 15.4 | 467 (half of it in the shadow pass) |
-    | r9 | `215501c2` | 240 | 11.8 | 250 (main pass only) |
+    | r6 | `d7dcbfa6` | 237 | 15.9 | 495 |
+    | r7 | `dcaef327` | | 15.4 | 467 (half of it in the shadow pass) |
+    | r9 | `f5948bfe` | 240 | 11.8 | 250 (main pass only) |
 
     At r9 the scatter was still streaming at 5 s (406 tiles, 14,792 instances). `now` shows 26 ms/s of self time,
     which is the per-point deadline check. Cheaper checks are an option if it still shows up once the flora fix is
     measured.
-  - **Frames over 50 ms after ready** (r7, `fd481c9f`, before the hook and flora fixes, load 19–25; the probe logs
+  - **Frames over 50 ms after ready** (r7, `dcaef327`, before the hook and flora fixes, load 19–25; the probe logs
     from ready until every impostor is filled):
 
     | page | visit 1 (bake) | visit 2 (cache) | notes |

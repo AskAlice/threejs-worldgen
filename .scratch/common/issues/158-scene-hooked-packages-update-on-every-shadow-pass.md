@@ -1,4 +1,4 @@
-# 157: Scene-hooked packages update again for every shadow map the scene renders
+# 158: Scene-hooked packages update again for every shadow map the scene renders
 
 **Status:** needs-triage
 **Blocked by:** None (can start immediately)
@@ -37,3 +37,6 @@ selection is a per-camera choice the shadow camera should not drive either.
 - [ ] A CPU profile of the gallery overview shows none of them under `renderShadow`
 
 ## Comments
+
+- **2026-12-14** — Renumbered 154 → 157 → 158: main filed its own 154 (gallery renderer hangs) and 157 (gate and
+  network changes) while this sat on the common 116 branch.
