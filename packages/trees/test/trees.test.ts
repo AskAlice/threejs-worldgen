@@ -89,10 +89,25 @@ const NAMES: SpeciesName[] = [
   'bilberry',
   'treeFern',
   'tropicalHerb',
-  'understoryPalm'
+  'understoryPalm',
+  'bramble',
+  'hawthorn',
+  'bracken',
+  'fireweed',
+  'gorse',
+  'willow',
+  'alder',
+  'sedge',
+  'maquis',
+  'agave',
+  'cushionPlant',
+  'cottonGrass'
 ]
-const LEAFLESS = ['deadSnag', 'cactus', 'succulent', 'lilyPad', 'deadfall', 'stump', 'fungi']
-const FRUITING = ['apple', 'berryBush', 'flowers', 'deadfall', 'stump', 'fungi', 'rhododendron', 'bilberry']
+const LEAFLESS = ['deadSnag', 'cactus', 'succulent', 'agave', 'lilyPad', 'deadfall', 'stump', 'fungi']
+const FRUITING = [
+  ...['apple', 'berryBush', 'flowers', 'deadfall', 'stump', 'fungi', 'rhododendron', 'bilberry'],
+  ...['bramble', 'hawthorn', 'fireweed', 'gorse', 'alder', 'maquis', 'cushionPlant', 'cottonGrass']
+]
 const MAYBE_FRUIT = ['lilyPad'] // flowers on some pads, by chance
 
 const positions = (g: BufferGeometry) => g.getAttribute('position').array as Float32Array

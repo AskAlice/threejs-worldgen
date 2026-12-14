@@ -126,6 +126,118 @@ const FLORA: FloraEntry[] = [
     aliases: ['parlour palm', 'chamaedorea'],
     placement: TROPICAL,
     params: { height: ['height', num(2.2, 0.8, 4, 0.1)], fronds: ['leafDensity', num(9, 4, 16, 1)] }
+  },
+  {
+    species: 'bramble',
+    name: 'Bramble',
+    category: 'shrub',
+    tags: ['edge', 'hedgerow', 'shrub', 'blackberry', 'thicket'],
+    aliases: ['blackberry', 'rubus'],
+    placement: FOREST,
+    params: { height: ['height', num(1.3, 0.5, 2.5, 0.1)], berries: ['fruit', num(0.35, 0, 1)] }
+  },
+  {
+    species: 'hawthorn',
+    name: 'Hawthorn',
+    category: 'shrub',
+    tags: ['edge', 'hedgerow', 'small tree', 'haws', 'deciduous'],
+    aliases: ['may', 'whitethorn', 'crataegus'],
+    placement: FOREST,
+    params: { height: ['height', num(5, 2, 9, 0.1)], haws: ['fruit', num(0.08, 0, 0.5)] }
+  },
+  {
+    species: 'bracken',
+    name: 'Bracken',
+    category: 'plant',
+    tags: ['clearing', 'corridor', 'fern', 'heath'],
+    aliases: ['brake', 'pteridium'],
+    placement: FOREST,
+    params: { height: ['height', num(1.4, 0.6, 2.2, 0.05)], fronds: ['leafDensity', num(7, 3, 14, 1)] }
+  },
+  {
+    species: 'fireweed',
+    name: 'Fireweed',
+    category: 'plant',
+    tags: ['clearing', 'corridor', 'flowers', 'pioneer'],
+    aliases: ['rosebay willowherb', 'chamerion'],
+    placement: { surface: 'ground', slope: [0, 0.7], temperature: [-10, 24] },
+    params: { height: ['height', num(1.2, 0.5, 2, 0.05)], stalks: ['stems', num(6, 2, 14, 1)] }
+  },
+  {
+    species: 'gorse',
+    name: 'Gorse',
+    category: 'shrub',
+    tags: ['clearing', 'heath', 'shrub', 'spiny', 'flowering'],
+    aliases: ['furze', 'whin', 'ulex'],
+    placement: { surface: 'ground', slope: [0, 0.8], temperature: [2, 24] },
+    params: { height: ['height', num(1.5, 0.6, 2.5, 0.1)], bloom: ['fruit', num(0.15, 0, 0.6)] }
+  },
+  {
+    species: 'willow',
+    name: 'Willow',
+    category: 'tree',
+    tags: ['riparian', 'creek', 'river', 'tree', 'weeping'],
+    aliases: ['salix', 'osier'],
+    placement: { surface: 'ground', slope: [0, 0.5], temperature: [-8, 28] },
+    params: {
+      height: ['height', num(9, 3, 16, 0.1)],
+      weeping: ['pendulous', num(0.75, 0, 1)],
+      stems: ['stems', num(2, 1, 6, 1)]
+    }
+  },
+  {
+    species: 'alder',
+    name: 'Alder',
+    category: 'tree',
+    tags: ['riparian', 'creek', 'river', 'tree', 'wet woodland'],
+    aliases: ['alnus'],
+    placement: { surface: 'ground', slope: [0, 0.5], temperature: [-8, 26] },
+    params: { height: ['height', num(14, 6, 22, 0.1)] }
+  },
+  {
+    species: 'sedge',
+    name: 'Sedge',
+    category: 'plant',
+    tags: ['riparian', 'marsh', 'bank', 'tussock', 'wetland'],
+    aliases: ['carex', 'tussock sedge'],
+    placement: { surface: 'ground', slope: [0, 0.5], temperature: [-14, 32] },
+    params: { height: ['height', num(0.6, 0.2, 1.2, 0.05)], blades: ['leafDensity', num(26, 8, 48, 1)] }
+  },
+  {
+    species: 'maquis',
+    name: 'Maquis shrub',
+    category: 'shrub',
+    tags: ['dry', 'mediterranean', 'shrub', 'evergreen', 'scrub'],
+    aliases: ['garrigue', 'mastic', 'myrtle', 'lentisk'],
+    placement: { surface: 'ground', slope: [0, 0.9], temperature: [10, 32] },
+    params: { height: ['height', num(2, 0.8, 3.5, 0.1)] }
+  },
+  {
+    species: 'agave',
+    name: 'Agave',
+    category: 'plant',
+    tags: ['dry', 'desert', 'succulent', 'rosette'],
+    aliases: ['century plant', 'maguey'],
+    placement: { surface: 'ground', slope: [0, 0.9], temperature: [12, 45] },
+    params: { size: ['height', num(1, 0.4, 2, 0.05)], leaves: ['leafDensity', num(22, 10, 36, 1)] }
+  },
+  {
+    species: 'cushionPlant',
+    name: 'Cushion plant',
+    category: 'plant',
+    tags: ['high', 'alpine', 'tundra', 'cushion', 'flowering'],
+    aliases: ['moss campion', 'silene acaulis', 'cushion pink'],
+    placement: { surface: 'ground', slope: [0, 1], temperature: [-20, 12] },
+    params: { flowers: ['fruit', num(0.2, 0, 0.6)] }
+  },
+  {
+    species: 'cottonGrass',
+    name: 'Cotton grass',
+    category: 'plant',
+    tags: ['high', 'bog', 'tundra', 'wetland', 'sedge'],
+    aliases: ['bog cotton', 'eriophorum'],
+    placement: { surface: 'ground', slope: [0, 0.5], temperature: [-20, 16] },
+    params: { height: ['height', num(0.4, 0.2, 0.7, 0.05)], stalks: ['stems', num(8, 3, 16, 1)] }
   }
 ]
 
@@ -158,8 +270,9 @@ const numbers = (values: Record<string, unknown>, keys: FloraEntry['params']): P
 }
 
 /**
- * The forest-floor and understory generators (deadfall, stumps, toadstools, herbs, understory shrubs, tree ferns,
- * understory palms) and saplings as asset definitions for threejs-worldgen's `AssetRegistry`
+ * The forest-floor, understory, edge, clearing, riparian and dry/high generators (deadfall, stumps, toadstools, herbs,
+ * understory shrubs, tree ferns, understory palms, bramble, hawthorn, bracken, fireweed, gorse, willow, alder, sedge,
+ * maquis, agave, cushion plants, cotton grass) and saplings as asset definitions for threejs-worldgen's `AssetRegistry`
  * (`registry.register(...floraAssets())`): fuzzy-searchable, with a few JSON parameters each and a seeded generator.
  */
 export function floraAssets(): AssetDef[] {

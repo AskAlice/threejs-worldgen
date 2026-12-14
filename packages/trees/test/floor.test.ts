@@ -10,10 +10,11 @@ import {
   type TreeGeometry
 } from '../src/index.ts'
 
-// Forest floor and understory generators (common 125): seeded, standing on the ground, and within a triangle budget
-// per tier. The full mesh (T0) draws within 40 m × size/15 of the camera, the far mesh (T1) to 120 m × size/15.
-// Floor pieces and herbs are scattered in hundreds near the camera, so their full mesh stays at a couple of thousand
-// triangles; shrubs are held to what the existing shrubs cost (berryBush ≈ 13k).
+// Forest floor and understory generators (common 125), and edge, waterside and dry flora (common 126): seeded,
+// standing on the ground, and within a triangle budget per tier. The full mesh (T0) draws within 40 m × size/15 of
+// the camera, the far mesh (T1) to 120 m × size/15. Floor pieces and herbs are scattered in hundreds near the
+// camera, so their full mesh stays at a couple of thousand triangles; shrubs are held to what the existing shrubs
+// cost (berryBush ≈ 13k), and the waterside willow and alder to a small canopy tree's.
 const BUDGET: Record<string, number> = {
   deadfall: 2000,
   stump: 2000,
@@ -24,7 +25,19 @@ const BUDGET: Record<string, number> = {
   understoryPalm: 1500,
   bilberry: 8000,
   hazel: 8000,
-  rhododendron: 12000
+  rhododendron: 12000,
+  bramble: 12000,
+  hawthorn: 14000,
+  gorse: 12000,
+  maquis: 12000,
+  bracken: 1000,
+  fireweed: 1000,
+  sedge: 1000,
+  cottonGrass: 1000,
+  agave: 1500,
+  cushionPlant: 6000,
+  willow: 26000,
+  alder: 24000
 }
 const FAR = 3000
 const SEEDS = [1, 3, 7, 12]
@@ -53,6 +66,8 @@ test('floor and understory generators are seeded: the same seed gives the same m
     const b = generateTreeLevels(p, 5, [1])[0]
     const c = generateTreeLevels(p, 6, [1])[0]
     assert.deepEqual(positions(a.trunk), positions(b.trunk), `${name} repeats`)
+    // A succulent rosette (agave) is the same spiral at every seed; its instances vary by scale and turn.
+    if (p.kind === 'succulent') continue
     const all = (t: TreeGeometry) => [t.trunk, t.leaves, t.fruit].flatMap((g) => (g ? [...positions(g)] : []))
     assert.notDeepEqual(all(a), all(c), `${name} varies by seed`)
   }
