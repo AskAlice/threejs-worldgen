@@ -82,3 +82,9 @@ kept per probe run as `<out>-chrome.log`.
   Across the crashes, the failing isolates held 3.4, 66, 86, 115, 390, 433 and 517 MB. That spread fits one shared
   budget used up by the page's isolates together (main thread plus workers), not one isolate's limit. A heap snapshot
   of the main thread and of each worker ~20 s after load would show which one holds it. For main's common 154.
+- **2026-12-14** — Main itself crashes too, so 116's branch is ruled out. Gallery `?seed=7` on WebGPU, served from a
+  clean checkout of origin/main at `9331a8ba` (the main that 116 was rebased on), three fps probes 11:14–11:23, load
+  26–107: all three crashed. Run 1's renderer ended `V8 javascript OOM (CALL_AND_RETRY_LAST)` after last-resort
+  Mark-Compacts at 424.5 MB that freed nothing. Runs 2 and 3 timed out on CDP the same way
+  (`~/.cache/threejs-worldgen-coord/shots/forest-116/r12/fps-main-gallery-webgpu-*`). Same signature as on the
+  branch. For main's common 154.
