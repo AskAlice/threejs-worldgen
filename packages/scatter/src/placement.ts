@@ -355,10 +355,16 @@ export function tilePlacer(
         _qa.setFromUnitVectors(UP, _n)
         _q.premultiply(_qt.slerpQuaternions(IDENTITY, _qa, Math.min(1, l.align)))
       }
-      _p.set(x, y - l.sink, z)
+      _p.set(x, y, z)
+      height.projectRoot?.(_p)
+      _p.y -= l.sink
       if (voxel.voxel > 0) {
         const { voxel: a, voxelSize: vs } = voxel
-        _p.set(voxelSnap(x - vs / 2, a, vs) + vs / 2, voxelSnap(_p.y, a, vs), voxelSnap(z - vs / 2, a, vs) + vs / 2)
+        _p.set(
+          voxelSnap(_p.x - vs / 2, a, vs) + vs / 2,
+          voxelSnap(_p.y, a, vs),
+          voxelSnap(_p.z - vs / 2, a, vs) + vs / 2
+        )
       }
       _m.compose(_p, _q, _s.set(s, s, s))
       const o = out[pick]

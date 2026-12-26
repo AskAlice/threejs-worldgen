@@ -93,6 +93,8 @@ export interface TileGeometry {
   readonly mesh: Mesh<InstancedBufferGeometry, MeshPhysicalNodeMaterial>
   /** Edge length of the grid this tile was built on (a stale tile keeps the size it was retired at). */
   readonly size: number
+  /** Horizontal reach of the uploaded roots, including those projected beyond the original tile. */
+  radius: number
   /** Lowest blade height uploaded to the tile (written by {@link TileGeometryStore.write}). */
   minY: number
   /** Highest blade height uploaded to the tile (written by {@link TileGeometryStore.write}). */
@@ -122,7 +124,7 @@ export class TileGeometryStore {
     mesh.matrixAutoUpdate = false
     mesh.visible = false
     this.ctx.object.add(mesh)
-    return { mesh, size, minY: Infinity, maxY: -Infinity } // empty until write(): heightGap samples the ground
+    return { mesh, size, radius: 0, minY: Infinity, maxY: -Infinity } // empty until write(): heightGap samples the ground
   }
 
   /**
@@ -166,6 +168,8 @@ export class TileGeometryStore {
     let w = 0
     let minY = Infinity
     let maxY = -Infinity
+    let maxRadiusSq = 0
+    const half = target.size / 2
     take.forEach((k, c) => {
       if (!k) return
       const cell = cells[c]
@@ -175,7 +179,10 @@ export class TileGeometryStore {
       patches.set(cell.patches.subarray(0, k * 3), w * 3)
       colors.set(cell.colors.subarray(0, k * 3), w * 3)
       for (let i = 0; i < k; i++) {
+        const x = cell.offsets[i * 4] - half
         const y = cell.offsets[i * 4 + 1]
+        const z = cell.offsets[i * 4 + 2] - half
+        maxRadiusSq = Math.max(maxRadiusSq, x * x + z * z)
         if (y < minY) minY = y
         if (y > maxY) maxY = y
       }
@@ -189,6 +196,7 @@ export class TileGeometryStore {
     }
     geometry.instanceCount = written
 
+    target.radius = Math.sqrt(maxRadiusSq)
     target.minY = minY
     target.maxY = maxY
   }
@@ -210,7 +218,7 @@ export class TileGeometryStore {
     const reach = maxH + s.clumpSize // map can double height; tufts spill over edges
     mesh.geometry.boundingSphere = new Sphere(
       new Vector3(size / 2, (target.minY + target.maxY) / 2, size / 2),
-      Math.hypot(size / Math.SQRT2, (target.maxY - target.minY) / 2) + reach
+      Math.hypot(target.radius, (target.maxY - target.minY) / 2) + reach
     )
   }
 

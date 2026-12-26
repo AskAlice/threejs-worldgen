@@ -294,6 +294,7 @@ export class TileStream {
   private needScratch = new Int32Array(0)
   /** Ground height at each unbuilt tile's centre: sampling the terrain is costly and those tiles are revisited every frame. */
   private centreY = new Map<string, number>()
+  private readonly root = { x: 0, y: 0, z: 0 }
   private readonly ctx: TileStreamContext
 
   constructor(ctx: TileStreamContext) {
@@ -711,6 +712,16 @@ export class TileStream {
       if (checkSlope) {
         const slope = flag & HEIGHT_OK ? fieldGrid!.slopeAt(gi, gj, tx, tz) : slopeAt(height, wx, wz)
         if (slope > s.maxSlope) continue
+      }
+      if (height.projectRoot) {
+        const root = this.root
+        root.x = wx
+        root.y = y
+        root.z = wz
+        height.projectRoot(root)
+        lx = root.x - ox
+        lz = root.z - oz
+        y = root.y
       }
       const o = cell.count * 4
       offsets[o] = lx

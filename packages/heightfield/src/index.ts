@@ -26,7 +26,10 @@ export {
 } from './voxel.ts'
 
 /** Returns terrain height at world (x, z), or NaN where there is no terrain. */
-export type HeightFn = (x: number, z: number) => number
+export type HeightFn = ((x: number, z: number) => number) & {
+  /** Optional in-place projection of a sampled root for scatter and grass. Density and slope use the original coordinates. */
+  projectRoot?: (point: { x: number; y: number; z: number }) => void
+}
 
 /** What grass grows on: a mesh/group (baked into a heightfield once) or a height function (infinite worlds). */
 export type Terrain = Object3D | HeightFn

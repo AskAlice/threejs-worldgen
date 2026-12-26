@@ -1,6 +1,6 @@
 # 151: Grass and sedge show under the pond water at pond margins
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Found by [126](126-edge-riparian-dry-flora.md). On the scatter page
@@ -17,5 +17,20 @@ mesh near the camera sits lower than `world.sample(…).elevation` on the steep 
 
 ## Acceptance
 
-- [ ] Cause named (terrain mesh height vs sample height on the bank, or the pond quad height, at the shot's points)
+- [x] Cause named (terrain mesh height vs sample height on the bank, or the pond quad height, at the shot's points)
 - [ ] No grass or sedge drawn under pond water in that shot, and none culled on dry shore
+
+## Comments
+
+- **2026-12-26** — This is the radial placement error from [152](152-placement-off-the-ground-on-high-slopes-far-out.md).
+  At the west bank field point (−1285, 80), the ground reads 256.52 m and is dry. The terrain and pond meshes
+  raise their lattice points along the planet's radius. The raised bank sits about 2.82 m farther west, while
+  grass and scatter used the base sphere's horizontal coordinates. This puts their roots over the pond.
+  Both scatter demos now project grass and scatter after sampling, so the dry bank keeps its plants and
+  lily pads follow the same projection as the water. Grass bounds include the shifted roots. Shared world
+  placements outside these demos and other packages remain in 152.
+- **Regression** — The seed-11 west-bank fixture in `example/scatter-rules.test.ts` builds a grass field
+  and a sedge tile both ways. Before projection, 115 of 461 grass roots and 7 of 29 sedge roots in the
+  shoreline window lay over water. With projection the same plants all sit on the original dry ground,
+  within 1 mm horizontally in field coordinates. All 140 grass, scatter, heightfield and scatter-rule
+  tests passed. Visual confirmation of the requested camera view remains pending.

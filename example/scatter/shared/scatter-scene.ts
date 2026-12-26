@@ -16,7 +16,7 @@ import {
   type SpeciesName,
   type VegetationSpecies
 } from 'threejs-trees'
-import { globeDrop } from '../../shared/globe'
+import { globeDrop, vegetationTerrain } from '../../shared/globe-world'
 import type { DemoPackage, DemoWorldOptions } from '../../shared/demo-world'
 import { impostorReach } from '../../shared/demo-world-config'
 import { createGroundMaterial, yieldToMain } from '../../shared/shared'
@@ -655,7 +655,7 @@ export function grassOptions(world: World, sun: THREE.DirectionalLight | null, c
   return {
     frame: world.frame,
     origin: world.frame.origin,
-    terrain,
+    terrain: vegetationTerrain(world, terrain),
     sun,
     preset: 'utahSteppe',
     detail: 'ambient',

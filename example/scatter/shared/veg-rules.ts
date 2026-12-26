@@ -10,7 +10,7 @@ import {
 import { SettlementLandUse } from 'threejs-city'
 import type { DensityFn, ScatterRules } from 'threejs-scatter'
 import { createCanopyDensity, createFloraDensity, stillWater } from '../../shared/cover-density.ts'
-import { globeDrop } from '../../shared/globe-world.ts'
+import { globeDrop, vegetationTerrain } from '../../shared/globe-world.ts'
 
 // The scatter sandbox's vegetation density and terrain as threejs-scatter rules, so its tiles build on the world
 // worker pool (example/shared/world-worker.ts serves them) and on the main thread to the same instances. No three.js
@@ -265,10 +265,10 @@ export const VEG_RULES: ScatterRules = {
     world: (_params, shared) => {
       const world = worldOf(shared)
       const s = createSample(8)
-      return (x, z) => {
+      return vegetationTerrain(world, (x, z) => {
         world.sample(x, z, s)
         return stillWater(s, world.options.seaLevel - globeDrop(x, z)) > 0 ? s.waterLevel : s.elevation
-      }
+      })
     }
   }
 }

@@ -1,9 +1,12 @@
+import { PerspectiveCamera, type InstancedBufferGeometry, type Mesh } from 'three/webgpu'
+import { Grass } from 'threejs-grass'
+import type { HeightFn } from 'threejs-heightfield'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { CoverLattice, setLandUseFactory, type World } from 'threejs-biomes'
 import { SettlementLandUse, landUseFactory } from 'threejs-city'
 import { DEFAULT_PLACEMENT, INSTANCE_STRIDE, buildScatterTile, type ScatterTileJob } from 'threejs-scatter'
-import { createGlobeWorld } from './shared/globe-world.ts'
+import { createGlobeWorld, vegetationTerrain } from './shared/globe-world.ts'
 import { VEG_COVER, VEG_RULES, VEG_WORLD } from './scatter/shared/veg-rules.ts'
 
 const sight = {
@@ -197,4 +200,64 @@ test('on worker tiles waterside plants line the creeks, brambles crowd stand edg
   const bracken = instances(1280, 128, 'bracken', 1.8)
   assert.ok(bracken.length > 0, 'bracken grows in the clearing')
   for (const d of bracken) assert.ok(lattice.sample(d.x, d.z) < 0.5, `bracken at ${d.x}, ${d.z} in the open`)
+})
+
+test('pond-bank roots follow their sampled radial without deleting dry-shore vegetation (common 151)', () => {
+  const world = createGlobeWorld({ seed: 11, creeks: { enabled: true } })
+  const radius = world.options.radius
+  const camera = new PerspectiveCamera()
+  camera.position.set(-1294, 262, 80)
+  const dryHeight = (x: number, z: number) => {
+    const s = world.sample(x, z)
+    return Number.isNaN(s.waterLevel) ? s.elevation : NaN
+  }
+  const grassRoots = (terrain: HeightFn) => {
+    const grass = new Grass({ camera, terrain, tileSize: 12, maxDistance: 18, density: 3, maxSlope: 0.85 })
+    grass.update(Infinity)
+    const out: number[][] = []
+    for (const mesh of grass.object.children) {
+      const g = (mesh as Mesh<InstancedBufferGeometry>).geometry
+      const a = g.getAttribute('aOffset')
+      for (let i = 0; i < g.instanceCount; i++)
+        out.push([mesh.position.x + a.getX(i), a.getY(i), mesh.position.z + a.getZ(i)])
+    }
+    grass.dispose()
+    return out
+  }
+  const sedgeRoots = (project: boolean) => {
+    const job = tileJob(-1320, 48)
+    job.groups = [
+      { key: 'k', layers: [{ ...DEFAULT_PLACEMENT, name: 'sedge#0', spacing: 1, density: veg('sedge', 1) }] }
+    ]
+    const shared = new Map<string, unknown>([[VEG_WORLD, world]])
+    const sample = VEG_RULES.height!.world(null, shared)
+    if (!project) delete sample.projectRoot
+    const [[data]] = buildScatterTile(job, { ...VEG_RULES, height: { world: () => sample } }, shared)
+    const out: number[][] = []
+    for (let o = 0; o < data.length; o += INSTANCE_STRIDE) out.push([data[o + 12], data[o + 13], data[o + 14]])
+    return out
+  }
+  for (const [original, projected] of [
+    [grassRoots(dryHeight), grassRoots(vegetationTerrain(world, dryHeight))],
+    [sedgeRoots(false), sedgeRoots(true)]
+  ]) {
+    assert.equal(projected.length, original.length)
+    let displaced = 0
+    for (let i = 0; i < original.length; i++) {
+      const [x, y, z] = original[i]
+      if (x < -1295 || x > -1275 || z < 72 || z > 88) continue
+      const level = world.wetlandAt(x, z).pond
+      if (!Number.isFinite(level)) continue
+      const [X, Y, Z] = projected[i]
+      const shell = Math.hypot(X, radius + Y, Z)
+      assert.ok(shell >= radius + level - 0.001, 'plant above pond')
+      assert.ok(Math.hypot((X * radius) / shell - x, (Z * radius) / shell - z) < 0.001, 'same sampled radial')
+      assert.ok(Math.abs(Math.hypot(x, radius + y, z) - shell) < 0.001, 'preserves elevation')
+      // Back-project both roots into the water field: the old one stood over the pond,
+      // the new one must be on the sampled shore, with the same height and density.
+      if (Number.isFinite(world.sample((x * radius) / shell, (z * radius) / shell).waterLevel)) displaced++
+      assert.ok(Number.isNaN(world.sample((X * radius) / shell, (Z * radius) / shell).waterLevel))
+    }
+    assert.ok(displaced > 0, 'the fixture reproduces the misplaced roots before projection')
+  }
 })

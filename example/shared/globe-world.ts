@@ -1,3 +1,4 @@
+import type { HeightFn } from 'threejs-heightfield'
 import { earthLike, World, type HeightModifier, type WorldInput } from 'threejs-biomes'
 
 // The demo globe's world, constants and math without three.js or the sky, so world workers (and node tests) can
@@ -17,6 +18,26 @@ export const DEMO_GLOBE_RADIUS = 120_000
 export function globeDrop(x: number, z: number, radius = DEMO_GLOBE_RADIUS): number {
   if (radius <= 0) return 0
   return radius - Math.sqrt(Math.max(radius * radius - x * x - z * z, 0))
+}
+
+/**
+ * Field coordinates are on the base sphere. The terrain and pond meshes raise that point along its radial,
+ * shifting X and Z too. Project only after sampling, so every placement rule still sees the same field point.
+ */
+export function vegetationTerrain(world: World, sample: HeightFn): HeightFn {
+  if (world.options.surface !== 'sphere') return sample
+  const r = world.options.radius
+  const height: HeightFn = (x, z) => sample(x, z)
+  height.projectRoot = (p) => {
+    const d2 = p.x * p.x + p.z * p.z
+    if (d2 >= r * r) return
+    // Invert LocalFrame.localHeight to get the radius of the sampled shell.
+    const scale = Math.sqrt(d2 + (r + p.y) ** 2) / r
+    p.x *= scale
+    p.y = Math.sqrt(r * r - d2) * scale - r
+    p.z *= scale
+  }
+  return height
 }
 
 /** Optional flat circular stage pad baked into a spherical `World`'s modifiers. */
