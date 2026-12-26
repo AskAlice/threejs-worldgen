@@ -6,6 +6,12 @@
  * page lost its load to a host network change twice.
  */
 export const TEMPFAIL = 75
+
+/** Only flock owns the lock. A surviving server or browser must not inherit its file descriptor (common 155). */
+export function gpuLockArgs(lock, wait, command) {
+  return ['-o', '-w', wait, '-E', String(TEMPFAIL), lock, ...command]
+}
+
 /** Chrome aborts loads in flight with this when the host's network interfaces change (Docker adds and drops veths). */
 export const NETWORK_CHANGED = 'net::ERR_NETWORK_CHANGED'
 

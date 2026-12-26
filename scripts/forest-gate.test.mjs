@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { exitStatus, pageLoadStatus, recordViews } from './forest-gate-record.mjs'
+import { exitStatus, gpuLockArgs, pageLoadStatus, recordViews } from './forest-gate-record.mjs'
 
 const GATE = fileURLToPath(new URL('./forest-gate.mjs', import.meta.url))
 const noFlock = spawnSync('flock', ['--version']).status !== 0
@@ -33,6 +33,27 @@ test('a GPU lock busy past --lock-wait exits 75 with a message', { skip: noFlock
     assert.match(r.stderr, /forest-gate: GPU lock busy for 1 s/)
   } finally {
     process.kill(-holder.pid, 'SIGKILL')
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a surviving background server cannot keep the GPU lock after its job exits', {
+  skip: noFlock && 'no flock'
+}, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'forest-gate-lock-'))
+  const lock = join(dir, 'gpu.lock')
+  let pid
+  try {
+    // Check exclusion during the job, then leave a child with the same inherited descriptors as a detached Vite.
+    const job = ['sh', '-c', 'flock -n "$1" true && exit 1; sleep 30 </dev/null >/dev/null 2>&1 & echo $!', 'job', lock]
+    const result = spawnSync('flock', gpuLockArgs(lock, '1', job), { encoding: 'utf8' })
+    assert.equal(result.status, 0, result.stderr)
+    pid = Number(result.stdout)
+    assert.ok(pid > 1)
+    assert.equal(spawnSync('flock', ['-n', lock, 'true']).status, 0, 'the next job can take the lock immediately')
+    process.kill(pid, 0)
+  } finally {
+    if (pid > 1) process.kill(pid)
     rmSync(dir, { recursive: true, force: true })
   }
 })

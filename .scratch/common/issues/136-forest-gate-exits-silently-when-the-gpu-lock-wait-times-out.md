@@ -13,7 +13,7 @@ Fixed: flock now runs with `-E 75`, so a timed-out wait exits **75** (sysexits E
 gate failed. The wait is `--lock-wait S`, else `$GPU_LOCK_WAIT`, else 900 s; `$GPU_LOCK` still overrides the lock path.
 
 For a long wait, pass it: `npm run gate:forest -- --lock-wait 7000 …` (the old hand-over,
-`flock -w 7000 <gpu.lock> env FOREST_GATE_LOCKED=1 npm run gate:forest -- …`, still works).
+`flock -o -w 7000 <gpu.lock> env FOREST_GATE_LOCKED=1 npm run gate:forest -- …`, still works).
 
 ## Acceptance
 

@@ -1,6 +1,6 @@
 # 155: The GPU lock stays held by a job's leftover Vite
 
-**Status:** needs-triage
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 `flock <lock> <cmd>` gives the lock's file descriptor to the command and to everything it starts. A capture job
@@ -18,14 +18,14 @@ Seen on 2026-12-14:
 
 `flock -o` (`--close`) closes the descriptor before running the command. The `flock` process alone holds the lock and
 drops it when its command exits, whatever the command left behind. `scripts/forest-gate.mjs` spawns
-`flock -w <wait> -E 75 <lock> …` without `-o`.
+`flock -o -w <wait> -E 75 <lock> …`.
 
 ## Acceptance
 
-- [ ] `scripts/forest-gate.mjs` takes the lock with `flock -o`
-- [ ] Wherever the agent docs give the GPU-lock command, they use `flock -o`, and job scripts kill their Vite on
+- [x] `scripts/forest-gate.mjs` takes the lock with `flock -o`
+- [x] Wherever the agent docs give the GPU-lock command, they use `flock -o`, and job scripts kill their Vite on
       every exit
-- [ ] A check that a background child left by a locked command does not keep the lock (a small script test is
+- [x] A check that a background child left by a locked command does not keep the lock (a small script test is
       enough)
 
 ## Comments
@@ -37,3 +37,10 @@ drops it when its command exits, whatever the command left behind. `scripts/fore
   same agent's next job among them. The 147 agent killed the Vite by PID, and the lock moved on. `setsid` does not
   help here: the new session still inherits the descriptor. Only `flock -o`, or a job that kills its Vite on every
   exit, fixes it.
+
+- **2026-12-26** — The forest gate now uses `flock -o`. It hosts Vite in the gate process, so no separate Vite
+  survives its exit. AGENTS.md documents the standalone wrapper, a direct Vite launch and cleanup traps. The
+  original one-off jobs ran outside this repository. The new regression test starts a shell job under the gate's
+  lock arguments, checks exclusion during the job and reacquires the lock while the job's child is still alive.
+  It failed without `-o` and passed with it. All 25 script tests passed, including the exit-75 timeout test.
+  The check used a temporary lock and required no GPU.

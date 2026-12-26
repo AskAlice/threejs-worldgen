@@ -24,7 +24,7 @@
 // entry (or stays absent), gets a `skip` line, and is named in the closing summary. The run then exits 75 (retry later:
 // re-record those views with --only once the machine is quiet), unless a view failed (1).
 //
-// Without --base it starts its own Vite dev server. It takes the shared GPU lock (flock on $GPU_LOCK, default
+// Without --base it starts its own Vite dev server. It takes the shared GPU lock (flock -o on $GPU_LOCK, default
 // ~/.cache/threejs-worldgen-coord/gpu.lock) unless --no-lock, waiting up to --lock-wait S or $GPU_LOCK_WAIT seconds
 // (default 900). A lock still busy after the wait exits 75 (EX_TEMPFAIL: retry later) with
 // `forest-gate: GPU lock busy for N s`, so it never reads as a failed gate (1). One Chrome at a time, ~5 minutes a pass.
@@ -39,7 +39,14 @@ import { availableParallelism, homedir, loadavg, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { exitStatus, NETWORK_CHANGED, pageLoadStatus, recordViews, TEMPFAIL } from './forest-gate-record.mjs'
+import {
+  exitStatus,
+  gpuLockArgs,
+  NETWORK_CHANGED,
+  pageLoadStatus,
+  recordViews,
+  TEMPFAIL
+} from './forest-gate-record.mjs'
 import { findWorkingChrome, screenshotPage } from './photorealism/capture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -126,7 +133,7 @@ if (!has('--no-lock') && !process.env.FOREST_GATE_LOCKED) {
   if (spawnSync('flock', ['--version']).status === 0 && existsSync(dirname(LOCK))) {
     const wait = flag('--lock-wait', process.env.GPU_LOCK_WAIT ?? '900')
     const gate = [process.execPath, fileURLToPath(import.meta.url), ...args]
-    const r = spawnSync('flock', ['-w', wait, '-E', String(TEMPFAIL), LOCK, ...gate], {
+    const r = spawnSync('flock', gpuLockArgs(LOCK, wait, gate), {
       stdio: 'inherit',
       env: { ...process.env, FOREST_GATE_LOCKED: '1' }
     })
