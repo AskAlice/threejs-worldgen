@@ -1,6 +1,6 @@
 # 156: Timing-budget tests fail `npm test` under machine load
 
-**Status:** needs-triage
+**Status:** done
 **Blocked by:** None (can start immediately)
 
 Some tests assert wall-clock budgets. In full `npm test` runs on 2026-12-14 at machine load 100–127 (48 cores),
@@ -21,10 +21,10 @@ shared machine is often at load 50–150.
 
 ## Acceptance
 
-- [ ] `npm test` does not fail on these budgets under load, while still catching a real slowdown (for example,
+- [x] `npm test` does not fail on these budgets under load, while still catching a real slowdown (for example,
       budgets against a measured reference run in the same process, best of several runs, or the budget checks
       moved to a benchmark script outside `npm test`)
-- [ ] The WFC tests still fail on a real 10× regression; the creek test builds its tiles with no deadline (or a far
+- [x] The WFC tests still fail on a real 10× regression; the creek test builds its tiles with no deadline (or a far
       longer one), as it checks geometry, not speed
 
 ## Comments
@@ -34,3 +34,13 @@ shared machine is often at load 50–150.
 - **2026-12-14** — Again at a lower load: full `npm test` on the 140/128 push at load ~25–37 failed only
   wave-function-collapse `volume-benchmark.test.ts` "updates a 1-point edit incrementally in under 16 ms on a
   64×16×64 volume" (1023/1024). The file alone passed twice right after.
+- **2026-12-26** — WFC checks the existing 1,000 ms solve, 16 ms edit and 2,000 ms tile
+  solver budgets against CPU time for the synchronous operation. Wall time remains in the logs.
+  Node versions without thread CPU accounting use process CPU time, which can include compiler
+  and GC threads. The creek and pond geometry tests finish building every tile with no deadline.
+  - All 15 focused checks passed. All four water checks passed again in isolation.
+  - With the two volume files and 10 busy processes pinned to one logical CPU, all 10 tests passed.
+    The synthetic solve spent 2,187.5 ms on the wall and one edit spent 53.03 ms there.
+  - Negative control with a temporary preload that burned CPU until each operation took 10×
+    its own CPU time. Both synthetic benchmarks failed as intended (1,279 ms solve, 43.96 ms edit).
+    This checks CPU regressions against fixed budgets. Delays caused entirely by waiting are excluded.

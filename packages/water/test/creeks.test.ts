@@ -12,7 +12,8 @@ test('Rivers draws creek ribbons at the creek water surface, sitting in the carv
   camera.position.set(tile.px[0], 60, tile.pz[0])
   camera.updateMatrixWorld()
   const rivers = new Rivers({ camera, world, maxDistance: 200 })
-  rivers.update(0, 5000)
+  // Finish all nearby tiles before inspecting geometry, regardless of time spent descheduled.
+  rivers.update(0, Infinity)
   assert.ok(rivers.stats.creeks > 0, 'creek ribbon meshes')
   const s = createSample(8)
   let centres = 0
@@ -142,7 +143,7 @@ test('Rivers draws ponds as still water at their level, and nothing along dry wa
     camera.position.set(x, 60, z)
     camera.updateMatrixWorld()
     const rivers = new Rivers({ camera, world: w, maxDistance: 1500 })
-    rivers.update(0, 20_000)
+    rivers.update(0, Infinity)
     return rivers
   }
   let rivers = draw(wet, 512, 0)

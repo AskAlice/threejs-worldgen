@@ -1,9 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { withinCpuBudget } from './cpu-budget.ts'
 import { VolumeDetailSession, VolumeGrid, compileConfigSet, createSyntheticConfigSet } from '../src/core.ts'
 
 describe('Volume pipeline performance benchmarks (ticket 46 acceptance)', () => {
-  it('solves 64×16×64 volume points (59,535 spots) in under 1 s', () => {
+  it('solves 64×16×64 volume points (59,535 spots) in under 1 s CPU', () => {
     const configSet = createSyntheticConfigSet()
     const compiled = compileConfigSet(configSet)
     const grid = new VolumeGrid([64, 16, 64])
@@ -28,21 +29,20 @@ describe('Volume pipeline performance benchmarks (ticket 46 acceptance)', () => 
     }
 
     const session = new VolumeDetailSession(grid, compiled, { seed: 7 })
-    const sol = session.solveFull()
+    const sol = withinCpuBudget('64×16×64 solve', 1000, () => session.solveFull())
 
     assert.equal(sol.status, 'solved')
     assert.ok(sol.stats.wfcSpots > 1000, `Expected substantial active WFC spots, got ${sol.stats.wfcSpots}`)
-    assert.ok(sol.stats.elapsedMs < 1000, `64×16×64 solve took ${sol.stats.elapsedMs.toFixed(1)} ms (budget < 1000 ms)`)
 
     console.log(
-      `[benchmark] 64×16×64 points (${sol.spotBytes.length} spots): ` +
+      `[benchmark wall time] 64×16×64 points (${sol.spotBytes.length} spots): ` +
         `${sol.stats.elapsedMs.toFixed(1)}ms | wfcSpots=${sol.stats.wfcSpots} | ` +
         `preCollapsed=${sol.stats.preCollapsedSpots} | activeChunks=${sol.stats.activeChunks} | ` +
         `multiBlocks=${sol.stats.multiBlocksPlaced}`
     )
   })
 
-  it('updates a 1-point edit incrementally in under 16 ms on a 64×16×64 volume', () => {
+  it('updates a 1-point edit incrementally in under 16 ms CPU on a 64×16×64 volume', () => {
     const configSet = createSyntheticConfigSet()
     const compiled = compileConfigSet(configSet)
     const grid = new VolumeGrid([64, 16, 64])
@@ -70,15 +70,11 @@ describe('Volume pipeline performance benchmarks (ticket 46 acceptance)', () => 
     const timings: number[] = []
     for (const [x, y, z, val] of edits) {
       grid.set(x, y, z, val)
-      const res = session.solveIncremental()
+      const res = withinCpuBudget(`1-point edit at (${x},${y},${z})`, 16, () => session.solveIncremental())
       assert.equal(res.solution.status, 'solved')
       assert.ok(
         res.recomputedConfigSpots <= 8,
         `Expected <= 8 recomputed config spots, got ${res.recomputedConfigSpots}`
-      )
-      assert.ok(
-        res.solution.stats.elapsedMs < 16,
-        `1-point edit at (${x},${y},${z}) took ${res.solution.stats.elapsedMs.toFixed(2)} ms (budget < 16 ms)`
       )
       timings.push(res.solution.stats.elapsedMs)
     }
@@ -86,7 +82,7 @@ describe('Volume pipeline performance benchmarks (ticket 46 acceptance)', () => 
     const avg = timings.reduce((a, b) => a + b, 0) / timings.length
     const max = Math.max(...timings)
     console.log(
-      `[benchmark] 1-point edit on 64×16×64: ` +
+      `[benchmark wall time] 1-point edit on 64×16×64: ` +
         `[${timings.map((t) => `${t.toFixed(2)}ms`).join(', ')}], avg ${avg.toFixed(2)}ms, max ${max.toFixed(2)}ms`
     )
   })

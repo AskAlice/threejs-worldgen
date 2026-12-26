@@ -3,6 +3,7 @@ import { hasRealAsset } from './real-asset.ts'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { withinCpuBudget } from './cpu-budget.ts'
 import {
   CONFIG_TABLE,
   VolumeDetailSession,
@@ -535,23 +536,15 @@ describe('Detail WFC facade coherence (ticket 50 acceptance)', () => {
       }
     }
     const citySession = new VolumeDetailSession(cityGrid, compiled, { seed: 7 })
-    const citySol = citySession.solveFull()
+    const citySol = withinCpuBudget('Real configset 64×16×64 solve', 1000, () => citySession.solveFull())
     assert.equal(citySol.status, 'solved')
-    assert.ok(
-      citySol.stats.elapsedMs < 1000,
-      `Real configset 64×16×64 solve took ${citySol.stats.elapsedMs.toFixed(1)} ms (budget < 1000 ms)`
-    )
 
     cityGrid.set(5, 7, 5, 1)
-    const inc = citySession.solveIncremental()
+    const inc = withinCpuBudget('Real configset 1-point edit', 16, () => citySession.solveIncremental())
     assert.equal(inc.solution.status, 'solved')
     assert.ok(inc.recomputedConfigSpots <= 8)
-    assert.ok(
-      inc.solution.stats.elapsedMs < 16,
-      `Real configset 1-point edit took ${inc.solution.stats.elapsedMs.toFixed(2)} ms (budget < 16 ms)`
-    )
     console.log(
-      `[benchmark] real Blender configset 64×16×64: full=${citySol.stats.elapsedMs.toFixed(1)}ms | 1-pt edit=${inc.solution.stats.elapsedMs.toFixed(2)}ms`
+      `[benchmark wall time] real Blender configset 64×16×64: full=${citySol.stats.elapsedMs.toFixed(1)}ms | 1-pt edit=${inc.solution.stats.elapsedMs.toFixed(2)}ms`
     )
   })
 
