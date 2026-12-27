@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createCreekSample, creekSegments, SEGMENT_STRIDE, World, type WorldInput } from 'threejs-biomes'
+import { creekLocal, createCreekSample, creekSegments, SEGMENT_STRIDE, World, type WorldInput } from 'threejs-biomes'
 import {
   corridorRibbons,
   creekNear,
@@ -237,4 +237,52 @@ test('crossings are the same on a fresh world, links taken in the opposite order
   assert.deepEqual(again, crossings)
   const water = (x: number, z: number) => creekWater(fresh, f, x, z)
   assert.deepEqual(corridorRibbons(links, f, draw, (_, i) => again[i], water).position, ribbons.position)
+})
+
+test('corridor surfaces clear every pond square within 6 km of the start (city 65)', () => {
+  const { position: p, kind } = ribbons
+  const radius = world.options.radius
+  const local: [number, number] = [0, 0]
+  let ponds = 0
+  for (let v = 0; v < kind.length; v++) {
+    if (kind[v] >= 3.5) continue
+    const i = v * 3
+    const shell = Math.hypot(p[i], radius + p[i + 1], p[i + 2])
+    const base = frame.basePoint((p[i] * radius) / shell, (p[i + 2] * radius) / shell)
+    if (!creekLocal(world, ...base, local)) continue
+    const { pond } = world.wetlandAt(...local)
+    if (Number.isNaN(pond)) continue
+    ponds++
+    assert.ok(shell - radius > pond, `road at ${local} is ${pond - (shell - radius)} m below pond`)
+  }
+  assert.ok(ponds > 0, 'the fixture must include pond crossings')
+})
+
+test('a track through a pond has a raised surface and earth fill without a creek crossing', () => {
+  const wet = new World({ seed: 11, creeks: { enabled: true }, climate: { moistureBias: 0.35 } })
+  const pond = wet.wetlandAt(636, -940).pond
+  assert.ok(pond > wet.frame.height(636, -940) + 0.7)
+  const link: NetworkLink = {
+    key: 'pond',
+    type: 'track',
+    from: 'a',
+    to: 'b',
+    points: [
+      [588, -940],
+      [684, -940]
+    ],
+    length: 96
+  }
+  const { position, kind } = corridorRibbons([link], wet.frame, draw, undefined, (x, z) =>
+    creekWater(wet, wet.frame, x, z)
+  )
+  let checked = 0
+  for (let v = 0; v < kind.length; v++) {
+    if (kind[v] === 2 && position[3 * v] === 636) {
+      assert.ok(position[3 * v + 1] > pond, 'both sides of the track must clear the pond')
+      checked++
+    }
+  }
+  assert.equal(checked, 2)
+  assert.ok(kind.includes(4), 'earth fill supports the track')
 })

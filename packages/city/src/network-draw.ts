@@ -90,7 +90,7 @@ interface Row {
  * Ground-draped ribbons for every link except power lines (each side follows the ground on its own), raised over the
  * creeks they cross: `crossings(link)` gives a link's (see {@link linkCrossings}), asked once per link just before it
  * is drawn, so the creek tiles both read stay cached. Bridges get a deck, parapets and abutments; culverts a headwall
- * with a pipe on each side; raised ramps earth embankments; fords a wet track at the water. `water(x, z)` is the creek
+ * with a pipe on each side; raised ramps earth embankments; fords a wet track at the water. `water(x, z)` is the creek or pond
  * water's local y there (−Infinity where dry, see {@link creekWater}): an edge over a creek running beside the link,
  * not under its centre line, lies over the water instead of the channel's bed.
  */
@@ -112,6 +112,7 @@ export function corridorRibbons(
     const grade = draw.crossings.grade[l.type]
     const st = stations(l.points, draw.step, crossingStations(cr, hw, grade))
     const rows: (Row | null)[] = []
+    let needsStructures = cr.length > 0
     let prev = -1 // vertex index of the previous station's left vertex in the current strip
     for (let k = 0; k < st.length; k++) {
       const [x, z, s] = st[k]
@@ -138,6 +139,8 @@ export function corridorRibbons(
         ly = crossingTop(cr, s, lx, lz, ly, grade)
         ry = crossingTop(cr, s, rx, rz, ry, grade)
       }
+      // A pond may need earth fill even on a link without a creek crossing.
+      if (!needsStructures && Math.max(ly - gl, ry - gr) > draw.lift + SKIRT) needsStructures = true
       const v = m.count
       const wet = (side: number) => (l.type === 'track' ? FORD_WET * fordWet(cr, s, hw, side) : 0)
       // Normal: across × along, tilted with the cross slope (along is near level for a normal's purpose).
@@ -151,7 +154,7 @@ export function corridorRibbons(
       prev = v
       rows.push({ x, z, s, sx, sz, gl, gr, yl: ly, yr: ry })
     }
-    if (cr.length) structures(m, draw, hw, cr, rows)
+    if (needsStructures) structures(m, draw, hw, cr, rows)
   }
   return m.finish(frame)
 }
@@ -218,7 +221,7 @@ function structures(
     for (const c of cr) if (Math.abs(s - c.along) < Math.abs(s - best.along)) best = c
     return best
   }
-  for (let k = 1; k < rows.length; k++) {
+  for (let k = 1; cr.length && k < rows.length; k++) {
     const a = rows[k - 1],
       b = rows[k]
     if (!a || !b) continue
@@ -302,12 +305,14 @@ function structures(
   }
   // Embankments: from each raised edge down a 1 : 1.5 slope to the ground, one strip per side and stretch.
   const fill = (a: Row, b: Row, side: number) => {
+    if (Math.max(raise(a, side), raise(b, side)) <= SKIRT) return false
+    if (!cr.length) return true
     const sm = (a.s + b.s) / 2
     const c = nearest(sm)
     if (c.type === 'bridge' && Math.abs(sm - c.along) < c.half) return false
     const [at, ext] = channelUnder(c, hw, side)
     if (c.type !== 'bridge' && Math.abs(sm - at) <= ext) return false
-    return Math.max(raise(a, side), raise(b, side)) > SKIRT
+    return true
   }
   const raise = (r: Row, side: number) => (side < 0 ? r.yl - r.gl : r.yr - r.gr) - draw.lift
   const pair = (r: Row, side: number) => {

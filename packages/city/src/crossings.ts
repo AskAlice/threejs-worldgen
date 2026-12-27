@@ -1,4 +1,12 @@
-import { createCreekSample, creekAt, creekLocal, type CreekSample, type LocalFrame, type World } from 'threejs-biomes'
+import {
+  createCreekSample,
+  createWetlandSample,
+  creekAt,
+  creekLocal,
+  type CreekSample,
+  type LocalFrame,
+  type World
+} from 'threejs-biomes'
 import type { NetworkLink } from './network-regions.ts'
 import type { NetworkType } from './population-network.ts'
 
@@ -103,11 +111,17 @@ export function creekNear(world: World, frame: LocalFrame, x: number, z: number,
 }
 
 const wet = createCreekSample()
+const wetland = createWetlandSample()
 
-/** Local y of the creek water over local `[x, z]` of `frame`, or −Infinity outside every creek's channel. */
+/** Local y of the higher creek or pond surface for corridor edges, or −Infinity outside both. */
 export function creekWater(world: World, frame: LocalFrame, x: number, z: number): number {
-  const c = creekNear(world, frame, x, z, wet)
-  return c.distance < c.width / 2 ? frame.localHeight(x, z, c.surface) : -Infinity
+  frame.basePoint(x, z, base)
+  if (!creekLocal(world, base[0], base[1], base[2], loc)) return -Infinity
+  const c = creekAt(world, loc[0], loc[1], wet)
+  const channel = c.distance < c.width / 2 ? c.surface : -Infinity
+  const pond = world.wetlandAt(loc[0], loc[1], wetland).pond
+  const level = pond > channel ? pond : channel
+  return level === -Infinity ? -Infinity : frame.localHeight(x, z, level)
 }
 
 /**

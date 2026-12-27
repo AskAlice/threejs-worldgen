@@ -1,6 +1,6 @@
 # 65: Network links run through ponds
 
-**Status:** ready-for-agent
+**Status:** resolved
 **Blocked by:** None (can start immediately)
 
 Ponds landed in [common 121](../../../common/issues/121-ponds-marshes-washes.md) (`wetlandAt(...).pond`, a water level
@@ -15,6 +15,13 @@ Found while finishing 124 (seed 11 demo globe, Node, every drawn ribbon vertex o
 
 ## Acceptance
 
-- [ ] Routing keeps links out of ponds (a cost on pond squares), or a link that must pass one gets a causeway or bridge
+- [x] Routing keeps links out of ponds (a cost on pond squares), or a link that must pass one gets a causeway or bridge
       from `crossings.ts` with its surface above the pond level
-- [ ] No ribbon vertex lies under pond water in a Node test over the start's links
+- [x] No ribbon vertex lies under pond water in a Node test over the start's links
+
+## Comments
+
+- **2026-12-26** — The crossing water query now takes the higher of the pond and creek. Raised edges get earth
+  embankments even without a creek crossing. The 6 km check passed on the current start before this fix too, so a
+  second regression forces a track through a seed 11 pond with a 90 cm depression. It failed before and now checks
+  both edges and the earth fill. All 106 city tests passed.
