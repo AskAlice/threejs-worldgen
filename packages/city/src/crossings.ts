@@ -186,7 +186,11 @@ export function linkCrossings(
     const ts = [0],
       ws = [water]
     const q = [0, 0, 0, 0]
-    for (let d = -half; d <= half; d += 0.5) {
+    // Sample both end stations exactly. On a steep, skewed crossing the upstream edge
+    // can still be over water in the last fraction of a half-metre interval.
+    const intervals = Math.max(1, Math.ceil(4 * half))
+    for (let j = 0; j <= intervals; j++) {
+      const d = half * (2 * (j / intervals) - 1)
       at(s + d, q)
       for (const side of [-1, 0, 1]) {
         const qx = q[0] - q[3] * side * (surface / 2),
@@ -206,7 +210,7 @@ export function linkCrossings(
     const [level, slope] = fitFall(ts, ws, c.slope)
     let rise = 0
     for (let k = 0; k < ts.length; k++) rise = Math.max(rise, ws[k] - (level - slope * ts[k]))
-    const culvert = Math.max(bed + pipe + o.cover, bank + 0.1, water + 0.3)
+    const culvert = Math.max(bed + pipe + o.cover, bank + 0.1, water + 0.301) // 1 mm allowance for Float32 ribbon coordinates
     if (type === 'ford') overFord.push(culvert)
     const height =
       type === 'bridge'
