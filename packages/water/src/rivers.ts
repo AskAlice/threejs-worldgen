@@ -419,7 +419,9 @@ export class Rivers {
     }
     this.frameVersion = this.world.version
     placeInFrame(this.object, this.frame, s.origin)
-    const [cx, cy, cz] = worldToFrame(this.frame, px, py, pz, _l)
+    const [cx, localY, cz] = worldToFrame(this.frame, px, py, pz, _l)
+    // The globe curves away from the frame plane. Cull by altitude even after travelling far from the origin.
+    const cy = sphere ? Math.hypot(px, py, pz) - this.world.options.radius : localY
 
     // Tiles in range.
     const ts = s.tileSize
@@ -751,7 +753,7 @@ export class Rivers {
     }
     if (!wet) return null
     dilate(level, flowLevel, terrain, rawWater, seaGrid, origWet, n, s.expand, s.surfaceOffset, visit)
-    return buildSurface(level, flowLevel, strength, origWet, n, cs, x0, z0, s)
+    return buildSurface(level, flowLevel, strength, origWet, n, cs, x0, z0, s, sphere ? frame : null)
   }
 
   private finish(tile: Tile, geometry: BufferGeometry | null) {
@@ -858,7 +860,8 @@ function buildSurface(
   cs: number,
   x0: number,
   z0: number,
-  flow: RiverFlowOptions
+  flow: RiverFlowOptions,
+  frame: LocalFrame | null
 ): BufferGeometry | null {
   const index = new Int32Array(n * n).fill(-1)
   let y = 0,
@@ -872,6 +875,7 @@ function buildSurface(
   const pos: number[] = [],
     flows: number[] = [],
     local: number[] = []
+  const point = { x: 0, y: 0, z: 0 }
   const at = (a: number, b: number) => {
     const i = b * n + a
     if (index[i] >= 0) return index[i]
@@ -896,7 +900,14 @@ function buildSurface(
       flow
     )
     index[i] = pos.length / 3
-    pos.push(a * cs, l - y, b * cs)
+    // Keep aLocal and flow in field coordinates. Project only the final, bank-expanded geometry.
+    if (frame) {
+      point.x = x0 + a * cs
+      point.y = l
+      point.z = z0 + b * cs
+      frame.projectPlacement(point)
+      pos.push(point.x - x0, point.y - y, point.z - z0)
+    } else pos.push(a * cs, l - y, b * cs)
     flows.push(fx, fz)
     local.push(x0 + a * cs, z0 + b * cs)
     return index[i]

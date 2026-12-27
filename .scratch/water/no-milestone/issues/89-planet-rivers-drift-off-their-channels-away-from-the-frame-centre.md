@@ -23,10 +23,10 @@ of metres off their valleys. Creek ribbons place their vertices radially and are
 
 ## Acceptance
 
-- [ ] River tile vertices sit on the radial line through the point they sampled: place them at
+- [x] River tile vertices sit on the radial line through the point they sampled: place them at
       `worldToFrame(frame, normalize(basePoint(x, z)) · (R + level))`, as the creek ribbons do. Lowering
       `reframeDistance` alone would still leave an offset of `d³ / 2R²` at the edge of every frame.
-- [ ] Node test on a sphere world: every river vertex is within 5 cm horizontally of its sample point's radial line
+- [x] Node test on a sphere world: every river vertex is within 5 cm horizontally of its sample point's radial line
       with the camera 15 km from the frame centre.
 - [ ] Shot on the demo globe with the camera ~15 km from where it loaded: the river surface sits in its channel.
 
@@ -42,3 +42,6 @@ of metres off their valleys. Creek ribbons place their vertices radially and are
   What is left: the vertex is d·level/R horizontally from the radial it sampled, 2.5 m at 15 km for a 20 m level. That
   is the same residual as [common 152](../../../common/issues/152-placement-off-the-ground-on-high-slopes-far-out.md),
   so take it there.
+- **2026-12-26** — Use the shared radial projection for every terrain-sampled river vertex and cull by camera
+  altitude above the globe. At 15 km the test initially found no geometry, then a 96 cm error after fixing culling
+  alone. Every vertex now passes the 5 cm limit. The demo shot remains open pending hardware rendering.

@@ -224,3 +224,50 @@ test('Rivers: spherical and flat World rivers keep every non-wet dilated bank ve
   assert.ok(sphereNonWet > 0, 'checked spherical dilated bank vertices')
   sphereRivers.dispose()
 })
+
+test('planet river vertices follow their sampled radials after travelling 15 km (water 89)', (t) => {
+  const radius = 120_000
+  const world = new World({
+    seed: 11,
+    surface: 'sphere',
+    radius,
+    origin: [60, 0],
+    seaLevel: -12,
+    continents: { landBias: 0.22 }
+  })
+  const camera = new PerspectiveCamera()
+  const rivers = new Rivers({
+    camera,
+    world,
+    origin: world.frame.origin,
+    maxDistance: 150,
+    resolution: 32,
+    creeks: false
+  })
+  t.after(() => rivers.dispose())
+  rivers.update(0, 0)
+  const frame = rivers.frame
+  const x = 5133,
+    z = 14094
+  camera.position
+    .set(...frame.toWorld(x, frame.localHeight(x, z, 60), z))
+    .sub({ x: frame.origin[0], y: frame.origin[1], z: frame.origin[2] })
+  camera.updateMatrixWorld()
+  rivers.update(0, Infinity)
+  assert.equal(rivers.frame, frame)
+  let vertices = 0
+  for (const child of rivers.object.children) {
+    const mesh = child as Mesh
+    const { position, aLocal } = mesh.geometry.attributes
+    for (let i = 0; i < position.count; i++) {
+      const px = mesh.position.x + position.getX(i)
+      const py = mesh.position.y + position.getY(i)
+      const pz = mesh.position.z + position.getZ(i)
+      const scale = Math.hypot(px, radius + py, pz) / radius
+      const error = Math.hypot(px - aLocal.getX(i) * scale, pz - aLocal.getY(i) * scale)
+      assert.ok(error < 0.05, `river vertex off sampled radial by ${error} m`)
+      vertices++
+    }
+  }
+  assert.ok(vertices > 10, `expected river geometry 15 km away, got ${vertices} vertices`)
+})
