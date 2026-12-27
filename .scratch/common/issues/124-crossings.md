@@ -60,5 +60,5 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Where corridors 
      and the single-file `mv` failed.
   Fixed in both scripts (`forest-124-shots.sh`, `forest-124-shots-main.sh` in the coordinator's directory): commas in
   the query are sent as `%2C`, which `URLSearchParams` decodes. The `-main` copy runs from a checkout the coordinator
-  owns. The shots take ~12 min once the lock is held; run under `flock -w 7000` when the queue is short.
+  owns. The shots take ~12 min once the lock is held; run under `flock -o -w 7000` when the queue is short.
 

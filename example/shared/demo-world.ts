@@ -78,6 +78,7 @@ import {
 import { createCanopyDensity, createCoverReader, type CoverReader } from './cover-density'
 import { EQUINOX_DATE, HAZE, equinoxSunLongitude, keepAboveGround, setSkySunAngles } from './shared'
 import { applyCleanChromeFromSearch, exposeScatterForDebug, installDemoShot } from './demo-shot'
+import { vegetationTerrain } from './globe-world'
 import { globePivot } from './globe-pivot'
 import { worldWorkers } from './world-workers'
 import { createStageGate } from './stage-gate'
@@ -1134,7 +1135,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       scatter = await Scatter.createAsync({
         camera,
         scene,
-        terrain: world.height,
+        terrain: vegetationTerrain(world, world.height),
         layers: scatterLayers,
         seed: numSeed,
         maxDistance,
@@ -1263,7 +1264,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         camera,
         scene,
         renderer,
-        terrain: grassTerrain,
+        terrain: vegetationTerrain(activeWorld, grassTerrain),
         sun,
         preset: basePreset,
         detail: grassOpts.detail ?? 'ambient',

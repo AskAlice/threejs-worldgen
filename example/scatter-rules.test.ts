@@ -4,7 +4,7 @@ import type { HeightFn } from 'threejs-heightfield'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { CoverLattice, setLandUseFactory, type World } from 'threejs-biomes'
-import { SettlementLandUse, landUseFactory } from 'threejs-city'
+import { DEFAULT_CORRIDOR_DRAW, corridorRibbons, SettlementLandUse, landUseFactory } from 'threejs-city'
 import { DEFAULT_PLACEMENT, INSTANCE_STRIDE, buildScatterTile, type ScatterTileJob } from 'threejs-scatter'
 import { createGlobeWorld, vegetationTerrain } from './shared/globe-world.ts'
 import { VEG_COVER, VEG_RULES, VEG_WORLD } from './scatter/shared/veg-rules.ts'
@@ -259,5 +259,47 @@ test('pond-bank roots follow their sampled radial without deleting dry-shore veg
       assert.ok(Number.isNaN(world.sample((X * radius) / shell, (Z * radius) / shell).waterLevel))
     }
     assert.ok(displaced > 0, 'the fixture reproduces the misplaced roots before projection')
+  }
+})
+
+test('shared vegetation and city road edges follow the sampled terrain radial to 20 km (common 152)', () => {
+  const world = createGlobeWorld()
+  const r = world.options.radius
+  const terrain = vegetationTerrain(world, world.height)
+  for (const d of [500, 2000, 8000, 16000, 20000]) {
+    for (const side of [-1, 1]) {
+      const x = side * d * 0.8
+      const z = d * 0.6
+      const y = terrain(x, z)
+      const point = { x, y, z }
+      terrain.projectRoot!(point)
+      const center = z + DEFAULT_CORRIDOR_DRAW.surface.road / 2
+      const road = corridorRibbons(
+        [
+          {
+            key: 'probe',
+            type: 'road',
+            from: 'a',
+            to: 'b',
+            length: 10,
+            points: [
+              [x, center],
+              [x + 10, center]
+            ]
+          }
+        ],
+        world.frame
+      )
+      // The first station's left edge and the vegetation root sample the same field location.
+      // Recover the rendered radius and the base point independently of the projection helper.
+      for (const [a, b, c, lift] of [
+        [point.x, point.y, point.z, 0],
+        [road.position[0], road.position[1], road.position[2], DEFAULT_CORRIDOR_DRAW.lift]
+      ]) {
+        const radius = Math.hypot(a, r + b, c)
+        assert.ok(Math.abs(radius - Math.hypot(x, r + y + lift, z)) < 0.05)
+        assert.ok(Math.hypot((a * r) / radius - x, (c * r) / radius - z) < 0.05)
+      }
+    }
   }
 })

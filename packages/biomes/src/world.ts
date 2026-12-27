@@ -1257,9 +1257,9 @@ function buildModifierIndex(mods: HeightModifier[]): PreparedModifier[] {
  * A locally flat frame on a world: `x` east, `z` south (three.js convention: −z is north), `y` up.
  * On a flat world it is the world itself. On a planet it is the tangent plane at a latitude/longitude,
  * used as render space: local (x, y, z) is the point `origin + east·x + up·y − north·z`. Local (x, z) names the
- * ground straight below that point (along −up), so `height(x, z)` is the rendered surface's y there (curvature
- * included) and things placed at `(x, height(x, z), z)` sit on the rendered sphere at any distance; (x, z) must stay
- * within the radius of the origin (the horizon of the tangent plane).
+ * base sphere straight below that point (along −up). For placement on the rendered terrain, pass
+ * `{ x, y: frame.height(x, z), z }` through {@link projectPlacement} after sampling. Field coordinates
+ * must stay within the radius of the origin (the horizon of the tangent plane).
  */
 export class LocalFrame {
   /** Planet-centred position of the frame origin on the base sphere (zero on a flat world). */
@@ -1353,6 +1353,22 @@ export class LocalFrame {
     if (this.world.options.surface !== 'sphere') return elevation
     const R = this.world.options.radius
     return Math.sqrt(Math.max((R + elevation) ** 2 - x * x - z * z, 0)) - R
+  }
+
+  /**
+   * Move a placement from field (x, z) and sampled local y onto the rendered radial, in place.
+   * Call once after terrain, density and crossing queries. Flat worlds are unchanged.
+   */
+  projectPlacement(p: { x: number; y: number; z: number }): void {
+    if (this.world.options.surface !== 'sphere') return
+    const r = this.world.options.radius
+    const d2 = p.x * p.x + p.z * p.z
+    if (d2 >= r * r) return
+    // Invert LocalFrame.localHeight to get the radius of the sampled shell.
+    const scale = Math.sqrt(d2 + (r + p.y) ** 2) / r
+    p.x *= scale
+    p.y = Math.sqrt(r * r - d2) * scale - r
+    p.z *= scale
   }
 
   // R / √(R² − d²): from local (x, z) to the tangent-plane point on the radial through the base sphere below it.

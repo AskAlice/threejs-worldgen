@@ -153,7 +153,7 @@ export function corridorRibbons(
     }
     if (cr.length) structures(m, draw, hw, cr, rows)
   }
-  return m.finish()
+  return m.finish(frame)
 }
 
 // Extra stations along a link: exactly at the ends of each crossing's level stretch (a bridge's abutments) and of its
@@ -478,7 +478,7 @@ class Geometry {
     this.index.push(v, v + 1, v + 2, v, v + 2, v + 3)
   }
 
-  finish(): CorridorRibbons {
+  finish(frame: LocalFrame): CorridorRibbons {
     const pos = this.pos
     let minX = Infinity,
       minY = Infinity,
@@ -486,7 +486,16 @@ class Geometry {
       maxX = -Infinity,
       maxY = -Infinity,
       maxZ = -Infinity
+    // Project the completed surface and its structures together before computing render bounds.
+    const point = { x: 0, y: 0, z: 0 }
     for (let i = 0; i < pos.length; i += 3) {
+      point.x = pos[i]
+      point.y = pos[i + 1]
+      point.z = pos[i + 2]
+      frame.projectPlacement(point)
+      pos[i] = point.x
+      pos[i + 1] = point.y
+      pos[i + 2] = point.z
       minX = Math.min(minX, pos[i])
       maxX = Math.max(maxX, pos[i])
       minY = Math.min(minY, pos[i + 1])
@@ -522,7 +531,10 @@ export function corridorPylons(
     if (l.type !== 'powerline') continue
     const line = keyHash(l.key)
     for (const p of planPowerLine(l.points, world, { seed, spacing: draw.pylonSpacing, kind: 'pylon', line }, frame))
-      if (!clear || Math.hypot(p.x - clear[0], p.z - clear[1]) >= clear[2]) out.push(p)
+      if (!clear || Math.hypot(p.x - clear[0], p.z - clear[1]) >= clear[2]) {
+        frame.projectPlacement(p)
+        out.push(p)
+      }
   }
   return out
 }

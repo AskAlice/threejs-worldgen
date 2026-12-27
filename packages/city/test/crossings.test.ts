@@ -163,8 +163,17 @@ test('roads stay above the water at every crossing, and bridges stand on the gro
   }
   // No drawn surface vertex lies under a creek's water: fords at it, everything else well above.
   const c = createCreekSample()
-  const p = ribbons.position,
-    kind = ribbons.kind
+  // Crossing plans and creekNear use base-sphere coordinates. Recover them independently
+  // from each rendered vertex before comparing the road and the water.
+  const p = Float64Array.from(ribbons.position)
+  const r = world.options.radius
+  for (let i = 0; i < p.length; i += 3) {
+    const shell = Math.hypot(p[i], r + p[i + 1], p[i + 2])
+    p[i] *= r / shell
+    p[i + 2] *= r / shell
+    p[i + 1] = frame.localHeight(p[i], p[i + 2], shell - r)
+  }
+  const kind = ribbons.kind
   let over = 0
   let fordLift = 0
   for (let v = 0; v < kind.length; v++) {

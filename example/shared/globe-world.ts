@@ -26,17 +26,8 @@ export function globeDrop(x: number, z: number, radius = DEMO_GLOBE_RADIUS): num
  */
 export function vegetationTerrain(world: World, sample: HeightFn): HeightFn {
   if (world.options.surface !== 'sphere') return sample
-  const r = world.options.radius
   const height: HeightFn = (x, z) => sample(x, z)
-  height.projectRoot = (p) => {
-    const d2 = p.x * p.x + p.z * p.z
-    if (d2 >= r * r) return
-    // Invert LocalFrame.localHeight to get the radius of the sampled shell.
-    const scale = Math.sqrt(d2 + (r + p.y) ** 2) / r
-    p.x *= scale
-    p.y = Math.sqrt(r * r - d2) * scale - r
-    p.z *= scale
-  }
+  height.projectRoot = (p) => world.frame.projectPlacement(p)
   return height
 }
 

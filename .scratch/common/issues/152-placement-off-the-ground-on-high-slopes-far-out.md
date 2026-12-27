@@ -1,6 +1,6 @@
 # 152: Things on high, steep ground far from the frame origin float or sink
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Found while fixing [140](140-white-ground-band-far-from-the-demo-origin.md). `LocalFrame` reads the ground at local
@@ -36,6 +36,6 @@ the fields at `localOf` of the rendered point, which costs one more sample per l
 
 - [ ] Node test: scatter, grass and city placements on the demo globe land within 5 cm of the rendered sphere out to
       20 km from the frame origin
-- [ ] Roads still meet creeks at their crossings (city crossings tests)
+- [x] Roads still meet creeks at their crossings (city crossings tests)
 - [ ] Shots of a hillside forest about 8 km from the origin, before and after: no floating or buried trees
 - [ ] Gate 110 passes
