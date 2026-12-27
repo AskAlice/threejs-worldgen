@@ -34,3 +34,6 @@ mesh near the camera sits lower than `world.sample(…).elevation` on the steep 
   shoreline window lay over water. With projection the same plants all sit on the original dry ground,
   within 1 mm horizontally in field coordinates. All 140 grass, scatter, heightfield and scatter-rule
   tests passed. Visual confirmation of the requested camera view remains pending.
+- **2026-12-26** — The WebGPU probe returned no adapter on WSL. A WebGL retry at 800 × 450 using
+  SwiftShader with impostors disabled was still generating trees after 282 seconds. Neither attempt
+  produced a usable comparison. The production page needs verification with hardware acceleration.

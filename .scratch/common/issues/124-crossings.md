@@ -62,3 +62,6 @@ Parent: [common 109](109-spec-forests-from-ground-to-orbit.md). Where corridors 
   the query are sent as `%2C`, which `URLSearchParams` decodes. The `-main` copy runs from a checkout the coordinator
   owns. The shots take ~12 min once the lock is held; run under `flock -o -w 7000` when the queue is short.
 
+- **2026-12-26** — The projected mesh test found only 0.218 m clearance at a skewed culvert near
+  (−2672, 2479). Sampling both exact endpoints restores 0.3 m clearance. All three crossing tests pass.
+  Recheck camera positions against the projected roads before visual sign-off.

@@ -342,6 +342,12 @@ export function tilePlacer(
       if (pick < 0) continue
 
       const l = layers[pick]
+      // A grid height can put even a gentle slope on the wrong radial shell. Pay for
+      // an exact lookup only for selected roots that used the interpolation path.
+      if (height.projectRoot && !known) {
+        y = height(x, z)
+        if (!Number.isFinite(y) || y < l.minHeight || y > l.maxHeight) continue
+      }
       const rand = mulberry32(hash(Math.floor(u * 4294967296), seed, pick))
       const yaw = voxelSnap(l.randomYaw ? rand() * Math.PI * 2 : 0, voxel.voxel, Math.PI / 2)
       const s = l.scale[0] + (l.scale[1] - l.scale[0]) * rand()

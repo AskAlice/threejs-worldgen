@@ -303,3 +303,48 @@ test('shared vegetation and city road edges follow the sampled terrain radial to
     }
   }
 })
+
+test('generated grass and scatter roots stay on the sampled globe through 20 km', () => {
+  const world = createGlobeWorld()
+  const terrain = vegetationTerrain(world, world.height)
+  const r = world.options.radius
+  const check = (x: number, y: number, z: number) => {
+    const radius = Math.hypot(x, r + y, z)
+    const fx = (x * r) / radius
+    const fz = (z * r) / radius
+    const error = Math.abs(radius - Math.hypot(fx, r + world.height(fx, fz), fz))
+    assert.ok(error < 0.05, `root at ${x},${z} missed terrain by ${error} m`)
+  }
+  for (const x of [500, 2000, 8000, 16000, 20000]) {
+    const camera = new PerspectiveCamera()
+    camera.position.set(x, terrain(x, 0) + 1, 0)
+    const grass = new Grass({
+      camera,
+      terrain,
+      tileSize: 8,
+      maxDistance: 12,
+      density: 1,
+      maxSlope: Infinity,
+      minAltitude: -Infinity,
+      maxAltitude: Infinity
+    })
+    grass.update(Infinity)
+    let blades = 0
+    for (const mesh of grass.object.children) {
+      const g = (mesh as Mesh<InstancedBufferGeometry>).geometry
+      const a = g.getAttribute('aOffset')
+      for (let i = 0; i < g.instanceCount; i++) {
+        check(mesh.position.x + a.getX(i), a.getY(i), mesh.position.z + a.getZ(i))
+        blades++
+      }
+    }
+    grass.dispose()
+    assert.ok(blades > 0, `grass at ${x}`)
+    const job = tileJob(x - 32, -32)
+    job.heightCells = 0
+    job.groups = [{ key: 'oak', layers: [{ ...DEFAULT_PLACEMENT, name: 'oak' }] }]
+    const [[data]] = buildScatterTile(job, { height: { world: () => terrain } }, new Map())
+    assert.ok(data.length > 0, `scatter at ${x}`)
+    for (let i = 0; i < data.length; i += INSTANCE_STRIDE) check(data[i + 12], data[i + 13], data[i + 14])
+  }
+})

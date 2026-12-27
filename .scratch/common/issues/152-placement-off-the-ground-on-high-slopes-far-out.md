@@ -34,8 +34,19 @@ the fields at `localOf` of the rendered point, which costs one more sample per l
 
 ## Acceptance
 
-- [ ] Node test: scatter, grass and city placements on the demo globe land within 5 cm of the rendered sphere out to
+- [x] Node test: scatter, grass and city placements on the demo globe land within 5 cm of the rendered sphere out to
       20 km from the frame origin
 - [x] Roads still meet creeks at their crossings (city crossings tests)
 - [ ] Shots of a hillside forest about 8 km from the origin, before and after: no floating or buried trees
 - [ ] Gate 110 passes
+
+## Comments
+
+- **2026-12-26** — Moved the radial projection from common 151 to LocalFrame.projectPlacement.
+  Shared demo-world vegetation, network ribbons, crossing structures and pylons now project after sampling.
+  Tests check generated grass buffers, scatter matrices and road edges at 0.5, 2, 8, 16 and 20 km with
+  a 5 cm tolerance. A scattered root missed the terrain by 5.33 cm when its height was interpolated.
+  Selected roots using a projection now resample the terrain if their height came from the grid.
+  All three crossing tests passed after converting rendered vertices back to field coordinates.
+  The remaining hillside captures and performance gate need hardware rendering. Chrome reported
+  SwiftShader and no WebGPU adapter here. Other city assets and fauna still need separate review.
