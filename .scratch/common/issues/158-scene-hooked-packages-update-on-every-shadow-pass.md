@@ -1,6 +1,6 @@
 # 158: Scene-hooked packages update again for every shadow map the scene renders
 
-**Status:** needs-triage
+**Status:** in-progress
 **Blocked by:** None (can start immediately)
 
 Found by [common 116](116-impostors-to-1-5-km.md). The worldgen packages update themselves from the scene's
@@ -31,7 +31,7 @@ selection is a per-camera choice the shadow camera should not drive either.
 
 ## Acceptance
 
-- [ ] Each listener above updates once per frame (or says in a comment why it must run per pass), with a unit test like
+- [x] Each listener above updates once per frame (or says in a comment why it must run per pass), with a unit test like
       the scatter's (`a scene render updates the scatter once a frame`); a shared guard in `subscribeScene` may serve
       them all
 - [ ] A CPU profile of the gallery overview shows none of them under `renderShadow`
@@ -40,3 +40,7 @@ selection is a per-camera choice the shadow camera should not drive either.
 
 - **2026-12-14** — Renumbered 154 → 157 → 158: main filed its own 154 (gallery renderer hangs) and 157 (gate and
   network changes) while this sat on the common 116 branch.
+- **2026-12-26** — The shared scene hook checks the shadow pass override material before dispatching
+  world updates. The original scene callback still runs for every pass, including each light. Other
+  override materials still dispatch normally. The new test failed before the guard and passed after
+  it, along with 34 other scene, scatter and placement tests. The gallery profile is still pending.

@@ -105,3 +105,23 @@ test('a subscriber that unsubscribes a sibling mid-render stops that sibling in 
   render(scene)
   assert.equal(b, 0)
 })
+
+test('shadow passes preserve the scene callback without spending world update budgets again', () => {
+  const scene = Object.assign(new Object3D(), { overrideMaterial: null as object | null })
+  let original = 0
+  scene.onBeforeRender = () => {
+    original++
+  }
+  const { counts } = counters(scene, 3)
+  render(scene)
+  scene.overrideMaterial = { isShadowPassMaterial: true }
+  render(scene)
+  render(scene)
+  assert.deepEqual(counts, [1, 1, 1])
+  scene.overrideMaterial = { isShadowMaterial: true }
+  render(scene)
+  scene.overrideMaterial = null
+  render(scene)
+  assert.deepEqual(counts, [3, 3, 3])
+  assert.equal(original, 5)
+})

@@ -18,7 +18,7 @@ interface SceneHook {
 const HOOK = Symbol.for('threejs-worldgen.sceneHook')
 
 /**
- * Calls `listener` every time `scene` renders (with `onBeforeRender`'s arguments, the renderer first), after whatever
+ * Calls `listener` every time `scene` renders outside a shadow pass (with `onBeforeRender`'s arguments, the renderer first), after whatever
  * `scene.onBeforeRender` did before. Returns the unsubscribe function.
  *
  * All subscribers share one wrapper per scene, so they may unsubscribe in any order: one leaving never stops or
@@ -32,7 +32,13 @@ export function subscribeScene(scene: Object3D, listener: Listener): () => void 
     const previous = scene.onBeforeRender
     const listeners = new Set<Listener>()
     const wrapper: Callback = (...args) => {
+      // ShadowNode re-enters the scene with its own camera for each light. Keep the original
+      // render callback, but only advance streaming and simulation for non-shadow renders.
+      const material = (scene as Object3D & { overrideMaterial?: { isShadowPassMaterial?: boolean } | null })
+        .overrideMaterial
+      const shadow = material?.isShadowPassMaterial === true
       previous.apply(scene, args)
+      if (shadow) return
       for (const l of listeners) l(...args)
     }
     hook = { listeners, previous, wrapper }
