@@ -148,7 +148,7 @@ export interface RiversStats {
   meshes: number
   /** Triangles across all river meshes. */
   triangles: number
-  /** Tiles waiting to be (re)built. */
+  /** River and creek tiles in range awaiting routing, neighbours or a build. Completed dry tiles count as ready. */
   pending: number
   /** Creek tiles (1 km) with a creek ribbon mesh. */
   creeks: number
@@ -475,17 +475,23 @@ export class Rivers {
 
     updateSun(this.uniforms, s.sun, this.object, this.sunCache)
     let meshes = 0,
-      triangles = 0
-    for (const t of [...this.tiles.values(), ...this.creekMeshes.values()])
-      if (t.mesh) {
+      triangles = 0,
+      waiting = 0,
+      creeks = 0
+    for (const tiles of [this.tiles, this.creekMeshes]) {
+      for (const t of tiles.values()) {
+        if (t.built !== key) waiting++
+        if (!t.mesh) continue
+        if (tiles === this.creekMeshes) creeks++
         meshes++
         triangles += (t.mesh.geometry.index?.count ?? 0) / 3
       }
+    }
     this.stats.tiles = this.tiles.size
     this.stats.meshes = meshes
     this.stats.triangles = triangles
-    this.stats.pending = pending.filter((t) => t.built !== key).length
-    this.stats.creeks = [...this.creekMeshes.values()].filter((t) => t.mesh).length
+    this.stats.pending = waiting
+    this.stats.creeks = creeks
   }
 
   /**
@@ -507,7 +513,7 @@ export class Rivers {
     }
     const [x, z] = _c
     const ts = this.creekTiles.tileSize
-    this.creekTiles.request(x, z, s.maxDistance + ts).catch((err) => console.error(err))
+    this.creekTiles.request(x, z, s.maxDistance + ts, 'square').catch((err) => console.error(err))
     for (let tz = Math.floor((z - s.maxDistance) / ts); tz <= Math.floor((z + s.maxDistance) / ts); tz++)
       for (let tx = Math.floor((x - s.maxDistance) / ts); tx <= Math.floor((x + s.maxDistance) / ts); tx++) {
         const id = `${tx},${tz}`

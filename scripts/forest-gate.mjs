@@ -47,7 +47,7 @@ import {
   recordViews,
   TEMPFAIL
 } from './forest-gate-record.mjs'
-import { findWorkingChrome, screenshotPage } from './photorealism/capture.mjs'
+import { findWorkingChrome, screenshotPage, waitForRiverTiles } from './photorealism/capture.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const BASELINE = join(ROOT, 'scripts/forest-gate.baseline.json')
@@ -492,6 +492,7 @@ for (const page of Array.from({ length: RUNS }, () => PAGES).flat()) {
         )
         if (v.js) await b.evalJs(v.js)
         await sleep(v.settleMs)
+        await waitForRiverTiles(b)
         Object.assign(rec, await measure(b))
         // One re-measure on a regression, keeping each metric's better value, so a burst of load from other processes
         // does not fail the gate.

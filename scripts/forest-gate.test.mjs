@@ -11,6 +11,15 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { exitStatus, gpuLockArgs, pageLoadStatus, recordViews } from './forest-gate-record.mjs'
 
+import { waitForRiverTiles } from './photorealism/capture.mjs'
+
+test('forest measurements wait for creek tiles and fail on stalled routing', async () => {
+  const counts = [4, 1, 0]
+  await waitForRiverTiles({ evalJs: () => counts.shift() })
+  assert.deepEqual(counts, [])
+  await assert.rejects(waitForRiverTiles({ evalJs: () => 3 }, 0), /3 river or creek tiles pending/)
+})
+
 const GATE = fileURLToPath(new URL('./forest-gate.mjs', import.meta.url))
 const noFlock = spawnSync('flock', ['--version']).status !== 0
 

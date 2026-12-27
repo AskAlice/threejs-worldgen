@@ -1,10 +1,36 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { PerspectiveCamera, type BufferAttribute, type Material, type Mesh } from 'three/webgpu'
-import { createSample, creekSegments, creekTile, SEGMENT_STRIDE, World } from '../../biomes/src/index.ts'
+import { channelWorker } from '../../biomes/test/channel-worker.ts'
+import {
+  biomesJobs,
+  WorldWorkers,
+  createSample,
+  creekSegments,
+  creekTile,
+  SEGMENT_STRIDE,
+  World
+} from '../../biomes/src/index.ts'
 import { creekRibbonLift, DEFAULT_RIVERS, Rivers, waterAt } from '../src/rivers.ts'
 
 const world = new World({ seed: 11, creeks: { enabled: true } })
+
+test('pending includes creek routing, diagonal neighbours and mesh construction (water 92)', async (t) => {
+  const pool = new WorldWorkers({ createWorker: () => channelWorker(biomesJobs), count: 2 })
+  t.after(() => pool.dispose())
+  const camera = new PerspectiveCamera()
+  camera.position.set(100, 60, 100)
+  camera.updateMatrixWorld()
+  const world = new World({ seed: 11, creeks: { enabled: true } })
+  const rivers = new Rivers({ camera, world, pool, maxDistance: 200 })
+  t.after(() => rivers.dispose())
+  rivers.update(0, Infinity)
+  assert.equal(rivers.stats.pending, 4, 'only the four creek tiles still need work')
+  while (pool.pending) await new Promise((resolve) => setTimeout(resolve, 1))
+  rivers.update(0, Infinity)
+  assert.equal(rivers.stats.pending, 0, 'all four tiles have their full neighbour ring')
+  assert.ok(rivers.stats.creeks > 0)
+})
 
 test('Rivers draws creek ribbons at the creek water surface, sitting in the carved channels', () => {
   const tile = creekTile(world, 0, 0)
@@ -198,6 +224,7 @@ test('Rivers draws ponds as still water at their level, and nothing along dry wa
   const arid = new World({ seed: 11, creeks: { enabled: true }, climate: { moistureBias: -0.6 } })
   rivers = draw(arid, 512, 512)
   assert.equal(rivers.stats.creeks, 0, 'no creek water in arid country')
+  assert.equal(rivers.stats.pending, 0, 'completed dry tiles are ready')
   rivers.dispose()
 })
 

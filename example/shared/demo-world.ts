@@ -534,6 +534,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
   let terrain: WorldTerrain | null = null
   let waterPrepass: WaterPrepass | null = null
   let ocean: Ocean | null = null
+  const capture = globalThis as { __DEMO_RIVER_STATS__?: Rivers['stats'] }
   let rivers: Rivers | null = null
   let scatter: Scatter | null = null
   /** The scatter's own build budget while the loader is up and it builds at {@link LOADING_BUILD_BUDGET}. */
@@ -574,6 +575,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     scatter?.dispose()
     cover?.dispose()
     if (scatterLayers.length) disposeLayers(scatterLayers)
+    if (capture.__DEMO_RIVER_STATS__ === rivers?.stats) delete capture.__DEMO_RIVER_STATS__
     rivers?.dispose()
     ocean?.dispose()
     waterPrepass?.dispose()
@@ -1021,6 +1023,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
           onProgress: (f, d) => report(0.62 + f * 0.1, d)
         })
         checkAborted()
+        capture.__DEMO_RIVER_STATS__ = rivers.stats
       }
     }
 

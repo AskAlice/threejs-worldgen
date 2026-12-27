@@ -1,6 +1,6 @@
 # 92: Rivers stats do not count creek tiles still to stream
 
-**Status:** needs-triage
+**Status:** resolved
 **Blocked by:** None (can start immediately)
 
 `RiversStats.pending` counts river tiles waiting to be built. Creek tiles are routed on the worker pool and get their
@@ -21,12 +21,16 @@ stats.)
 
 ## Acceptance
 
-- [ ] `RiversStats` reports the creek tiles in range that have no mesh yet (or folds them into `pending`), with the
+- [x] `RiversStats` reports the creek tiles in range that have no mesh yet (or folds them into `pending`), with the
       field documented
-- [ ] A unit test: the count is above zero before the creek tiles are routed and zero once they are built
-- [ ] The capture/gate scripts that wait on `pending` wait for creeks as well
+- [x] A unit test: the count is above zero before the creek tiles are routed and zero once they are built
+- [x] The capture/gate scripts that wait on `pending` wait for creeks as well
 
 ## Comments
 
 - **2026-12-14** — Filed by the 147 agent after missing far creeks in R3F WebGL shots turned out to be creeks still
   streaming in.
+- **2026-12-26** — Pending includes unbuilt creek tiles, including those awaiting neighbours. Requesting the square
+  neighbour ring fixes missing diagonals at tile corners. The forest gate and shared screenshot helper wait up to
+  30 seconds for the demo world's water to settle. A worker test saw zero instead of four before the fix, then four
+  instead of zero after routing until the diagonal fix. All 107 focused tests passed, including dry tiles and timeout.

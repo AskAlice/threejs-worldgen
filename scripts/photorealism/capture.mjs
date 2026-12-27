@@ -51,6 +51,17 @@ export function findWorkingChrome() {
   )
 }
 
+// A fixed settle delay can expire while workers still route the creek tiles (water 92).
+export async function waitForRiverTiles(cdp, timeoutMs = 30_000) {
+  const deadline = performance.now() + timeoutMs
+  while (true) {
+    const pending = await cdp.evalJs('window.__DEMO_RIVER_STATS__?.pending ?? 0')
+    if (!pending) return
+    if (performance.now() >= deadline) throw new Error(`Timed out with ${pending} river or creek tiles pending`)
+    await sleep(100)
+  }
+}
+
 /**
  * Screenshots the viewport through CDP. Headless Chrome started for WebGPU (`--disable-vulkan-surface`, no display)
  * never composites a WebGPU canvas into `Page.captureScreenshot`: the canvas area comes back black while the canvas
@@ -63,6 +74,7 @@ export function findWorkingChrome() {
  * ponytail: only the largest canvas is read back; a page with two WebGPU canvases needs each one layered.
  */
 export async function screenshotPage(cdp, { webgpu, format = 'jpeg', quality = 86, width, height }) {
+  await waitForRiverTiles(cdp)
   const clip = { x: 0, y: 0, width, height, scale: 1 }
   const cdpShot = async (fmt) =>
     (await cdp.send('Page.captureScreenshot', { format: fmt, ...(fmt === 'jpeg' ? { quality } : {}), clip })).data

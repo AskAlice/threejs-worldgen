@@ -1060,24 +1060,25 @@ export class CreekTiles {
   }
 
   /**
+   * Use a square for ribbon meshes that need every diagonal neighbour of the visible tile grid.
    * Builds every creek tile within `radius` of local (x, z), nearest first, and cancels waiting ones farther than
    * `radius` plus a tile. Resolves once all of them are in the world's cache. Does nothing while creeks are off.
    */
-  request(x: number, z: number, radius: number): Promise<void> {
+  request(x: number, z: number, radius: number, shape: 'circle' | 'square' = 'circle'): Promise<void> {
     const world = this.world
     if (!world.options.creeks.enabled) return Promise.resolve()
     const ts = this.tileSize
     for (const k of [...this.waiting.keys()]) {
       const tx = Math.floor(k / 65536) - 32768
       const tz = (k % 65536) - 32768
-      if (tileDistance(tx, tz, ts, x, z) <= radius + ts) continue
+      if (tileDistance(tx, tz, ts, x, z, shape) <= radius + ts) continue
       this.waiting.delete(k)
       this.pool?.cancel(this.jobKey(k))
     }
     const jobs: Promise<void>[] = []
     for (let tz = Math.floor((z - radius) / ts); tz <= Math.floor((z + radius) / ts); tz++)
       for (let tx = Math.floor((x - radius) / ts); tx <= Math.floor((x + radius) / ts); tx++) {
-        const d = tileDistance(tx, tz, ts, x, z)
+        const d = tileDistance(tx, tz, ts, x, z, shape)
         if (d > radius || hasCreekTile(world, tx, tz)) continue
         if (!this.pool) {
           creekTile(world, tx, tz)
@@ -1124,6 +1125,7 @@ export class CreekTiles {
   }
 }
 
-function tileDistance(tx: number, tz: number, ts: number, x: number, z: number): number {
-  return Math.hypot(Math.max(tx * ts - x, 0, x - (tx + 1) * ts), Math.max(tz * ts - z, 0, z - (tz + 1) * ts))
+function tileDistance(tx: number, tz: number, ts: number, x: number, z: number, shape: 'circle' | 'square'): number {
+  const distance = shape === 'square' ? Math.max : Math.hypot
+  return distance(Math.max(tx * ts - x, 0, x - (tx + 1) * ts), Math.max(tz * ts - z, 0, z - (tz + 1) * ts))
 }
