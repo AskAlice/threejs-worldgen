@@ -54,6 +54,8 @@
     "@types/react-dom": "^19.3.0",
     "@types/three": "^0.186.0",
     "@vitejs/plugin-react": "^6.1.1",
+    "esbuild": "^0.28.2",
+    "esbuild-wasm": "^0.28.2",
     "leva": "^0.10.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

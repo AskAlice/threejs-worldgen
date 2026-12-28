@@ -12,25 +12,13 @@ import { EditorView } from '@codemirror/view'
 import { EditorSelection, EditorState } from '@codemirror/state'
 import { definitionAt, listDemos, loadGraph, localDeps, VARIANTS, type Location, type Variant } from './source'
 
-// Every source the viewer can show, as lazy raw-text imports keyed by repo-rooted path.
-const raw = {
-  ...import.meta.glob<string>(
-    [
-      '../**/*.{ts,tsx,html}',
-      '!../viewer/**',
-      '!../**/*.test.ts',
-      '!../vite.config.ts',
-      '!../env.d.ts',
-      '!../dist/**',
-      '!../public/**'
-    ],
-    { query: '?raw', import: 'default' }
-  ),
-  ...import.meta.glob<string>('../../packages/*/src/**/*.{ts,tsx}', { query: '?raw', import: 'default' })
+import groups from 'virtual:viewer-sources'
+
+const loaders = new Map<string, () => Promise<string>>()
+for (const [paths, read] of groups) {
+  let pending: Promise<Record<string, string>> | undefined
+  for (const path of paths) loaders.set(path, async () => (await (pending ??= read()))[path])
 }
-const loaders = new Map(
-  Object.entries(raw).map(([k, load]) => [k.startsWith('../../') ? k.slice(5) : `/example${k.slice(2)}`, load])
-)
 const has = (path: string) => loaders.has(path)
 const load = (path: string) => loaders.get(path)?.() ?? Promise.resolve('')
 

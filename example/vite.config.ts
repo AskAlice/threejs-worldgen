@@ -1,3 +1,4 @@
+import { viewerAssets } from './viewer/assets.ts'
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -253,7 +254,7 @@ const name = (dir: string) => (dir === 'worldgen' ? 'threejs-worldgen' : `threej
 export default defineConfig(({ command }) => ({
   // The site serves the demos at /demo/, so the dev server does too (the build sets its own relative base).
   base: command === 'serve' ? '/demo/' : undefined,
-  plugins: [react(), flatRedirects(), devBlenderAssets(), copyBlenderAssets(), devSite()],
+  plugins: [viewerAssets(repo), react(), flatRedirects(), devBlenderAssets(), copyBlenderAssets(), devSite()],
   // Demos run straight from each package's src/, so edits show up without a build.
   resolve: {
     alias: [
