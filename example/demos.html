@@ -51,6 +51,8 @@
           text: 'Day/night, moon phases, Milky Way, shooting stars, solar system' },
         { name: 'threejs-city', page: 'city/vanilla/city.html', react: 'city/react/city-r3f.html', thumb: 'city/thumb.jpg',
           text: 'Settlements, roads, blocks, lots and buildings, with every option live in the React version' },
+        { name: 'threejs-city · building generator', page: 'city/vanilla/gd-building.html', react: 'city/react/gd-building-r3f.html', thumb: 'city/thumb.jpg',
+          text: 'Generate and tune individual buildings using gradient descent' },
         { name: 'threejs-props', page: 'props/vanilla/props.html', react: 'props/react/props-r3f.html', thumb: 'props/thumb.jpg',
           text: 'Street and countryside props: mailboxes, power lines, street lights, signs, fences' },
         { name: 'threejs-vehicles', page: 'vehicles/vanilla/vehicles.html', react: 'vehicles/react/vehicles-r3f.html', thumb: 'vehicles/thumb.jpg',
@@ -94,21 +96,11 @@
         if (text) e.textContent = text
         return e
       }
-      // The dev server answers unknown paths with the index page, so a page that just repeats it doesn't exist.
-      const indexHtml = await fetch('index.html').then((r) => r.text()).catch(() => '')
-      const exists = async (href) => {
-        try {
-          const r = await fetch(href)
-          if (!r.ok || !(r.headers.get('content-type') ?? '').includes('html')) return false
-          return href === 'index.html' || (await r.text()) !== indexHtml
-        } catch {
-          return false
-        }
-      }
-      const checks = demos.map((d) => {
+      // Vite expands just the names. Avoid fetching every demo page to discover which variants exist.
+      const pages = new Set(Object.keys(import.meta.glob(['./*.html', './*/vanilla/*.html', './*/react/*.html'])))
+      for (const d of demos) {
         const card = el('div', 'card')
         const thumb = el('a', 'thumb')
-        thumb.href = `viewer.html?demo=${d.react ?? d.page}`
         if (d.thumb) {
           const img = el('img')
           img.loading = 'lazy'
@@ -127,23 +119,20 @@
           return a
         })
         const source = el('a', 'btn', 'Edit demo')
-        source.href = thumb.href
         actions.append(source)
         card.append(thumb, title, el('span', 'desc', d.text), actions)
         grid.append(card)
-        // Dim a version whose page doesn't exist yet; a demo with no page at all is dimmed and tagged in progress.
-        return Promise.all(buttons.map(async (a) => {
-          const ok = await exists(a.getAttribute('href') ?? '')
-          if (!ok) a.classList.add('missing')
-          return ok
-        })).then((found) => {
-          if (!found[0]) {
-            card.classList.add('missing')
-            title.insertAdjacentHTML('afterbegin', '<em class="tag">in progress</em>')
-          }
-        })
-      })
-      await Promise.all(checks)
+        for (const button of buttons) {
+          if (!pages.has('./' + button.getAttribute('href'))) button.classList.add('missing')
+        }
+        const available = buttons.find((button) => !button.classList.contains('missing'))
+        if (available) {
+          source.href = thumb.href = 'viewer.html?demo=' + available.getAttribute('href')
+        } else {
+          card.classList.add('missing')
+          title.insertAdjacentHTML('afterbegin', '<em class="tag">in progress</em>')
+        }
+      }
     </script>
   </body>
 </html>

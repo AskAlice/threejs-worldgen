@@ -77,7 +77,7 @@ the design.
 
 ```bash
 npm install          # links the workspaces
-npm run dev          # demos at http://localhost:5173 and /r3f.html, running straight from packages/*/src
+npm run dev          # demos at http://localhost:8460/demo/demos.html, running straight from packages/*/src
 npm run typecheck
 npm test             # node --test packages/*/test/*.test.ts
 npm run gate:forest  # forest reference views on WebGPU and WebGL: fps, main thread, upload, GPU memory, errors (needs a GPU)
@@ -85,6 +85,14 @@ npm run build        # every package's dist/, in dependency order
 npm run build:site   # landing page, demos and API docs into site/
 npm run readme:cards # regenerate the docs map and demo cards in README.md and packages/*/README.md
 ```
+
+Choose **Edit demo** on any standalone page or in the demo catalog. Edit the HTML, TypeScript, TSX or shared
+package source and press **Ctrl/⌘ + Enter** to rebuild the preview. Auto-run rebuilds after a pause. Reset restores
+the current demo's source. Drafts survive demo switches in the viewer and disappear on reload. Only run edits you
+trust, since they execute on the same origin as the viewer. The compiler loads on first use. Run
+`node scripts/check-editor.mjs` to check every entry point against the browser compiler's module resolver.
+
+Distant trees can continue streaming after the loading overlay closes. Append `?settle` for the longer capture wait.
 
 New package: add `packages/<name>/` with its own `package.json` (`build` and `prepublishOnly` scripts), then list it in
 `workspaces` (after its dependencies), in the `paths` in `tsconfig.json`, in the aliases in `example/vite.config.ts`

@@ -46,6 +46,25 @@ export function viewerAssets(repo: string): Plugin {
   const id = 'virtual:viewer-sources'
   return {
     name: 'viewer-assets',
+    transformIndexHtml(_html, context) {
+      const page = relative(join(repo, 'example'), context.filename).split(sep).join('/')
+      if (!/^(world|[\w-]+\/(react|vanilla)\/[\w-]+)\.html$/.test(page)) return
+      const href = (page.includes('/') ? '../../' : './') + 'viewer.html?demo=' + page
+      return [
+        {
+          tag: 'script',
+          injectTo: 'body',
+          children: `
+        if (window.top === window && !['shot','clean','embed'].some(key => new URLSearchParams(location.search).has(key))) {
+          const edit = document.createElement('a')
+          edit.href = ${JSON.stringify(href)}
+          edit.textContent = '〈/〉 Edit demo'
+          edit.style.cssText = 'position:fixed;bottom:12px;left:12px;z-index:10000;padding:6px 10px;background:#0d1117e6;border:1px solid #ffffff36;color:#e6edf3;border-radius:6px;text-decoration:none;font:600 12px system-ui'
+          document.body.append(edit)
+        }`
+        }
+      ]
+    },
     resolveId(name) {
       if (name === id || name.startsWith(id + '/')) return '\0' + name
     },
