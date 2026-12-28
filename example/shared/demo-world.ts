@@ -85,6 +85,7 @@ import { createStageGate } from './stage-gate'
 import {
   createShaderWarmupDismiss,
   getDemoLoader,
+  sceneryWaitMs,
   warmTerrainAsync,
   yieldToMain,
   yieldToPaint,
@@ -805,6 +806,17 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
       world.landUse = landUse
     }
 
+    const impostors = options.trees?.impostors ?? new URLSearchParams(search).get('impostors') !== '0'
+    const reach = impostorReach(isWebGPU)
+    const maxDistance = options.trees?.maxDistance ?? (impostors ? reach : 360)
+    // Start worker routing while the main thread prepares sky, terrain and water. follow reuses the same
+    // promise at the vegetation stage, or moves the request if the camera has travelled in the meantime.
+    if (enabled.trees && enabled.scatter && world) {
+      const pool = worldWorkers()
+      cover = createCoverReader(world, pool)
+      if (pool?.size) void cover.follow(camera.position.x, camera.position.z, maxDistance).catch(() => {})
+    }
+
     // ---- 2. Weathering ----
     if (enabled.weathering) {
       if (world) {
@@ -1051,13 +1063,7 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
         }
       }
       // Impostors (baked when first drawn, kept in IndexedDB) carry the trees out to the T2 reach (common 116).
-      const impostors = treesOpts.impostors ?? new URLSearchParams(search).get('impostors') !== '0'
-      const reach = impostorReach(isWebGPU)
-      const maxDistance = treesOpts.maxDistance ?? (impostors ? reach : 360)
-      // Cover tiles build on the worker pool while the layers are made; the first scatter tiles read them. The lattice
-      // also loads the world's land-use areas there, which `clears` reads.
-      const coverReader = createCoverReader(activeWorld, worldWorkers())
-      cover = coverReader
+      const coverReader = cover!
       const coverReady = coverReader.follow(camera.position.x, camera.position.z, maxDistance)
       const canopy = createCanopyDensity(
         activeWorld,
@@ -1567,17 +1573,14 @@ export async function createDemoWorld(options: DemoWorldOptions = {}): Promise<D
     }
   }
 
-  // Every impostor bakes (or fills from the cache) behind the loader, drawn by the first view or not: one baked later
-  // compiles its bake material in the frame the camera first turns to it (common 116). The R3F DemoWorld builds with
-  // `loading: false` and dismisses the same shared loader.
-  getDemoLoader().holdWhile('impostors', () => requestAllImpostors(activeRenderer), 'Baking tree impostors')
-  // So do the far tiles, at a loading screen's budget until the loader goes (`update` puts the page's back): at 3 ms a
-  // frame the trees to 1.5 km took ~15 s after ready to fill in on the gallery (common 116).
+  // Queue all species once. Interactive pages continue the queue and distant tiles at runtime budgets.
+  const wait = sceneryWaitMs(search)
+  getDemoLoader().holdWhile('impostors', () => requestAllImpostors(activeRenderer), 'Baking tree impostors', wait)
   if (scatter) {
     const s = scatter
     scatterBudget = s.settings.buildBudget
     s.set({ buildBudget: LOADING_BUILD_BUDGET })
-    getDemoLoader().holdWhile('scatter', () => s.stats.pending, 'Scattering the far trees')
+    getDemoLoader().holdWhile('scatter', () => s.stats.pending, 'Scattering the far trees', wait)
   }
   const autoDismiss = autoDone && loader ? createShaderWarmupDismiss(loader, activeRenderer, 4) : null
   const allowAdaptiveDpr = ownedRenderer && !search.includes('shot=')

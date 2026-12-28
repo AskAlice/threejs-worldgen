@@ -7,6 +7,12 @@
 
 import { installDemoFpsCounter } from './fps-counter.ts'
 
+/** Interactive pages stream distant vegetation after a short head start. Captures need the settled view. */
+export function sceneryWaitMs(search = globalThis.location?.search ?? ''): number {
+  const params = new URLSearchParams(search)
+  return params.has('shot') || params.has('clean') || params.has('settle') ? 60_000 : 2_000
+}
+
 /** Minimal progress handle returned by {@link DemoLoader.task}. */
 export interface LoaderTask {
   readonly id: string
@@ -245,6 +251,7 @@ export class DemoLoader {
     this.startMs = nowMs()
     this.lastYieldMs = this.startMs
     this.holdStart = 0
+    this.holds.clear()
     this.ensureDom()
     this.attachListeners()
     this.renderDom()

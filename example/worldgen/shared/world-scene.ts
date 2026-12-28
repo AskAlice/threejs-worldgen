@@ -44,7 +44,14 @@ import { exposeScatterForDebug, installDemoShot } from '../../shared/demo-shot'
 import { worldWorkers } from '../../shared/world-workers'
 import { impostorBuildBudget, impostorReach } from '../../shared/demo-world-config'
 import { createCanopyDensity, createCoverReader, type CoverReader } from '../../shared/cover-density'
-import { getDemoLoader, warmGrassAsync, warmRiversAsync, warmTerrainAsync, yieldToMain } from '../../shared/loading'
+import {
+  getDemoLoader,
+  sceneryWaitMs,
+  warmGrassAsync,
+  warmRiversAsync,
+  warmTerrainAsync,
+  yieldToMain
+} from '../../shared/loading'
 
 // The combined world showcase, shared by world.ts (three.js) and world-r3f.tsx (React Three Fiber): a globe surface
 // (coastal cove, forest valley and river bank views found on the seed's terrain, with sky, weather, clouds, ocean,
@@ -756,7 +763,8 @@ export async function createSurfaceRuntime(
 
   // Every impostor bakes (or fills from the cache) behind the loader, drawn by the first view or not (world.ts's dismiss
   // waits for it; see demo-world.ts).
-  if (ctx.impostors) demoLoader.holdWhile('impostors', () => requestAllImpostors(renderer), 'Baking tree impostors')
+  if (ctx.impostors)
+    demoLoader.holdWhile('impostors', () => requestAllImpostors(renderer), 'Baking tree impostors', sceneryWaitMs())
   await coverReady
   const scatter = await Scatter.createAsync({
     camera,
@@ -773,7 +781,7 @@ export async function createSurfaceRuntime(
   scene.add(scatter.object)
   exposeScatterForDebug(scatter)
   // The far tiles build behind the loader too, at a loading screen's budget (the per-frame update below).
-  demoLoader.holdWhile('scatter', () => scatter.stats.pending, 'Scattering the far trees')
+  demoLoader.holdWhile('scatter', () => scatter.stats.pending, 'Scattering the far trees', sceneryWaitMs())
 
   setHudText('seeding coastal & valley grass…')
   const grassSample = createSample(8)

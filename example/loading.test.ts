@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DemoLoader,
+  sceneryWaitMs,
   createShaderWarmupDismiss,
   warmGrassAsync,
   warmRiversAsync,
@@ -193,4 +194,15 @@ test('createShaderWarmupDismiss waits for the loader holds, each up to its cap',
 
 test('installDemoFpsCounter is safely DOM-guarded in Node', () => {
   assert.equal(installDemoFpsCounter(), null)
+})
+
+test('background vegetation has a shared short wait except when capturing a settled scene', () => {
+  assert.equal(sceneryWaitMs('?webgl'), 2000)
+  for (const query of ['?clean', '?shot=gate', '?settle']) assert.equal(sceneryWaitMs(query), 60000)
+  const loader = new DemoLoader()
+  loader.show()
+  loader.holdWhile('trees', () => 5, 'Trees')
+  assert.equal(loader.held(), 5)
+  loader.show()
+  assert.equal(loader.held(), 0, 'a previous scene cannot block the next one')
 })
