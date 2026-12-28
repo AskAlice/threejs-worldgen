@@ -303,7 +303,7 @@ for (const rf of GD_ROOF_STYLES) {
 }
 
 // Page-relative: root-absolute /assets/ 404s under the /demo/ base (common 103). The GLBs are in Git LFS.
-const glbBase = new URL('../../assets/glb/', location.href).href
+const glbBase = new URL('../../assets/glb/', document.baseURI).href
 const manifestUrl = `${glbBase}manifest.json`
 const notBuilt = (err: unknown) =>
   new Error(

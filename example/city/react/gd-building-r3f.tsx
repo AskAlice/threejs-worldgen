@@ -47,7 +47,7 @@ import { getDemoLoader } from '../../shared/loading'
 import { mount, useHud, View } from '../../shared/r3f-shared'
 
 // Page-relative: root-absolute /assets/ 404s under the /demo/ base (common 103).
-const GLB_BASE = new URL('../../assets/glb/', location.href).href
+const GLB_BASE = new URL('../../assets/glb/', document.baseURI).href
 
 const BUILDING_TYPES = [
   'brownstone',

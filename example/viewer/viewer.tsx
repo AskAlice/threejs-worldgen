@@ -1,5 +1,5 @@
 // The demo viewer (example/viewer.html): pick a package and demo, switch its three.js / React Three Fiber variant in
-// the tabs above the live page, and read its source in a Sandpack editor below a VS Code style file tree. Sources are
+// the tabs above the live page, and edit its source in a Sandpack editor below a VS Code style file tree. Sources are
 // the demo's whole local import graph (demo files, example/shared/ and the packages' src/), so ctrl/cmd+click on a
 // name imported from a package opens its definition. The tree also lists every other demo's files under example/;
 // opening one loads its graph, and a play button in the editor's tab bar runs the demo it belongs to. The page itself runs in an iframe from this same server, since
@@ -9,18 +9,23 @@ import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'r
 import { createRoot } from 'react-dom/client'
 import { SandpackCodeEditor, SandpackProvider, useSandpack, type CodeEditorRef } from '@codesandbox/sandpack-react'
 import { EditorView } from '@codemirror/view'
-import { EditorSelection, EditorState } from '@codemirror/state'
+import { EditorSelection } from '@codemirror/state'
 import { definitionAt, listDemos, loadGraph, localDeps, VARIANTS, type Location, type Variant } from './source'
 
 import groups from 'virtual:viewer-sources'
 
+const original = new Map<string, string>()
 const loaders = new Map<string, () => Promise<string>>()
 for (const [paths, read] of groups) {
   let pending: Promise<Record<string, string>> | undefined
   for (const path of paths) loaders.set(path, async () => (await (pending ??= read()))[path])
 }
 const has = (path: string) => loaders.has(path)
-const load = (path: string) => loaders.get(path)?.() ?? Promise.resolve('')
+const load = async (path: string) => {
+  const code = (await loaders.get(path)?.()) ?? ''
+  original.set(path, code)
+  return code
+}
 
 const demos = listDemos([...loaders.keys()].filter((p) => p.endsWith('.html')).map((p) => p.slice('/example/'.length)))
 const packages = [...new Set(demos.map((d) => d.pkg))]
@@ -58,7 +63,22 @@ const loadLayout = (): Layout => {
   }
 }
 
+// Drafts stay in this tab, including when switching between React and vanilla demos.
+const drafts = new Map<string, string>()
+
 function App() {
+  const [revision, reset] = useState(0)
+  const [output, setOutput] = useState<{ html: string; dispose: () => void }>()
+  const [error, setError] = useState('')
+  useEffect(() => () => output?.dispose(), [output])
+  useEffect(() => {
+    const report = (e: MessageEvent) => {
+      if (output && e.source === frame.current?.contentWindow && typeof e.data?.editorError === 'string')
+        setError(e.data.editorError)
+    }
+    addEventListener('message', report)
+    return () => removeEventListener('message', report)
+  }, [output])
   const [page, setPage] = useState(pageFromUrl)
   const [layout, setLayout] = useState(loadLayout)
   const resize = (key: keyof Layout) => (f: number) =>
@@ -71,7 +91,10 @@ function App() {
     })
   const [files, setFiles] = useState<Map<string, string>>()
   // Sandpack resets its open tabs whenever this object changes, so it must only change with the demo.
-  const sandpackFiles = useMemo(() => files && Object.fromEntries(files), [files])
+  const sandpackFiles = useMemo(
+    () => files && Object.fromEntries([...files].map(([p, c]) => [p, drafts.get(p) ?? c])),
+    [files, revision]
+  )
   const [owners, setOwners] = useState<Map<string, string[]>>()
   useEffect(() => {
     ownersOf.then(setOwners)
@@ -103,6 +126,8 @@ function App() {
     document.title = `${demo ? `${demo.name} (${LABEL[variant]})` : 'demo viewer'} · threejs-worldgen viewer`
     let live = true
     setFiles(undefined)
+    setOutput(undefined)
+    setError('')
     loadGraph(`/example/${page}`, has, load).then((f) => live && setFiles(f))
     return () => {
       live = false
@@ -147,7 +172,7 @@ function App() {
       <main>
         {files ? (
           <SandpackProvider
-            key={page}
+            key={page + revision}
             className="sources"
             theme="dark"
             files={sandpackFiles}
@@ -155,6 +180,17 @@ function App() {
           >
             <Explorer pkg={demo?.pkg} />
             <Splitter label="Resize file tree" value={layout.treeHeight} onChange={resize('treeHeight')} vertical />
+            <Controls
+              page={page}
+              running={files}
+              onOutput={setOutput}
+              onError={setError}
+              onReset={() => {
+                setOutput(undefined)
+                setError('')
+                reset((n) => n + 1)
+              }}
+            />
             <Editor running={files} owners={owners} variant={variant} onRun={show} />
           </SandpackProvider>
         ) : (
@@ -187,10 +223,17 @@ function App() {
               Open ↗
             </a>
           </nav>
+          {error && (
+            <div role="alert" className="diagnostic">
+              <button onClick={() => setError('')}>Dismiss</button>
+              {error}
+            </div>
+          )}
           <iframe
             ref={frame}
             key={page}
             src={page}
+            srcDoc={output?.html}
             title={demo?.name ?? 'demo'}
             allow="fullscreen; xr-spatial-tracking"
             onLoad={onFrameLoad}
@@ -277,21 +320,105 @@ function useCode() {
   )
 }
 
-/** Opens `path` in the editor, first loading its import graph into Sandpack when it's another demo's file. */
+function Controls({
+  page,
+  running,
+  onOutput,
+  onError,
+  onReset
+}: {
+  page: string
+  running: Map<string, string>
+  onOutput: (out: { html: string; dispose: () => void }) => void
+  onError: (s: string) => void
+  onReset: () => void
+}) {
+  const files = useCode()
+  const [busy, setBusy] = useState(false)
+  const [live, setLive] = useState(false)
+  const seq = useRef(0)
+  const edits = useMemo(() => [...files].filter(([p, c]) => running.has(p) && original.get(p) !== c), [files, running])
+  useEffect(() => {
+    for (const [p, c] of files)
+      if (original.has(p)) {
+        if (c === original.get(p)) drafts.delete(p)
+        else drafts.set(p, c)
+      }
+  }, [files])
+  const run = useCallback(async () => {
+    const id = ++seq.current
+    setBusy(true)
+    onError('')
+    try {
+      const { preview } = await import('./preview')
+      const output = await preview(page, files, has, load)
+      if (seq.current === id) onOutput(output)
+      else output.dispose()
+    } catch (e) {
+      if (seq.current === id) onError(e instanceof Error ? e.message : String(e))
+    } finally {
+      if (seq.current === id) setBusy(false)
+    }
+  }, [page, files, onError, onOutput])
+  useEffect(
+    () => () => {
+      seq.current++
+    },
+    []
+  )
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+        e.preventDefault()
+        void run()
+      }
+    }
+    addEventListener('keydown', key, true)
+    const timer = live ? setTimeout(run, 1200) : undefined
+    return () => {
+      removeEventListener('keydown', key, true)
+      clearTimeout(timer)
+    }
+  }, [run, live])
+  return (
+    <div className="tools">
+      <button className="apply" disabled={busy} onClick={run} title="Ctrl/⌘ + Enter">
+        {busy ? 'Building…' : '▶ Run'}
+      </button>
+      <label>
+        <input type="checkbox" checked={live} onChange={(e) => setLive(e.target.checked)} /> Auto-run
+      </label>
+      <span role="status">{edits.length ? edits.length + ' changed' : 'Original'}</span>
+      <button
+        onClick={() => {
+          for (const path of running.keys()) drafts.delete(path)
+          onReset()
+        }}
+      >
+        Reset
+      </button>
+    </div>
+  )
+}
+
 function useOpen() {
   const { sandpack } = useSandpack()
   const { files, updateFile, openFile } = sandpack
   return (path: string) => {
     if (files[path]) return openFile(path)
     loadGraph(path, has, load).then((graph) => {
-      updateFile(Object.fromEntries([...graph].filter(([p]) => !files[p])), undefined, false)
+      updateFile(
+        Object.fromEntries([...graph].filter(([p]) => !files[p]).map(([p, c]) => [p, drafts.get(p) ?? c])),
+        undefined,
+        false
+      )
       openFile(path)
     })
   }
 }
 
 /**
- * The Sandpack editor, read-only, with ctrl/cmd+click go-to-definition across the loaded files. When the open file
+ * The Sandpack editor, with ctrl/cmd+click go-to-definition across the loaded files. When the open file
  * isn't part of the running demo, a play button in the tab bar runs a demo it belongs to (`owners`), in the same
  * variant when it has one.
  */
@@ -320,8 +447,6 @@ function Editor({
 
   const extensions = useMemo(
     () => [
-      // Read-only through CodeMirror rather than Sandpack's readOnly, which swaps the editor for a static <pre>.
-      EditorState.readOnly.of(true),
       EditorView.domEventHandlers({
         mousedown(e, view) {
           if (!(e.ctrlKey || e.metaKey) || e.button !== 0) return false

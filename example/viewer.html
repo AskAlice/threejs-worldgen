@@ -26,7 +26,7 @@
       .dragging.rows { cursor: row-resize }
       .dragging iframe { pointer-events: none }
       /* Sandpack styles its wrapper with a class injected after this sheet, so these need the extra specificity. */
-      main > .sources { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, var(--tree, 20%)) 5px minmax(0, 1fr); min-height: 0; height: 100%; overflow: hidden; border: 0; border-radius: 0 }
+      main > .sources { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, var(--tree, 20%)) 5px auto minmax(0, 1fr); min-height: 0; height: 100%; overflow: hidden; border: 0; border-radius: 0 }
       .loading { display: grid; place-items: center; color: var(--dim) }
       /* File tree, VS Code style. */
       .tree { overflow: auto; padding: 4px 0; background: var(--panel); user-select: none }
@@ -68,12 +68,16 @@
       iframe { width: 100%; height: 100%; border: 0; background: #000 }
       @media (max-width: 900px) {
         main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 55vh 75vh; overflow: auto }
-        main > .sources { grid-template-columns: minmax(0, 1fr); grid-template-rows: 20% 80%; border-bottom: 1px solid var(--line) }
+        main > .sources { grid-template-columns: minmax(0, 1fr); grid-template-rows: 20% auto minmax(0,1fr); border-bottom: 1px solid var(--line) }
         .splitter { display: none }
         .preview { order: -1 }
         header { display: flex; flex-wrap: wrap }
         header > span:empty { display: none }
       }
+      .tools { display:flex; align-items:center; gap:12px; padding:6px 10px; background:var(--panel); font:12px system-ui; white-space:nowrap; overflow:auto }
+      .tools button,.diagnostic button { background:var(--hover); color:var(--text); border:1px solid var(--line); border-radius:5px; padding:5px 12px; cursor:pointer }
+      .tools .apply { background:#238636; color:white; font-weight:600 } .tools span { margin-left:auto;color:var(--dim) } .tools input { vertical-align:middle;accent-color:var(--accent) }
+      .preview {position:relative} .diagnostic {position:absolute;top:38px;left:0;right:0;padding:14px;background:#381b22;color:#ffb4ac;font:12px monospace;white-space:pre-wrap;overflow:auto;max-height:40%;z-index:2} .diagnostic button {float:right}
     </style>
   </head>
   <body>
